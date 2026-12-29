@@ -1,7 +1,3 @@
-//! Bootblock and pre-DRAM PCH programming (coreboot `bootblock.c`,
-//! `early_pch.c`, `early_usb.c`, `early_thermal.c`, `early_rcba.c` and the
-//! model_206ax bootblock's soft-reset straps).
-
 use super::regs::{
     BUC, CIR0, DLCTL2, DMI_LCAP, FD, GCS, GEN_PMCON_3, GEN_PMCON_LOCK, OIC, UPRWC, UPRWC_OFFSET,
     VC_STS, VCTL,
@@ -11,7 +7,6 @@ use fstart_core::mmio::MmioReadWrite;
 use tock_registers::register_structs;
 
 register_structs! {
-    /// The thermal sensor block behind the temporary thermal BAR.
     ThermalRegs {
         (0x00 => _reserved0),
         (0x01 => tsc1: MmioReadWrite<u8>),
@@ -34,7 +29,6 @@ register_structs! {
     }
 }
 
-/// coreboot `early_pch_init_native` generic IOBP writes before CPT-only steps.
 const IOBP_GENERIC_0: [(u32, u32); 6] = [
     (0xea00_7f62, 0x0059_0133),
     (0xec00_7f62, 0x0059_0133),
@@ -44,11 +38,9 @@ const IOBP_GENERIC_0: [(u32, u32); 6] = [
     (0xec00_40a1, 0x8000_84ff),
 ];
 
-/// Cougar Point-only IOBP updates.
 const IOBP_CPT_ONLY: [(u32, u32, u32); 2] =
     [(0xec00_4086, !0, 1 << 30), (0xec00_4086, !0, 1 << 31)];
 
-/// Generic IOBP writes shared by CPT and PPT after CPT-only steps.
 const IOBP_GENERIC_1: [(u32, u32); 23] = [
     (0xea00_4001, 0x0000_8400),
     (0xeb00_4002, 0x4020_1758),
@@ -75,7 +67,6 @@ const IOBP_GENERIC_1: [(u32, u32); 23] = [
     (0xea00_7f0a, 0xc248_0000),
 ];
 
-/// Panther Point-only IOBP updates.
 const IOBP_PPT_ONLY: [(u32, u32, u32); 27] = [
     (0xec00_404d, !0x00ff_3f00, 0x00ff_1700),
     (0xec00_0084, !(1 << 31), 0),
@@ -106,7 +97,6 @@ const IOBP_PPT_ONLY: [(u32, u32, u32); 27] = [
     (0xea00_018d, !0x0030_0000, 0x0030_0000),
 ];
 
-/// coreboot `early_usb_init` transmitter gain table (`usb_current_settings`).
 const USB_CURRENTS: [u32; 13] = [
     0x2000_0153, // mobile low
     0x2000_0f57, // desktop low
@@ -124,7 +114,6 @@ const USB_CURRENTS: [u32; 13] = [
 ];
 
 impl IntelBd82x6x {
-    /// coreboot `early_pch_init` (bootblock half: no GbE strap, no SMBus).
     pub(super) fn early_pch_init(&self) {
         let lpc = self.lpc_regs();
         // COMA 0x3f8, COMB 0x2f8.
@@ -150,7 +139,6 @@ impl IntelBd82x6x {
         self.pm().tco().write16(pmio::TCO1_CNT, 1 << 11);
     }
 
-    /// coreboot `set_spi_speed`.
     pub(super) fn set_spi_speed(&self) {
         let spi = self.spi();
         spi.fdoc.set(0x1000);
@@ -197,7 +185,6 @@ impl IntelBd82x6x {
         fstart_arch::x86::boot::system_reset(true);
     }
 
-    /// coreboot `early_usb_init`.
     pub(super) fn early_usb_init(&self) {
         let r = self.rcba();
         let mobile = self.is_mobile();
@@ -296,13 +283,10 @@ impl IntelBd82x6x {
         self.pm().write16(UPRWC_OFFSET, 0);
     }
 
-    /// coreboot `early_pch.c` `write_iobp`: write a full IOBP dword via the
-    /// shared `iobp_update` sequence.
     fn write_iobp(&self, address: u32, value: u32) {
         self.iobp_update(address, 0, value);
     }
 
-    /// Program `RCBA+0x2310[23:20]` and lane-mapping IOBPs from the RPC strap.
     fn assign_pcie_lane_mapping(&self) {
         let r = self.rcba();
         let rpc = r.rpc.get();
@@ -332,7 +316,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `early_pch_init_native` with CPT/PPT gating and RPC lane mapping.
     pub(super) fn early_pch_init_native(&self) {
         // UM77 disables PCIe root ports 4..7.
         if self.device_id() == PCI_DID_UM77 {
@@ -351,7 +334,6 @@ impl IntelBd82x6x {
             let port = EcamDevice::new(0, 0x1c, func);
             port.write32(0x338, port.read32(0x338) & !(1 << 26));
         }
-        // Clear bit 2 of EHCI1/2 offset 0x88.
         for dev in [0x1d, 0x1a] {
             let ehci = EcamDevice::new(0, dev, 0);
             if ehci.is_present() {
@@ -399,7 +381,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `early_pch_init_native_dmi_pre`.
     pub(super) fn dmi_pre(&self) {
         let r = self.rcba();
         // L0s and L1 supported; L0s 128-256 ns, L1 2-4 us.
@@ -411,8 +392,6 @@ impl IntelBd82x6x {
         r.dlctl2.modify(DLCTL2::TARGET_SPEED::Gen2);
     }
 
-    /// coreboot `early_pch_init_native_dmi_post`: the PCH virtual channels,
-    /// matching the system agent's DMIBAR.
     pub(super) fn dmi_post(&self) -> Result<(), ServiceError> {
         let r = self.rcba();
         let cir0 = (r.cir0.get() & !(0xff << 16 | 0xfff)) | 0x654 | 0x20 << 16 | 0x0a << 16;
@@ -441,7 +420,6 @@ impl IntelBd82x6x {
         Ok(())
     }
 
-    /// coreboot `early_thermal_init`, before the ME gets its memory.
     pub(super) fn early_thermal_init(&self) {
         const TBARB_TEMP: u32 = 0x4000_0000;
         let thermal = EcamDevice::new(0, 0x1f, 6);
@@ -473,7 +451,6 @@ impl IntelBd82x6x {
         thermal.write32(0x40, 0);
     }
 
-    /// coreboot `southbridge_detect_s3_resume`.
     pub(super) fn detect_s3_resume(&self) -> bool {
         if self
             .lpc_regs()
@@ -485,7 +462,6 @@ impl IntelBd82x6x {
         crate::southbridge::ich::detect_s3_resume(&self.pm())
     }
 
-    /// coreboot `southbridge_configure_default_intmap`.
     pub(super) fn configure_default_intmap(&self) {
         const INTA: u32 = 1;
         const INTB: u32 = 2;
@@ -510,7 +486,6 @@ impl IntelBd82x6x {
         r.d25ip.set(INTA);
         r.d22ip.set(INTA);
         r.d20ip.set(INTA);
-        // Program D*IR from the same table ACPI `_PRT` uses.
         let routing = &acpi::DEFAULT_ROUTING;
         r.d31ir.set(routing.ir_value(0x1f));
         r.d29ir.set(routing.ir_value(0x1d));

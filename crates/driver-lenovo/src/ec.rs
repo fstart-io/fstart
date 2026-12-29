@@ -1,7 +1,4 @@
 //! ACPI EC command/data handshake on a board-supplied channel.
-//!
-//! The transport has no Lenovo-specific addresses. Callers serialize the
-//! selected channel; timed-out transactions remain explicitly fallible.
 
 use fstart_core::pio::PioRegister;
 use fstart_core::typed::{Io8, IoAddr};
@@ -9,8 +6,6 @@ use tock_registers::fields::FieldValue;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, RegisterLongName, register_bitfields};
 
-/// Bind a controller's field namespace to its EC RAM byte index.
-/// This is distinct from the command/status port and PMH7 register namespaces.
 pub trait EcRegister: RegisterLongName {
     const INDEX: u8;
 }
@@ -26,7 +21,6 @@ register_bitfields![u8,
     ]
 ];
 
-/// ACPI-defined EC command encodings, including optional burst mode.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum EcCommand {
@@ -39,7 +33,6 @@ pub enum EcCommand {
 
 const TIMEOUT_US: u32 = 10_000;
 
-/// Command/data port wiring shared by runtime and ACPI resource emission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EcPorts {
     pub data: IoAddr<Io8>,
@@ -168,7 +161,6 @@ impl Ec {
                 .is_some_and(|val| self.write(addr, val & !(1 << bit)))
     }
 
-    /// Query only if attention is asserted; bounded handshake on all paths.
     // Inline to avoid promoted port-pair references in the raw-copy SMM image.
     #[inline(always)]
     pub fn query_event(&self) -> Option<u8> {

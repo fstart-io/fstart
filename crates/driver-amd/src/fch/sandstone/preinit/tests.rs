@@ -7,7 +7,6 @@ use crate::fch::{
 };
 use std::vec;
 
-/// Device and vendor IDs of the LPC bridge.
 fn world() -> World {
     let world = World::default();
     world.set(Space::Lpc, 0, 4, 0x1022);
@@ -111,7 +110,6 @@ fn smbus_w1c_decode_and_preflight_failures() {
     );
     assert!(world.writes().is_empty());
     world.set(Space::Lpc, 0xa0, 4, SPI_BASE);
-    // Status-only busy/absent with CNTRL0 idle must not configure anything.
     world.set(Space::Mmio, spi(0x4c), 4, 0x8000_0000);
     assert_eq!(configure_spi(&world.fch(), CONFIG), Err(Error::SpiBusy));
     assert!(world.writes().is_empty());

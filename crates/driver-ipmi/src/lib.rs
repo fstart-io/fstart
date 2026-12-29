@@ -1,8 +1,4 @@
 //! IPMI over the KCS system interface.
-//!
-//! A command is a future, for a board to overlap with other work or to
-//! `fstart_core::task::block_on`. The commands SMM sends are blocking
-//! instead, on [`kcs::Kcs::request`]: SMM links no `async fn`.
 #![no_std]
 #[cfg(feature = "acpi")]
 extern crate alloc;
@@ -125,7 +121,6 @@ impl OemSelRecord {
 }
 const _: () = assert!(size_of::<OemSelRecord>() == 16);
 
-/// What the BMC wants after AC power returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestorePolicy {
     Off,
@@ -182,8 +177,6 @@ pub struct SleepNotify {
 pub const SMM_POLL_BUDGET: u32 = 2000;
 
 impl SleepNotify {
-    /// The `(system, device)` states SW SMI `command` reports, if it is a
-    /// sleep-state notification.
     pub const fn states(&self, command: u8) -> Option<(u8, u8)> {
         match command.checked_sub(self.sw_smi_base) {
             Some(sx) => sleep_power_states(sx),
@@ -207,7 +200,6 @@ impl SleepNotify {
         }
     }
 
-    /// [`Self::report`] on `kcs`; `None` if nothing was sent.
     pub fn report_on<D, P, S>(
         &self,
         kcs: kcs::Kcs<D, P, S>,

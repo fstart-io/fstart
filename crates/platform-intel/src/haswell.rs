@@ -1,9 +1,3 @@
-//! Haswell native-DDR3 + Lynx Point platforms.
-//!
-//! Board code supplies wiring; this composition layer binds Haswell's
-//! [`HaswellPch`] callbacks and apertures to Lynx Point while the shared Intel
-//! flow retains ownership of cache integrity, CAR teardown, and S3.
-
 pub use fstart_driver_intel::{
     haswell::{
         Haswell, HaswellConfig, HaswellIgdConfig, HaswellPch, Panel, PchResources, Peg, Slots,

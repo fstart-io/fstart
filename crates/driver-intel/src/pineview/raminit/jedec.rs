@@ -1,12 +1,8 @@
 //! JEDEC DDR2 initialization sequences: MRS/EMRS commands, misc, ZQCL.
-//!
-//! Ported from coreboot `sdram_jedecinit()`, `sdram_misc()`,
-//! `sdram_zqcl()`.
 
 use super::SysInfo;
 use crate::pineview::regs::{MchBar, mchbar};
 
-// DDR2 JEDEC command encodings (for C0JEDEC register).
 const NOP_CMD: u8 = 1 << 1;
 const PRE_CHARGE_CMD: u8 = 1 << 2;
 const MRS_CMD: u8 = (1 << 2) | (1 << 1);
@@ -40,21 +36,6 @@ fn send_jedec_cmd(mch: &MchBar, rank: u8, jmode: u8, jval: u16) {
     crate::ich7::HPET.delay_us(2);
 }
 
-/// JEDEC DDR2 initialization sequence.
-///
-/// Ported from coreboot `sdram_jedecinit()`.
-///
-/// The standard DDR2 init sequence is:
-/// 1. NOP (stabilize clocks)
-/// 2. Precharge all
-/// 3. EMRS2 (extended mode register set 2)
-/// 4. EMRS3 (extended mode register set 3)
-/// 5. EMRS1 (enable DLL, ODT settings)
-/// 6. MRS (set CAS, burst length, write recovery, DLL reset)
-/// 7. Precharge all
-/// 8. Two auto-refresh cycles
-/// 9. MRS (clear DLL reset)
-/// 10. EMRS1 (OCD calibration default, then exit)
 pub fn jedec_init(si: &SysInfo, mch: &MchBar) {
     let cas = si.selected_timings.cas;
     let twr = si.selected_timings.twr;
@@ -96,26 +77,16 @@ pub fn jedec_init(si: &SysInfo, mch: &MchBar) {
             continue;
         }
 
-        // 1. NOP
         send_jedec_cmd(mch, rank, NOP_CMD, 0);
-        // 2. Precharge all
         send_jedec_cmd(mch, rank, PRE_CHARGE_CMD, 0);
-        // 3. EMRS2
         send_jedec_cmd(mch, rank, EMRS2_CMD, 0);
-        // 4. EMRS3
         send_jedec_cmd(mch, rank, EMRS3_CMD, 0);
-        // 5. EMRS1 — DLL enable, RTT_NOM
         send_jedec_cmd(mch, rank, EMRS1_CMD, rttnom);
-        // 6. MRS — CAS, BL, WR, DLL reset
         send_jedec_cmd(mch, rank, MRS_CMD, mrs | (1 << 8));
-        // 7. Precharge all
         send_jedec_cmd(mch, rank, PRE_CHARGE_CMD, 0);
-        // 8. Two auto-refresh
         send_jedec_cmd(mch, rank, CBR_CMD, 0);
         send_jedec_cmd(mch, rank, CBR_CMD, 0);
-        // 9. MRS — initialise with DLL reset cleared.
         send_jedec_cmd(mch, rank, MRS_CMD, mrs);
-        // 10. EMRS1 — OCD calibration default (bits 9:7 = 111), then exit
         send_jedec_cmd(mch, rank, EMRS1_CMD, rttnom | (7 << 7));
         send_jedec_cmd(mch, rank, EMRS1_CMD, rttnom);
         rank += 1;
@@ -124,9 +95,6 @@ pub fn jedec_init(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: JEDEC init complete (CAS={}, WR={})", cas, twr);
 }
 
-/// Miscellaneous post-JEDEC setup.
-///
-/// Ported from coreboot `sdram_misc()`.
 pub fn sdram_misc(si: &SysInfo, mch: &MchBar) {
     let reg32 = (4u32 << 13) | (6 << 8);
     let v = mch.read32(mchbar::C0DYNRDCTRL);
@@ -138,22 +106,17 @@ pub fn sdram_misc(si: &SysInfo, mch: &MchBar) {
     mch.write8(mchbar::C0REFRCTRL + 3, v | (1 << 0));
 
     if si.boot_path != crate::BootPath::S3Resume {
-        // Normal/Reset path: set NORMAL_OP command.
         let v = mch.read8(mchbar::C0JEDEC);
         mch.write8(mchbar::C0JEDEC, (v & !0x0E) | NORMAL_OP_CMD);
         let v = mch.read8(mchbar::C0JEDEC);
         mch.write8(mchbar::C0JEDEC, v & !(3 << 4));
     } else {
-        // S3 Resume path: run ZQCL instead of JEDEC normal-op.
         sdram_zqcl(si, mch);
     }
 
     fstart_log::info!("raminit: misc configured");
 }
 
-/// ZQCL (ZQ calibration long) command — S3 resume path.
-///
-/// Ported from coreboot `sdram_zqcl()`.
 pub fn sdram_zqcl(si: &SysInfo, mch: &MchBar) {
     if si.boot_path == crate::BootPath::S3Resume {
         mch.setbits32(mchbar::C0CKECTRL, 1 << 27);

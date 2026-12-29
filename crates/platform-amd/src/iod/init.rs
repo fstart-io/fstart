@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The IOD SoCs' silicon steps for the SP3 flow glue
-//! ([`crate::sp3::soc::Steps`]): the shared DF3/NBIO/SMU/DXIO/CCX sequences
-//! of [`super::silicon`] with the die's `V`.
 use super::silicon::Silicon;
 use super::{Iod, Variant};
 use crate::silicon::hw;

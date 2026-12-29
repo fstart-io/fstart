@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The token entries of an APCB v3: the settings the ABL reads by a 32-bit
-//! token ID (the `TOKN` group, `0x3000`).
-//!
-//! A token entry is a typed array of `{u32 id, u32 value}` sorted by ID, one
-//! entry type per value width: 0 bool, 1 byte, 2 word, 4 dword. The same token
-//! can appear in several entries (per instance, per board mask, and per
-//! priority); the ABL takes the occurrence of the highest priority (the lowest
-//! set bit in `priority_mask`: HardForce `0x01`, High `0x02`, Medium `0x04`,
-//! EventLogging `0x08`, Low `0x10`, Normal `0x20`).
-//!
-//! Adding a token keeps the entry sorted and grows the entry, its group, and
-//! the APCB by [`TOKEN_SIZE`] into erased (`0xFF`) room after the APCB and its
-//! HMAC tail. Editing does not seal the APCB: [`super::commit`] does.
+//! APCB v3 `TOKN` (`0x3000`) token entries: sorted `{u32 id, u32 value}` arrays.
 
 use zerocopy::FromBytes;
 
@@ -78,7 +66,6 @@ impl TokenKind {
     }
 }
 
-/// A token's ID and value in an entry of its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
     pub kind: TokenKind,
@@ -87,7 +74,6 @@ pub struct Token {
 }
 
 impl Token {
-    /// The token, if `value` fits `kind`.
     pub const fn new(kind: TokenKind, id: u32, value: u32) -> Result<Self, Error> {
         if value > kind.max() {
             return Err(Error::TokenValue { id, value });
@@ -116,7 +102,6 @@ pub struct Occurrences {
     pub changed: usize,
 }
 
-/// The kind of `entry` if it is a token entry.
 pub fn kind_of(entry: &Entry) -> Option<TokenKind> {
     if entry.group != group::TOKEN {
         return None;

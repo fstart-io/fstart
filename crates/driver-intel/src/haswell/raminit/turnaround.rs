@@ -1,6 +1,3 @@
-//! Roundtrip/IO-latency optimization (`OPTRT`) and turnaround timing training
-//! (`TAT`).
-
 use super::{
     ber_margin::{LimitKind, LimitParam, MarginLimits, measure_byte},
     centering::EyeMargins,
@@ -645,7 +642,6 @@ fn sweep_tat(
             }
         }
 
-        // Only accept cur for lanes that passed every margin and PI offset.
         let mut any_active = false;
         for ch in t.channels().filter(|&c| all_ch & (1 << c) != 0) {
             done[ch] |= step_fail[ch];
@@ -681,7 +677,6 @@ fn sweep_tat(
     Ok(())
 }
 
-/// Optimize roundtrip/IO latency per rank and equalize across ranks (`OPTRT`).
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit hardware optimization context"
@@ -753,7 +748,6 @@ pub fn optimize_roundtrip(
             continue;
         }
         let lo = max_rt.saturating_sub(min_io);
-        // Keep each channel's own trained RT until a candidate passes.
         let mut best = orig_rt;
         let mut done = [false; 2];
         let mut baseline = [[0u16; 9]; 2];
@@ -835,7 +829,6 @@ pub fn optimize_roundtrip(
         }
     }
 
-    // Equalize roundtrip latency across ranks on each channel.
     for ch in t.channels() {
         let a = m.read32(mc(0x4004, ch));
         let max_trdrd = TC_BANK_RANK_A::TRDRD_DR
@@ -857,7 +850,6 @@ pub fn optimize_roundtrip(
     Ok(())
 }
 
-/// Turnaround timing training (`TAT`).
 #[expect(
     clippy::too_many_arguments,
     reason = "explicit hardware training context"

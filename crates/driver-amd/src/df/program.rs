@@ -1,11 +1,4 @@
-//! Writers for a [`Plan`](super::plan::Plan): the MMIO and I/O rules and
-//! the VGA route, on every DF node (SOC_DF §3.4.4, DF_ZP §3.10–§3.11).
-//!
-//! Every node gets the same routing: AGESA writes each rule on every node
-//! (IC), base, then limit, then control (`ffe204c5`), and the ABL leaves
-//! no rule that the plan must clear. A multi-socket fabric also gets its
-//! bus maps rewritten ([`bus_maps`]) and is locked down at ReadyToBoot
-//! ([`ready_to_boot`]).
+//! DF MMIO, I/O, VGA, and bus-map writers (SOC_DF §3.4.4, §3.7, DF_ZP §3.10–§3.11).
 
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::interfaces::{ReadWriteable, Writeable};
@@ -56,8 +49,6 @@ pub fn vga<V: Version, P: ConfigRegionAccess>(nodes: &[Df<P>], fabric_id: u16) {
         df.reg(V::vga_reg()).modify(V::vga(fabric_id));
     }
 }
-
-// ---- The multi-socket bus maps and the ReadyToBoot lock-down (SOC_DF §3.4.4, §3.7) ----
 
 fn node_ids(nodes: &[Node]) -> impl Iterator<Item = u8> + '_ {
     nodes.iter().map(|n| n.device - crate::df::NODE0_DEVICE)
@@ -203,15 +194,12 @@ mod tests {
         let ranges = [(0x40, 0x7F), (0x80, 0xBF), (0xC0, 0xFF), (0, 0x3F)]
             .map(|(base, limit)| BusRange { base, limit });
         bus_maps::<Df3, _>(&df, &mut t, &ranges);
-        // Map 0 on CCM0 and on IOMS3 routes bus 0..0x3F to the primary.
         assert_eq!(m.get(0, Some(0x10), 0, 0xA0), 0x3F00_01B3);
         assert_eq!(m.get(0, Some(0x1B), 0, 0xA0), 0x3F00_01B3);
         assert_eq!(m.get(0, Some(0x10), 0, 0xAC), 0xFFC0_01A3);
         assert_eq!(m.get(0, Some(0x1B), 0, 0x84), 0);
         assert_eq!(m.get(0, Some(0x18), 0, 0x84), 0x40);
-        // Unused maps were cleared.
         assert_eq!(m.get(0, Some(0x17), 0, 0xB0), 0);
-        // The rewritten map reads back as the same topology.
         assert_eq!(discover(&df, Silicon::Ssp).unwrap(), t);
     }
 

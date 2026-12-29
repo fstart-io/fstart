@@ -1,7 +1,4 @@
-//! The stage's mounted FFS: a boot medium together with the authenticated
-//! directory of the image on it. A mainstage mounts one, once, after its
-//! locator is published and its heap is up. Payload launchers and drivers
-//! load files from it and need not know whether the CPU maps the medium.
+//! Stage-mounted FFS (boot medium + authenticated directory).
 use crate::boot::Measurement;
 use crate::directory::VerifiedDirectory;
 use crate::heap::boxed::Box;
@@ -11,7 +8,6 @@ use fstart_ffs::root::DirectoryRef;
 use fstart_ffs::{DirectoryView, ReaderError};
 use portable_atomic::{AtomicPtr, Ordering};
 
-/// A boot medium and the authenticated directory of the FFS image on it.
 pub struct MountedFfs {
     media: Box<dyn BootMedia>,
     directory: VerifiedDirectory,
@@ -19,7 +15,6 @@ pub struct MountedFfs {
 
 static MOUNTED: AtomicPtr<MountedFfs> = AtomicPtr::new(core::ptr::null_mut());
 
-/// The stage's mounted FFS, if it has mounted one.
 #[must_use]
 pub fn mounted() -> Option<&'static MountedFfs> {
     // SAFETY: a published mount is never freed or mutated.
@@ -77,8 +72,6 @@ pub unsafe fn mount_trusted(
     publish(media, reference)
 }
 
-/// The stage has mounted nothing yet, and its published locator describes an
-/// image at offset 0 that fits `media`.
 fn check_image(media: &dyn BootMedia) -> Result<(), ServiceError> {
     if mounted().is_some() {
         fstart_log::error!("ffs: already mounted");
@@ -125,13 +118,11 @@ fn publish(media: Box<dyn BootMedia>, reference: DirectoryRef) -> Result<(), Ser
 }
 
 impl MountedFfs {
-    /// The medium. Its bytes are not authenticated.
     #[must_use]
     pub fn media(&self) -> &dyn BootMedia {
         &*self.media
     }
 
-    /// The authenticated directory.
     pub(crate) fn directory(&self) -> Result<DirectoryView<'_>, ReaderError> {
         self.directory.view()
     }

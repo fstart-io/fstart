@@ -1,8 +1,3 @@
-//! The FU740 build plan: one stage running from the L2 LIM, the FFS on the
-//! SPI flash, and the payload (Linux or CrabEFI with OpenSBI) in DRAM.
-//! Addresses come from the board's [`Fu740Config`], the one the firmware
-//! reads.
-
 extern crate std;
 
 use fstart_core::layout::RegionKind as Kind;
@@ -36,7 +31,6 @@ const fn span(base: u64, size: u64) -> Span {
     Span { base, size }
 }
 
-/// The plan runner's entry: the `HostPlan` adapter.
 pub struct Plan<B>(core::marker::PhantomData<B>);
 
 impl<B: Fu740Board> fstart_image_build::plan::HostPlan<B> for Plan<B> {
@@ -58,7 +52,6 @@ impl<B: Fu740Board> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
     }
 }
 
-/// The plan for `config` and the payload `selection` names.
 pub fn resolve(
     config: &Fu740Config,
     device_tree: &'static str,
@@ -258,7 +251,6 @@ pub fn resolve(
     Ok(plan)
 }
 
-/// Heap and stack at the top of `writable`, stack last.
 fn stack_heap(writable: Span, stack_size: u64, heap_size: u64) -> Result<(Span, Span), String> {
     let stack = span(
         writable

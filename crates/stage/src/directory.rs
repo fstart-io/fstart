@@ -1,7 +1,4 @@
-//! The authenticated FFS directory and the mainstage's load policy. Never
-//! used in CAR/SPL. The directory's bytes are allocated once in DRAM,
-//! authenticated before parsing, and never reread from media;
-//! [`crate::ffs::MountedFfs`] owns them.
+//! Authenticated FFS directory and mainstage load policy.
 use crate::boot::{Codec, LoadError, MemoryPolicy, MemoryWindow, read_exact};
 use crate::heap::{boxed::Box, vec::Vec};
 use fstart_core::services::BootMedia;
@@ -204,14 +201,10 @@ pub fn reserve_load_window(window: MemoryWindow) -> Result<(), LoadError> {
     }
 }
 
-/// Platform-published writable RAM windows before exclusions. This is a
-/// read-only topology view, not permission to load: callers must still apply
-/// the reserved ranges through the normal load policy.
 pub fn writable_memory() -> Option<&'static [MemoryWindow]> {
     load_policy().map(|policy| policy.writable)
 }
 
-/// The codec the platform installed with the load policy.
 pub(crate) fn codec() -> Option<&'static dyn Codec> {
     // SAFETY: immutable allocations remain owned for the entire stage lifetime.
     unsafe { POLICY.load(Ordering::Acquire).as_ref() }.map(|owned| owned.codec)

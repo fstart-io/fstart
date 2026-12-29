@@ -1,32 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Vendor register tables: sequences whose bits mostly have no known
-//! meaning stay raw records, applied in their original order (repeated
-//! writes are part of the sequence). One interpreter for every register
-//! space: a record names its register with an address `A` the transport
-//! resolves to a tock register (SMN, Data Fabric, MSR, FCH, A-Link).
-//!
-//! ```ignore
-//! const TABLE: &[Record<SmnReg, u32>] = &[rmw(SmnReg::new(0x13b1_0004), 0xffff, 0x10)];
-//! table::apply(TABLE.iter().copied(), |reg| smn.reg(reg));
-//! ```
+//! Ordered vendor register-table interpreter (preserves repeated writes).
 use tock_registers::{
     UIntLike,
     interfaces::{Readable, Writeable},
 };
 
-/// What a record does to its register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op<A, T> {
-    /// `reg = (reg & !clear) | set`
     Update { clear: T, set: T },
-    /// `reg = value`, without reading it.
     Write(T),
-    /// `reg = from`
     Copy { from: A },
 }
 
-/// One record of a vendor table, applied if its condition `when` holds
-/// ([`apply_when`]); `()` for unconditional records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record<A, T, C = ()> {
     pub reg: A,
@@ -55,7 +40,6 @@ pub const fn copy<A, T>(reg: A, from: A) -> Record<A, T> {
     }
 }
 impl<A: Copy, T: Copy> Record<A, T> {
-    /// The same record, applied only where `condition` holds.
     pub const fn when<C>(self, condition: C) -> Record<A, T, C> {
         Record {
             reg: self.reg,
@@ -65,7 +49,6 @@ impl<A: Copy, T: Copy> Record<A, T> {
     }
 }
 impl<A, T, C> Record<A, T, C> {
-    /// The record without its condition.
     pub fn unconditional(self) -> Record<A, T> {
         Record {
             reg: self.reg,
@@ -75,7 +58,6 @@ impl<A, T, C> Record<A, T, C> {
     }
 }
 
-/// Apply `table` in order, `reg` resolving a record's register.
 pub fn apply<A, T: UIntLike, R: Readable<T = T> + Writeable<T = T>>(
     table: impl IntoIterator<Item = Record<A, T>>,
     reg: impl Fn(A) -> R,
@@ -83,7 +65,6 @@ pub fn apply<A, T: UIntLike, R: Readable<T = T> + Writeable<T = T>>(
     apply_when(table, |_| true, reg)
 }
 
-/// Apply the records of `table` whose condition `holds`, in order.
 pub fn apply_when<A, T: UIntLike, C, R: Readable<T = T> + Writeable<T = T>>(
     table: impl IntoIterator<Item = Record<A, T, C>>,
     holds: impl Fn(&C) -> bool,

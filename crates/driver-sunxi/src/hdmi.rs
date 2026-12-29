@@ -1,9 +1,4 @@
-//! Allwinner HDMI display pipeline bring-up (DE2 → TCON → DW-HDMI → HDMI PHY).
-//!
-//! Brings up a linear XRGB8888 framebuffer for UEFI GOP (`FramebufferInfo`).
-//! The individual IP blocks ([`crate::de2`], [`crate::tcon`], [`crate::dw_hdmi`],
-//! [`crate::hdmi_phy`]) are shared across Allwinner sunxi SoCs; this module
-//! provides SoC-specific clock & pipeline wiring.
+//! Allwinner H3/H5 HDMI display pipeline bring-up (DE2 -> TCON -> DW-HDMI -> PHY).
 
 use fstart_core::services::FramebufferInfo;
 use tock_registers::interfaces::{Readable, Writeable};
@@ -105,7 +100,7 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
     // SAFETY: Fixed H3/H5 CCU MMIO block.
     let ccu = unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) };
 
-    // 1. Bring up initial PLL3 (297 MHz) and HDMI clocks/resets for HPD + EDID.
+    // Initial PLL3 = 297 MHz for HPD + EDID.
     if set_h3_pll3_factors(ccu, 8, 99).is_none() {
         fstart_log::warn!("HDMI: initial PLL3 lock timed out");
         return None;
@@ -132,8 +127,7 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
     }
     hdmi.init();
 
-    // 2. Read EDID preferred timing (capped at 1920x1200 @ 148.5 MHz so 32bpp
-    //    always fits in our reserved framebuffer window).
+    // Cap EDID timing at 1920x1200 @ 148.5 MHz so 32bpp fits in the reserved window.
     let timing = match hdmi.read_edid_timing(1920, 1200, 148_500_000) {
         Some(t) if usize::from(t.hactive) * usize::from(t.vactive) * 4 <= fb_max_bytes => {
             fstart_log::info!(
@@ -157,17 +151,16 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
         return None;
     }
 
-    // Clear framebuffer to black before enabling scanout.
     // SAFETY: Caller reserves `fb_addr..fb_addr+fb_max_bytes` in DRAM.
     unsafe {
         core::ptr::write_bytes(fb_addr as *mut u8, 0, fb_bytes);
     }
 
-    // 3. Configure DE2 clocks (PLL10 = 432 MHz, DE parent = PLL10) & mixer0.
     if !set_h3_pll10(ccu, 432_000_000) {
         fstart_log::warn!("HDMI: PLL10 lock timed out");
         return None;
     }
+    // DE clock parent = PLL10 (bits [25:24] = 1), gate = bit 31.
     ccu.de_clk_cfg
         .set((ccu.de_clk_cfg.get() & !(3 << 24)) | (1 << 24) | (1 << 31));
     ccu.bus_reset1.set(ccu.bus_reset1.get() | AHB_DE_BIT);
@@ -177,7 +170,6 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
     let de2 = unsafe { SunxiDe2::new(H3_DE2_BASE, 0, true) };
     de2.set_mode_xrgb8888(timing.hactive, timing.vactive, fb_addr);
 
-    // 4. Configure DW-HDMI Frame Composer, exact PLL3 + PHY, and video path.
     hdmi.configure_av_composer(&timing);
     let (n, m, phy_div) = solve_pll3(timing.pixel_clock_hz / 1000);
     let Some(pll3_hz) = set_h3_pll3_factors(ccu, m, n) else {
@@ -187,7 +179,6 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
     phy.configure(timing.pixel_clock_hz, phy_div);
     hdmi.enable_video_path();
 
-    // 5. Configure LCD0 (TCON1 channel) clocks and timing generator.
     let tcon_div = pll3_hz.div_ceil(timing.pixel_clock_hz).clamp(1, 16);
     ccu.bus_reset1.set(ccu.bus_reset1.get() | AHB_LCD0_BIT);
     ccu.bus_gate1.set(ccu.bus_gate1.get() | AHB_LCD0_BIT);
@@ -198,7 +189,6 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
     tcon.set_tcon1_mode(&timing);
     tcon.enable();
 
-    // 6. Enable PHY TMDS outputs and re-scramble DW-HDMI offsets for Linux.
     phy.enable(&hdmi, &timing);
 
     Some(FramebufferInfo {

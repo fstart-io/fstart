@@ -1,20 +1,4 @@
-//! ThinkPad X6 UltraBase, the dock of the X60 and X61.
-//!
-//! The laptop side carries an NSC PC87382 "DLPC" LPC switch (config ports
-//! 0x164e/0x164f) with its GPIO block at 0x1680; the dock carries a PC87392
-//! SuperIO on the switched LPC segment (0x2e/0x2f) with the dock UART, the
-//! parallel port and the dock GPIO block at 0x1620. The dock signals its
-//! presence on `SLICE_ON_3M#`, active low; which GPIO carries it is the
-//! board's.
-//!
-//! Ported from coreboot `mainboard/lenovo/x61/dock.c`, which keeps the vendor
-//! reset/power order and preserves unrelated DLPC and dock GPIO bits. The
-//! older X60 port wrote whole bytes and disconnected the LPC segment before
-//! asserting the dock reset; this driver retains the vendor sequence.
-//!
-//! The OS docks and undocks through the dock's ACPI device (`x6::acpi`),
-//! whose `_DCK` asks the board's SMI handler through the ICH TCO mailbox;
-//! the handler answers with [`smm_dock_command`].
+//! ThinkPad X6 UltraBase (X60/X61) dock sequencing (PC87382 DLPC + PC87392).
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 use fstart_driver_superio::{
@@ -63,7 +47,6 @@ tock_registers::register_bitfields![u8,
     ]
 ];
 
-/// The laptop PC87382's GPIO port 0 data out.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn dlpc_output(
     dlpc: &Pc87382,
@@ -74,13 +57,11 @@ fn dlpc_output(
         .register::<DLPC_OUTPUT::Register>())
 }
 
-/// The dock PC87392's active GPIO block.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn dock_gpio() -> Result<Gpio, Timeout> {
     dock(false)?.gpio(DOCK_GPIO_BASE).map_err(|_| Timeout)
 }
 
-/// Assert dock reset and remove laptop-side DLPC power, preserving siblings.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 fn reset_dlpc(output: &impl ReadWriteable<T = u8, R = DLPC_OUTPUT::Register>) {
     output.modify(DLPC_OUTPUT::D_PLTRST_N::CLEAR + DLPC_OUTPUT::DLPC_POWER_ENABLE::CLEAR);
@@ -158,7 +139,6 @@ pub fn dock_present(pin: &mut impl embedded_hal::digital::InputPin) -> bool {
     pin.is_low().unwrap_or(false)
 }
 
-/// Whether the laptop-side LPC switch reports a connected dock.
 pub fn connected() -> bool {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -172,7 +152,6 @@ pub fn connected() -> bool {
     }
 }
 
-/// Connect the dock-side LPC bus and initialize dock GPIO, power and LDNs.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn connect(ec: Ec) -> Result<(), Timeout> {
     let dlpc = laptop()?;
@@ -203,7 +182,6 @@ pub fn connect(ec: Ec) -> Result<(), Timeout> {
         register26: 0x01,
         register28: 0x02,
     });
-    // This board selects the GPIO wiring and event routes.
     let pins = [
         (0, InputDebouncedPullUp, false),
         (1, InputDebouncedPullUp, true),
@@ -305,7 +283,6 @@ pub fn latch_connected_dock(ec: Ec) -> bool {
         && (!connected() || (h8.dock_latch(true) && h8.set_led(H8Led::Dock1, H8LedMode::On)))
 }
 
-/// UltraBay power and LED policy after the H8 configuration reset.
 pub fn mainstage_power_policy(ec: Ec) {
     let present = ultrabay_present();
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -324,7 +301,6 @@ pub fn mainstage_power_policy(ec: Ec) {
     let _ = H8::new(ec).set_led(H8Led::Ultrabay, led);
 }
 
-/// Disconnect the dock-side LPC bus and power rails, in vendor order.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn disconnect(ec: Ec) {
     let Ok(dlpc) = laptop() else {
@@ -399,7 +375,6 @@ pub fn smm_dock_command(ec: Ec, command: u8) -> Option<u8> {
                 let led_on = h8.set_led(H8Led::Dock1, H8LedMode::On);
                 Some(u8::from(state && led_off && led_on))
             } else {
-                // Blink the dock LED to report the failure.
                 let _ = h8.set_led(H8Led::Dock1, H8LedMode::Off);
                 let _ = h8.set_led(H8Led::Dock2, H8LedMode::Blink);
                 Some(0)

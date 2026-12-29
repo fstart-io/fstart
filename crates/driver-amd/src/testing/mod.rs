@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A host model of the dies for the whole Family 17h silicon init: PCI
-//! config space, SMN behind D0F0 0xb8/0xbc, the DF FICAA pair, an SMU with
-//! a scripted DXIO firmware and the FCH register spaces.
-//! Unset registers read as noise.
 extern crate std;
 pub mod dies;
 
@@ -60,9 +56,6 @@ struct State {
     clock: u64,
 }
 
-/// A host model of the dies with root buses `buses`; `arguments` is the
-/// SoC's SMU argument block, `dxio` its DXIO service message, `replies`
-/// fixed first reply words of SMU messages.
 pub struct Hw {
     buses: Vec<u8>,
     arguments: u32,
@@ -91,7 +84,6 @@ impl Hw {
             .config
             .insert((address, offset), value);
     }
-    /// Preset `bytes` bytes of an FCH register space.
     pub fn set_fch(&self, space: Space, address: u32, bytes: u8, value: u32) {
         let mut state = self.state.lock().unwrap();
         for i in 0..u32::from(bytes) {
@@ -116,11 +108,9 @@ impl Hw {
             .copied()
             .unwrap_or_else(|| noise(&[2, die.into(), address.into()]))
     }
-    /// The clock: delays return at once, time moves a microsecond per read.
     pub fn clock(&self) -> Time<'_> {
         Time(self)
     }
-    /// Die 0's FCH, on the clock.
     pub fn fch(&self) -> Fch<'_, Self, Time<'_>> {
         Fch::new(self, self.clock())
     }
@@ -342,7 +332,6 @@ pub fn low<T>(address: usize, value: T) -> &'static mut T {
     }
 }
 
-/// A SoC of ZP dies (two, as SP4) for the host models.
 pub enum Zp {}
 impl crate::soc::Soc for Zp {
     const MAX_DIES: usize = 2;
@@ -357,7 +346,6 @@ impl crate::dxio::DxioSoc for Zp {
     const DXIO_SERVICE: u32 = crate::smu::v9::msg::DXIO;
 }
 
-/// A SoC of one RV die for the host models.
 pub enum Rv {}
 impl crate::soc::Soc for Rv {
     const MAX_DIES: usize = 1;

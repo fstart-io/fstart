@@ -1,11 +1,4 @@
-//! Milan SMN fuse filter (NBIO_SMU §3.1, `gn.smn_fuse_filter`,
-//! `gn.ioms_fuse_list`).
-//!
-//! AmdNbioBaseGnPei reads two fuse words and marks every 1 MiB SMN aperture
-//! of a harvested unit (NBIF, IOMMU L1, PCIe core, SDPMUX, …) as absent;
-//! each later SMN access in that aperture is skipped. Bits 11..14 of the
-//! first word also drop fused-off IOMS from the SP3 component list.
-//! Naples and Rome have no such filter ([`Fuses::NONE`]).
+//! Milan SMN fuse filter (NBIO_SMU §3.1, 0x0005_D148 / 0x0005_D14C).
 
 use fstart_pci::ConfigRegionAccess;
 
@@ -48,7 +41,6 @@ impl Fuses {
         self.word[1] & 0x5380 == 0x5380
     }
 
-    /// Whether an SMN access to `addr` is made.
     pub fn allows(&self, addr: SmnAddr) -> bool {
         if self.word == [0; 2] {
             return true;

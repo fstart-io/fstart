@@ -1,6 +1,3 @@
-//! Register values shared by the GMCH-generation northbridges (i945,
-//! Pineview, GM965).
-
 /// Decode ESMRAMC TSEG size in bytes.
 ///
 /// `Some(0)` means TSEG is disabled; `None` is a reserved size encoding.
@@ -18,14 +15,12 @@ pub const fn tseg_size_bytes(esmramc: u8) -> Option<u32> {
     }
 }
 
-/// Bounded register polling helper shared by classic GMCH northbridges.
 pub mod poll {
     use fstart_core::services::ServiceError;
     use tock_registers::fields::Field;
     use tock_registers::interfaces::Readable;
     use tock_registers::{RegisterLongName, UIntLike};
 
-    /// Poll a typed register until all bits in `field` read clear.
     pub fn wait_clear<T: UIntLike, R: RegisterLongName, Reg: Readable<T = T, R = R>>(
         reg: &Reg,
         field: Field<T, R>,
@@ -41,8 +36,6 @@ pub mod poll {
     }
 }
 
-/// Panel power-sequencing and backlight PWM registers shared by GMCH IGDs
-/// (i945, GM965, GM45) inside GTTMMADR.
 pub mod panel {
     use fstart_core::mmio::BarReg;
     use tock_registers::register_bitfields;
@@ -100,45 +93,38 @@ pub mod smram {
         ]
     ];
 
-    /// Readback confirms writes from normal mode can reach SMRAM.
     pub fn is_open(value: u8) -> bool {
         LocalRegisterCopy::<u8, SMRAM::Register>::new(value)
             .matches_all(SMRAM::D_OPEN::SET + SMRAM::D_LCK::CLEAR + SMRAM::G_SMRAME::SET)
     }
 
-    /// Readback confirms SMRAM is hidden and its configuration locked.
     pub fn is_locked(value: u8) -> bool {
         LocalRegisterCopy::<u8, SMRAM::Register>::new(value)
             .matches_all(SMRAM::D_OPEN::CLEAR + SMRAM::D_LCK::SET + SMRAM::G_SMRAME::SET)
     }
 
-    /// SMRAM visible outside SMM during installation.
     #[must_use]
     pub fn open() -> u8 {
         (SMRAM::D_OPEN::SET + SMRAM::G_SMRAME::SET + SMRAM::C_BASE_SEG::Legacy).value
     }
 
-    /// SMRAM hidden outside SMM.
     #[must_use]
     pub fn closed() -> u8 {
         (SMRAM::G_SMRAME::SET + SMRAM::C_BASE_SEG::Legacy).value
     }
 
-    /// SMRAM closed and locked until reset.
     #[must_use]
     pub fn locked() -> u8 {
         (SMRAM::D_LCK::SET + SMRAM::G_SMRAME::SET + SMRAM::C_BASE_SEG::Legacy).value
     }
 }
 
-/// DSDT nodes the GMCH northbridges contribute under `\_SB.PCI0`.
 pub mod acpi {
     extern crate alloc;
 
     use alloc::vec::Vec;
     use fstart_acpi_macros::acpi_dsl;
 
-    /// Describe the same PCIEXBAR topology the northbridge uses for enumeration.
     pub fn mcfg(root: fstart_pci::PciRootInfo) -> Vec<u8> {
         use fstart_acpi::Aml;
         let mut table = fstart_acpi::mcfg::MCFG::new(
@@ -152,7 +138,6 @@ pub mod acpi {
         bytes
     }
 
-    /// PCIe graphics port 0:1.0 with its 1:1 APIC `_PRT` (coreboot `peg.asl`).
     #[must_use]
     pub fn peg_node() -> Vec<u8> {
         acpi_dsl! {
@@ -169,8 +154,6 @@ pub mod acpi {
         .into()
     }
 
-    /// Power-state methods of the integrated graphics device 0:2.0
-    /// (coreboot `drivers/intel/gma/acpi/gfx.asl`), to embed in `GFX0`.
     #[must_use]
     pub fn gfx_power_methods() -> Vec<u8> {
         acpi_dsl! {

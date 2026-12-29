@@ -68,7 +68,6 @@ pub const DLF_EXCHANGE: u16 = 0x164;
 /// one port's straps from the previous port's.
 pub const PORT_STRIDE: u16 = 0x168 - 0xed;
 
-/// Port `port`'s copy of the port-A strap `index`.
 pub const fn port(index: u16, port: u8) -> u16 {
     index + port as u16 * PORT_STRIDE
 }

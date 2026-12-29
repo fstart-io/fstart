@@ -1,7 +1,4 @@
 //! Intel ICH9 / ICH9-M southbridge driver.
-//!
-//! Supports the ICH9 and ICH9-M southbridge; board policy (including the
-//! X200/R400/R500 interrupt router and EC decode) is supplied by the caller.
 
 pub use crate::southbridge::gpio_ich::GpiRoute;
 use crate::southbridge::gpio_ich::{IchGpio, encode_gpi_routes};
@@ -27,13 +24,11 @@ pub use crate::southbridge::hda::{
     PinGeoLoc, PinLoc,
 };
 
-/// ICH9/ICH9-M PCI config and RCBA constants.
 #[expect(
     clippy::module_inception,
     reason = "ich9::ich9 is the public path of the southbridge type"
 )]
 pub mod ich9 {
-    // The functions whose ACPI node this chipset emits.
     use fstart_pci::devfn;
     pub const LAN: u8 = devfn(LAN_DEV, LAN_FUNC);
     pub const HDA: u8 = devfn(HDA_DEV, HDA_FUNC);
@@ -202,7 +197,6 @@ const ICH9_SPIBAR_OFFSET: usize = 0x3800;
 const GPE0_STS_ICH9: u16 = 0x20;
 const GPE0_EN_ICH9: u16 = 0x28;
 
-/// SATA configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct SataConfig {
     pub mode: SataMode,
@@ -225,7 +219,6 @@ fn sata_map(ports: u8, ahci: bool) -> u16 {
 
 pub use crate::southbridge::options::SataMode;
 
-/// USB controller configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct UsbConfig {
     pub ehci: [bool; 2],
@@ -237,10 +230,8 @@ pub use crate::southbridge::lpc::{
     LpcSerialDecode,
 };
 
-/// ICH9 southbridge configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelIch9Config {
-    /// Root Complex Base Address register value.
     pub rcba: u64,
     /// Required, board-verified RCBA interrupt router programming, and the `_PRT` it implies.
     ///
@@ -256,13 +247,11 @@ pub struct IntelIch9Config {
     pub pci_bridge_routes: &'static [crate::southbridge::pirq::PinRoute],
     /// Northbridge DMIBAR base address, used as the RCBA upstream RCRB target.
     pub dmibar: u64,
-    /// PIRQ routing (A..H) for PIC mode.
     pub pirq_routing: [u8; 8],
     /// GPE0 enable bits (ICH9 low dword at PMBASE+0x28).
     pub gpe0_en: u32,
     /// GPI routing selectors for GPIO0..15 (0=no route, 1=SMI, 2=SCI).
     pub gpi_routing: [GpiRoute; 16],
-    /// Alternate GPI SMI enable bits.
     pub alt_gp_smi_en: u16,
     /// Enable C4-on-C3 in GEN_PMCON_1 for mobile board power policy.
     pub c4_on_c3: bool,
@@ -270,30 +259,19 @@ pub struct IntelIch9Config {
     pub c5_enable: bool,
     /// Enable C6 exit timing when C5/C6 PMSYNC support is active.
     pub c6_enable: bool,
-    /// LPC fixed and generic I/O decode policy.
     pub lpc_decode: LpcDecodeConfig,
-    /// Optional HD Audio verb table.
     pub hda: Option<HdaConfig>,
-    /// SATA configuration.
     pub sata: Option<SataConfig>,
-    /// USB configuration.
     pub usb: Option<UsbConfig>,
     /// The EHCI controller wired to the board's debug connector, if not the
     /// default ([`EhciController::select`]).
     pub ehci_debug_controller: Option<EhciController>,
-    /// PCIe root ports 1..6 enabled.
     pub pcie_ports: [bool; 6],
-    /// PCIe root ports implemented as slots.
     pub pcie_slots: [bool; 6],
-    /// PCIe slot power limits for ports 1..6.
     pub pcie_power_limits: [PciePowerLimit; 6],
-    /// PCIe ExpressCard hotplug events on ports 1..6.
     pub pcie_hotplug: [bool; 6],
-    /// I/O trap registers to program.
     pub io_traps: ConstVec<IoTrapConfig, 4>,
-    /// SMBus I/O base.
     pub smbus_base: u16,
-    /// GPIO pad configuration.
     pub gpio: GpioConfig,
     /// Board is a laptop (coreboot `SYSTEM_TYPE_LAPTOP`): mobile FADT profile.
     pub laptop: bool,
@@ -398,7 +376,6 @@ const fn empty_io_trap() -> IoTrapConfig {
     }
 }
 
-/// Sparse RCBA accessor.
 #[derive(Clone, Copy)]
 struct Rcba {
     base: usize,
@@ -416,10 +393,8 @@ impl Rcba {
     }
 }
 
-/// Intel ICH9 southbridge driver.
 pub struct IntelIch9 {
     config: &'static IntelIch9Config,
-    /// The user options over the board config.
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
     pm: PmIo,
@@ -435,7 +410,6 @@ unsafe impl Send for IntelIch9 {}
 unsafe impl Sync for IntelIch9 {}
 
 impl IntelIch9 {
-    /// The board's SATA config in the user's mode.
     fn sata(&self) -> Option<SataConfig> {
         self.config.sata.map(|sata| SataConfig {
             mode: self.options.sata_mode.unwrap_or(sata.mode),
@@ -513,7 +487,6 @@ impl IntelIch9 {
     }
 
     fn reset_watchdog_and_cmos(&self) {
-        // Disable PCI interrupts.
         self.lpc_regs()
             .command
             .modify(PCI_COMMAND_BITS::INT_DISABLE::SET);
@@ -1369,12 +1342,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         Ok(())
     }
 
-    /// Raminit-era southbridge init: SMBus, PIRQ routes, function disable,
-    /// early chipset settings and HPET. DMI follows training/GM45 PM.
     fn early_init(&mut self) -> Result<(), ServiceError> {
-        // Bootblock-level SPI, fixed BAR, CMOS/watchdog, LPC decode, and GPIO
-        // setup was already done by pre_console_init(). Avoid replaying those
-        // writes here; early_init is the raminit-era southbridge path.
         if self.is_mobile() && self.config.sata.is_some_and(|sata| sata.ports & !0x33 != 0) {
             return Err(ServiceError::InvalidParam);
         }
@@ -1447,8 +1415,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         self.poll_vc1()
     }
 
-    /// DRAM-backed ramstage device init: PCIe/PCI bridge, USB, HDA/SATA,
-    /// LPC ramstage setup, interrupt routing, and I/O traps.
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.early_chipset_settings();
         self.pcie_init();
@@ -1471,7 +1437,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         Ok(())
     }
 
-    /// Lock down write-once southbridge state before payload handoff.
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
@@ -1655,9 +1620,5 @@ mod tests {
         assert_eq!(IntelIch9::usb_fd_bit(0x1a, 2), ich9::FunctionDisable::U6D);
     }
 }
-
-// ---------------------------------------------------------------------------
-// ACPI device implementation — ICH9-M southbridge devices
-// ---------------------------------------------------------------------------
 
 mod acpi;

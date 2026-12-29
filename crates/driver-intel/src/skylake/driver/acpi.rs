@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native client SA namespace and tables. Unlike legacy GMCH, no guessed RAM
 //! geometry, above-4G pool, OpRegion, P-states or resumed-memory state.
-//! Reference acpi/systemagent.asl SHA256:
-//! 3bdc4ebf3c0fb397b9711cdab356edb1876aa7e976969064cf81a48350b25866
 use super::*;
 use crate::IntelNorthbridgeDriver;
 use alloc::vec::Vec;

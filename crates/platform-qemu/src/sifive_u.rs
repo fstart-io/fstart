@@ -20,7 +20,6 @@ pub const QEMU_SIFIVE_U_KERNEL_ADDR: u64 = 0x8400_0000;
 pub const QEMU_SIFIVE_U_FIRMWARE_ADDR: u64 = 0x8300_0000;
 pub const QEMU_SIFIVE_U_BOOTARGS: &str = "console=ttySIF0 earlycon=sbi";
 
-/// Closed QEMU `sifive_u` policy consumed by its direct flow.
 #[derive(Debug, Clone, Copy)]
 pub struct QemuSifiveUConfig {
     pub firmware_base: u64,
@@ -74,7 +73,6 @@ mod stage {
     use fstart_core::services::Console;
     use fstart_driver_uart::sifive::{SifiveUart, SifiveUartConfig};
 
-    /// DRAM-resident state retained through selected payload launch.
     pub struct QemuSifiveUMainstage {
         #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
         config: &'static QemuSifiveUConfig,
@@ -88,8 +86,6 @@ mod stage {
         }
     }
 
-    /// The QEMU `sifive_u` stage: console, boot media, then the payload.
-    /// QEMU boards have no board work; their `main` calls this.
     pub fn run(config: &'static QemuSifiveUConfig, console: &'static SifiveUartConfig) -> ! {
         fstart_stage::anchor::initial_stage();
         let console_config = console;
@@ -129,7 +125,6 @@ mod stage {
         )
     }
 
-    /// Without CrabEFI nothing returns from OpenSBI here.
     #[cfg(not(feature = "payload-uefi"))]
     pub fn resume_sbi(
         _: &'static QemuSifiveUConfig,
@@ -140,7 +135,6 @@ mod stage {
         fstart_arch::riscv64::halt()
     }
 
-    /// Recreate stage-local state after OpenSBI enters S-mode.
     #[cfg(feature = "payload-uefi")]
     pub fn resume_sbi(
         config: &'static QemuSifiveUConfig,
@@ -169,7 +163,6 @@ mod stage {
     }
 
     impl QemuSifiveUMainstage {
-        /// Describe the machine to `boot` and run it.
         fn hand_off(
             &self,
             dtb: u64,

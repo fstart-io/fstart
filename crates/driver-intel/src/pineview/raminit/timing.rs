@@ -1,8 +1,4 @@
 //! DDR2 timing detection, clock crossing, and register programming.
-//!
-//! Ported from coreboot `raminit.c`: `sdram_detect_ram_speed`,
-//! `sdram_detect_smallest_params`, `sdram_clk_crossing`,
-//! `sdram_clkmode`, `sdram_timings`, `sdram_checkreset`.
 
 use super::{FsbClock, PlatformType, SysInfo};
 use crate::generic::spd::MemClock;
@@ -11,10 +7,6 @@ use crate::pineview::regs::{CLKCFG_REG, MchBar, PMSTS_REG, mchbar};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam;
 use tock_registers::interfaces::{ReadWriteable, Readable};
-
-// ===================================================================
-// Helpers
-// ===================================================================
 
 /// Select an advertised CAS using the shared decoder's per-CAS tCK/tAC.
 fn select_frequency_and_cas(
@@ -59,14 +51,6 @@ fn select_frequency_and_cas(
         })
 }
 
-// ===================================================================
-// RAM speed detection
-// ===================================================================
-
-/// Detect FSB and DDR frequency from host bridge PCI config,
-/// then find the common CAS latency across all populated DIMMs.
-///
-/// Ported from coreboot `sdram_detect_ram_speed()`.
 pub fn detect_ram_speed(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
     // CLKCFG bits 2:0 report the active core/FSB frequency. CAPID only
     // describes capabilities and must not be used as the current strap.
@@ -116,7 +100,6 @@ pub fn detect_ram_speed(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceErr
         fstart_log::warn!("raminit: dropping to 667 MHz due to timing constraints");
     }
 
-    // --- Program the selected frequency into MCHBAR CLKCFG ---
     let frequency = match freq {
         MemClock::Ddr800 => CLKCFG_REG::DDR::Ddr800,
         MemClock::Ddr667 => CLKCFG_REG::DDR::Ddr667,
@@ -164,9 +147,6 @@ pub fn detect_ram_speed(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceErr
     Ok(())
 }
 
-/// Refresh DLL/PI limits after the memory clock changes.
-///
-/// Ported from coreboot `sdram_update_clock_dependent_vars()`.
 fn update_clock_dependent_vars(si: &mut SysInfo) {
     (si.nodll, si.maxpi, si.pioffset) = match si.selected_timings.mem_clock {
         MemClock::Ddr800 => (false, 63, 0),
@@ -174,9 +154,6 @@ fn update_clock_dependent_vars(si: &mut SysInfo) {
     };
 }
 
-/// Detect the smallest common timing parameters across all DIMMs.
-///
-/// Ported from coreboot `sdram_detect_smallest_params()`.
 pub fn detect_smallest_params(si: &mut SysInfo) -> Result<(), ServiceError> {
     // Cycle time in ps for DDR667 and DDR800.
     let mult: [u32; 2] = [3000, 2500];
@@ -242,13 +219,6 @@ pub fn detect_smallest_params(si: &mut SysInfo) -> Result<(), ServiceError> {
     Ok(())
 }
 
-// ===================================================================
-// Clock crossing
-// ===================================================================
-
-/// Program clock-crossing registers.
-///
-/// Ported from coreboot `sdram_clk_crossing()`.
 pub fn clk_crossing(si: &SysInfo, mch: &MchBar) {
     let ddr = si.selected_timings.mem_clock as usize;
     let fsb = si.selected_timings.fsb_clock as usize;
@@ -393,13 +363,6 @@ pub fn clk_crossing(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: clock crossing configured");
 }
 
-// ===================================================================
-// Clock mode
-// ===================================================================
-
-/// Program clock mode registers.
-///
-/// Ported from coreboot `sdram_clkmode()`.
 pub fn clkmode(si: &SysInfo, mch: &MchBar) {
     let v = mch.read16(mchbar::CSHRMISCCTL1);
     mch.write16(mchbar::CSHRMISCCTL1, v & !(1 << 8));
@@ -435,15 +398,9 @@ pub fn clkmode(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: clock mode configured");
 }
 
-// ===================================================================
-// Check reset — with actual cf9 reset trigger
-// ===================================================================
-
 /// Check for warm reset condition. If the PMCON bits indicate a
 /// reset is needed (first pass of raminit on fresh power), trigger
 /// a full platform reset.
-///
-/// Ported from coreboot `sdram_checkreset()`.
 pub fn check_reset(_si: &SysInfo) {
     let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
 
@@ -483,26 +440,17 @@ pub fn check_reset(_si: &SysInfo) {
             fstart_core::pio::outb(0xCF9, 0x0A);
             fstart_core::pio::outb(0xCF9, 0x0E);
         }
-        // Should not reach here after reset.
         loop {
             core::hint::spin_loop();
         }
     }
 }
 
-// ===================================================================
-// Full timing register programming
-// ===================================================================
-
-/// Program detailed timing registers into MCHBAR.
-///
-/// This is a faithful line-by-line port of coreboot `sdram_timings()`.
 pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let t = &si.selected_timings;
     let wl = t.cas.saturating_sub(1);
     let flag = t.mem_clock as usize;
 
-    // Detect bank/page geometry for timing adjustments.
     let mut trp_adj: u8 = 0;
     let mut bank: u8 = 1;
     let mut page: usize = 0;
@@ -522,7 +470,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
 
     static PAGETAB: [[u8; 2]; 2] = [[0x0E, 0x12], [0x10, 0x14]];
 
-    // C0LATCTRL: write latency and CAS.
     mch.write8(
         mchbar::C0LATCTRL,
         ((wl.saturating_sub(3)) << 4) | (t.cas.saturating_sub(3)),
@@ -530,11 +477,9 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
 
     mch.setbits32(mchbar::C0PVCFG, 3);
 
-    // C0CYCTRKPCHG: precharge tracking.
     let pchg = ((wl as u16 + 4 + t.twr as u16) << 6) | ((2 + (t.trtp as u16).max(2)) << 2) | 1;
     mch.write16(mchbar::C0CYCTRKPCHG, pchg);
 
-    // C0CYCTRKACT: activate tracking.
     let mut act = ((bank as u32) << 21)
         | ((t.trrd as u32) << 17)
         | ((t.trp as u32) << 13)
@@ -546,7 +491,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     mch.write16(mchbar::C0CYCTRKACT, act as u16);
     mch.write16(mchbar::C0CYCTRKACT + 2, (act >> 16) as u16);
 
-    // SHCYCTRKCKEL.
     let shckel_bits = (mch.read16(mchbar::C0CYCTRKACT + 2) & 0x0FC0) >> 6;
     let v = mch.read16(mchbar::SHCYCTRKCKEL);
     mch.write16(
@@ -554,11 +498,9 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
         (v & !(0x3F << 7)) | (shckel_bits << 7),
     );
 
-    // C0CYCTRKWR: write tracking.
     let wrtrk = ((t.trcd as u16) << 12) | (4 << 8) | (6 << 4) | 8;
     mch.write16(mchbar::C0CYCTRKWR, wrtrk);
 
-    // C0CYCTRKRD: read tracking.
     let rdtrk = ((t.trcd as u32) << 17)
         | ((wl as u32 + 4 + t.twtr as u32) << 12)
         | ((t.cas as u32) << 8)
@@ -566,25 +508,20 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
         | 6;
     mch.write32(mchbar::C0CYCTRKRD, rdtrk);
 
-    // C0CYCTRKREFR: refresh tracking.
     let refr = (((t.trp + trp_adj) as u16) << 9) | (t.trfc as u16);
     mch.write8(mchbar::C0CYCTRKREFR, refr as u8);
     mch.write8(mchbar::C0CYCTRKREFR + 1, (refr >> 8) as u8);
 
-    // C0CKECTRL: CKE idle timer.
     let v = mch.read16(mchbar::C0CKECTRL);
     mch.write16(mchbar::C0CKECTRL, (v & !(0x1FF << 1)) | (100 << 1));
 
-    // C0CYCTRKPCHG2: tRAS.
     let v = mch.read8(mchbar::C0CYCTRKPCHG2);
     mch.write8(mchbar::C0CYCTRKPCHG2, (v & !0x3F) | t.tras);
 
-    // Arbitration control.
     mch.write16(mchbar::C0ARBCTRL, 0x2310);
     let v = mch.read8(mchbar::C0ADDCSCTRL);
     mch.write8(mchbar::C0ADDCSCTRL, (v & !0x1F) | 1);
 
-    // C0STATRDCTRL: static read control.
     let reg32_ddr = if t.mem_clock == MemClock::Ddr667 {
         3000u32
     } else {
@@ -599,7 +536,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read16(mchbar::C0STATRDCTRL);
     mch.write16(mchbar::C0STATRDCTRL, (v & !(0x1F << 8)) | stat);
 
-    // C0WRDATACTRL: write data control.
     let wl_flag: u8 = if wl > 2 { 1 } else { 0 };
     let wdat_lo = wl.saturating_sub(1).saturating_sub(wl_flag);
     let wdat = (wdat_lo as u16) | ((wdat_lo as u16) << 4) | ((wl_flag as u16) << 8);
@@ -610,14 +546,12 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::C0PWLRCTRL);
     mch.write8(mchbar::C0PWLRCTRL, v & !0x1F);
 
-    // rdmodwr_window.
     let v = mch.read16(mchbar::C0PWLRCTRL);
     mch.write16(
         mchbar::C0PWLRCTRL,
         (v & !(0x3F << 8)) | (((t.cas as u16) + 9) << 8),
     );
 
-    // Refresh control.
     let (refctrl16, refctrl32) = if t.mem_clock == MemClock::Ddr667 {
         (0x0514u16, 0x0A28u32)
     } else {
@@ -632,7 +566,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read16(mchbar::C0REFCTRL);
     mch.write16(mchbar::C0REFCTRL, (v & !0x3FFF) | refctrl16);
 
-    // NPUT static mode.
     mch.setbits32(mchbar::C0DYNRDCTRL, 1 << 0);
 
     let v = mch.read32(mchbar::C0STATRDCTRL);
@@ -658,12 +591,10 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
         (v & !(7 << 24 | 7 << 17)) | (3 << 24) | (3 << 17),
     );
 
-    // C0REFRCTRL + 4 (16-bit).
     let refctrl4 = (0x15u16 << 6) | 0x1F | (0x06 << 12);
     let v = mch.read16(mchbar::C0REFRCTRL + 4);
     mch.write16(mchbar::C0REFRCTRL + 4, (v & !0x7FFF) | refctrl4);
 
-    // C0REFRCTRL2 upper bits.
     let reg32 = (0x06u32 << 27) | (1 << 25);
     let v = mch.read32(mchbar::C0REFRCTRL2);
     mch.write32(mchbar::C0REFRCTRL2, (v & !(3 << 28)) | (reg32 << 8));
@@ -675,7 +606,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::C0DYNRDCTRL);
     mch.write8(mchbar::C0DYNRDCTRL, v & !(3 << 1));
 
-    // Write watermark flush (64-bit register).
     let wmflsh = ((6u32 & 3) << 30) | (4 << 25) | (1 << 20) | (8 << 15) | (6 << 10) | (4 << 5) | 1;
     mch.write32(mchbar::C0WRWMFLSH, wmflsh);
     let v = mch.read16(mchbar::C0WRWMFLSH + 4);
@@ -705,7 +635,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read32(mchbar::WRWMCONFIG);
     mch.write32(mchbar::WRWMCONFIG, (v & !(0xFFB << 20)) | wrwm);
 
-    // BYPACTSF: extract from CYCTRKACT.
     let actlo = mch.read16(mchbar::C0CYCTRKACT);
     let acthi = mch.read16(mchbar::C0CYCTRKACT + 2);
     let byp_act = ((actlo >> 13) & 0x07) as u8 | (((acthi & 1) as u8) << 3);
@@ -716,7 +645,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::BYPACTSF);
     mch.write8(mchbar::BYPACTSF, (v & !0x0F) | rdtrk_bits);
 
-    // Clear bypass knobs.
     let v = mch.read8(mchbar::BYPKNRULE);
     mch.write8(mchbar::BYPKNRULE, v & !0xFC);
     let v = mch.read8(mchbar::BYPKNRULE);
@@ -728,7 +656,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
         mch.setbits32(mchbar::CSHRMISCCTL1, 1 << 9);
     }
 
-    // DLL receive control per lane.
     let rcvctl = if si.is_sodimm() {
         0x0C0C_0C0C
     } else if si.selected_timings.mem_clock == MemClock::Ddr667 {
@@ -748,7 +675,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
         (v & !(0x0F << 16)) | (((t.cas + 1) as u32) << 16),
     );
 
-    // Program RCVEN delay with DLL-safe settings (all zero).
     for i in 0..8u32 {
         let v = mch.read8(mchbar::ly(0x560, i));
         mch.write8(mchbar::ly(0x560, i), v & !0x3F);
@@ -760,7 +686,6 @@ pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {
         mch.write16(mchbar::C0COARSEDLY0, v & !(3 << (i * 2)));
     }
 
-    // Power up DLL.
     let v = mch.read8(mchbar::C0DLLPIEN);
     mch.write8(mchbar::C0DLLPIEN, v & !(1 << 0));
     mch.setbits32(mchbar::C0DLLPIEN, 1 << 1);

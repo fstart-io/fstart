@@ -1,5 +1,3 @@
-//! Trace parity for the client Huashan reset, Env and Late tasks.
-
 use super::*;
 use crate::cpu::Revision;
 use crate::fch::huashan::{sata::Ports, usb::Usb3Ports};

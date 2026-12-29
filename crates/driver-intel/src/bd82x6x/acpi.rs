@@ -1,7 +1,3 @@
-//! PCH ACPI: FADT/MADT facts (coreboot `fadt.c`, `lpc.c`) and the
-//! namespace of `acpi/pch.asl` with the `_PRT` coreboot generates from the
-//! default interrupt map (`intel_acpi_gen_def_acpi_pirq`).
-
 extern crate alloc;
 
 use super::*;
@@ -29,14 +25,12 @@ static IOAPICS: [IoApicConfig; 1] = [IoApicConfig {
 }];
 
 static ISOS: [IsoConfig; 2] = [
-    // acpi_create_madt_ioapic_gsi0_default: IRQ0 -> GSI2, edge, high.
     IsoConfig {
         bus: 0,
         source: 0,
         gsi: 2,
         flags: 0x0005,
     },
-    // SCI: IRQ9, level, high.
     IsoConfig {
         bus: 0,
         source: SCI_IRQ,
@@ -77,7 +71,6 @@ static DEFAULT_ROUTES: [PinRoute; 22] = [
     route(0x06, PciPin::C, Pirq::C),
 ];
 
-/// The routing the default interrupt map programs.
 pub const DEFAULT_ROUTING: PirqRouting = PirqRouting {
     slot_pins: &[],
     pin_routes: &DEFAULT_ROUTES,
@@ -157,7 +150,6 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
         }
         let rcba = config.rcba as u32;
         let mut body: Vec<u8> = acpi_dsl! {
-            // pch.asl: the Root Complex fields OSPM reads.
             OperationRegion("RCRB", SystemMemory, #{dword rcba}, 0x4000u32);
             Field("RCRB", DWordAcc, Lock, Preserve) {
                 Offset(0x3404),
@@ -193,7 +185,6 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
             }
             Method("_OSC", 4, NotSerialized) {
                 If (Arg0 == ToUUID("33DB4D5B-1FF7-401C-9657-7441C03DD766")) {
-                    // Let the OS control every PCIe feature.
                     Return(Arg3);
                 }
                 CreateDwordField(Arg3, 0u32, "CDW1");
@@ -285,7 +276,6 @@ impl crate::namespace::SouthbridgeAcpi for IntelBd82x6x {
 }
 
 impl IntelBd82x6x {
-    /// The PCH type, assuming Cougar Point off target.
     fn pch_type_or_cpt(&self) -> PchType {
         if cfg!(target_os = "none") {
             self.pch_type().unwrap_or(PchType::CougarPoint)
@@ -301,7 +291,6 @@ mod tests {
 
     #[test]
     fn default_routing_matches_the_programmed_intmap() {
-        // D31IR = route(A, A, B, B), D29IR = C, D28IR linear.
         assert_eq!(DEFAULT_ROUTING.ir_value(0x1f), 0x1100);
         assert_eq!(DEFAULT_ROUTING.ir_value(0x1d), 0x0002);
         assert_eq!(DEFAULT_ROUTING.ir_value(0x1c), 0x3210);

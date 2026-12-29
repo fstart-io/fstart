@@ -41,7 +41,6 @@ pub fn gpio_events(pins: &[WakePin<'_>]) -> Result<Vec<u8>, AmlError> {
     let mut body = Vec::new();
     Name::new("_AEI".into(), &ResourceTemplate::new(res)).to_aml_bytes(&mut body);
 
-    // `_EVT(pin)`: notify the waking device, guarding optional bridges with `CondRefOf`.
     let cond_notify = |path: &str| -> Vec<u8> {
         let mut out = Vec::new();
         let target = Path::new(path);

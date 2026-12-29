@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! MPIO on the flow: the board's ports trained through the I/O die's one
-//! MPIO controller, whose mailbox every IOS's root bus reaches. Its DMA
-//! window is never freed: a failed or timed-out request does not prove the
-//! firmware done with it.
 extern crate alloc;
 
 use super::init::State;
@@ -20,16 +16,11 @@ use heapless::Vec;
 /// PCIe link state of a trained port in its ASK.
 const TRAINED: u32 = 6;
 
-/// The board's ports in PCI after training.
 pub struct Trained {
-    /// MPIO's ports.
     pub ports: Vec<Binding, 32>,
-    /// The root port of every board port by its first lane, MPIO's and the
-    /// PSP's, and whether its link is up.
     pub lanes: Vec<(u8, PciAddress, bool), 32>,
 }
 
-/// The MPIO firmware's request timing for UBM discovery (RS and Brh).
 pub(crate) const UBM_POLL: Poll = Poll {
     reads: NonZeroU32::new(30_000).unwrap(),
     interval_us: NonZeroU32::new(100).unwrap(),
@@ -104,7 +95,6 @@ pub(crate) async unsafe fn discover_ubm(
     Ok(endpoints)
 }
 
-/// Train the board's `configs` and return the ports placed in PCI.
 pub async fn train<V: Variant>(
     ctx: &Ctx<'_, Rs<V>>,
     state: &State,
@@ -153,7 +143,6 @@ pub async fn train<V: Variant>(
         .map_err(|_| "MPIO ports")?
         .with_psp_vetting(mpio.psp_vetting)
         .with_encoding(mpio.encoding);
-    // The session has already checked the combined port count.
     let board: Vec<_, 32> = lanes
         .fixed
         .iter()
@@ -307,7 +296,6 @@ pub async fn train<V: Variant>(
     })
 }
 
-/// The PCIe link of `port` is up (Data Link Layer Link Active).
 #[inline]
 fn link_active(port: &EcamDevice) -> bool {
     use fstart_pci::config::PCI_EXPRESS_LINK_STATUS as LinkStatus;

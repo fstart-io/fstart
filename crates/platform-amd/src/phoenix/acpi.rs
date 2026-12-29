@@ -1,17 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix's ACPI: what its tables differ in ([`soc`]) and its `\_SB`
-//! devices ([`sb_aml`]): the FCH controllers fstart left running with the
-//! board's I2C devices, and the power engine plug-in (`PEP`) of a board
-//! that sleeps in S0.
-//!
-//! What the machine is to the OS's power management and how it sleeps
-//! are the board's ([`Config::pm_profile`], [`Sleep`]). No board has S3:
-//! the flow has no resume path for it. With [`Sleep::S0Idle`] the FADT
-//! has LOW_POWER_S0_IDLE; the OS finds the LPS0 device (`PNP0D80`) and
-//! calls its `_DSM`, and a driver that binds the same device by
-//! `AMDI0009` puts the SoC into S0i3. The GPIO controller (`AMDI0030`) is
-//! always visible: the vendor's DSDT hides it from OSes that don't claim
-//! a Windows `_OSI`, but the I2C HID interrupts and the wake pins need it.
 extern crate alloc;
 
 pub mod storage;
@@ -30,16 +17,8 @@ use fstart_acpi::{
 use fstart_driver_amd::dxio::phx::{Engine, Port};
 use fstart_driver_amd::fch::aml::{self as fch_aml, FchAcpi};
 
-/// The die's own internal bridges, 8.1 and 8.3.
 const INTERNAL_BRIDGES: [(u8, u8); 2] = [(8, 1), (8, 3)];
 
-/// The root bus's bridges for a host baseline, which has no IOHC to read
-/// them from: those of `fitted`, the ports of the lane plan `plan` with a
-/// device on the unit the baseline describes, then the die's own: the
-/// PCIe tunnel bridge (3.1, 4.1) of each USB4 port whose router `config`
-/// has, and the internal ones. A bridge's route here is a placeholder,
-/// its place in the plan as the interrupt group; the stage's `_PRT` has
-/// what the IOHC holds.
 pub fn baseline_bridges(config: &Config, plan: &[Port], fitted: &[Port]) -> Vec<Bridge> {
     use fstart_driver_amd::dxio::phx::pcie::USB4_BRIDGES;
     let ports = plan
@@ -72,10 +51,6 @@ pub fn baseline_bridges(config: &Config, plan: &[Port], fitted: &[Port]) -> Vec<
 /// `_PRT`: what the FCH's routing is programmed with and `_PRT` states.
 pub(super) const FCH_INTX_GSI: [u8; 4] = [16, 17, 18, 19];
 
-/// The tables of Phoenix on a board. The bridges and their INTx routes
-/// are read back at ready to boot (`late::ready_to_boot`) and given to the
-/// root bridge; a host baseline takes the board's
-/// (`crate::board::Board::acpi_bridges`).
 pub fn soc(config: &Config) -> SocAcpi {
     let usb = &config.fch.usb;
     let s0_idle = matches!(config.sleep, Sleep::S0Idle { .. });
@@ -83,8 +58,6 @@ pub fn soc(config: &Config) -> SocAcpi {
         ports: config.fch.acpi.ports,
         fadt: X86Fadt {
             pm_profile: config.pm_profile,
-            // No 8042: neither board has one; a board with one adds it
-            // (`acpi::Board::i8042`).
             iapc_boot_arch: IAPC_LEGACY_DEVICES,
             flags: Flags::Wbinvd as u32
                 | Flags::ProcC1 as u32
@@ -94,7 +67,6 @@ pub fn soc(config: &Config) -> SocAcpi {
                 | Flags::PciExpWak as u32,
             low_power_s0: s0_idle,
             reset_reg: Some(ResetReg::CF9),
-            // The vendor's FACP; C-states come from `_CST`.
             p_lvl2_lat: 101,
             p_lvl3_lat: 1001,
             duty_offset: 0,
@@ -107,8 +79,6 @@ pub fn soc(config: &Config) -> SocAcpi {
         fch_intx_gsi: Some(FCH_INTX_GSI),
         root_complex_pin: None,
         rcec: None,
-        // Without a USB4 router's host interface or xHCI, only the USB3
-        // controllers' bridge wakes.
         wake: Some(crate::acpi::Wake {
             gpe: 31,
             bridges: if usb.usb4.iter().any(Option::is_some) {
@@ -118,16 +88,11 @@ pub fn soc(config: &Config) -> SocAcpi {
             },
         }),
         xhci: None,
-        // S4 and S5 go through the SMU (`fch::sx::Version::Tacoma`).
         sleep_states: &[(0, 0), (4, 4), (5, S5_SLEEP_TYPE)],
         socket_distance: 10,
     }
 }
 
-/// `\_SB._OSC` of a board with a USB4 router whose host interface the OS
-/// has: its connection manager runs the routers, with every tunnel it asks
-/// for and links to another host. `None` without one, for the method
-/// every platform has.
 pub fn sb_osc(config: &Config) -> Option<Vec<u8>> {
     use fstart_acpi::osc::Usb4Control;
     let routers = &config.fch.usb.usb4;
@@ -147,14 +112,12 @@ pub fn sb_osc(config: &Config) -> Option<Vec<u8>> {
 /// off/on, entry/exit and Modern Standby entry/exit (the vendor's 0x1F9).
 const LPS0_MICROSOFT: u16 = 0x1f9;
 
-/// A wired port can only be referenced if the IOHC exposed its bridge.
 pub fn routed(bridges: &[Bridge], port: Port) -> bool {
     bridges
         .iter()
         .any(|b| (b.device, b.function) == (port.device, port.function))
 }
 
-/// The same bridge name the root bus uses in its DSDT.
 #[inline]
 pub fn port_path(port: Port) -> Result<alloc::string::String, AmlError> {
     let name = crate::acpi::dsdt::bridge_name(port.device, port.function);
@@ -162,24 +125,17 @@ pub fn port_path(port: Port) -> Result<alloc::string::String, AmlError> {
     Ok(format!("\\_SB_.PCI0.{name}"))
 }
 
-/// Host ACPI describes the same package-to-PHY mapping as link training.
 pub fn baseline_aml(
     fch: &FchAcpi,
     config: &Config,
     bridges: &[Bridge],
     ports: &[Port],
 ) -> Result<Vec<u8>, AmlError> {
-    // The ports' PHY lanes: the same with or without a USB4 tunnel.
     let plan = fstart_driver_amd::dxio::phx::Plan::new(ports, [false; 2])
         .map_err(|_| AmlError::InvalidOperand)?;
     sb_aml(fch, config, bridges, plan.engines().iter().copied())
 }
 
-/// `\_SB` devices of the SoC: the FCH's UARTs and GPIO controller as `fch`
-/// read them back, the I2C controllers the board describes
-/// ([`I2c::Described`]) that it found running, with the devices on them,
-/// AOAC `_PS0`/`_PS3` power methods, `\_SB.ALIB`, GPE `_L19`/`_L1A` wake
-/// handlers, and the PEP of a board that sleeps in S0.
 pub(super) fn sb_aml(
     fch: &FchAcpi,
     config: &Config,
@@ -191,7 +147,6 @@ pub(super) fn sb_aml(
     use crate::acpi::i2c::{Controller, powered_controller_aml};
     use fstart_driver_amd::fch::tacoma::UARTS;
     use fstart_driver_amd::fch::tacoma::aoac;
-    // The names of I2C0..3 in `\_SB`, as the vendor's tables have them.
     const I2C_NAMES: [&str; 4] = ["I2CA", "I2CB", "I2CC", "I2CD"];
 
     let mut aml = FchAcpi {
@@ -205,8 +160,6 @@ pub(super) fn sb_aml(
             aml.extend(scope_vec(&name, &fch_aml::aoac_power(uart.aoac))?);
         }
     }
-    // The controllers the board describes, not every one that runs: the
-    // FCH's own nodes for them are left out above.
     let described =
         (0u8..)
             .zip(config.fch.i2c.iter().flatten())
@@ -266,7 +219,6 @@ pub(super) fn sb_aml(
     }
     if let Sleep::S0Idle { standby_hook } = config.sleep {
         aml.extend(pep(standby_hook.as_str(), &constraints)?);
-        // The root bus waits for the PEP.
         let mut target = PackageBuilder::new();
         target.add_element(&Path::new("\\_SB_.PEP_"));
         let mut dependency = Vec::new();
@@ -276,12 +228,8 @@ pub(super) fn sb_aml(
     Ok(aml)
 }
 
-/// The GPU: function 0 behind the internal bridge 8.1.
 pub const GPU: &str = "\\_SB_.PCI0.RP81.VGA_";
 
-/// What is behind the internal bridge 8.1: the GPU, its HD Audio function
-/// and the xHCIs `usb` has there, with the handler of the xHCIs' wake
-/// event. The GPU and the xHCIs are added to the PEP's `constraints`.
 #[inline]
 fn gpu_bridge(
     usb: &fstart_driver_amd::fch::tacoma::usb::Policy,
@@ -303,9 +251,6 @@ fn gpu_bridge(
     Ok(aml)
 }
 
-/// Software-tracked D3cold power resource (`PWRS` + `_PR0`/`_PR3`), as the
-/// vendor's tables have it, so the OS can put the die's internal
-/// USB/HDA/USB4 functions and tunnel root ports in `D3cold` for S0i3.
 #[inline]
 fn d3cold_power_resource() -> Result<Vec<u8>, AmlError> {
     let mut body = Vec::new();
@@ -508,10 +453,6 @@ fn alib() -> Result<Vec<u8>, AmlError> {
     .into())
 }
 
-/// The power engine plug-in `\_SB.PEP` (`AMDI0009`, `PNP0D80`), the
-/// vendor's `UPEP`: the AMD `_DSM` with Phoenix internal device D3
-/// constraints (`DEVL`), and the Microsoft `_DSM` with Modern Standby
-/// entry and exit calling the board's `hook` with 1 and with 0.
 #[inline]
 fn pep(hook: &str, constraints: &[&str]) -> Result<Vec<u8>, AmlError> {
     let mut body = Vec::new();

@@ -1,15 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Measured boot (`fstart-tcg`) on a discrete TPM, for every SoC
-//! ([`crate::board::Board::DISCRETE_TPM`]), or on the PSP's firmware TPM
-//! ([`init_amd_ftpm`]).
-//!
-//! The reset image is the static root of trust: the PSP copies it from the
-//! booted flash (BIOS directory entry `0x62`) and releases x86 into it, so
-//! it measures itself (PFP §3.3.4.1, no H-CRTM): its version and the flash
-//! copy the PSP loaded, then the SMM handler it installs
-//! ([`crate::tseg::install`]). Payload launchers measure the rest. The TCG
-//! event log lives in the reserved early region and ACPI points the OS at
-//! it (`TPM2`/`TCPA`).
 
 use fstart_driver_amd::psp::{
     self, C2pTransport,
@@ -39,15 +28,10 @@ enum TpmKind {
     AmdFtpm(ftpm::Resources),
 }
 
-/// Taken for good by the first [`start`]: the TPM it finds is lent to
-/// measured boot for the rest of the boot.
 static TRANSPORT: SpinMutex<Option<Slot>> = SpinMutex::new(None);
-/// The started TPM's interface kind, for ACPI.
 static KIND: SpinMutex<Option<TpmKind>> = SpinMutex::new(None);
 
-/// Start measured boot on the discrete TPM (FIFO/TIS or CRB at `FED4_0000h`),
-/// if one answers, and measure the flash copy of the reset image the PSP
-/// loaded, `image`. `server`: the TCG platform class of the event log.
+/// Probe discrete FIFO/TIS or CRB TPM at `FED4_0000h` and start measured boot.
 pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static str> {
     let Some(transport) = TRANSPORT.try_lock().map(SpinMutexGuard::leak) else {
         return Err("TPM already started");
@@ -93,9 +77,6 @@ pub fn start(image: Option<&'static [u8]>, server: bool) -> Result<(), &'static 
     Ok(())
 }
 
-/// Start `fstart-tcg` on `transport`, measure the CRTM version and the flash
-/// copy of the reset `image` into PCR 0, and return `true` if measured boot
-/// is active.
 fn start_tcg(
     transport: &'static mut (dyn Transport + Send),
     image: Option<&'static [u8]>,
@@ -142,9 +123,6 @@ fn start_tcg(
     Ok(true)
 }
 
-/// The slot RO chose, after [`start`] measured the reset image, which is
-/// RO's: its signed `root` at `base` in flash, with the digests of the slot's
-/// stage and files. The same release measures the same from either slot.
 pub fn measure_slot(base: u64, root: &[u8]) {
     use fstart_tcg::event::EV_EFI_PLATFORM_FIRMWARE_BLOB2;
     fstart_tcg::measure_blob(
@@ -156,8 +134,6 @@ pub fn measure_slot(base: u64, root: &[u8]) {
     );
 }
 
-/// The SMM handler: before it is installed on a discrete TPM, once the
-/// PSP's has started on that one.
 pub fn measure_smm(image: &'static [u8]) {
     use fstart_tcg::event::{EV_POST_CODE2, post_code};
     fstart_tcg::measure_blob(
@@ -169,16 +145,12 @@ pub fn measure_smm(image: &'static [u8]) {
     );
 }
 
-/// Whether measured boot is active on a started TPM.
 pub fn active() -> bool {
     fstart_tcg::log().is_some()
 }
 
-/// Query the AMD PSP fTPM (`QueryCaps`, 0x05), bind reserved DRAM
-/// command/response buffers in the PSP CRB register block (`psp_bar + 0x104D0`),
-/// and start measured boot (`fstart-tcg`: `TPM2_Startup`, `TPM2_SelfTest`,
-/// PCR 0 measurements, and TCG2 event log) so ACPI can expose `TPM2` (Start
-/// Method 2) with its event log and `\_SB.TPM` to the OS.
+/// Query PSP fTPM (`QueryCaps`, `0x05`), bind CRB buffers (`psp_bar + 0x104D0`),
+/// and start measured boot.
 ///
 /// # Safety
 /// `psp_bar` must be the mapped PSP MMIO BAR for die 0.
@@ -240,7 +212,6 @@ pub unsafe fn init_amd_ftpm<T: C2pTransport>(
     Ok(())
 }
 
-/// The ACPI description of the TPM measured boot started on.
 pub fn acpi() -> Option<fstart_acpi::devices::tpm::TpmTisAcpi> {
     use fstart_acpi::devices::tpm::{LogArea, TpmFamily, TpmTisAcpi};
     let log = fstart_tcg::log()?;

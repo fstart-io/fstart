@@ -24,7 +24,6 @@ const CAP_FLAG: u32 = 4;
 const CAP_FLAG_PERMANENT: u32 = 0x108;
 const CAP_FLAG_VOLATILE: u32 = 0x109;
 
-/// Return codes firmware reacts to.
 pub mod rc {
     pub const DEACTIVATED: u32 = 0x06;
     pub const DISABLED: u32 = 0x07;
@@ -41,7 +40,6 @@ pub enum StartupType {
     Deactivated = 3,
 }
 
-/// `TPM_PHYSICAL_PRESENCE` bits for [`physical_presence`].
 pub mod pp {
     pub const LOCK: u16 = 0x0004;
     pub const PRESENT: u16 = 0x0008;
@@ -49,7 +47,6 @@ pub mod pp {
     pub const CMD_ENABLE: u16 = 0x0020;
 }
 
-/// The `TPM_PERMANENT_FLAGS` firmware looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PermanentFlags {
     pub disable: bool,
@@ -60,7 +57,6 @@ pub struct PermanentFlags {
     pub physical_presence_cmd_enable: bool,
 }
 
-/// The `TPM_STCLEAR_FLAGS` firmware looks at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolatileFlags {
     pub deactivated: bool,
@@ -81,7 +77,6 @@ pub fn startup<T: Transport + ?Sized>(tpm: &mut T, kind: StartupType) -> Result<
     )
 }
 
-/// `TPM_ContinueSelfTest`.
 pub fn continue_self_test<T: Transport + ?Sized>(tpm: &mut T) -> Result<(), Error> {
     run(
         tpm,
@@ -89,7 +84,6 @@ pub fn continue_self_test<T: Transport + ?Sized>(tpm: &mut T) -> Result<(), Erro
     )
 }
 
-/// `TPM_SelfTestFull`.
 pub fn self_test_full<T: Transport + ?Sized>(tpm: &mut T) -> Result<(), Error> {
     run(tpm, &mut Command::new(TAG_RQU_COMMAND, ORD_SELF_TEST_FULL))
 }
@@ -136,7 +130,6 @@ struct VolatileFlagsWire {
     physical_presence_lock: u8,
 }
 
-/// `TPM_Extend` of `pcr` with a SHA-1 digest.
 pub fn extend<T: Transport + ?Sized>(
     tpm: &mut T,
     pcr: u32,
@@ -151,7 +144,6 @@ pub fn extend<T: Transport + ?Sized>(
     )
 }
 
-/// `TSC_PhysicalPresence` with a [`pp`] combination.
 pub fn physical_presence<T: Transport + ?Sized>(tpm: &mut T, bits: u16) -> Result<(), Error> {
     run(
         tpm,
@@ -211,7 +203,6 @@ fn flags<T: Transport + ?Sized, R>(
     parse(&mut data)
 }
 
-/// `TPM_GetCapability(TPM_CAP_FLAG_PERMANENT)`.
 pub fn permanent_flags<T: Transport + ?Sized>(tpm: &mut T) -> Result<PermanentFlags, Error> {
     flags(tpm, CAP_FLAG_PERMANENT, |data| {
         let wire = data.read::<PermanentFlagsWire>()?;
@@ -229,7 +220,6 @@ pub fn permanent_flags<T: Transport + ?Sized>(tpm: &mut T) -> Result<PermanentFl
     })
 }
 
-/// `TPM_GetCapability(TPM_CAP_FLAG_VOLATILE)`.
 pub fn volatile_flags<T: Transport + ?Sized>(tpm: &mut T) -> Result<VolatileFlags, Error> {
     flags(tpm, CAP_FLAG_VOLATILE, |data| {
         let wire = data.read::<VolatileFlagsWire>()?;

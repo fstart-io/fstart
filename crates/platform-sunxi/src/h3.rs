@@ -1,5 +1,3 @@
-//! Allwinner H3 fixed SRAM and DRAM stage flow.
-
 use fstart_core::handoff::HANDOFF_MAX_SIZE;
 use fstart_driver_sunxi::h3_ccu::H3CcuConfig;
 use fstart_driver_sunxi::h3_dramc::H3DramcConfig;
@@ -15,7 +13,6 @@ use fstart_driver_sunxi::spi::{
 pub const H3_DRAM_BASE: u64 = 0x4000_0000;
 pub const H3_DRAM_END: u64 = 0x8000_0000;
 
-/// Closed, board-owned H3 policy consumed by the handwritten flow.
 #[derive(Debug, Clone, Copy)]
 pub struct H3Config {
     pub ccu: H3CcuConfig,
@@ -33,7 +30,6 @@ pub struct H3Config {
 }
 
 impl H3Config {
-    /// Start an H3 board policy with fixed clock and MMC0 policies.
     #[must_use]
     pub const fn new(dram: H3DramcConfig, mainstage_load_addr: u64, handoff_addr: u64) -> Self {
         Self {
@@ -49,63 +45,54 @@ impl H3Config {
         }
     }
 
-    /// Set the SRAM base the BROM loads the eGON image to (H5: 0x10000).
     #[must_use]
     pub const fn sram_base(mut self, sram_base: u64) -> Self {
         self.sram_base = sram_base;
         self
     }
 
-    /// Set the Linux kernel command line.
     #[must_use]
     pub const fn bootargs(mut self, bootargs: &'static str) -> Self {
         self.bootargs = bootargs;
         self
     }
 
-    /// Set the DRAM scratch address for the patched Linux FDT.
     #[must_use]
     pub const fn fdt_dst_addr(mut self, fdt_dst_addr: u64) -> Self {
         self.fdt_dst_addr = fdt_dst_addr;
         self
     }
 
-    /// Replace the fixed H3 clock policy. Present for uniform POD builders.
     #[must_use]
     pub const fn ccu(mut self, ccu: H3CcuConfig) -> Self {
         self.ccu = ccu;
         self
     }
 
-    /// Select the boot MMC controller. The initial H3 flow permits MMC0 only.
     #[must_use]
     pub const fn mmc0(mut self, mmc0: H3MmcConfig) -> Self {
         self.mmc0 = mmc0;
         self
     }
 
-    /// Replace the SPI0 NOR flash policy used on SPI boot.
     #[must_use]
     pub const fn spi(mut self, spi: H3SpiConfig) -> Self {
         self.spi = spi;
         self
     }
 
-    /// Set the DRAM mainstage destination.
     #[must_use]
     pub const fn mainstage_load_addr(mut self, mainstage_load_addr: u64) -> Self {
         self.mainstage_load_addr = mainstage_load_addr;
         self
     }
 
-    /// Set the DRAM handoff buffer location.
     #[must_use]
     pub const fn handoff_addr(mut self, handoff_addr: u64) -> Self {
         self.handoff_addr = handoff_addr;
         self
     }
 
-    /// Validate the static H3 policy.
     #[must_use]
     pub const fn build(self) -> Self {
         if !in_h3_dram(self.mainstage_load_addr) {
@@ -164,13 +151,11 @@ mod stage {
     use crate::egon::{BootDevice, boot_device_at};
     use crate::stage::{BootMedia, DramStage};
 
-    /// The H3's boot media: eGON MMC0 or SPI NOR.
     pub type H3BootMedia = BootMedia<H3Mmc, H3SpiFlash>;
 
     /// Alternate eGON MMC offset (128 KiB) used to avoid GPT collision.
     const EGON_MMC_HIGH_OFFSET: u64 = 0x0002_0000;
 
-    /// Open the medium the BROM booted from, and the image's offset on it.
     fn boot_media(config: &'static H3Config) -> Result<(H3BootMedia, u64), ServiceError> {
         match boot_device_at(config.sram_base as usize) {
             BootDevice::Mmc0 => {
@@ -197,9 +182,6 @@ mod stage {
         }
     }
 
-    /// The H3 SRAM bootblock: clocks and UART0's pins (the CCU), the
-    /// console, DRAM, then the DRAM stage from the BROM's boot medium. Boards
-    /// have no work here; their bootblock `main` calls this.
     #[inline(always)]
     pub fn bootblock(
         config: &'static H3Config,
@@ -246,8 +228,6 @@ mod stage {
         crate::stage::jump_to_dram_stage(entry, config.handoff_addr)
     }
 
-    /// The H3 DRAM stage: console, the verified boot media, then the
-    /// payload. Boards have no work here; their DRAM-stage `main` calls this.
     pub fn main_stage(
         config: &'static H3Config,
         slot: &'static StaticConsole<Ns16550>,

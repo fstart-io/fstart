@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SoCs made of dies with one root complex each (Picasso, Zeppelin) on
-//! the flow ([`crate::flow`]): what the flow's services are for them
-//! ([`DieSoc`]), their reset image's layout and their host plan. A SoC
-//! module ([`crate::zeppelin`], [`crate::picasso`]) says what differs.
 pub mod acpi;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod boot;
@@ -26,18 +22,12 @@ use fstart_amdfw_format::efs::BiosDirectorySlot;
 use fstart_driver_amd::df::Die;
 use fstart_pci::ecam::GlobalEcam;
 
-/// The most dies the flow handles: two sockets of four.
 pub const MAX_DIES: usize = 8;
 
-/// TSEG, at the top of the DRAM below 4 GiB: 8 MiB.
 pub const TSEG_SIZE: u32 = 8 << 20;
 
-/// Below this address the TSEG search ignores low memory holes.
 pub(crate) const LOW_TOP_FLOOR: u64 = 1 << 30;
 
-/// The bridge of the port the board's DXIO descriptors attach its onboard
-/// display to, on the root bus of its die in `pci`
-/// ([`crate::soc::Init::display_port`]).
 pub fn display_port<S: DieSoc>(
     config: &S::Config,
     pci: &fstart_pci::PciEcam,
@@ -50,34 +40,18 @@ pub fn display_port<S: DieSoc>(
     crate::soc::display_port(&smbios::ports(S::descriptors(config), &roots))
 }
 
-/// A SoC made of dies ([`Hw`]): what the flow needs to know of it beyond
-/// its silicon init, and what its tables differ in from the other such
-/// SoCs'. The flow's services ([`crate::flow::Soc`]) are the same for all
-/// of them.
 pub trait DieSoc: crate::soc::DieInit {
     const LAYOUT: Layout;
-    /// Where the PSP writes the APOB.
     const APOB: Region;
-    /// The native EFI settings store in the ROM window, outside the FFS.
     const NVRAM: Option<Region> = None;
-    /// Warm-reset-preserved RAM buffer for CrabEFI deferred runtime variable
-    /// writes, inside `LAYOUT.early` and disjoint from stack, heap, and APOB.
     const DEFERRED_BUFFER: Option<Region> = None;
-    /// Where the PSP finds the BIOS directory.
     const BIOS_DIRECTORY: BiosDirectorySlot;
-    /// A server SoC: the TCG platform class of its measured boot.
     const SERVER: bool;
-    /// What the SMBIOS tables say of the package and its memory.
     const SMBIOS: SocSmbios;
-    /// What the SoC's ACPI tables differ in.
     const ACPI: &'static SocAcpi;
-    /// What a die's NBIO registers are moved by in its SMN.
     const NBIO_OFFSET: u32 = 0;
 
-    /// The NBIO IOAPIC of `die`.
     fn ioapic(state: &Self::State, die: u8) -> u32;
-    /// The IOMMU of `die`, if it decodes.
-    ///
     /// # Safety
     /// As [`fstart_driver_amd::nbio::iommu::read`].
     unsafe fn iommu(
@@ -87,31 +61,21 @@ pub trait DieSoc: crate::soc::DieInit {
         // SAFETY: the caller's contract.
         unsafe { fstart_driver_amd::nbio::iommu::read(die) }
     }
-    /// The DXIO engines of each die, in die order: what the board
-    /// attaches to the PCIe ports.
     fn descriptors(_config: &Self::Config) -> &[&'static [fstart_driver_amd::dxio::Descriptor]] {
         &[]
     }
-    /// The SoC's own controllers for the tables, once the silicon init is
-    /// done: the enabled fixed-address devices and further `\_SB` AML (FCH
-    /// controllers and the devices behind them).
     fn acpi_devices(
         _config: &Self::Config,
         _state: &Self::State,
     ) -> Result<(Devices, alloc::vec::Vec<u8>), &'static str> {
         Ok((Devices::new(), alloc::vec::Vec::new()))
     }
-    /// The IOMMU requesters of those controllers that are not PCI functions
-    /// ([`crate::acpi::Inputs::ivrs_devices`]).
     fn ivrs_devices(_state: &Self::State) -> alloc::vec::Vec<fstart_acpi::ivrs::DeviceEntry> {
         alloc::vec::Vec::new()
     }
-    /// The DRAM of each die, for SRAT (domain = die), if the dies are NUMA
-    /// nodes: several and not interleaved.
     fn die_memory(_dies: &[Die<Self, GlobalEcam>]) -> Option<DieMemory> {
         None
     }
-    /// The display, at ready to boot ([`crate::flow::Soc::init_display`]).
     fn init_display(
         _silicon: &mut Silicon<Self>,
         _ctx: &Ctx<'_, Self>,
@@ -119,13 +83,10 @@ pub trait DieSoc: crate::soc::DieInit {
     ) -> Result<(), &'static str> {
         Ok(())
     }
-    /// The PCC channels of CPPC through the SMU, for `_CPC` and the PCCT.
     fn cppc(_state: &Self::State) -> &[crate::silicon::Cppc] {
         &[]
     }
-    /// The ACPI tables are in place at `rsdp`, before the payload gets them.
     fn tables_installed(_ctx: &Ctx<'_, Self>, _state: &mut Self::State, _rsdp: u64) {}
-    /// The board's devices for CrabEFI to drive, after the buses are set up.
     #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
     fn peripherals(_ctx: &Ctx<'_, Self>, _config: &Self::Config) -> Peripherals {
         Peripherals::new()
@@ -136,9 +97,6 @@ impl<S: DieSoc> crate::flow::Soc for S {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
 
-    /// The APOB where the PSP's directory puts it, the e820 with the
-    /// firmware's DRAM, TSEG and the ECAM window reserved, WB DRAM and WP
-    /// flash, then the FFS of the layout.
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn map(
         hw: &mut Hw<S>,
@@ -197,8 +155,6 @@ impl<S: DieSoc> crate::flow::Soc for S {
         })
     }
 
-    /// The board's handler in TSEG with the FCH as the SMI owner, then the
-    /// PSP's SMM info.
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn install_smm(
         ctx: &Ctx<'_, S>,
@@ -239,8 +195,6 @@ impl<S: DieSoc> crate::flow::Soc for S {
         <S as DieSoc>::init_display(silicon, ctx, pci)
     }
 
-    /// A host bridge per die from the root bridges `pci` was built from,
-    /// with what the display and the SoC's controllers contributed.
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn tables(
         ctx: &Ctx<'_, S>,
@@ -313,10 +267,8 @@ impl<S: DieSoc> crate::flow::Soc for S {
     }
 }
 
-/// The DRAM ranges of the dies, the domain being the die.
 pub type DieMemory = heapless::Vec<fstart_acpi::numa::MemoryAffinity, 48>;
 
-/// DRAM as the PSP left it ([`dram`]).
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) struct Dram {
     pub top_mem: u64,
@@ -326,9 +278,6 @@ pub(crate) struct Dram {
     pub e820: fstart_core::services::memory_detect::E820State,
 }
 
-/// The memory map of a SoC `S` with one PSP: the APOB the PSP wrote at
-/// `apob_region`, the e820 with the firmware's DRAM (`early`), the APOB,
-/// TSEG and the ECAM window reserved, WB DRAM and WP flash.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) fn dram<S: crate::soc::Init>(
     hw: &S::Hw,

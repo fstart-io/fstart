@@ -1,33 +1,4 @@
-//! ACPI table generation for fstart firmware.
-//!
-//! Builds on the [`acpi_tables`] crate from rust-vmm, adding:
-//!
-//! - **Static tables**: GTDT (Generic Timer), SPCR (Serial Port Console),
-//!   DBG2 (Debug Port), IORT (IO Remapping), IVRS (AMD IOMMU), HPET (High
-//!   Precision Timer).
-//! - **Video firmware**: standard display [`video`] `_ROM` methods and AMD
-//!   [`vfct`] tables, with owned ACPI data rather than firmware pointers.
-//! - **AML extensions** ([`ext`]): `Sleep`, `Stall`, `ThermalZone`,
-//!   `CondRefOf`, `RefOf`.
-//! - **Resource descriptors** ([`descriptors`]): GPIO Connection
-//!   (GpioIo, GpioInt) and I2C Serial Bus Connection.
-//! - **Platform assemblers** ([`platform`]): architecture-specific ACPI
-//!   table sets with a generic RSDP/XSDT/DSDT/FADT assembler.
-//! - **AML linker** ([`aml_linker::AmlWriter`]): fragment composition and
-//!   SDT finalization directly into caller-provided storage.
-//!
-//! ## Architecture support
-//!
-//! - [`platform::arm`] -- MADT (GICv3), GTDT, ARM FADT flags.
-//!   Gated behind the `arm` feature.
-//! - [`platform::x86`] -- MADT (Local APIC + I/O APIC), HPET, x86 FADT.
-//!   Gated behind the `x86` feature.
-//!
-//! ## Per-device ACPI
-//!
-//! Drivers implement [`device::AcpiDevice`] behind an `acpi` feature
-//! gate to contribute DSDT entries and standalone tables.  ACPI-only
-//! devices (no runtime driver) use the builders in [`devices`].
+//! ACPI table generation and AML helpers for fstart firmware.
 
 #![no_std]
 
@@ -80,7 +51,6 @@ pub mod video;
 pub mod wake;
 pub mod wsmt;
 
-// Re-export commonly used types from acpi_tables.
 pub use acpi_tables::aml;
 pub use acpi_tables::bert;
 pub use acpi_tables::fadt;
@@ -707,13 +677,8 @@ impl Aml for IsaIrq {
     }
 }
 
-/// OEM ID used in all fstart-generated ACPI tables (6 bytes, padded).
 pub const OEM_ID: [u8; 6] = *b"FSTART";
-
-/// OEM Table ID used in all fstart-generated ACPI tables (8 bytes).
 pub const OEM_TABLE_ID: [u8; 8] = *b"FSTARTFW";
-
-/// OEM revision for fstart ACPI tables.
 pub const OEM_REVISION: u32 = 1;
 
 /// ACPI Generic Address Structure (GAS, 12 bytes, alignment-one LE wire layout).
@@ -770,14 +735,12 @@ impl From<&acpi_tables::gas::GAS> for WireGas {
     }
 }
 
-/// Serialize an Aml object to a `Vec<u8>`.
 pub fn serialize(aml: &dyn Aml) -> Vec<u8> {
     let mut bytes = Vec::new();
     aml.to_aml_bytes(&mut bytes);
     bytes
 }
 
-/// Copy `src` into `dst` at the given offset.
 pub(crate) fn copy_at(dst: &mut [u8], offset: usize, src: &[u8]) {
     dst[offset..offset + src.len()].copy_from_slice(src);
 }

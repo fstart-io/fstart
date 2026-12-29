@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FCH ACPI-MMIO block (`FED8_0000h`–`FED8_1FFFh`), its banks and
-//! registers, and the ACPI I/O blocks.
-//!
-//! Layout and names from PPR 55570 "ACPI MMIO Space Allocation" (the same
-//! layout on Sandstone, Taishan and Huashan). The block is also reachable
-//! over SMN at [`SMN_BASE`] on every die/socket (FCH_SP3 §4.2, Oxide
-//! `amdzen/fch.h`), and can be relocated with PMxD5/D6 ([`relocate`]).
-//! Registers are offsets in an FCH's [`FchHw::acpi`](super::FchHw::acpi)
-//! window; [`PmIo`] reaches the PM bank through the `CD6h/CD7h` index pair
-//! instead.
+//! FCH ACPI-MMIO block (`FED8_0000h`–`FED8_1FFFh`, PPR 55570) and ACPI fixed I/O blocks.
 
 use embedded_hal::delay::DelayNs;
 use fstart_core::indexed::Indexed;
@@ -30,7 +21,6 @@ pub const SMN_BASE: u32 = 0x02D0_1000;
 /// Size of the block (and of an ALTMMIO relocation).
 pub const SIZE: u32 = 0x2000;
 
-/// Block offsets.
 pub const SMBUS_PCI: u32 = 0x000;
 pub const SMI: u32 = 0x200;
 pub const PM: u32 = 0x300;
@@ -410,15 +400,12 @@ pub const MISC_STRAP_STATUS2: At<u8, StrapStatus2::Register> = misc::at(0x82);
 pub const ACPI_PM1_STATUS: At<u16, Pm1Status::Register> = acpi::at(0x00);
 pub const ACPI_PM1_ENABLE: At<u16, Pm1Enable::Register> = acpi::at(0x02);
 pub const AOAC_94: At<u32, Aoac94::Register> = aoac::at(0x94);
-/// The AOAC D3 control and state of a device.
 pub const fn aoac_control(device: u8) -> At<u8, AoacControl::Register> {
     aoac::at(0x40 + 2 * device as u32)
 }
 pub const fn aoac_state(device: u8) -> At<u8, AoacState::Register> {
     aoac::at(0x41 + 2 * device as u32)
 }
-
-// ---- The ACPI I/O blocks ----
 
 register_bitfields![u8,
     /// PM1_STS\[15:8\], as the vendor code reads and clears it.
@@ -525,13 +512,11 @@ impl AoacDevice {
     pub const ESPI: Self = Self(0x1B);
 }
 
-/// Power a device on (`PwrOnDev` = 1) or off.
 pub fn aoac_power<W: Window>(acpi: &W, dev: AoacDevice, on: bool) {
     acpi.at(aoac_control(dev.0))
         .modify(AoacControl::POWER.val(on.into()));
 }
 
-/// Whether ACPI-MMIO decode is on (PMx04[MmioEn]).
 pub fn mmio_enabled<W: Window>(pm: &W) -> bool {
     pm.at(PM_ISA_CONTROL).is_set(IsaControl::MMIO_EN)
 }
@@ -556,7 +541,6 @@ fn valid_device(device: u8) -> bool {
     matches!(device, 0 | 7..=9 | 11..=12 | 16..=17 | 26..=28)
 }
 
-/// Apply a vendor ACPI MMIO table ([`crate::table`]) in order.
 pub fn apply<T: crate::window::Width>(
     acpi: &impl Window,
     records: impl IntoIterator<Item = Record<At<T>, T>>,
@@ -671,7 +655,6 @@ pub fn enable_hpet_ioapic(acpi: &impl Window) {
         Decode::IOAPIC::SET + Decode::HPET::SET + Decode::HPET_MSI::SET + Decode::HPET64::CLEAR,
     );
 }
-/// fch_init_acpi_decode: the ACPI blocks and their standard decode.
 pub fn acpi_decode(acpi: &impl Window, ports: AcpiPorts) {
     acpi.at(PM_ACPI_PM1_EVT).set(ports.event);
     acpi.at(PM_ACPI_PM1_CNT).set(ports.control);
@@ -736,7 +719,6 @@ pub enum GppClkMode {
 pub fn set_gpp_clocks(acpi: &impl Window, modes: &[GppClkMode; 7]) {
     use GppClkCntrl::{CLK0, CLK1, CLK2, CLK3, CLK4, CLK5, CLK6};
     type Value = FieldValue<u32, GppClkCntrl::Register>;
-    /// Each output's field values, by output number: off, and on request.
     const OUTPUTS: [(Value, Value); 7] = [
         (CLK0::Off, CLK0::ClkReq),
         (CLK1::Off, CLK1::ClkReq),
@@ -757,13 +739,11 @@ pub fn set_gpp_clocks(acpi: &impl Window, modes: &[GppClkMode; 7]) {
     acpi.at(MISC_GPP_CLK_CNTRL).modify(value);
 }
 
-/// The legacy SD controller's decode off.
 pub fn legacy_sd_decode_off(acpi: &impl Window) {
     acpi.at(PM_SD_CONTROL).modify(SdControl::LEGACY_SD::CLEAR);
     acpi.at(PM_SD_ENABLE).modify(SdEnable::ENABLE::CLEAR);
 }
 
-/// The legacy SD controller off: its decode and its AOAC power.
 pub fn legacy_sd_off(acpi: &impl Window) {
     legacy_sd_decode_off(acpi);
     acpi.at(aoac_control(AoacDevice::SD.0))

@@ -1,26 +1,4 @@
-//! APOB 9/9: the system memory map (PSP_APOB §3.5, §3.6).
-//!
-//! Instance 0: top of DRAM (`+0x30`, u64), hole count (`+0x38`) and holes
-//! at `+0x40`, 0x18 bytes each `{base, size, type}`. Same layout on all
-//! three generations. The x86 side never trains or maps DRAM; this list is
-//! all it gets.
-//!
-//! [`memory_map`] turns it into RAM and reserved ranges. It follows AGESA's
-//! memory-info HOB (ZP V1 `AmdMemoryHobInfoPeim`, SSP/GN V2
-//! `AmdMemoryHobInfoPeimV2` `ffd4cdff`, instruction-checked) with these
-//! deliberate differences:
-//!
-//! - holes are sorted and must not overlap (AGESA trusts APOB order);
-//! - unknown hole types are reserved (AGESA skips them, which would turn
-//!   the hole into RAM);
-//! - the 12 GiB below 1 TiB (`[0xFD_0000_0000, 1 TiB)`, the HyperTransport
-//!   region) is reserved whenever DRAM reaches it, on every generation.
-//!   AGESA (Rome/Milan) only does so on a reserved hole above 1 TiB or a
-//!   type-3 hole; AMI MemDetect reserves 4 GiB there if TOM2 is above it;
-//! - more than [`MAX_HOLES`] holes is an error (Oxide's Milan cap).
-//!
-//! The noncar SoCs (Picasso, Zeppelin) build their e820 from the
-//! [`MemoryMap`] of [`SystemMemoryMap::sorted`] instead.
+//! APOB 9/9 system memory map (PSP_APOB §3.5, §3.6).
 
 use heapless::Vec;
 use zerocopy::little_endian::{U32, U64};
@@ -31,7 +9,6 @@ use super::{Apob, ApobError, Entry, group};
 
 /// Most holes accepted (Oxide's Milan cap; AGESA has none).
 pub const MAX_HOLES: usize = 18;
-/// Most regions [`memory_map`] returns.
 pub const MAX_REGIONS: usize = 2 * (2 * MAX_HOLES + 1) + 1;
 /// Start of the reserved region below 1 TiB.
 pub const HT_HOLE_BASE: u64 = 0xfd_0000_0000;
@@ -48,7 +25,6 @@ struct RawHead {
     _pad: U32,
 }
 
-/// A hole as the APOB stores it.
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct RawHole {
@@ -58,7 +34,6 @@ pub struct RawHole {
     _pad: U32,
 }
 
-/// A hole in DRAM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hole {
     pub base: u64,
@@ -85,7 +60,6 @@ impl From<&RawHole> for Hole {
     }
 }
 
-/// The 9/9 record.
 pub struct SystemMemoryMap<'a> {
     /// Top of DRAM (exclusive).
     pub top: u64,
@@ -117,7 +91,6 @@ impl SystemMemoryMap<'_> {
     }
 }
 
-/// The 9/9 record, sorted and owned.
 #[derive(Debug, Clone)]
 pub struct MemoryMap {
     /// Top of DRAM (exclusive).
@@ -149,7 +122,6 @@ impl MemoryMap {
     }
 }
 
-/// Read 9/9 instance 0.
 pub fn system_memory_map<'a>(apob: &Apob<'a>) -> Result<SystemMemoryMap<'a>, ApobError> {
     system_memory_map_with_limit(apob, MAX_HOLES)
 }
@@ -187,9 +159,7 @@ fn parse(entry: Entry<'_>, limit: usize) -> Result<SystemMemoryMap<'_>, ApobErro
 /// `ffde8b3e` Rome, `ffd4ceed` Milan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoleClass {
-    /// 0.
     Uma,
-    /// 1.
     Mmio,
     /// Reserved DRAM: 2 on all; Rome 4/5, Milan 6/7 (openSIL's Genoa
     /// numbering names 6 DRTM and 7 CVIP; Rome's 4/5 are unnamed).
@@ -211,7 +181,6 @@ pub const fn classify(variant: Variant, kind: u32) -> HoleClass {
     }
 }
 
-/// What a region of the physical address space is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionKind {
     Ram,
@@ -245,23 +214,20 @@ impl Region {
     }
 }
 
-/// Memory map errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapError {
-    /// The top of DRAM is 0.
     NoDram,
     TooManyHoles,
-    /// A hole wraps the address space.
     Wraps(Hole),
-    /// Two holes overlap.
     Overlap(Hole, Hole),
     /// A type-3 hole above `0xFD_0000_0000`.
     Remap(Hole),
 }
 
-/// The physical memory map below `top` from the 9/9 holes, sorted, with
-/// every non-RAM range listed (see the module documentation for the
-/// differences to AGESA). Zero-sized holes are dropped.
+/// Build the sorted physical memory map below `top` from 9/9 holes.
+/// Rejects overlapping holes, reserves unknown hole types, and always
+/// reserves `[0xFD_0000_0000, 1 TiB)` when DRAM reaches it. Zero-sized
+/// holes are dropped.
 pub fn memory_map(
     variant: Variant,
     top: u64,

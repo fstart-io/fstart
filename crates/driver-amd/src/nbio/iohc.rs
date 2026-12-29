@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The IOHC of a die (ZP: Zeppelin, Naples; RV: Picasso) or IOD quadrant
-//! (SSP: Rome; GN: Milan): the DRAM map it routes by, the MMIO BARs of the
-//! NBIO blocks behind it (PSP, SMU, IOAPIC, IOMMU) and its root complex
-//! registers, all in SMN, at the same addresses on every Family 17h/19h
-//! SoC (names as in the PPR). The addresses are those of IOHC0 / die 0; an
-//! SP3 NBIO quadrant relocates them through its [`SmnAccess`].
-//!
-//! The IOHC steps of an SP3 NBIO on the shared IOHC registers
-//! ([`crate::nbio::iohc`], IOHC0 / die addresses that [`Nbio`]'s
-//! [`SmnAccess`] moves to its quadrant): TOM/TOM2/TOM3, bus number, bus
-//! routes and the SMU/PSP/IOAPIC BARs (NBIO_SMU §3.5, PSP_APOB §3.2).
+//! IOHC DRAM map (TOM/TOM2/TOM3), bus routing, and PSP/SMU/IOAPIC BARs.
 use super::Nbio;
 use crate::cpu::Silicon;
 use crate::df::topology::RootBridge;
@@ -219,7 +209,6 @@ pub const IOAPIC_BAR: Bar<IoapicBar::Register> =
 pub const PSP_BAR_SIZE: u64 = 1 << 20;
 pub const SMU_BAR_SIZE: u64 = 1 << 20;
 
-/// The low half [`map_psp`] programs for `base`.
 pub fn psp_bar(base: u32) -> tock_registers::fields::FieldValue<u32, PspBar::Register> {
     PspBar::BASE.val(base >> 20) + PspBar::LOCK::SET + PspBar::ENABLE::SET
 }
@@ -437,7 +426,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
             .modify(CfgIohcPci::D0F2_ENABLE::CLEAR);
     }
 
-    /// The SMU BAR, if enabled.
     pub fn smu_bar(&self) -> Option<u64> {
         SMU_BAR.base(self)
     }
@@ -475,7 +463,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         true
     }
 
-    /// The PSP BAR, if enabled.
     pub fn psp_bar(&self) -> Option<u64> {
         PSP_BAR.base(self)
     }
@@ -513,7 +500,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         true
     }
 
-    /// The NBIO IOAPIC base, if enabled.
     pub fn ioapic_bar(&self) -> Option<u64> {
         IOAPIC_BAR.base(self)
     }
@@ -579,7 +565,6 @@ mod tests {
         assert_eq!(space.get(NB_LOWER_TOP_OF_DRAM2), 0xff80_0001);
         assert_eq!(space.get(NB_UPPER_TOP_OF_DRAM2), 0x1ff);
         assert_eq!(space.get(NB_MMIOBASE), 0x0101_0000);
-        // No TOM2.
         let (space, _slot1) = tom(
             TopStyle::MmioWindow,
             DramTops {

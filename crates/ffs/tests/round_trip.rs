@@ -976,10 +976,6 @@ fn test_bootblock_digest_valid_after_anchor_patch() {
         .expect("config digest should be valid");
 }
 
-// ---------------------------------------------------------------------------
-// LZ4 compression tests
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_lz4_compressed_segment_round_trip() {
     let (signing_key, vk) = dev_keypair();

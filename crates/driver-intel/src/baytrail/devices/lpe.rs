@@ -1,5 +1,3 @@
-//! LPE audio (00:15.0) (coreboot `lpe.c`).
-
 use super::{AcpiModeDevice, Function, bar0};
 use crate::baytrail::iosf::{Iosf, LPE};
 use crate::baytrail::pmc::{self, PLT_CLK_CTL};
@@ -17,14 +15,12 @@ const PCICFGCTR1: u32 = 0x500;
 const PCI_CFG_DIS: u32 = 1 << 0;
 const ACPI_INT_EN: u32 = 1 << 1;
 
-/// The platform clock feeding the audio codec.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodecClock {
     Mhz19p2,
     Mhz25,
 }
 
-/// LPE policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LpeConfig {
     /// Codec clock and the platform clock pin (0-5) carrying it.
@@ -32,7 +28,6 @@ pub struct LpeConfig {
     pub acpi_mode: bool,
 }
 
-/// Whether the firmware window must stay reserved.
 pub fn present() -> bool {
     Function::Lpe.device().is_present()
 }
@@ -46,7 +41,6 @@ pub fn init<P: ConfigRegionAccess>(
     if !lpe.is_present() {
         return;
     }
-    // The firmware window, in config space and for C0 and later in MMIO.
     lpe.write32(FIRMWARE_PCI_BASE, FIRMWARE_BASE as u32);
     lpe.write32(FIRMWARE_PCI_LENGTH, FIRMWARE_SIZE as u32);
     if crate::baytrail::stepping() >= crate::baytrail::Stepping::C0

@@ -1,31 +1,10 @@
-//! Option overrides in CMOS RAM, the battery-backed bytes of the mc146818
-//! RTC.
+//! Option overrides in mc146818 CMOS RAM (bank 0).
 //!
-//! Nothing about the options is declared: an override is a record of its
-//! key's hash and its value, in a window of bank 0 the platform does not
-//! use otherwise. Any knob can be stored, only the values the user changed
-//! take space, and a later firmware with more knobs reads the same records.
-//!
-//! ```text
-//! first                                                last-1  last
-//! | tag | hash lo | hash hi | value (LE) | ... | 0 | ... | sum hi | sum lo |
-//! ```
-//!
-//! A record's `tag` says where its value is: `0x80 | value` holds a value
-//! below 128 itself, 1 to 4 is the number of value bytes after the hash; 0
-//! ends the records. An on/off or a choice is three bytes. The window's
-//! last two bytes hold the byte sum of the others, big-endian, as coreboot
-//! sums its CMOS. While the sum does not match (a new board, a dead
-//! battery, cleared CMOS) the window holds no overrides and the board's
-//! values boot; the first write starts it afresh.
-//!
-//! The window only has room for what differs from the board's values:
-//! whoever stores an option [`Cmos::remove`]s it when it is the board's
-//! value again.
-//!
-//! CMOS outlives a firmware update and is cleared by a jumper or the
-//! battery; anything in ring 0 can write it, so it is for options whose
-//! wrong value only costs a boot, not for security policy.
+//! Wire format in `first..=last`:
+//! `| tag | hash lo | hash hi | value (LE) | ... | 0 | ... | sum hi | sum lo |`
+//! `tag` is `0x80 | value` for values < 128, `1..=4` for trailing LE value
+//! bytes, or `0` to terminate. Last two bytes are the big-endian byte sum.
+//! Ring 0 can write CMOS, so do not store security policy here.
 
 use crate::{Meta, Source, SourceError};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -67,14 +46,10 @@ pub struct Window {
 
 /// The clock registers, `0x00..=0x0d`.
 const CLOCK_END: u8 = 0x0e;
-/// The tag, the hash's two bytes.
 const HEADER: usize = 3;
-/// The longest value.
 const VALUE: usize = 4;
-/// The tag of a value it holds itself.
 const INLINE: u8 = 0x80;
 
-/// The bytes the record of `value` takes.
 pub const fn record_size(value: u32) -> usize {
     if value < INLINE as u32 {
         HEADER
@@ -93,12 +68,10 @@ impl Window {
             && (self.last - self.first + 1) as usize >= HEADER + VALUE + 2
     }
 
-    /// The record bytes, before the checksum.
     const fn records(&self) -> core::ops::Range<u8> {
         self.first..self.last - 1
     }
 
-    /// The bytes the window has for records ([`record_size`]).
     pub const fn capacity(&self) -> usize {
         (self.last - 1 - self.first) as usize
     }
@@ -136,16 +109,12 @@ where
     None
 }
 
-/// Why a write failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteError {
-    /// The records no longer fit the window.
     Full,
-    /// The bytes read back differ.
     Readback,
 }
 
-/// The option records in a window of a CMOS bank.
 pub struct Cmos<R: Ram> {
     window: Window,
     ram: R,
@@ -162,7 +131,6 @@ impl<R: Ram> Cmos<R> {
             .fold(0u16, |sum, i| sum.wrapping_add(u16::from(self.ram.read(i))))
     }
 
-    /// Whether the stored checksum matches the records.
     pub fn valid(&self) -> bool {
         let at = self.window.last - 1;
         let raw = [self.ram.read(at), self.ram.read(at + 1)];
@@ -223,9 +191,6 @@ impl<R: Ram> Cmos<R> {
         }
     }
 
-    /// The window's records without `key`'s, then `key`'s if it has a
-    /// `value`: built in a window-sized buffer, then written back with the
-    /// sum.
     fn rewrite(&self, key: &str, value: Option<u32>) -> Result<(), WriteError> {
         let name = hash(key);
         let mut bytes = [0u8; 0x80];

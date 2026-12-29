@@ -1,10 +1,3 @@
-//! Bay Trail GPIO: three pad communities (north core, south core and
-//! suspend), each with per-pad configuration in IOBASE MMIO, and legacy
-//! I/O registers at GPIO_BASE for the south core and suspend banks.
-//!
-//! Boards describe each bank as a list of [`Pad`]s indexed by GPIO number
-//! (not pad number); the bank's lookup table maps it to the pad.
-
 use super::{GPIO_BASE, IO_BASE};
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -60,18 +53,14 @@ register_structs! {
     }
 }
 
-/// Pad configuration word 0 power-on defaults.
 pub const CONF0_DEFAULT: u32 = PAD_CONF0::MASK2_DISABLE::SET.value
     | PAD_CONF0::SLOW_GLITCH_FILTER::SET.value
     | PAD_CONF0::FAST_GLITCH_FILTER::SET.value
     | PAD_CONF0::HYST_DISABLE::SET.value
     | PAD_CONF0::HYST_CTRL.val(2).value
     | PAD_CONF0::FLOP_BYPASS::SET.value;
-/// Pad configuration word 1 power-on default.
 pub const CONF1_DEFAULT: u32 = 0x8000;
-/// Input enabled, output disabled.
 pub const VAL_INPUT: u32 = PAD_VAL::OUTPUT_DISABLE::SET.value;
-/// Output enabled, input disabled.
 pub const VAL_OUTPUT: u32 = PAD_VAL::INPUT_DISABLE::SET.value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +83,6 @@ const fn pull(pull: Pull, strength: Strength) -> u32 {
         | PAD_CONF0::PULL_STRENGTH.val(strength as u32).value
 }
 
-/// One GPIO's pad and legacy configuration (coreboot `soc_gpio_map`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pad {
     pub conf0: u32,
@@ -102,10 +90,8 @@ pub struct Pad {
     pub val: u32,
     /// Legacy I/O owns the GPIO (`use_sel`) instead of the pad MMIO.
     pub legacy: bool,
-    /// Legacy direction: input.
     pub input: bool,
     pub level: bool,
-    /// Positive and negative edge detection.
     pub tpe: bool,
     pub tne: bool,
     pub wake: bool,
@@ -133,7 +119,6 @@ impl Pad {
         }
     }
 
-    /// Native function `func` (`GPIO_FUNC(func, pull, strength)`).
     pub const fn func(func: u32, p: Pull, s: Strength) -> Self {
         Self::base(
             PAD_CONF0::FUNC.val(func).value | pull(p, s) | CONF0_DEFAULT,
@@ -141,19 +126,16 @@ impl Pad {
         )
     }
 
-    /// Native function `func`, no pull (`GPIO_FUNCn`).
     pub const fn native(func: u32) -> Self {
         Self::func(func, Pull::None, Strength::K20)
     }
 
-    /// MMIO GPIO input (`GPIO_INPUT_*`).
     pub const fn input(p: Pull, s: Strength) -> Self {
         let mut pad = Self::base(pull(p, s) | CONF0_DEFAULT, VAL_INPUT);
         pad.is_gpio = true;
         pad
     }
 
-    /// Legacy-I/O GPIO input without pull (`GPIO_INPUT_LEGACY`).
     pub const fn input_legacy() -> Self {
         let mut pad = Self::input(Pull::None, Strength::K20);
         pad.legacy = true;
@@ -161,7 +143,6 @@ impl Pad {
         pad
     }
 
-    /// Legacy-I/O GPIO output (`GPIO_OUT_LOW`/`GPIO_OUT_HIGH`).
     pub const fn output(high: bool) -> Self {
         let value = if high { PAD_VAL::VALUE::SET.value } else { 0 };
         let mut pad = Self::base(CONF0_DEFAULT, VAL_OUTPUT | value);
@@ -171,13 +152,10 @@ impl Pad {
         pad
     }
 
-    /// Not connected: driven high (`GPIO_NC`).
     pub const fn nc() -> Self {
         Self::output(true)
     }
 
-    /// Direct IRQ input to the APIC (`GPIO_DIRQ*`): level or edge, and the
-    /// edges that trigger.
     pub const fn direct_irq(
         p: Pull,
         s: Strength,
@@ -209,30 +187,23 @@ impl Pad {
         pad
     }
 
-    /// Falling-edge ACPI SCI, also a wake source (`GPIO_ACPI_SCI`).
     pub const fn acpi_sci() -> Self {
         Self::acpi(true, true, false)
     }
 
-    /// Falling-edge wake source (`GPIO_ACPI_WAKE`).
     pub const fn acpi_wake() -> Self {
         Self::acpi(false, true, false)
     }
 
-    /// Falling-edge SMI (`GPIO_ACPI_SMI`).
     pub const fn acpi_smi() -> Self {
         Self::acpi(false, false, true)
     }
 }
 
-/// A GPIO community.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bank {
-    /// North core (GPIO_S0_NC), 27 GPIOs, no legacy interface.
     Ncore,
-    /// South core (GPIO_S0_SC), 102 GPIOs.
     Score,
-    /// Suspend well (GPIO_S5), 44 GPIOs.
     Ssus,
 }
 
@@ -252,7 +223,6 @@ const SSUS_TO_PAD: [u8; 44] = [
     27, 22, 21, 24, 25, 26, 51, 56, 54, 49, 55, 48, 57, 50, 58, 52, 53, 59, 40,
 ];
 
-// Legacy I/O registers of a 32-GPIO set, 0x20 apart.
 const LEGACY_USE_SEL: u16 = 0x00;
 const LEGACY_IO_SEL: u16 = 0x04;
 const LEGACY_GP_LVL: u16 = 0x08;
@@ -260,7 +230,6 @@ const LEGACY_TPE: u16 = 0x0c;
 const LEGACY_TNE: u16 = 0x10;
 const LEGACY_TS: u16 = 0x14;
 const LEGACY_WAKE_EN: u16 = 0x18;
-/// Direct IRQ routing registers, from the pad base.
 const DIRQ_OFFSET: usize = 0x980;
 
 impl Bank {
@@ -272,7 +241,6 @@ impl Bank {
         }
     }
 
-    /// MMIO base of the community's pads.
     pub const fn pad_base(self) -> usize {
         IO_BASE as usize
             + match self {
@@ -290,7 +258,6 @@ impl Bank {
         }
     }
 
-    /// GPIOs whose GPIO function is function 1 rather than 0.
     const fn function1(self, gpio: usize) -> bool {
         match self {
             Bank::Ncore => false,
@@ -306,15 +273,11 @@ impl Bank {
         unsafe { &*((self.pad_base() + 16 * pad) as *const PadRegs) }
     }
 
-    /// The registers of GPIO `gpio`.
     pub fn gpio(self, gpio: usize) -> &'static PadRegs {
         self.pad(usize::from(self.to_pad()[gpio]))
     }
 
-    /// Program the bank from `pads`, indexed by GPIO number (coreboot
-    /// `setup_gpios`).
     pub fn configure(self, pads: &[Pad]) {
-        // Per 32-GPIO set: use_sel, io_sel, gp_lvl, tpe, tne, wake_en.
         let mut legacy = [[0u32; 6]; 4];
         for (gpio, cfg) in pads.iter().take(self.to_pad().len()).enumerate() {
             let (set, bit) = (gpio / 32, gpio % 32);
@@ -365,7 +328,6 @@ impl Bank {
         }
     }
 
-    /// Route the 16 direct IRQs of the bank to IOAPIC inputs.
     pub fn set_direct_irqs(self, dirq: &[u8; 16]) {
         // SAFETY: the bank's 16-byte DIRQ register block in IOBASE.
         let window =
@@ -375,14 +337,10 @@ impl Bank {
         }
     }
 
-    /// Select native function `func` of pad `pad` (romstage helpers
-    /// `score_select_func` and friends).
     pub fn select_function(self, pad: usize, func: u32) {
         self.pad(pad).conf0.modify(PAD_CONF0::FUNC.val(func));
     }
 
-    /// Make pad `pad` a function 0 input without internal pull, for
-    /// reading straps before DRAM.
     pub fn strap_input(self, pad: usize) {
         let regs = self.pad(pad);
         regs.conf0.modify(
@@ -391,13 +349,11 @@ impl Bank {
         regs.val.set(VAL_INPUT);
     }
 
-    /// The input level of a pad configured as GPIO input.
     pub fn level(self, pad: usize) -> bool {
         self.pad(pad).val.is_set(PAD_VAL::VALUE)
     }
 }
 
-/// South core pads the SoC itself needs before ramstage.
 pub mod score_pad {
     pub const UART_RXD: usize = 82;
     pub const UART_TXD: usize = 83;
@@ -406,7 +362,6 @@ pub mod score_pad {
     pub const SOC_DDI1_VDDEN: usize = 16;
 }
 
-/// A board's GPIO configuration (coreboot `soc_gpio_config`).
 #[derive(Debug, Clone, Copy)]
 pub struct GpioConfig {
     pub ncore: &'static [Pad],
@@ -430,8 +385,6 @@ impl GpioConfig {
         }
     }
 
-    /// PMC GPIO_ROUT: suspend GPIOs 0-7 and south core GPIOs 0-7, SMI over
-    /// SCI (coreboot `setup_gpio_route`).
     pub fn smi_sci_route(&self) -> u32 {
         const ROUTE_SMI: u32 = 1;
         const ROUTE_SCI: u32 = 2;
@@ -445,7 +398,6 @@ impl GpioConfig {
         })
     }
 
-    /// Program every bank, the direct IRQs and the TAP pads.
     pub fn apply(&self) {
         Bank::Ncore.configure(self.ncore);
         Bank::Score.configure(self.score);
@@ -479,7 +431,6 @@ mod tests {
 
     #[test]
     fn pad_words_match_the_reference_macros() {
-        // GPIO_FUNC(0, PULL_UP, 20K) and PAD_CONFIG0_DEFAULT.
         assert_eq!(CONF0_DEFAULT, 0x2003_c800);
         assert_eq!(Pad::func(0, Pull::Up, Strength::K20).conf0, 0x2003_cc80);
         assert_eq!(Pad::nc().val, 0x5);

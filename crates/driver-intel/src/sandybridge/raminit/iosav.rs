@@ -1,11 +1,4 @@
 //! IOSAV: the memory controller's DRAM command sequencer
-//! (coreboot `raminit_iosav.c`).
-//!
-//! A sequence is 1..=4 sub-sequences, each one DRAM command repeated with a
-//! gap, an address update rule and a wait afterwards. Loading a sequence
-//! returns a [`ProgrammedSeq`] handle carrying its target bank and length
-//! (callers must not reuse a handle after writing another sequence to the same
-//! bank).
 
 use super::Ctrl;
 use crate::sandybridge::regs::{
@@ -32,7 +25,6 @@ pub enum Command {
     NopNoOdt = 0xf207 & !(0xff << 8),
 }
 
-/// Target memory-controller bank for an IOSAV sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McTarget {
     Channel(usize),
@@ -48,7 +40,6 @@ impl McTarget {
     }
 }
 
-/// Data direction of a sub-sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
     None,
@@ -56,7 +47,6 @@ pub enum Dir {
     Write,
 }
 
-/// One sub-sequence (coreboot `struct iosav_ssq`).
 #[derive(Debug, Clone, Copy)]
 pub struct Ssq {
     pub command: Command,
@@ -72,7 +62,6 @@ pub struct Ssq {
     pub update: Update,
 }
 
-/// Address update rule (IOSAV_n_ADDR_UPDATE).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Update {
     pub inc_addr_1: bool,
@@ -197,7 +186,6 @@ fn wait_bank(mch: &Mchbar, bank: usize) {
     }
 }
 
-/// Stateless IOSAV sequencer handle over [`Mchbar`].
 #[derive(Clone, Copy)]
 pub struct Iosav<'a> {
     mch: &'a Mchbar,

@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix silicon initialization through [`Init`]:
-//! [`Init::init_fch`] checks the SMU, routes the root complex and runs the
-//! NBIO early init ([`super::fabric`]), logs the memory map, sets up the
-//! FCH, the board's early GPIOs and the eSPI link and stages the USB setup
-//! ([`super::fch`]); [`Init::train_dxio`] trains the board's ports
-//! ([`super::mpio`]) and starts USB; [`Init::init_chipset`] programs the
-//! GPU's DRAM map ([`super::gfx`]) and the SMU ([`super::cpu::init_smu`]),
-//! and the CPU steps bring up every thread ([`super::cpu`]). The late steps
-//! are the PSP's commands, SMM and the tables ([`super::late`],
-//! [`super::tables`]).
 use super::{Config, ECAM, ECAM_BUSES, Phoenix, fabric::Routed};
 use crate::soc::{Ctx, Entered, Fabric, Hw, Init, Soc as _};
 use fstart_arch::x86::cpu::msr::NativeMsr;
@@ -27,16 +17,12 @@ use fstart_driver_amd::{
 use fstart_log::Hex;
 use fstart_pci::ecam::GlobalEcam;
 
-/// What the chipset step leaves for the CPU steps.
 pub struct Chipset {
-    /// The root bridge as routed.
     pub(super) routed: Routed,
     pub(super) cpu: super::cpu::Cpus,
     mpio: super::mpio::Trained,
 }
 
-/// What the late steps keep: the root bridge, the PSP and the bridges'
-/// interrupt routes ([`super::late::Late`]), the BSP's APIC ID.
 pub struct State {
     pub(super) routed: Routed,
     pub(super) late: super::late::Late,
@@ -44,12 +30,10 @@ pub struct State {
 }
 
 impl State {
-    /// The PCI bridges that will have devices in the DSDT.
     pub fn bridges(&self) -> &[crate::acpi::prt::Bridge] {
         &self.late.routes
     }
 
-    /// Resolve a board port to the physical control registers assigned by MPIO.
     pub fn physical_port(
         &self,
         port: fstart_driver_amd::dxio::phx::Port,
@@ -71,19 +55,12 @@ impl Init for Phoenix {
     type Hw = Hw<Self>;
     type Lanes<'a> = super::mpio::Lanes<'a>;
     type Runtime = ();
-    /// The root bridge as routed, for enumeration and the tables
-    /// ([`Routed::fabric`]), and the USB setup staged in the SMU for after
-    /// MPIO ([`super::fch::usb_after_training`]).
     type FchUp = (Routed, fstart_driver_amd::fch::tacoma::usb::Staged);
-    /// The trained ports, and the routed root bridge the later steps need.
     type Trained = (Routed, super::mpio::Trained);
     type Chipset = Chipset;
     type Cpu = super::cpu::Cpu;
     type State = State;
 
-    /// ECAM, then the console: legacy decode, AOAC power of the AMBA bus
-    /// and the console UART, its pads. The FCH has no PM index:
-    /// the ACPI MMIO decode is on from reset.
     fn enter(config: &Config, msr: &NativeMsr) -> Entered<Self> {
         fstart_driver_amd::fch::post_native(0x30);
         fstart_driver_amd::ccx::msr::enable_ecam(msr, ECAM, ECAM_BUSES);
@@ -124,16 +101,10 @@ impl Init for Phoenix {
         }
     }
 
-    /// Read as Raven's: the APOB from its header's first entry, without the
-    /// server SoCs' hole types. The late PSP session uses its MMIO BAR.
     fn psp(_: &Hw<Self>) -> psp::Variant {
         psp::Variant::Rv
     }
 
-    /// The SMU answers, the DF routes the root complex, the NBIO early
-    /// init; the memory map, then the FCH ([`super::fch::init`]), the
-    /// board's early GPIOs, the eSPI link and the USB setup staged for after
-    /// MPIO.
     #[inline]
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<Self::FchUp, &'static str> {
         let die = &ctx.hw.dies[0];
@@ -184,8 +155,6 @@ impl Init for Phoenix {
         Ok((routed, usb))
     }
 
-    /// The board's ports through MPIO, then USB (SMU 0x2B), which starts
-    /// after training.
     async fn train_dxio<'a, 'b>(
         ctx: &'a Ctx<'a, Self>,
         (routed, usb): Self::FchUp,
@@ -198,7 +167,6 @@ impl Init for Phoenix {
         Ok((routed, trained))
     }
 
-    /// The GPU's DRAM map, then the SMU's power init.
     fn init_chipset(
         ctx: &Ctx<'_, Self>,
         trained: (Routed, super::mpio::Trained),
@@ -230,7 +198,6 @@ impl Init for Phoenix {
         cpu.errors()
     }
 
-    /// The PMFW features, then the late steps' state.
     #[inline]
     fn cpus_up(
         ctx: &Ctx<'_, Self>,
@@ -252,8 +219,6 @@ impl Init for Phoenix {
         state.routed.fabric(Self::pci_segment(ctx.hw))
     }
 
-    /// The GPU's bridge: the legacy VGA display is the GPU, not a display
-    /// behind one of the board's ports.
     fn display_port(
         _: &Ctx<'_, Self>,
         _: &State,
@@ -262,7 +227,6 @@ impl Init for Phoenix {
         Some(super::gfx::bridge())
     }
 
-    /// VGAEn to the root bridge, root bridge 0.
     fn route_legacy_vga(
         _: &Ctx<'_, Self>,
         _: &State,
@@ -273,7 +237,6 @@ impl Init for Phoenix {
         df::v4::route_vga(&df, root.fabric_id);
     }
 
-    /// LockDFReg (C2P 0x1B).
     fn after_resources(
         ctx: &Ctx<'_, Self>,
         state: &mut State,
@@ -282,8 +245,6 @@ impl Init for Phoenix {
         super::late::after_resources(ctx, &mut state.late, pci)
     }
 
-    /// The IOAPICs, the vendor's late DF write, USB NBIF straps, and the
-    /// bridges' routes.
     #[inline]
     fn ready_to_boot(
         ctx: &Ctx<'_, Self>,
@@ -296,15 +257,10 @@ impl Init for Phoenix {
         super::late::ready_to_boot(ctx, &mut state.late, pci, state.bsp_apic)
     }
 
-    /// SmmLock (C2P 0x6C).
     fn finalize(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         super::late::finalize(ctx, &mut state.late)
     }
 
-    /// Persist APOB NV + CMOS memory-context-restore sign-off (as the RS
-    /// SoCs do: sign-off happens once the boot is ready for the payload),
-    /// then the PSP BootDone hook. Every image keeps its vendor's APCB,
-    /// whose ABL restores the training from that entry.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         super::late::keep_memory_context(ctx, &state.late);
         super::late::boot_done(ctx, &mut state.late);
@@ -312,8 +268,6 @@ impl Init for Phoenix {
     }
 }
 
-/// The FCH setup the console needs: legacy decode, AOAC power of the AMBA
-/// bus and the console UART, its pads.
 #[inline]
 fn console_pre_init(
     fch: &Native<Tsc>,

@@ -1,10 +1,4 @@
 //! DDR2 PHY calibration: DLL timing, RCOMP, ODT, receive enable,
-//! enhanced mode, power settings, and DQ/DQS programming.
-//!
-//! Full port of coreboot `raminit.c` functions: `sdram_dlltiming`,
-//! `sdram_rcomp`, `sdram_odt`, `sdram_rcompupdate`, `sdram_rcven`,
-//! `sdram_new_trd`, `sdram_enhancedmode`, `sdram_powersettings`,
-//! `sdram_programddr`, `sdram_programdqdqs`, `sdram_periodic_rcomp`.
 
 #![expect(
     clippy::needless_range_loop,
@@ -20,21 +14,12 @@ use tock_registers::LocalRegisterCopy;
 // The ICH7 early phase enables this device before Pineview raminit.
 use crate::ich7::HPET;
 
-// ===================================================================
-// PLL calibration tables (from coreboot sdram_calibratepll)
-// ===================================================================
-
-/// Build the PLL parameter tables and program clock/cmd/ctrl/dq/dqs
-/// output DLLs with HPLL/MPLL calibration values.
-///
-/// Ported from coreboot `sdram_calibratepll()`.
 fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     let mut pll = PllParam::default();
 
     // DDR667 = index 0, DDR800 = index 1.
     let f = si.selected_timings.mem_clock as usize;
 
-    // PI delay tables (72 entries per frequency).
     static PI_667: [u8; 72] = [
         3, 3, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
         4, 4, 5, 5, 5, 5, 7, 7, 7, 7, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -151,13 +136,11 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
         pll.clkdelay[f][i] = clkd_src[i];
     }
 
-    // Disable Dynamic DQS Slave Setting Per Rank.
     let v = mch.read8(mchbar::CSHRDQSCMN);
     mch.write8(mchbar::CSHRDQSCMN, v & !(1 << 7));
     let v = mch.read16(mchbar::CSHRPDCTL4);
     mch.write16(mchbar::CSHRPDCTL4, (v & !0x3FFF) | 0x1FFF);
 
-    // clkset0 (index 0).
     let v = mch.read16(mchbar::C0CKTX);
     mch.write16(
         mchbar::C0CKTX,
@@ -169,7 +152,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     let v = mch.read8(mchbar::C0TXCK0DLL);
     mch.write8(mchbar::C0TXCK0DLL, (v & !0x3F) | pll.pi[f][0]);
 
-    // clkset1 (index 1).
     let v = mch.read32(mchbar::C0CKTX);
     mch.write32(
         mchbar::C0CKTX,
@@ -181,7 +163,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     let v = mch.read8(mchbar::C0TXCK1DLL);
     mch.write8(mchbar::C0TXCK1DLL, (v & !0x3F) | pll.pi[f][1]);
 
-    // CMD (index 2).
     let v = mch.read8(mchbar::C0CMDTX1);
     let cmd_bits = (pll.dbsel[f][2] << 5) | (pll.dben[f][2] << 6);
     mch.write8(mchbar::C0CMDTX1, (v & !(3 << 5)) | cmd_bits);
@@ -196,7 +177,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     let v = mch.read8(mchbar::C0TXCMD1DLL);
     mch.write8(mchbar::C0TXCMD1DLL, (v & !0x3F) | pi);
 
-    // CTRL (index 4).
     let pi = pll.pi[f][4];
     let v = mch.read32(mchbar::C0CTLTX2);
     let ctrl = ((pll.dbsel[f][4] as u32) << 20)
@@ -211,7 +191,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     let v = mch.read8(mchbar::C0TXCTL1DLL);
     mch.write8(mchbar::C0TXCTL1DLL, (v & !0x3F) | pi);
 
-    // CTRL2/3 (index 4).
     let v = mch.read32(mchbar::C0CMDTX2);
     let ctrl23 = ((pll.dbsel[f][4] as u32) << 12)
         | ((pll.dben[f][4] as u32) << 13)
@@ -225,7 +204,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     let v = mch.read8(mchbar::C0TXCTL3DLL);
     mch.write8(mchbar::C0TXCTL3DLL, (v & !0x3F) | pi);
 
-    // DQS lanes (indices 40..71).
     for i in 0..32u8 {
         let clk = (i + 40) as usize;
         let rank = (i % 4) as u32;
@@ -248,7 +226,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
         mch.write8(base, (v & !0x3F) | pll.pi[f][clk]);
     }
 
-    // DQ lanes (indices 8..39).
     for i in 0..32u8 {
         let clk = (i + 8) as usize;
         let rank = (i % 4) as u32;
@@ -272,9 +249,6 @@ fn calibrate_pll(si: &SysInfo, mch: &MchBar, pidelay: u8) {
     }
 }
 
-/// Hardware HMC calibration.
-///
-/// Ported from coreboot `sdram_calibratehwpll()`.
 fn calibrate_hw_pll(si: &mut SysInfo, mch: &MchBar) {
     si.r#async = false;
 
@@ -284,29 +258,18 @@ fn calibrate_hw_pll(si: &mut SysInfo, mch: &MchBar) {
     mch.setbits32(mchbar::CSHRPDCTL, 1 << 3);
     mch.setbits32(mchbar::CSHRPDCTL, 1 << 2);
 
-    // Start hardware HMC calibration.
     mch.setbits32(mchbar::CSHRPDCTL, 1 << 7);
 
-    // Wait until calibration is done.
     while mch.read8(mchbar::CSHRPDCTL) & (1 << 2) == 0 {
         core::hint::spin_loop();
     }
 
-    // Check if calibration failed.
     if mch.read8(mchbar::CSHRPDCTL) & (1 << 3) != 0 {
         si.r#async = true;
     }
 }
 
-// ===================================================================
-// DLL timing
-// ===================================================================
-
-/// Full DLL timing calibration.
-///
-/// Ported from coreboot `sdram_dlltiming()`.
 pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
-    // Configure Master DLL.
     let mstr = if si.selected_timings.mem_clock == MemClock::Ddr667 {
         0x0801_4227u32
     } else {
@@ -318,7 +281,6 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     mch.setbits32(mchbar::CSHRMSTRCTL1, 1 << 15);
     mch.clrbits32(mchbar::CSHRMSTRCTL1, 1 << 15);
 
-    // Enable/disable Master DLLs in order.
     if si.nodll {
         for bit in [0, 2, 4, 8, 10, 12, 14] {
             mch.setbits32(mchbar::CSHRMSTRCTL0, 1u32 << bit);
@@ -329,7 +291,6 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
         }
     }
 
-    // Initialize Transmit DLL PI values.
     if si.nodll {
         let v = mch.read8(mchbar::CREFPI);
         mch.write8(mchbar::CREFPI, (v & !0x3F) | 0x07);
@@ -340,14 +301,12 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
 
     calibrate_pll(si, mch, 0);
 
-    // Enable all modular Slave DLLs.
     mch.setbits32(mchbar::C0DLLPIEN, 1 << 11);
     mch.setbits32(mchbar::C0DLLPIEN, 1 << 12);
     for i in 0..8u32 {
         mch.setbits32(mchbar::C0DLLPIEN, (1 << 10) >> i);
     }
 
-    // Enable DQ/DQS output.
     mch.setbits32(mchbar::C0SLVDLLOUTEN, 1 << 0);
     mch.write16(mchbar::CSPDSLVWT, 0x5005);
     let v = mch.read16(mchbar::CSHRPDCTL2);
@@ -364,14 +323,11 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
         calibrate_hw_pll(si, mch);
     }
 
-    // Disable Dynamic Diff Amp.
     mch.clrbits32(mchbar::C0STATRDCTRL, 1 << 22);
 
-    // Init transmit FIFO.
     let v = mch.read8(mchbar::C0MISCCTL);
     mch.write8(mchbar::C0MISCCTL, v & !(1 << 1));
 
-    // Gate/ungate mdclk.
     mch.setbits32(mchbar::CSHWRIOBONUS, 3 << 6);
     let v = mch.read8(mchbar::CSHWRIOBONUS);
     mch.write8(mchbar::CSHWRIOBONUS, v & !(1 << 5));
@@ -380,16 +336,12 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::CSHRFIFOCTL);
     mch.write8(mchbar::CSHRFIFOCTL, (v & !0x3F) | 0x1A);
 
-    // Enable write pointer count.
     mch.setbits32(mchbar::CSHRFIFOCTL, 1 << 0);
 
-    // Set DDR3 Reset Enable bit.
     mch.setbits32(mchbar::CSHRDDR3CTL, 1 << 0);
 
-    // Configure DQS-DQ Transmit.
     mch.write32(mchbar::CSHRDQSTXPGM, 0x0055_1803);
 
-    // Enable clock groups (all clocks on).
     let c0cktx_clkgate: [[u8; 4]; 2] = [[0x3f, 0x38, 0x07, 0x00], [0x3f, 0x3c, 0x27, 0x24]];
     let pop_idx = ((si.dimm_populated(1) as usize) << 1) | (si.dimm_populated(0) as usize);
     let platform_idx = if si.is_sodimm() { 1 } else { 0 };
@@ -397,11 +349,9 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     let v = mch.read32(mchbar::C0CKTX);
     mch.write32(mchbar::C0CKTX, (v & !(0x3F << 24)) | (reg8 << 24));
 
-    // Enable DDR command output buffers.
     let v = mch.read8(mchbar::C0CMDTX1);
     mch.write8(mchbar::C0CMDTX1, v & !(1 << 0));
 
-    // Disable outputs for unpopulated ranks.
     let mut rank_mask: u16 = 0;
     for r in 0..4u16 {
         let dimm = (r / 2) as usize;
@@ -418,10 +368,6 @@ pub fn dll_timing(si: &mut SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: DLL timing calibrated");
 }
 
-// ===================================================================
-// RCOMP (Resistance Compensation)
-// ===================================================================
-
 /// Addresses of the 7 RCOMP control groups (group 1 does not exist).
 const RCOMPCTL: [u32; 7] = [
     mchbar::C0RCOMPCTRL0,
@@ -433,9 +379,6 @@ const RCOMPCTL: [u32; 7] = [
     mchbar::C0RCOMPCTRL6,
 ];
 
-/// Full RCOMP calibration.
-///
-/// Ported from coreboot `sdram_rcomp()`.
 pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
     let rcompslew: u8 = 0x0A;
 
@@ -460,7 +403,6 @@ pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         0x1904_2827u32
     };
 
-    // Program per-group registers.
     for i in 0..7usize {
         if i == 1 {
             continue;
@@ -494,7 +436,6 @@ pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
             mch.write8(base + 0x14, (v & !0x03) | RCOMPDELAY2[dc]);
         }
 
-        // Clear slew base / LUTs.
         let mut slew = LocalRegisterCopy::<u16, rcomp_regs::SLEW_BASE_REG::Register>::new(
             mch.read16(base + rcomp_regs::SLEW_BASE),
         );
@@ -511,14 +452,12 @@ pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         }
     }
 
-    // ODT record.
     let odt_record = if si.dimm_config[0] == 0 { 0x00 } else { 0x36 };
     let v = mch.read8(mchbar::C0ODTRECORDX);
     mch.write8(mchbar::C0ODTRECORDX, (v & !0x3F) | odt_record);
     let v = mch.read8(mchbar::C0DQSODTRECORDX);
     mch.write8(mchbar::C0DQSODTRECORDX, (v & !0x3F) | odt_record);
 
-    // Clear per-group override/offset fields.
     for i in 0..7usize {
         if i == 1 {
             continue;
@@ -542,7 +481,6 @@ pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         let v = mch.read8(base + 0x24 + 2);
         mch.write8(base + 0x24 + 2, v & !0x1F);
 
-        // SCOMP override.
         mch.write16(base + 0x10, RCOMPF[i]);
         mch.write16(base + 0x20, 0x1219);
         mch.write16(base + 0x20 + 2, 0x000C);
@@ -589,14 +527,12 @@ pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         mch.write8(RCOMPCTL[i] + 2, v & !0x71);
     }
 
-    // Start RCOMP and wait.
     if mch.read32(mchbar::COMPCTRL1) & (1 << 30) == 0 {
         mch.setbits32(mchbar::COMPCTRL1, 1 << 0);
         while mch.read8(mchbar::COMPCTRL1) & 1 != 0 {
             core::hint::spin_loop();
         }
 
-        // Read back RCOMP results and program slew base + LUTs.
         let xcomp = LocalRegisterCopy::<u32, rcomp_regs::XCOMP_REG::Register>::new(
             mch.read32(mchbar::XCOMP),
         );
@@ -657,7 +593,6 @@ pub fn rcomp(si: &SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         program_rcomp_luts(si, mch, lutpbase, last_srup, lutnbase, last_srun)?;
     }
 
-    // Start final RCOMP.
     mch.setbits32(mchbar::COMPCTRL1, 1 << 0);
 
     fstart_log::info!("raminit: RCOMP calibration done");
@@ -717,15 +652,7 @@ fn program_rcomp_luts(
     Ok(())
 }
 
-// ===================================================================
-// ODT (On-Die Termination)
-// ===================================================================
-
-/// Full ODT configuration.
-///
-/// Ported from coreboot `sdram_odt()`.
 pub fn odt(si: &SysInfo, mch: &MchBar) {
-    // Compute rank index for the ODT tables.
     let d0_ranks = si.dimms[0]
         .as_ref()
         .map_or(0u8, |d| if d.card_type != 0 { d.ranks } else { 0 });
@@ -781,11 +708,6 @@ pub fn odt(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: ODT configured (rankindex={})", rankindex);
 }
 
-// ===================================================================
-// RCOMP update
-// ===================================================================
-
-/// Check if RCOMP override is needed.
 fn check_rcomp_override(mch: &MchBar) -> bool {
     let xcomp = mch.read32(mchbar::XCOMP);
     let a = ((xcomp & 0x7F00_0000) >> 24) as u8;
@@ -813,9 +735,6 @@ fn check_rcomp_override(mch: &MchBar) -> bool {
     false
 }
 
-/// RCOMP update (post-calibration fixup).
-///
-/// Ported from coreboot `sdram_rcompupdate()`.
 pub fn rcomp_update(_si: &SysInfo, mch: &MchBar) {
     let mut ok = false;
     let v = mch.read8(mchbar::XCOMPDFCTRL);
@@ -847,11 +766,6 @@ pub fn rcomp_update(_si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: RCOMP update done");
 }
 
-// ===================================================================
-// Receive enable calibration
-// ===================================================================
-
-/// Report the lane and delay settings at a failed receive-training step.
 fn rcven_fail(step: &str, lane: u8, coarse: u8, medium: u8, pi: u8) -> Result<(), ServiceError> {
     fstart_log::error!(
         "raminit: RCVEN lane {} failed {}: coarse={} medium={} pi={}",
@@ -864,10 +778,6 @@ fn rcven_fail(step: &str, lane: u8, coarse: u8, medium: u8, pi: u8) -> Result<()
     Err(ServiceError::HardwareError)
 }
 
-/// DQS receive enable training — full port.
-///
-/// Ported from coreboot `sdram_rcven()`. Trains the DQS receive enable
-/// timing for each byte lane by sweeping coarse + medium + PI delay.
 fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
     let v = mch.read8(mchbar::C0RSTCTL);
     mch.write8(mchbar::C0RSTCTL, v & !(3 << 2));
@@ -885,7 +795,6 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         let mut pi: u8 = 0;
         let mut medium: u8 = 0;
 
-        // Set initial coarse.
         program_receive_coarse(mch, coarse.into());
         let v = mch.read16(mchbar::C0RCVMISCCTL2);
         mch.write16(
@@ -898,7 +807,6 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         let mut savemedium: u8;
         let mut savepi = pi;
 
-        // Phase 1: sweep until DQS goes high.
         while !sample_dqs(mch, dqshighaddr, 0, 3) {
             if !rcven_clock(mch, &mut coarse, &mut medium, lane) {
                 return rcven_fail("before DQS-low search", lane, coarse, medium, pi);
@@ -911,7 +819,6 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
             return rcven_fail("before DQS-high search", lane, coarse, medium, pi);
         }
 
-        // Phase 2: continue until DQS stays high.
         while !sample_dqs(mch, dqshighaddr, 1, 3) {
             savecoarse = coarse;
             savemedium = medium;
@@ -929,7 +836,6 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
             (v & !(3 << (lane * 2))) | ((medium as u16) << (lane * 2)),
         );
 
-        // Phase 3: PI sweep.
         while !sample_dqs(mch, dqshighaddr, 1, 3) {
             savepi = pi;
             pi += 1;
@@ -952,7 +858,6 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
             return rcven_fail("after centering", lane, coarse, medium, pi);
         }
 
-        // Phase 4: back off until DQS goes low.
         while !sample_dqs(mch, dqshighaddr, 0, 3) {
             if coarse == 0 {
                 return rcven_fail("finding final DQS-low edge", lane, coarse, medium, pi);
@@ -968,7 +873,6 @@ fn calibrate_rcven(si: &mut SysInfo, mch: &MchBar) -> Result<(), ServiceError> {
         lanecoarse[lane as usize] = coarse;
     }
 
-    // Compute min coarse and program offsets.
     for lane in 0..maxlane as usize {
         if lanecoarse[lane] < minlanecoarse {
             minlanecoarse = lanecoarse[lane];
@@ -1223,7 +1127,6 @@ pub fn sdram_vref_margining(si: &mut SysInfo, mch: &MchBar) -> Result<(), Servic
     Ok(())
 }
 
-/// Sample DQS for the given lane.
 fn sample_dqs(mch: &MchBar, dqshighaddr: u32, highlow: u8, count: u8) -> bool {
     let mut matches = true;
     for _ in 0..count {
@@ -1249,7 +1152,6 @@ fn sample_dqs(mch: &MchBar, dqshighaddr: u32, highlow: u8, count: u8) -> bool {
     matches
 }
 
-/// Advance receive enable clock (medium, then coarse).
 fn rcven_clock(mch: &MchBar, coarse: &mut u8, medium: &mut u8, lane: u8) -> bool {
     if *medium < 3 {
         *medium += 1;
@@ -1269,13 +1171,6 @@ fn rcven_clock(mch: &MchBar, coarse: &mut u8, medium: &mut u8, lane: u8) -> bool
     true
 }
 
-// ===================================================================
-// tRD computation
-// ===================================================================
-
-/// Compute new tRD (read-to-data delay) from rcven results.
-///
-/// Ported from coreboot `sdram_new_trd()`.
 pub fn sdram_new_trd(si: &SysInfo, mch: &MchBar) {
     let raw_tmclk: u32 = if si.selected_timings.mem_clock == MemClock::Ddr667 {
         3000
@@ -1311,7 +1206,6 @@ pub fn sdram_new_trd(si: &SysInfo, mch: &MchBar) {
         3240
     };
 
-    // Compute max rcven delay across lanes.
     let mut maxrcvendelay: u32 = 0;
     for i in 0..8 {
         let mut delay = ((si.coarsedelay >> (i * 2)) & 3) as u32 * tmclk;
@@ -1398,13 +1292,6 @@ pub fn sdram_new_trd(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: tRD={}", trd);
 }
 
-// ===================================================================
-// Enhanced mode
-// ===================================================================
-
-/// Enhanced mode registers.
-///
-/// Ported from coreboot `sdram_enhancedmode()`.
 pub fn sdram_enhanced_mode(si: &SysInfo, mch: &MchBar) {
     mch.setbits8(mchbar::C0ADDCSCTRL, 1 << 0);
     mch.setbits8(mchbar::C0REFRCTRL + 3, 1 << 0);
@@ -1536,15 +1423,7 @@ pub fn sdram_enhanced_mode(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: enhanced mode configured");
 }
 
-// ===================================================================
-// Power settings
-// ===================================================================
-
-/// Full power management settings.
-///
-/// Ported from coreboot `sdram_powersettings()`.
 pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
-    // Thermal sensor.
     mch.write8(mchbar::TSC1, 0x9B);
     let v = mch.read32(mchbar::TSTTP);
     mch.write32(mchbar::TSTTP, (v & !0x00FF_FFFF) | 0x1D00);
@@ -1557,7 +1436,6 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::TCO);
     mch.write8(mchbar::TCO, (v & !(1 << 7)) | (1 << 7));
 
-    // Clock gating.
     mch.clrbits32(mchbar::PMMISC, (1 << 18) | (1 << 0));
     let v = mch.read8(mchbar::SBCTL3 + 3);
     mch.write8(mchbar::SBCTL3 + 3, v & !(1 << 7));
@@ -1587,7 +1465,6 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
         mch.write16(mchbar::GTDPCGC + 2, 0xFFFF);
     }
 
-    // Sequencing.
     let v = mch.read32(mchbar::HPWRCTL1);
     mch.write32(mchbar::HPWRCTL1, (v & !0x1FFF_FFFF) | 0x1F64_3FFF);
     let v = mch.read32(mchbar::HPWRCTL2);
@@ -1595,7 +1472,6 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read16(mchbar::HPWRCTL3);
     mch.write16(mchbar::HPWRCTL3, (v & !(7 << 12)) | (3 << 12));
 
-    // Power.
     let v = mch.read32(mchbar::GFXC3C4);
     mch.write32(mchbar::GFXC3C4, (v & !0xFFFF_0003) | 0x1010_0000);
     let v = mch.read32(mchbar::PMDSLFRC);
@@ -1627,7 +1503,6 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::PMBAK);
     mch.write8(mchbar::PMBAK, v & !(1 << 1));
 
-    // DDR2 CAS LUT.
     static DDR2LUT: [[[u16; 2]; 4]; 2] = [
         [
             [0x0000, 0x0000],
@@ -1685,13 +1560,6 @@ pub fn sdram_power_settings(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: power settings configured");
 }
 
-// ===================================================================
-// Program DDR mode
-// ===================================================================
-
-/// Full DDR mode register programming.
-///
-/// Ported from coreboot `sdram_programddr()`.
 pub fn sdram_program_ddr(mch: &MchBar) {
     let v = mch.read16(mchbar::CLOCKGATINGII);
     mch.write16(mchbar::CLOCKGATINGII, (v & !0x03FF) | 0x0100);
@@ -1705,7 +1573,6 @@ pub fn sdram_program_ddr(mch: &MchBar) {
     let v = mch.read8(mchbar::CSHRWRIOMLNS);
     mch.write8(mchbar::CSHRWRIOMLNS, v & !(3 << 2));
 
-    // Clear per-lane misc bits.
     for lane in 0..8u32 {
         let v = mch.read8(mchbar::ly(mchbar::C0MISCCCTLY_BASE, lane));
         mch.write8(mchbar::ly(mchbar::C0MISCCCTLY_BASE, lane), v & !(7 << 1));
@@ -1761,13 +1628,6 @@ pub fn sdram_program_ddr(mch: &MchBar) {
     fstart_log::info!("raminit: DDR mode programmed");
 }
 
-// ===================================================================
-// Program DQ/DQS
-// ===================================================================
-
-/// Full DQ/DQS output timing programming.
-///
-/// Ported from coreboot `sdram_programdqdqs()`.
 pub fn sdram_program_dqdqs(si: &SysInfo, mch: &MchBar) {
     let mdclk: u32 = if si.selected_timings.mem_clock == MemClock::Ddr667 {
         3000
@@ -1860,13 +1720,6 @@ pub fn sdram_program_dqdqs(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: DQ/DQS programmed");
 }
 
-// ===================================================================
-// Periodic RCOMP
-// ===================================================================
-
-/// Enable periodic RCOMP.
-///
-/// Ported from coreboot `sdram_periodic_rcomp()`.
 pub fn sdram_periodic_rcomp(si: &SysInfo, mch: &MchBar) {
     if si.boot_path != crate::BootPath::WarmReset {
         let v = mch.read8(mchbar::COMPCTRL1);

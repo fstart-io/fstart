@@ -1,35 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! DXIO (PCIe/SATA lane) training and the PCIe setup around it, following
-//! the default path of the vendor AmdNbioPcieZPPei (sp4r2 report
-//! NBIO_PCIE_SMU_ZP section 3).
-//!
-//! The DXIO firmware client is [`crate::dxio`]; this is the Zeppelin
-//! lane mapping and the PCIe and NBIF setup around the training.
-//!
-//! Boards describe the engines of each die with [`Descriptor`]s in die
-//! lanes: on every die lanes 0-15 belong to PCIe core 0 (devices 1.x and
-//! 2.1), lanes 16-31 to PCIe core 1 (devices 3.x and 4.1). For example the
-//! MJ11-EC1 riser-less default x8/x8 split of its reversed x16 slot:
-//!
-//! ```
-//! use fstart_driver_amd::dxio::{Descriptor, SataChannel};
-//! const fn pcie(start: u8, end: u8, device: u8, function: u8) -> Descriptor {
-//!     Descriptor {
-//!         turn_off_unused_lanes: true,
-//!         ..Descriptor::pcie(start, end, device, function)
-//!     }
-//! }
-//! pub const MJ11_EC1: &[Descriptor] = &[
-//!     Descriptor::sata(0, 3, SataChannel::Other),
-//!     pcie(4, 7, 1, 2),   // SlimSAS
-//!     pcie(8, 11, 1, 3),  // M.2
-//!     pcie(12, 13, 1, 4), // I210 #1
-//!     pcie(14, 14, 1, 5), // I210 #2
-//!     pcie(15, 15, 1, 1), // AST2500
-//!     pcie(31, 24, 3, 1),
-//!     pcie(23, 16, 3, 3),
-//! ];
-//! ```
+//! Zeppelin (ZP) DXIO lane mapping and PCIe/NBIF setup (AmdNbioPcieZPPei, sp4r2 NBIO_PCIE_SMU_ZP §3).
 use super::wire::{FwEngine, Heaps};
 use super::{
     Descriptor, DmaArea, Dxio, DxioError, EngineType, Hooks, Hotplug, LinkSpeed, LoopRules,
@@ -138,7 +108,6 @@ const fn wire_to_die_lane(lane: u8) -> u8 {
     if lane > 15 { lane - 4 } else { lane }
 }
 
-/// The wire engines of a die for the DXIO firmware.
 pub fn engines(descriptors: &[Descriptor]) -> Result<Vec<FwEngine, ENGINES>, Error> {
     let valid = |d: &Descriptor| d.lanes().1 < 32 && d.device < 32 && d.function < 8;
     if descriptors.len() > ENGINES || !descriptors.iter().all(valid) {
@@ -273,7 +242,6 @@ fn port_trained(smn: &Smn<impl ConfigRegionAccess>, p: usize) -> bool {
     }
 }
 
-/// Training results of the final engine configuration.
 fn training_done(
     smn: &Smn<impl ConfigRegionAccess>,
     engines: &[FwEngine],
@@ -294,7 +262,6 @@ fn training_done(
     Ok(())
 }
 
-/// The DMA windows of the dies' DXIO firmware, one per die.
 pub struct Buffers<const N: usize>([DmaArea; N]);
 impl<const N: usize> Default for Buffers<N> {
     fn default() -> Self {
@@ -307,7 +274,6 @@ impl<const N: usize> Buffers<N> {
     }
 }
 
-/// The DXIO training of one die.
 struct Training<'a, S, P> {
     die: &'a Die<S, P>,
     descriptors: &'a [Descriptor],
@@ -383,8 +349,6 @@ impl<S: Soc, P: ConfigRegionAccess + Copy> Hooks for Training<'_, S, P> {
 const RULES: LoopRules = sequence::rules(false);
 
 impl<S: Soc, P: ConfigRegionAccess + Copy> Training<'_, S, P> {
-    /// Train the die's engines through `unit`, which [`sequence::setup`]
-    /// started.
     async fn train<M: crate::smu::SmuMessages + ?Sized>(
         &mut self,
         unit: &mut Unit<'_, M>,
@@ -470,7 +434,6 @@ fn pre_training(smn: &Smn<impl ConfigRegionAccess>) {
     apply(smn, nbif_acs());
 }
 
-/// Enable the SATA function of the NBIF.
 fn nbif_sata_enable(smn: &Smn<impl ConfigRegionAccess>) {
     smn.reg(crate::fch::taishan::sata::NBIF_STRAP)
         .modify(crate::fch::taishan::NbifStrap::ENABLE::SET);
@@ -478,7 +441,6 @@ fn nbif_sata_enable(smn: &Smn<impl ConfigRegionAccess>) {
         .modify(NbifFunctionEnable::SATA::SET);
 }
 
-/// Hide all bridges, then show the ones with a link or a hotplug slot.
 fn bridges(smn: &Smn<impl ConfigRegionAccess>, topology: &PcieTopology) {
     for bridge in 0..PCIE_PORT_COUNT {
         smn.reg(iohc::iohc_bridge_cntl(bridge)).modify(
@@ -658,7 +620,6 @@ pub async unsafe fn init<S: super::DxioSoc, P: ConfigRegionAccess + Copy, const 
     if dies.len() > N {
         return Err(Error::Dies);
     }
-    // Reject bad descriptors before touching the hardware.
     let heaps = dies
         .iter()
         .map(|die| {
@@ -703,7 +664,6 @@ pub async unsafe fn init<S: super::DxioSoc, P: ConfigRegionAccess + Copy, const 
         let board_engines = 0..descriptors.len() as u8;
         let mut unit = Unit::with_heaps(0, die.index(), dxio, dma, heaps, board_engines)?
             .ok_or(DxioError::Buffer)?;
-        // No ancillary data: the descriptors have no tuning records.
         sequence::setup(&mut unit, false).await?;
         let mut training = Training {
             die,

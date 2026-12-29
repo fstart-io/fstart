@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Flat microcode patches, as the BIOS directory (type 0x66 entries) and the
-//! FFS carry them, not AMD container or signed-wrapper parsing. A patch is
-//! for the CPUs whose equivalence ID its header names (+0x18), and that ID
-//! sizes it ([`fstart_amdfw_format::microcode::patch_size`]): 0xc80 bytes on
-//! Family 17h, 0x15c0 on Milan.
-//!
-//! A patch that names a northbridge or southbridge is rejected (fail closed)
-//! rather than matched against bus 0: no vendor patch for these SoCs does.
-//! The SMT siblings of a core share its patch: load on one thread per core.
+//! Flat microcode patches (BIOS directory 0x66 / FFS); load on one thread per core.
 use core::marker::PhantomData;
 use fstart_amdfw_format::microcode as format;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess, PATCH_LEVEL};
@@ -37,8 +29,6 @@ pub trait Family {
     const SIGNATURES: &'static [u32];
     /// Firmware input budget, not silicon discovery.
     const MAX_PATCHES: usize;
-    /// How the SoC's CPU driver loads the patch on each CPU
-    /// ([`crate::ccx::mp::Fam17hCpu`]).
     fn load() -> Load {
         Load::default()
     }
@@ -79,8 +69,6 @@ pub const fn equivalence_id(signature: u32) -> u16 {
     ((signature & 0xff0000) >> 8 | (signature & 0xff)) as u16
 }
 
-/// A patch's header, if `bytes` are exactly one patch for no particular
-/// chipset.
 fn header(bytes: &[u8]) -> Result<Header, Error> {
     let size = format::equivalence_id(bytes).and_then(format::patch_size);
     if size != Some(bytes.len()) {
@@ -130,7 +118,6 @@ impl<'a, F: Family> Bundle<'a, F> {
             family: PhantomData,
         })
     }
-    /// The patch for the CPU with `signature`.
     pub fn select(&self, signature: u32) -> Result<Patch<'a>, Error> {
         if !F::SIGNATURES.contains(&(signature & !0xf)) {
             return Err(Error::CpuIdentity);
@@ -146,8 +133,6 @@ impl<'a, F: Family> Bundle<'a, F> {
     }
 }
 
-/// The first of `candidates` (e.g. BIOS directory 0x66 entries) that is a
-/// valid patch for the CPU with `signature`.
 pub fn select<'a>(
     signature: u32,
     candidates: impl IntoIterator<Item = &'a [u8]>,
@@ -157,7 +142,6 @@ pub fn select<'a>(
         .find_map(|bytes| Patch::parse(bytes, signature).ok())
 }
 
-/// How a load is done.
 #[derive(Debug, Clone, Copy)]
 pub struct Load {
     /// Leave the patch address in [`PATCH_ADDR_S3`] for the PSP to reload
@@ -281,7 +265,6 @@ impl<'a> Patch<'a> {
     }
 }
 
-/// What a core needs once it runs patch `level`, whoever loaded it.
 fn after_load<M: MsrAccess + ?Sized>(cpu: &M, signature: u32, level: u32) {
     if signature == ZP_B1 && level > 0x0800_1117 {
         cpu.reg(C001_100B).set(cpu.reg(C001_100B).get() | 1);
@@ -295,7 +278,6 @@ mod tests {
     use core::cell::RefCell;
     use fstart_arch::x86::cpu::msr::testing::{MsrModel, MsrSpace};
     use std::vec::Vec;
-    // The Picasso PCO B0/B1 and RV2 A0 inputs.
     enum Test {}
     impl Family for Test {
         const SIGNATURES: &'static [u32] = &[0x00810f10, 0x00810f80, 0x00820f00];
@@ -305,7 +287,6 @@ mod tests {
     type Bundle<'a> = super::Bundle<'a, Test>;
     const FAMILY_17H: usize = 0xc80;
     const MILAN: usize = 0x15c0;
-    /// Loads take effect: PATCH_LOADER sets the patch level to `loaded`.
     struct Cpu {
         msrs: MsrSpace,
         loaded: u32,
@@ -349,9 +330,9 @@ mod tests {
         assert!(bundle.select(0x00810f81).is_err());
         assert!(bundle.select(0x000106c2).is_err());
         data[FAMILY_17H + 16] = 1;
-        assert!(Bundle::parse(&data).is_err()); // even when selecting valid entry0
+        assert!(Bundle::parse(&data).is_err());
         data[FAMILY_17H..].copy_from_slice(&a);
-        assert!(Bundle::parse(&data).is_err()); // no ambiguous version choice
+        assert!(Bundle::parse(&data).is_err());
         assert!(Bundle::parse(&[]).is_err());
         assert!(Bundle::parse(&data[..data.len() - 1]).is_err());
         let many: Vec<u8> = (0..=MAX_PATCHES as u32)
@@ -463,7 +444,6 @@ mod tests {
         assert_eq!(msrs.get(PATCH_ADDR_S3.index()), 0x2070000);
         assert_eq!(msrs.get(C001_100B.index()), 1);
 
-        // Installed by the PSP already: no load, the same bookkeeping.
         let cpu = self::cpu(0x0800_1129, 0x0800_1129);
         let outcome = unsafe { patch.apply(&cpu, 0x2070000, ZP_B1, load) };
         assert_eq!(outcome, Ok(Outcome::AlreadyCurrent(0x0800_1129)));
@@ -475,7 +455,6 @@ mod tests {
                 C001_100B.index()
             ]
         );
-        // A newer installed patch: this image isn't registered for S3.
         let cpu = self::cpu(0x0800_1130, 0x0800_1130);
         let outcome = unsafe { patch.apply(&cpu, 0x2070000, ZP_B1, load) };
         assert_eq!(outcome, Ok(Outcome::AlreadyCurrent(0x0800_1130)));

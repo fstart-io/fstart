@@ -1,6 +1,3 @@
-//! The single-FCH Huashan client version. The driver owns the phase order;
-//! the caller supplies board policy and the discovered revision.
-
 mod env;
 mod late;
 mod reset;
@@ -45,7 +42,6 @@ impl TryFrom<Revision> for Die {
     }
 }
 
-/// Board configuration for the four client FCH phases.
 #[derive(Debug, Clone, Copy)]
 pub struct Policy<'a> {
     /// `Some` writes this eMMC drive byte and selects non-eMMC pad muxes;

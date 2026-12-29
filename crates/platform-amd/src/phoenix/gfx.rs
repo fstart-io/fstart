@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The GPU (DCN 3.1.4, 1002:15bf on Phoenix) as the OS's driver needs it:
-//! the DRAM map in its registers, the legacy VGA ranges and a VFCT with its
-//! video BIOS, which describes the board's displays. No pre-OS display:
-//! the driver runs the video BIOS's initialization, loads the display
-//! firmware and trains every link itself.
 use super::Phoenix;
 use crate::soc::Ctx;
 use fstart_driver_amd::gfx;
 use fstart_pci::PciAddress;
 
-/// The internal GPP bridge to bus A, 0:8.1, with the GPU as function 0
-/// behind it.
 pub(super) fn bridge() -> PciAddress {
     PciAddress::new(0, 0, 8, 1)
 }
 
-/// After the NBIO's top of memory, before MPIO: the GPU's copy of the
-/// DRAM map. Without a UMA (the PSP carved no frame buffer) the GPU's DRAM
-/// map is left alone.
 #[inline]
 pub fn initialize(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     let memory = ctx.memory;
@@ -34,14 +24,6 @@ pub fn initialize(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The VFCT for the GPU at `address`, with the FFS's video BIOS
-/// `pci1002,<device>.rom`: the OS driver's only source for it on an APU
-/// the firmware did not post (the frame buffer BAR holds no image here).
-/// The image gets the board's displays and the DRAM
-/// ([`gfx::atom::VideoBios::with_displays`]), so a generic one as AMD ships
-/// it works.
-/// `Ok(None)`: the FFS has no video BIOS for this GPU, and the OS's driver
-/// will not probe.
 #[inline]
 pub(super) fn vfct(
     ctx: &Ctx<'_, Phoenix>,

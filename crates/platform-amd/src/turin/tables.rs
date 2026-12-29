@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! ACPI and SMBIOS tables for Turin (`Brh<V>`), gathered for the shared
-//! builders (`crate::acpi` and `crate::smbios`).
 extern crate alloc;
 
 use alloc::vec::Vec;

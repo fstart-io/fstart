@@ -1,4 +1,3 @@
-//! Final timings, scrambling, power policy and host-bridge lockdown.
 use super::{
     configure_mc::{DdrioReg, TrainingState},
     reut::write_qword,

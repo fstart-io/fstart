@@ -16,54 +16,34 @@ use crate::runtime::{
     SmmRuntime,
 };
 
-/// Placement and handler inputs for [`install_pic_image`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstallConfig<'a, T: Copy> {
-    /// Permanent SMRAM/TSEG base.
     pub smram_base: u64,
-    /// Permanent SMRAM/TSEG size.
     pub smram_size: u64,
-    /// Number of CPUs to give a permanent entry.
     pub num_cpus: u16,
-    /// Per-CPU save-state size reserved at the top of each SMBASE window.
     pub save_state_size: u32,
-    /// Configuration of the board's SMI handler: the type its handler
-    /// function takes (see [`smm_bin!`](crate::smm_bin)).
     pub handler_config: &'a T,
 }
 
-/// Addresses of an installed image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstalledSmmImage<'a> {
-    /// Parsed image header.
     pub header: SmmImageHeader,
-    /// SMRAM address of the copied handler memory image.
     pub common_base: u64,
-    /// SMRAM address of `fstart_smm_handler`.
     pub common_entry: u64,
-    /// SMRAM address of the [`SmmRuntime`] block.
     pub runtime_addr: u64,
-    /// Permanent page tables inside SMRAM. Every entry stub loads this CR3.
     pub cr3: u64,
-    /// Per-CPU SMBASE, entry, save-state and stack placement.
     pub cpus: &'a [CpuSmmLayout],
 }
 
-/// Inputs for the temporary default-SMBASE relocation stub.
 pub struct DefaultRelocationCallbackConfig {
-    /// Architectural default SMBASE (normally `0x30000`).
     pub default_smbase: u64,
-    /// Identity-map CR3 loaded by the stub.
     pub cr3: u64,
-    /// Normal-mode function called from SMM.
     pub callback: u64,
-    /// Argument passed to `callback` through [`SmmEntryParams::runtime`].
     pub callback_arg: u64,
-    /// Stack top used by the serialized relocation SMI.
     pub stack_top: u64,
 }
 
-/// Installation failure. Every variant is reported before the first SMRAM write.
+/// Every variant is reported before the first SMRAM write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallError {
     Header(HeaderError),
@@ -77,7 +57,6 @@ pub enum InstallError {
     BadAlignment,
     AddressAbove4G,
     Overflow,
-    /// The image's entry mode does not match this build (i686 vs x86_64).
     ModeMismatch,
 }
 
@@ -135,10 +114,6 @@ pub unsafe fn install_pic_image<'a, T: Copy>(
     install_pic_image_in_slice(image, config, smram, cpu_layouts)
 }
 
-/// Pure slice-backed core of [`install_pic_image`]: performs every placement
-/// check against `config.smram_base` (the architectural `< 4 GiB` physical base)
-/// and writes all initialized bytes into `smram` instead of raw integer
-/// addresses, allowing full Miri verification without platform `mmap` calls.
 fn install_pic_image_in_slice<'a, T: Copy>(
     image: &[u8],
     config: InstallConfig<'_, T>,
@@ -597,7 +572,6 @@ mod tests {
         gpe0: 0x20,
     };
 
-    /// Architectural physical base used by slice-backed SMRAM tests.
     const TEST_SMRAM_BASE: u64 = 0x7f00_0000;
 
     struct TestSmram {

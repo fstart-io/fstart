@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Native USB controller/PHY sequencing.
-//! SMU performs PHY programming; no FSP or opaque x86 initialization call.
+//! Sandstone USB controller and PHY sequencing via SMU.
 use crate::ccx::rv::{Identity, Silicon};
 use crate::smn::{Smn, apply, rmw, write};
 use crate::smu::v10 as smu;
@@ -146,8 +145,6 @@ fn port_mask(package3: bool, mask: u8) -> u8 {
     }
 }
 
-/// Preflight board tuning before any hardware programming. The family owns
-/// operation order and package-specific encoding; this is not a board recipe.
 pub fn plan(config: &Config, identity: Identity, silicon_id: u32) -> Result<Plan, Error> {
     let single = identity.silicon == Silicon::Raven2;
     let package3 = silicon_id >> 16 & 15 == 3; // SMU package, NOT CPUID package.

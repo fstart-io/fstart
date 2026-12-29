@@ -71,7 +71,6 @@ impl IntelGm45 {
         let status = pm_status.extract();
         pm_status.set(status.get()); // W1C: write back read bits
         if status.is_set(PmStatus::WARM_RESET) && !status.is_set(PmStatus::SELF_REFRESH) {
-            // Clear our in-progress flag before the deliberate reset.
             lpc.and8(0xa2, !(1 << 7));
             self.cold_reset();
         }

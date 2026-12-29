@@ -1,26 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! APOB: the AMD PSP output block the ABL leaves in DRAM (PSP_APOB §3.5),
-//! the same container on every Zen SoC. It holds PSP-trained memory
-//! results; nothing here retrains or guesses UMC register data.
-//!
-//! One APOB per system at the BIOS directory entry 0x61 destination
-//! (`0x3000_0000` on every SP3 donor); per-socket/die data are instances
-//! inside it. Header `{'APOB', version, size, first entry}`, entries
-//! `{group, type, instance, size}` + 32-byte HMAC = 0x30 bytes, `size`
-//! including the header. Record offsets in the submodules are from the entry
-//! start, as in the report.
-//!
-//! Generation rules (decompiler-only, AmdPspPeiV2[Ssp] `ffe1813a`):
-//! ZP (Naples, Zeppelin): `version < 5` → first entry at `0x220`, else
-//! `+0xc`; SSP/GN/client: `version <= 4` is rejected; Raven/Picasso: `+0xc`.
-//!
-//! - [`sysmap`]: 9/9 system memory map and its conversion to a memory map
-//! - [`ccx`]: 3/3 CCD/CCX/core map (Rome, Milan)
-//! - [`nps`]: 9/0x13 NUMA nodes per socket, 9/0x14 extra domains
-//! - [`phy`]: Milan 9/0x15 optional global DXIO PHY overrides
-//! - [`mem`]: 1/2, 1/0xf, 1/0x10, 1/0x11 SPD, 8/8 SMBIOS inputs
-//! - [`event`]: 7/6 ABL event log
-//! - [`restore`]: 7/3 and the flash copy the ABL restores the memory from
+//! AMD PSP Output Block (APOB) parser (PSP_APOB §3.5).
 
 pub mod brh;
 pub mod ccx;
@@ -43,7 +22,6 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 use crate::psp::Variant;
 
-/// APOB group ids used by x86.
 pub mod group {
     pub const MEMORY: u32 = 1;
     pub const CCX: u32 = 3;
@@ -53,7 +31,6 @@ pub mod group {
     pub const FABRIC: u32 = 9;
 }
 
-/// Header signature.
 pub const SIGNATURE: [u8; 4] = *b"APOB";
 /// Entry header size (0x10 + 32-byte HMAC).
 pub const ENTRY_HEADER_SIZE: usize = 0x30;
@@ -78,7 +55,6 @@ struct Header {
     first_entry: U32,
 }
 
-/// An entry header.
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct EntryHeader {
@@ -90,31 +66,33 @@ pub struct EntryHeader {
     pub hmac: [u8; 32],
 }
 
-/// APOB errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApobError {
-    /// No `'APOB'` signature.
     Signature,
     /// Version not accepted by this PSP's rule.
     Version(u32),
     /// Header size or first-entry offset outside the buffer.
-    Size { size: u32, first: u32 },
-    /// Malformed entry header at `offset`.
-    Entry { offset: usize },
-    /// No entry with that group, type and instance.
+    Size {
+        size: u32,
+        first: u32,
+    },
+    Entry {
+        offset: usize,
+    },
     NotFound {
         group: u32,
         kind: u32,
         instance: u32,
     },
-    /// More than one entry with that group, type and instance.
     Duplicate {
         group: u32,
         kind: u32,
         instance: u32,
     },
-    /// The entry is shorter than its record layout.
-    TooShort { group: u32, kind: u32 },
+    TooShort {
+        group: u32,
+        kind: u32,
+    },
     /// The record is not defined for this PSP.
     Unsupported {
         group: u32,
@@ -122,10 +100,13 @@ pub enum ApobError {
         variant: Variant,
     },
     /// A record field holds a value the decoder does not know.
-    Value { group: u32, kind: u32, value: u32 },
+    Value {
+        group: u32,
+        kind: u32,
+        value: u32,
+    },
 }
 
-/// A validated APOB.
 #[derive(Clone, Copy)]
 pub struct Apob<'a> {
     data: &'a [u8],
@@ -221,12 +202,10 @@ impl<'a> Apob<'a> {
         self.version
     }
 
-    /// The table: the header's size.
     pub fn bytes(&self) -> &'a [u8] {
         self.data
     }
 
-    /// Size from the header.
     pub fn size(&self) -> usize {
         self.data.len()
     }
@@ -311,7 +290,6 @@ impl<'a> Apob<'a> {
     }
 }
 
-/// Iterator over the entries.
 pub struct Entries<'a> {
     data: &'a [u8],
     offset: Option<usize>,
@@ -337,7 +315,6 @@ impl<'a> Iterator for Entries<'a> {
     }
 }
 
-/// One entry.
 #[derive(Clone, Copy)]
 pub struct Entry<'a> {
     header: &'a EntryHeader,
@@ -357,7 +334,6 @@ impl<'a> Entry<'a> {
         self.header.instance.get()
     }
 
-    /// The PSP's HMAC of the entry.
     pub fn hmac(&self) -> &'a [u8; 32] {
         &self.header.hmac
     }
@@ -399,7 +375,6 @@ impl<'a> Entry<'a> {
             .ok_or(self.too_short())
     }
 
-    /// The byte at entry offset `offset`.
     pub fn byte(&self, offset: usize) -> Result<u8, ApobError> {
         self.bytes.get(offset).copied().ok_or(self.too_short())
     }
@@ -454,7 +429,6 @@ pub(crate) mod build {
         }
     }
 
-    /// Little-endian body builder.
     #[derive(Default)]
     pub struct Body(pub Vec<u8>);
 
@@ -550,7 +524,6 @@ mod tests {
             .entry(1, 2, 0, &[])
             .entry(9, 9, 0, &[])
             .build();
-        // Second entry claims a size below the header size.
         data[0x40 + 0xc..0x40 + 0x10].copy_from_slice(&0x10u32.to_le_bytes());
         assert_eq!(
             Apob::new(&data, Variant::Ssp).err(),
@@ -568,7 +541,6 @@ mod tests {
             Apob::new(&empty, Variant::Rv),
             Err(ApobError::Size { .. })
         ));
-        // Size larger than the buffer.
         assert!(matches!(
             Apob::new(&data[..0x50], Variant::Ssp),
             Err(ApobError::Size { .. })

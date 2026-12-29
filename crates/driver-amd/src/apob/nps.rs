@@ -1,5 +1,4 @@
-//! APOB 9/0x13 and 9/0x14: NUMA inputs for SRAT (PSP_APOB §3.5;
-//! AmdFabricSspDxe `0x163c`, decompiler-only). Rome and Milan only.
+//! APOB 9/0x13 and 9/0x14 NUMA inputs (PSP_APOB §3.5, Rome/Milan).
 
 use zerocopy::little_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
@@ -33,7 +32,6 @@ impl Nps {
     }
 }
 
-/// Read 9/0x13 instance 0.
 pub fn nps(apob: &Apob<'_>) -> Result<Nps, ApobError> {
     apob.require(group::FABRIC, NPS, SP3)?;
     match apob.find(group::FABRIC, NPS, 0)?.byte(0x31)? {
@@ -49,7 +47,6 @@ pub fn nps(apob: &Apob<'_>) -> Result<Nps, ApobError> {
     }
 }
 
-/// A 9/0x14 record.
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct RawDomain {

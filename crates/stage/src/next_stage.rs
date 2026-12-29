@@ -1,6 +1,4 @@
-//! Pinned bootstrap metadata and fixed-family handoff serialization.
-//! Executable media reads go through `boot::load_bootstrap`; there is no
-//! unchecked direct-to-address stage copy helper.
+//! Pinned bootstrap metadata and stage handoff serialization.
 
 /// Build-patched bootstrap descriptor in the initial stage. Updating a pin
 /// requires replacing that initial image; without protection of that image this

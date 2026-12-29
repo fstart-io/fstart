@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! TPM interfaces and the commands platform firmware sends.
-//!
-//! - [`tis`]: the FIFO interface of the TCG PC Client TIS 1.3 (TPM 1.2) and
-//!   PTP (TPM 2.0), memory mapped at `FED4_0000h`.
-//! - [`tpm12`], [`tpm20`]: the subset of the TPM 1.2 Main and TPM 2.0
-//!   Library command sets that firmware needs for measured boot (startup,
-//!   self test, PCR extend, physical presence and the platform hierarchy).
-//!
-//! Commands go through a [`Transport`], so the command sets do not depend
-//! on how the TPM is attached.
 #![no_std]
 
 mod command;
@@ -21,29 +11,20 @@ pub use command::{Command, TpmCommandHeader, TpmResponseHeader};
 use zerocopy::big_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
-/// TPM failures as the firmware sees them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// The interface did not reach the expected state in time.
     Timeout,
-    /// The locality could not be claimed.
     Locality,
     /// The interface broke the transfer protocol (unexpected `Expect` or
     /// `dataAvail`).
     Protocol,
-    /// The response is malformed or longer than the buffer.
     Response,
-    /// The TPM returned this nonzero response code.
     Code(u32),
 }
 
-/// Byte transport of whole commands and responses.
 pub trait Transport {
-    /// Send `command` and read the response into `response`; returns the
-    /// response length.
     fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, Error>;
 
-    /// Wait `ms` milliseconds before a command is retried.
     fn wait_ms(&mut self, ms: u32);
 
     /// Give the TPM up until the next command (relinquish the locality,
@@ -115,7 +96,6 @@ pub mod alg {
     pub const SHA384: u16 = 0x000C;
     pub const SHA512: u16 = 0x000D;
 
-    /// Digest size of a supported hash algorithm.
     pub const fn digest_size(alg: u16) -> Option<usize> {
         match alg {
             SHA1 => Some(20),
@@ -127,14 +107,12 @@ pub mod alg {
     }
 }
 
-/// Largest command or response this crate builds or accepts.
 pub const BUFFER_SIZE: usize = 1024;
 
 /// Response header: tag, size and response code (both families). A
 /// transport reads this much of a response to learn its length.
 pub const HEADER_SIZE: usize = core::mem::size_of::<TpmResponseHeader>();
 
-/// Check the header of `response` and return the parameter area.
 pub(crate) fn response_body(response: &[u8]) -> Result<&[u8], Error> {
     let (header, body) =
         TpmResponseHeader::ref_from_prefix(response).map_err(|_| Error::Response)?;
@@ -155,8 +133,6 @@ const RETRY_CODES: [u32; 5] = [0x908, 0x90A, 0x922, 0x800, 0x802];
 /// Retries of one command, 10 ms apart: longer than any self test.
 pub(crate) const RETRIES: u32 = 500;
 
-/// Send `command` built in a scratch buffer and return the checked body,
-/// retrying while the TPM is busy.
 pub(crate) fn execute<'a, T: Transport + ?Sized>(
     tpm: &mut T,
     command: &[u8],
@@ -178,7 +154,6 @@ pub(crate) fn execute<'a, T: Transport + ?Sized>(
 /// Interval between TPM locality status reads, in microseconds.
 const POLL_US: u32 = 10;
 
-/// Big-endian reader over a response body.
 pub(crate) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {

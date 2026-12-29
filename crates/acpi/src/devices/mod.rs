@@ -1,7 +1,4 @@
 //! ACPI-only device builders for hardware without fstart drivers.
-//!
-//! These structs produce DSDT device AML without going through the
-//! `AcpiDevice` trait, since they have no associated driver struct.
 
 extern crate alloc;
 
@@ -20,19 +17,9 @@ use acpi_tables::aml::{
     ResourceTemplate,
 };
 
-// ---------------------------------------------------------------------------
-// Auto-width MMIO descriptor — picks 32-bit vs 64-bit based on address range
-// ---------------------------------------------------------------------------
-
-/// MMIO resource descriptor with automatic width selection.
-///
-/// Mirrors coreboot's `acpigen_resource_mmio()` pattern: if the entire
-/// region fits below 4 GiB, emit a compact `Memory32Fixed` descriptor;
-/// otherwise emit a `QWordMemory` address space descriptor.
+/// Uses `Memory32Fixed` below 4 GiB and `QWordMemory` otherwise.
 enum MmioDescriptor {
-    /// 32-bit fixed memory range (ACPI tag `0x86`).
     Fixed32(Memory32Fixed),
-    /// 64-bit memory address space (ACPI tag `0x8A`).
     QWord(AddressSpace<u64>),
 }
 
@@ -43,10 +30,6 @@ fn resource_end(base: u64, size: u64) -> u64 {
 }
 
 impl MmioDescriptor {
-    /// Create an MMIO descriptor for the given base address and size.
-    ///
-    /// Uses `Memory32Fixed` when the region fits entirely below 4 GiB,
-    /// `QWordMemory` otherwise.
     fn new(base: u64, size: u64) -> Self {
         let end = resource_end(base, size);
         if end < (1u64 << 32) && size <= u64::from(u32::MAX) {
@@ -72,39 +55,20 @@ impl Aml for MmioDescriptor {
     }
 }
 
-// ---------------------------------------------------------------------------
-// GenericAcpi — multiple MMIO/PIO regions + optional interrupt
-// ---------------------------------------------------------------------------
-
-/// A generic device for ACPI table generation.
-///
-/// Produces a DSDT device node with `_HID`, `_UID`, and `_CRS` containing
-/// one or more MMIO/PIO resource descriptors and an optional extended
-/// interrupt.
-///
-/// MMIO regions above 4 GiB automatically use a `QWordMemory` descriptor;
-/// regions that fit below 4 GiB use a compact `Memory32Fixed` descriptor.
 pub struct GenericAcpi<'a> {
-    /// ACPI namespace name (e.g., "DEV0").
     pub name: &'a str,
-    /// ACPI `_HID` value (e.g., "ACPI0007").
     pub hid: &'a str,
-    /// Hardware resources (MMIO regions, Port I/O ranges).
     pub resources: &'a [fstart_core::acpi::AcpiResource],
-    /// Interrupt GSIV (optional).
     pub gsiv: Option<u32>,
-    /// Trigger, polarity and sharing of `gsiv`.
     pub interrupt_flags: fstart_core::acpi::AcpiInterruptFlags,
 }
 
 impl GenericAcpi<'_> {
-    /// Produce AML bytes for this device's DSDT entry.
     pub fn dsdt_aml(&self) -> Vec<u8> {
         let hid_str: String = String::from(self.hid);
         let hid = Name::new("_HID".into(), &hid_str);
         let uid = Name::new("_UID".into(), &0u32);
 
-        // Build resource descriptors for each MMIO/PIO region.
         let mut mmio_descs: Vec<MmioDescriptor> = Vec::new();
         let mut pio_descs: Vec<IO> = Vec::new();
 
@@ -124,7 +88,6 @@ impl GenericAcpi<'_> {
             }
         }
 
-        // Collect all resource references for the ResourceTemplate.
         let mut crs_children: Vec<&dyn Aml> = Vec::new();
         for m in &mmio_descs {
             crs_children.push(m);

@@ -1,27 +1,16 @@
-//! Pipe/transcoder setup helpers for Intel GMA display initialization.
-//!
-//! libgfxinit models display bring-up as a filled pipe configuration that is
-//! then handed to `Pipe_Setup.On`.  The current fstart hardware path still
-//! writes legacy GMCH registers directly, but this module keeps the same
-//! intermediate shape explicit and testable.
-
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::SurfaceConfig;
 use crate::gma::mode::Mode;
 use crate::gma::regs::{PIPE_RANGE, PIPECONF};
 use crate::gma::types::{Pipe, Port};
 
-/// Resolved pipe timing configuration for one active output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PipeConfig {
-    /// Pipe selected for the output.
     pub pipe: Pipe,
-    /// Mode programmed on that pipe.
     pub mode: Mode,
 }
 
 impl PipeConfig {
-    /// Build a pipe configuration.
     pub const fn new(pipe: Pipe, mode: Mode) -> Self {
         Self { pipe, mode }
     }
@@ -33,7 +22,6 @@ impl PipeConfig {
             | PIPE_RANGE::LOW_MINUS_ONE.val((low as u32) - 1).value
     }
 
-    /// Encoded horizontal total register value.
     pub const fn htotal(self) -> u32 {
         Self::encode_range(self.mode.hdisplay, self.mode.htotal)
     }
@@ -47,12 +35,10 @@ impl PipeConfig {
         Self::encode_range(self.mode.hdisplay, self.mode.htotal)
     }
 
-    /// Encoded horizontal sync register value.
     pub const fn hsync(self) -> u32 {
         Self::encode_range(self.mode.hsync_start, self.mode.hsync_end)
     }
 
-    /// Encoded vertical total register value.
     pub const fn vtotal(self) -> u32 {
         Self::encode_range(self.mode.vdisplay, self.mode.vtotal)
     }

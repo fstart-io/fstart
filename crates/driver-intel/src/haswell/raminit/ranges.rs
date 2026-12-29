@@ -1,6 +1,3 @@
-//! Widest contiguous passing region. A strict width comparison retains the
-//! first region in a tie, including coreboot's zero-width failure sentinel.
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Range {
     pub start: i32,

@@ -17,7 +17,6 @@ use fstart_store::{Store, tag::TPM_STATE};
 
 const RECORD_SIZE: usize = 8;
 
-/// Outcome of probing and starting a discrete LPC/MMIO TIS TPM during ramstage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TisProbe {
     pub family: Option<Family>,

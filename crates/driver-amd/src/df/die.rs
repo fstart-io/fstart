@@ -1,13 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The dies of a SoC as its Data Fabric reports them, and their register
-//! transports.
-//!
-//! Every die has its own Data Fabric PCI device on bus 0 (0x18 + die), its
-//! own root bus and its own SMU. The SMN addresses are the same on every die
-//! and are reached through D0F0 0xb8/0xbc of that die's root bus. A DF
-//! "broadcast" access in AGESA terms is a direct access to the die's own
-//! register ([`Df::reg`]). Single-die SoCs (Raven/Picasso) have die 0 on
-//! bus 0. The threads of the dies are [`crate::smu::threads`]'.
 use super::{
     Df, MAX_ROOT_BRIDGES, RootBridge,
     regs::{self, CFG_ADDR_CTL, COMPONENT_CNT},
@@ -24,7 +15,6 @@ pub fn die_count(pci: &impl ConfigRegionAccess) -> u8 {
     df.reg(regs::COMPONENT_CNT).read(COMPONENT_CNT::PIE) as u8
 }
 
-/// One die of SoC `S`: its index, root bus and register transports.
 pub struct Die<S, P> {
     pci: P,
     index: u8,
@@ -54,7 +44,6 @@ impl<S: Soc, P: ConfigRegionAccess + Copy> Die<S, P> {
     pub const fn index(&self) -> u8 {
         self.index
     }
-    /// Root bus of the die (0 on die 0).
     pub const fn bus(&self) -> u8 {
         self.bus
     }
@@ -72,15 +61,11 @@ impl<S: Soc, P: ConfigRegionAccess + Copy> Die<S, P> {
         // SAFETY: as above.
         unsafe { Df::for_node(self.pci, self.index) }
     }
-    /// This die's SMU as a message sink (no ID limit), waiting with `timer`.
     pub fn mailbox<D: fstart_core::services::Timer>(&self, timer: D) -> smu::Smu<P, D> {
         smu::Smu::new(self.smn(), S::SMU, timer, u32::MAX)
     }
 }
 
-/// The root bridges of `dies` for the resource planner: one per die (four
-/// per socket), die 0 primary, each with the buses up to the next die's
-/// root bus and the last one's up to `last_bus`.
 pub fn root_bridges<S: Soc, P: ConfigRegionAccess + Copy>(
     dies: &[Die<S, P>],
     last_bus: u8,
@@ -99,8 +84,6 @@ pub fn root_bridges<S: Soc, P: ConfigRegionAccess + Copy>(
         .collect()
 }
 
-/// All dies of the system, in order: die 0 on bus 0 alone on a single-die
-/// SoC, else as many as DF1x204 reports, up to [`Soc::MAX_DIES`].
 /// # Safety
 /// As [`Die::new`]: the caller serializes the dies' register accesses.
 pub unsafe fn dies<S: Soc, P: ConfigRegionAccess + Copy>(

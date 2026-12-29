@@ -1,6 +1,3 @@
-//! Cold DDR3 final decode, following coreboot gm45/raminit.c program_memory_map().
-//! This is a fail-closed slice: mapping does not make DRAM usable by the boot flow.
-
 use super::super::regs::{CapidHigh, Channel, Dcc, Dra, Esmramc, MchBar};
 use super::*;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -111,7 +108,6 @@ pub(super) fn compute(
         0
     };
     let mut tom_minus_me = tom.checked_sub(used_me).ok_or(bad)?;
-    // coreboot's default 2048 MiB MMIO window, including reserved UMA/TSEG.
     let mmio_start = 2048 + reserved_mb;
     let mut tolud = tom_minus_me.min(mmio_start);
     let mut touud = tom_minus_me;

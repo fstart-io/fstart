@@ -40,7 +40,6 @@ pub const AER: [(u16, u32); 4] = [
 /// The highest core instance; the RS vendors clamp to it.
 const LAST_INSTANCE: u8 = 9;
 
-/// The instance of `wrapper`'s core on IOS `ios`.
 pub const fn instance(ios: u8, wrapper: u8) -> u8 {
     let instance = ios + 4 * wrapper;
     if instance > LAST_INSTANCE {

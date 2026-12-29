@@ -84,9 +84,7 @@ pub struct FwEngine {
     /// Requested devfn (Naples, Milan) or board `start << 8 | end` PHY
     /// lanes (Rome; the firmware fills in the real BDF).
     pub bdf_num: U32,
-    /// [`CAPS`].
     pub caps: U32,
-    /// [`CAPS_HI`].
     pub caps_hi: U32,
     pub mac_id: u8,
     /// Hardware port within the PCIe core (returned).
@@ -190,7 +188,6 @@ impl Heaps {
         &self.ancillary[..self.ancillary_len]
     }
 
-    /// The engines of heap 3.
     pub fn fw_engines(&self) -> &[FwEngine] {
         engines_of(self.engine_bytes())
     }

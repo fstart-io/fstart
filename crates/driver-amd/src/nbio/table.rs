@@ -1,10 +1,4 @@
-//! The two NBIO register-table formats and their engines (NBIO_SMU §3.2).
-//!
-//! The tables themselves are generated from the contracts JSON
-//! (`naples/tables.rs`, `sp3/tables.rs`); here are the record types and the
-//! interpreters. Only the record forms the SP3 tables use exist: writes,
-//! read-modify-writes and (Naples) whole-dword copies, all in SMN space.
-//! AGESA's poll records do not occur in these tables.
+//! NBIO register-table record types and interpreters (NBIO_SMU §3.2).
 
 use fstart_pci::ConfigRegionAccess;
 
@@ -12,15 +6,17 @@ use super::{Nbio, NbioPolicy};
 use crate::cpu::Silicon;
 use crate::smn::SmnAddr;
 
-/// One register operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
-    /// Write the value.
     Write(u32),
-    /// `(old & !clear) | set`.
-    Rmw { clear: u32, set: u32 },
+    Rmw {
+        clear: u32,
+        set: u32,
+    },
     /// Copy the dword at `from` to the record's address (Naples COPY).
-    Copy { from: SmnAddr },
+    Copy {
+        from: SmnAddr,
+    },
 }
 
 /// The records of the ZP tables Naples runs ([`crate::nbio::zp`]).
@@ -90,7 +86,6 @@ pub enum Cmp {
     Ne,
 }
 
-/// Predicate of a Rome/Milan record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
     Always,
@@ -139,7 +134,6 @@ impl Entry {
         }
     }
 
-    /// Whether the record applies on `generation` under `policy`.
     pub fn applies(&self, generation: Silicon, policy: &NbioPolicy) -> bool {
         match self.gate {
             Gate::Always => true,
@@ -153,7 +147,6 @@ impl Entry {
         }
     }
 
-    /// The SMN address for NBIO quadrant `quadrant`.
     pub const fn address(&self, quadrant: u8) -> SmnAddr {
         let q = quadrant as u32;
         match self.scope {

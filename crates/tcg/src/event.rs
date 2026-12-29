@@ -27,10 +27,8 @@ pub struct TaggedEventPrefix {
     pub data_size: U32,
 }
 
-/// Largest event data this crate builds on the stack.
 pub const MAX_EVENT_DATA: usize = 256;
 
-/// Event data assembled in place.
 pub struct EventData {
     buf: [u8; MAX_EVENT_DATA],
     len: usize,

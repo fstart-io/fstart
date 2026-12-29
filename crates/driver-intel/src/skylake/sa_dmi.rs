@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native **DMI-only** cold pre-memory services, not SA pre-memory init.
-//!
-//! Port of sa_pre_mem_native.c:245–356,441–686,1350–1371. SHA256:
-//! 27e7566c9724ee95db1b69db040a64b5211a8460eb789b1758f7ebd2cf06a372.
 //! Opaque AFE/PH3 values below are source configuration, not measurements.
 //! PEG/graphics/BCLK/CSE/VT-d and the full SA wrapper are intentionally absent.
 //! Calls require exclusive CPU SA_MSRIO, host bridge, DMIBAR and PCH ownership.

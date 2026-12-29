@@ -1,5 +1,3 @@
-//! Handwritten QEMU SBSA-ref flow.
-
 use crate::virt::QemuPciRootConfig;
 
 pub const QEMU_SBSA_FLASH_BASE: u64 = 0x1000_0000;
@@ -11,7 +9,6 @@ pub const QEMU_SBSA_UART_BASE: u64 = 0x6000_0000;
 /// The FFS follows the stage, which is linked at the start of the flash.
 pub const QEMU_SBSA_FFS_OFFSET: u64 = 0x40_0000;
 
-/// Closed SBSA-ref facts consumed by the fixed flow.
 #[derive(Debug, Clone, Copy)]
 pub struct QemuSbsaConfig {
     pub ram_base: u64,
@@ -152,8 +149,6 @@ mod stage {
         }
     }
 
-    /// The QEMU SBSA stage: console, boot media, PCI, then the payload.
-    /// QEMU boards have no board work; their `main` calls this.
     pub fn run(config: &'static QemuSbsaConfig) -> ! {
         fstart_stage::anchor::initial_stage();
         let Ok(mut mainstage) = QemuSbsaMainstage::new(config) else {

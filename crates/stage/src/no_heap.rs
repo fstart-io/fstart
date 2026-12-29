@@ -1,11 +1,4 @@
-//! The global allocator of a stage without a heap.
-//!
-//! A driver crate links its allocating code (ACPI builders, say) next to its
-//! early init, so a heapless stage links the `alloc` crate, and rustc requires
-//! a global allocator for it. This one reserves no memory: each of its methods
-//! calls a symbol nothing defines. Section garbage collection drops those calls
-//! along with every allocation the stage cannot reach, so the stage links only
-//! when nothing it runs can allocate. The undefined symbol names the mistake.
+//! Global allocator for heapless stages; fails link via undefined symbol if any allocation is reachable.
 
 use core::alloc::{GlobalAlloc, Layout};
 

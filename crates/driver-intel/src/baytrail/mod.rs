@@ -1,14 +1,3 @@
-//! Intel Bay Trail (Atom E3800, Celeron/Pentium N2000/J1000 and Z3000)
-//! SoC support, ported from coreboot's `soc/intel/baytrail` with its native
-//! DDR3 RAM init.
-//!
-//! The SoC splits into a north cluster ([`north`]: the IOSF transaction
-//! router, memory controller, graphics and SMRAM) and a south cluster
-//! ([`south`]: the PCU's LPC, PMC, SMBus, SPI and GPIO plus the PCI
-//! functions behind it). The Intel platform flow binds them as its
-//! northbridge and southbridge. Units without PCI configuration space are
-//! reached through the IOSF sideband ([`iosf`]).
-
 mod acpi;
 pub mod bunit;
 pub mod devices;
@@ -27,44 +16,32 @@ pub mod txe;
 pub use north::{BaytrailNorth, NorthConfig};
 pub use south::{BaytrailSouth, SouthConfig};
 
-/// ECAM: 256 buses at 0xe0000000.
 pub const ECAM_BASE: u64 = 0xe000_0000;
 pub const ECAM_BUSES: u16 = 256;
 /// Transactions in this range abort.
 pub const ABORT_BASE: u32 = 0xfeb0_0000;
 pub const ABORT_SIZE: u32 = 0x0010_0000;
-/// PMC MMIO (PBASE).
 pub const PMC_BASE: u32 = 0xfed0_3000;
 pub const PMC_SIZE: u32 = 0x400;
-/// GPIO pad MMIO (IOBASE).
 pub const IO_BASE: u32 = 0xfed0_c000;
 pub const IO_SIZE: u32 = 0x4000;
 /// Intel legacy block (IBASE): PIRQ routing, ACTL, 8254/8259/HPET.
 pub const ILB_BASE: u32 = 0xfed0_8000;
 pub const ILB_SIZE: u32 = 0x400;
-/// SPI controller (SBASE).
 pub const SPI_BASE: u32 = 0xfed0_1000;
 pub const SPI_SIZE: u32 = 0x400;
-/// Mod PHY (MPBASE).
 pub const MPHY_BASE: u32 = 0xfef0_0000;
 pub const MPHY_SIZE: u32 = 0x0010_0000;
-/// P-unit (PUBASE).
 pub const PUNIT_BASE: u32 = 0xfed0_5000;
 pub const PUNIT_SIZE: u32 = 0x800;
-/// Root complex base (RCBA).
 pub const RCBA_BASE: u32 = 0xfed1_c000;
 pub const RCBA_SIZE: u32 = 0x400;
-/// Scratch MMIO for BARs firmware maps temporarily.
 pub const TEMP_BASE: u32 = 0xfd00_0000;
-/// IOAPIC, and the ID firmware gives it.
 pub const IOAPIC_BASE: u32 = 0xfec0_0000;
 pub const IOAPIC_ID: u8 = 2;
-/// HPET.
 pub const HPET_BASE: u32 = 0xfed0_0000;
-/// ACPI I/O (ABASE).
 pub const ACPI_BASE: u16 = 0x0400;
 pub const ACPI_SIZE: u16 = 0x80;
-/// Legacy GPIO I/O (GBASE).
 pub const GPIO_BASE: u16 = 0x0500;
 /// The south core and suspend GPIO banks at [`GPIO_BASE`], 128 bytes each.
 pub(crate) const GPIO_IO: crate::southbridge::IoBlock = crate::southbridge::IoBlock {
@@ -72,12 +49,9 @@ pub(crate) const GPIO_IO: crate::southbridge::IoBlock = crate::southbridge::IoBl
     size: 0x100,
 };
 pub const GPIO_SIZE: u16 = 0x100;
-/// SMBus host I/O.
 pub const SMBUS_BASE: u16 = 0xefa0;
-/// TSEG size: 8 MiB.
 pub const TSEG_MB: u32 = 8;
 
-/// Bus 0 device numbers.
 pub mod dev {
     pub const SOC: u8 = 0x00;
     pub const GFX: u8 = 0x02;
@@ -102,7 +76,6 @@ pub mod dev {
     pub const PCU: u8 = 0x1f;
 }
 
-/// Device IDs.
 pub mod did {
     pub const SOC: u16 = 0x0f00;
     pub const GFX: u16 = 0x0f31;
@@ -183,7 +156,6 @@ impl Stepping {
     }
 }
 
-/// The stepping of this SoC.
 pub fn stepping() -> Stepping {
     Stepping::from_revision(lpc::device().read8(0x08))
 }

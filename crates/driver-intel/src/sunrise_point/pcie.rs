@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native cold PCH-H PCIe initialization, before canonical enumeration.
-//! Sources skylake/pcie_rp.c SHA256
-//! 1921e69440fc265a31f7a005861a1a87febdc7901b49d025230e2a3824a79b90;
-//! skylake/pch.c da2f5460aa14d21335852802f08ba2cea163f98bcbf630a8b71cd90c07e736c6.
 //! No endpoint driver/DMA engine, PERST# invention, retained replay or
 //! synthetic equalization. Lane ownership is observed, never forced.
 mod equalize;

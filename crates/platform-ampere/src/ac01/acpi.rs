@@ -58,7 +58,6 @@ const PRT_ALL_FUNCTIONS: u32 = 0xffff;
 /// The device IDs an ITS sees from a root complex: one per requester ID.
 const DEVICE_IDS: u32 = 1 << 16;
 
-/// All tables, to be placed at `address`, for the root complexes `roots`.
 pub fn tables<B: Ac01Board>(
     address: u64,
     topology: &Topology,

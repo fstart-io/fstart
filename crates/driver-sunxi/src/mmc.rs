@@ -1,13 +1,4 @@
-//! Allwinner sunxi MMC0 host controller driver (A20, H3/H2+/H5, D1/T113).
-//!
-//! Minimal read-only driver for booting from SD card. Implements
-//! [`BlockDevice`] and supports SD v2.0 cards (SDHC) in 4-bit mode at 25 MHz.
-//!
-//! Per-SoC differences (MMIO base, FIFO offset, PIO generation, CCU clock
-//! gating/reset, and module clock register layout) are captured in
-//! [`MmcVariant`].
-//!
-//! Ported from U-Boot `drivers/mmc/sunxi_mmc.c`.
+//! Allwinner sunxi MMC0 host controller driver (A20, H3/H2+/H5, D1/T113; U-Boot `sunxi_mmc.c`).
 
 use core::cell::Cell;
 use core::marker::PhantomData;
@@ -27,34 +18,24 @@ use crate::d1_ccu::{D1_CCU_BASE, D1_MMC0_BASE, D1_PIO_BASE};
 use crate::h3_ccu::{H3_CCU_BASE, H3_PIO_BASE};
 use crate::pio::{PORT_F, PioGen, SunxiPio};
 
-/// H3/H2+/H5 MMC0 register block base address.
 pub const H3_MMC0_BASE: u64 = 0x01c0_f000;
 
-// ---------------------------------------------------------------------------
-// Board policy
-// ---------------------------------------------------------------------------
-
-/// Sunxi MMC controllers supported by the early-boot flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SunxiMmcController {
-    /// SD/MMC controller zero.
     Mmc0,
 }
 
-/// Board-owned MMC policy. Fixed SoC addresses are not configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct SunxiMmcConfig {
     pub controller: SunxiMmcController,
 }
 
 impl SunxiMmcConfig {
-    /// Construct policy for the supported boot controller.
     #[must_use]
     pub const fn new(controller: SunxiMmcController) -> Self {
         Self { controller }
     }
 
-    /// Validate the boot-media closure.
     #[must_use]
     pub const fn build(self) -> Self {
         match self.controller {
@@ -62,10 +43,6 @@ impl SunxiMmcConfig {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Register definitions (tock-registers)
-// ---------------------------------------------------------------------------
 
 register_bitfields![u32,
     /// Global Control Register (offset 0x00).
@@ -151,10 +128,6 @@ register_structs! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
 /// Error bits in RINT register.
 const RINT_ERROR_MASK: u32 = (1 << 1)  // RESP_ERROR
     | (1 << 6)  // RESP_CRC_ERROR
@@ -165,7 +138,6 @@ const RINT_ERROR_MASK: u32 = (1 << 1)  // RESP_ERROR
     | (1 << 13) // START_BIT_ERROR
     | (1 << 15); // END_BIT_ERROR
 
-/// SD block size.
 const BLOCK_SIZE: u32 = 512;
 
 /// AHB gate register 0 (sun4i/sun6i) — bit 8 enables MMC0.
@@ -187,10 +159,6 @@ const CMD18: u32 = 18; // READ_MULTIPLE_BLOCK
 const CMD55: u32 = 55; // APP_CMD
 const ACMD6: u32 = 6; // SET_BUS_WIDTH (app cmd)
 const ACMD41: u32 = 41; // SD_SEND_OP_COND (app cmd)
-
-// ---------------------------------------------------------------------------
-// Per-SoC variant hooks
-// ---------------------------------------------------------------------------
 
 mod sealed {
     pub trait Sealed {}
@@ -361,16 +329,10 @@ impl MmcVariant for D1 {
     }
 }
 
-/// Convenience aliases matching each SoC's platform module.
 pub type A20Mmc = SunxiMmc<A20>;
 pub type H3Mmc = SunxiMmc<H3>;
 pub type D1Mmc = SunxiMmc<D1>;
 
-// ---------------------------------------------------------------------------
-// Driver struct
-// ---------------------------------------------------------------------------
-
-/// Parameterized Allwinner sunxi MMC0 host controller.
 pub struct SunxiMmc<V: MmcVariant> {
     regs: &'static SunxiMmcRegs,
     fifo: *const u32,
@@ -387,7 +349,6 @@ unsafe impl<V: MmcVariant> Send for SunxiMmc<V> {}
 unsafe impl<V: MmcVariant> Sync for SunxiMmc<V> {}
 
 impl<V: MmcVariant> SunxiMmc<V> {
-    /// Construct without touching hardware.
     #[must_use]
     pub fn new_from_config(config: &'static SunxiMmcConfig) -> Self {
         match config.controller {
@@ -404,7 +365,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         }
     }
 
-    /// Configure pins/clocks and initialize the SD card.
     pub fn init(&mut self) -> Result<(), ServiceError> {
         fstart_log::debug!("mmc: setup_gpio");
         self.setup_gpio();
@@ -434,7 +394,6 @@ impl<V: MmcVariant> BlockDevice for SunxiMmc<V> {
         let mut current_block = block_start;
         let mut buf_pos = 0usize;
 
-        // Handle partial first block (single-block CMD17).
         if byte_offset != 0 {
             self.read_blocks(current_block, &mut block_buf, 1)?;
             let avail = (BLOCK_SIZE as usize) - byte_offset;
@@ -445,7 +404,6 @@ impl<V: MmcVariant> BlockDevice for SunxiMmc<V> {
             current_block += 1;
         }
 
-        // Full blocks -- use multi-block CMD18 reads.
         let remaining_full = (buf.len() - buf_pos) / BLOCK_SIZE as usize;
         if remaining_full > 0 {
             const MAX_BLOCKS: u32 = 65535;
@@ -466,7 +424,6 @@ impl<V: MmcVariant> BlockDevice for SunxiMmc<V> {
             }
         }
 
-        // Partial last block (single-block CMD17).
         let remaining = buf.len() - buf_pos;
         if remaining > 0 {
             self.read_blocks(current_block, &mut block_buf, 1)?;
@@ -490,10 +447,6 @@ impl<V: MmcVariant> BlockDevice for SunxiMmc<V> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Private implementation
-// ---------------------------------------------------------------------------
-
 impl<V: MmcVariant> SunxiMmc<V> {
     /// Configure PF0-PF5 for the MMC0 function.
     fn setup_gpio(&self) {
@@ -503,7 +456,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         pio.write_pull_raw(PORT_F, 0, 0x0000_0555);
     }
 
-    /// Reset the controller (matches U-Boot SPL `sunxi_mmc_reset()`).
     fn reset_controller(&self) {
         self.regs
             .gctrl
@@ -528,31 +480,25 @@ impl<V: MmcVariant> SunxiMmc<V> {
         Err(ServiceError::Timeout)
     }
 
-    /// Configure clock and update the card clock.
     fn config_clock(&self, target_hz: u32) -> Result<(), ServiceError> {
         let mut rval = self.regs.clkcr.get();
 
-        // Disable card clock.
         rval &= !(1 << 16);
         self.regs.clkcr.set(rval);
         self.update_clk()?;
 
-        // Set module clock (CCU register).
         // SAFETY: `self` owns MMC0 and `target_hz` is non-zero (400 kHz / 25 MHz).
         unsafe { V::set_mod_clk(target_hz) };
 
-        // Clear internal divider (low 8 bits), preserve other bits.
         rval &= !0xFF;
         self.regs.clkcr.set(rval);
 
-        // Re-enable card clock.
         rval |= 1 << 16;
         self.regs.clkcr.set(rval);
         self.update_clk()?;
         Ok(())
     }
 
-    /// Build the command register value for an SD command.
     fn build_cmdval(cmd_index: u32, resp_type: &RespType, has_data: bool) -> u32 {
         let mut cmdval = (1u32 << 31) | cmd_index;
         if cmd_index == CMD0 {
@@ -576,7 +522,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         cmdval
     }
 
-    /// Wait for RINT bit `done_bit`, checking for errors.
     fn rint_wait(&self, done_bit: u32, timeout: u32) -> Result<(), ServiceError> {
         for _ in 0..timeout {
             let rint = self.regs.rint.get();
@@ -598,7 +543,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         Err(ServiceError::Timeout)
     }
 
-    /// PIO read: transfer `words` 32-bit words from FIFO into `buf`.
     fn pio_read_data(&self, buf: &mut [u8], words: usize) -> Result<(), ServiceError> {
         debug_assert!(buf.len() >= words * 4);
         let mut i = 0usize;
@@ -643,7 +587,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         Ok(())
     }
 
-    /// Send an SD command and wait for completion.
     fn send_cmd(
         &self,
         cmd_index: u32,
@@ -677,7 +620,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         Ok(resp)
     }
 
-    /// Read one or more contiguous 512-byte blocks using PIO (CPU).
     fn read_blocks(
         &self,
         start_block: u64,
@@ -748,7 +690,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         Ok(())
     }
 
-    /// Error recovery: full GCTRL reset + clock update (matches U-Boot).
     fn error_recovery(&self) {
         self.regs
             .gctrl
@@ -758,7 +699,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
         self.regs.gctrl.modify(GCTRL::FIFO_RESET::SET);
     }
 
-    /// SD card identification and initialization sequence.
     fn sd_card_init(&self) -> Result<(), ServiceError> {
         self.config_clock(400_000)?;
         self.regs.width.write(WIDTH::BUS_WIDTH::Width1);
@@ -830,7 +770,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
     }
 }
 
-/// SD response type classification.
 enum RespType {
     None,
     R1,

@@ -4,7 +4,6 @@
 use fstart_core::description::Range;
 use fstart_core::services::{DeviceError, MemoryInit, ServiceError};
 
-/// FU740 DRAM physical base.
 pub const FU740_DRAM_BASE: u64 = 0x8000_0000;
 
 const FU740_DDR_CTL_BASE: u64 = 0x100b_0000;
@@ -34,7 +33,6 @@ const CTL_260_RDLVL_EN: u32 = 1 << 16;
 const CTL_260_RDLVL_GATE_EN: u32 = 1 << 24;
 const PHYS_FILTER_RWX_TOR: u64 = 0x0f00_0000_0000_0000;
 
-/// FU740 Cadence Denali DDR controller.
 pub struct Fu740Ddr {
     config: &'static Fu740DdrConfig,
 }
@@ -163,10 +161,7 @@ impl Fu740Ddr {
         Ok(())
     }
 
-    /// Step 12: PHY fixup — errata workaround for RX calibration.
-    ///
-    /// Iterates over all 8 data slices and checks calibration quality.
-    /// Logs errors but does not halt (non-fatal).
+    /// PHY fixup — errata workaround for RX calibration (non-fatal).
     fn phy_fixup(&self) {
         let mut failures = 0_u64;
         let mut slice_base = 0_usize;
@@ -190,7 +185,6 @@ impl Fu740Ddr {
         }
     }
 
-    /// Program the board's register tables and train DDR.
     fn train(&mut self) -> Result<(), DeviceError> {
         self.write_ctl_regs();
         self.phy_reset();

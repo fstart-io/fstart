@@ -31,7 +31,6 @@ pub enum X86SaveStateFormat {
 }
 
 impl X86SaveStateFormat {
-    /// Human-readable layout name for logs.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -77,17 +76,14 @@ pub enum Amd64Register {
     Rip = 0x88,
 }
 
-/// Save-state access failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveStateError {
-    /// The hardware revision does not match the selected format.
     RevisionMismatch {
         expected: X86SaveStateFormat,
         actual: u32,
     },
 }
 
-/// Raw volatile view of one CPU's state-save area.
 #[derive(Debug, Clone, Copy)]
 pub struct X86SaveState {
     top: *mut u8,
@@ -95,19 +91,15 @@ pub struct X86SaveState {
 }
 
 impl X86SaveState {
-    /// Build a view whose `top` is the exclusive top of the CPU's 64 KiB
-    /// SMBASE window.
-    ///
     /// # Safety
     ///
-    /// `top` must identify a live, writable SMM state-save window for the
-    /// duration of every operation on the returned value.
+    /// `top` must identify the exclusive top of a live, writable 64 KiB SMM
+    /// state-save window for the duration of every operation on the returned value.
     #[inline(always)]
     pub const unsafe fn from_top(top: *mut u8, format: X86SaveStateFormat) -> Self {
         Self { top, format }
     }
 
-    /// Read and validate the architectural save-state revision.
     #[inline(always)]
     pub fn revision(self) -> Result<u32, SaveStateError> {
         // SAFETY: `from_top` guarantees a live save-state window.

@@ -1,41 +1,3 @@
-//! What the SoCs of the SP3 socket share on the flow ([`crate::flow`]):
-//! [`crate::naples::Naples`], [`crate::rome::Rome`] and
-//! [`crate::milan::Milan`] each implement [`Init`] and
-//! [`crate::flow::Soc`] with the functions here: the socket's handles and
-//! FCH reset tasks, its configuration, and the flow's services for it (the
-//! flash windows and the APOB behind them, the options, the memory map, the
-//! TPM, SMM with RAS and EINJ, and the tables).
-//!
-//! One reset image carries every SoC the board supports: [`start`]
-//! returns the running one ([`Start`]). A CPU this build does not carry
-//! halts at POST 13 before the console (its FCH bring-up is not compiled
-//! in); one the board does not list halts after logging.
-//!
-//! Every step writes a POST code to port 80h and logs its name; a failing
-//! step logs and halts (the last POST code shows where).
-//!
-//! | POST | Step |
-//! |---|---|
-//! | 10 | ECAM |
-//! | 11 | FCH reset tasks, board LPC/SIO |
-//! | 31 | console (the flow's) |
-//! | 13 | CPU identity |
-//! | 14 | APOB |
-//! | 15 | memory map, MTRRs |
-//! | 16 | TPM: measured boot starts (`Board::DISCRETE_TPM`) |
-//! | 48 | boot media (the FFS, with the microcode MP loads) |
-//! | 32 | the memory map is done (the flow's) |
-//! | 20/21 | DF plan + maps / DF init |
-//! | 30/31/32 | NBIO / SMU / FCH secondaries and USB; board pads and GPIO |
-//! | 38 | DXIO |
-//! | 40 | FCH env |
-//! | 50 | MP + CCX |
-//! | 58 | SMM |
-//! | 60 | PCI enumeration |
-//! | 70 | ACPI |
-//! | 80 | ReadyToBoot |
-//! | 43/44 | locked / the APs are parked (the flow's) |
-//! | 90 | payload |
 extern crate alloc;
 
 use crate::silicon::hw::{self, PrimaryFch};
@@ -61,29 +23,18 @@ use super::layout;
 use crate::flow::{Ctx, Early, Mapped, Reserved, Silicon as Up, Stage, Tables};
 use crate::memory::Reservation;
 
-/// The board's DXIO engines, what the SP3 SoCs train.
 pub type Engines = heapless::Vec<Engine<'static>, MAX_ENGINES>;
 
-/// A SoC of the SP3 socket on the flow: what a board's flow is generic
-/// over, `fn flow<S: Socket>(id: Identified<Board, S>) -> !`.
 pub trait Socket:
     crate::flow::Soc<Config = Config, Hw = Hw, Runtime = (), Flow = Flow>
     + for<'a> Init<Lanes<'a> = &'a Engines>
 {
 }
 
-/// The per-SoC silicon steps the SP3 flow glue ([`Init`] and
-/// [`crate::flow::Soc`] below) calls, in the flow's order. Naples
-/// ([`crate::naples`]) and the IOD SoCs ([`crate::iod`]) implement it; the
-/// silicon of each stays in its own module.
 pub trait Steps: Sized + 'static + Send + Sync + fstart_driver_amd::ccx::microcode::Family {
-    /// The log prefix.
     const NAME: &'static str;
-    /// The Data Fabric layout.
     type Fabric: Version;
-    /// The per-die silicon handles the steps hand on.
     type Silicon;
-    /// What the flow programs across the PCIe fabric.
     const PCIE: Option<fstart_pci::pcie::FabricPolicy> = None;
 
     fn df_init(soc: &mut silicon::Ctx) -> Result<(), &'static str>;
@@ -125,23 +76,17 @@ pub trait Steps: Sized + 'static + Send + Sync + fstart_driver_amd::ccx::microco
 
 pub use super::board::Config;
 
-/// The handles of the socket's flow: the identified CPU, its ECAM segment,
-/// the clock and socket 0's FCH.
 pub struct Hw {
     pub identity: Identity,
     pub pci_root: PciRootInfo,
     pub timer: hw::Tsc,
     pub fch: PrimaryFch,
-    /// The FCH woke from S3, which is not supported.
     resume: bool,
 }
 
-/// What the silicon steps hand on (`F`: the SoC's own handles), and the
-/// SMM handler's configuration once it is installed.
 pub struct State<F> {
     pub soc: silicon::Ctx,
     pub si: F,
-    /// EINJ's targets, once their scratch pages are planned.
     einj: Option<super::smm::EinjConfig>,
     smm: Option<crate::smm::SmmConfig<super::smm::Sp3>>,
 }
@@ -157,9 +102,7 @@ impl<F> State<F> {
     }
 }
 
-/// What the socket's services keep between the phases.
 pub struct Flow {
-    /// The flash half the PSP booted, for the payload's settings storage.
     #[cfg(feature = "payload-uefi")]
     booted: crate::media::Booted,
 }
@@ -178,38 +121,30 @@ fn identify() -> Identity {
 }
 
 impl<B, S: Socket> crate::flow::Identified<B, S> {
-    /// The running CPU's generation, for the board's choice of its silicon
-    /// policy.
     pub fn generation(&self) -> Generation {
         Generation::of(identify().silicon())
     }
 }
 
 impl<S: Socket> Early<S> {
-    /// Socket 0's FCH, for the board's LPC decodes.
     pub fn fch(&self) -> &PrimaryFch {
         &self.hw().fch
     }
 }
 
 impl<S: Socket, P> Stage<S, P> {
-    /// The running CPU's generation.
     pub fn generation(&self) -> Generation {
         Generation::of(self.hw().identity.silicon())
     }
 
-    /// Socket 0's FCH.
     pub fn fch(&self) -> &PrimaryFch {
         &self.hw().fch
     }
 
-    /// The calibrated clock, to pace board device transactions.
     pub fn timer(&self) -> &dyn fstart_core::services::Timer {
         &self.hw().timer
     }
 
-    /// Configure and read the board's detect pads (M.2 SATA/PCIe detect,
-    /// straps), in order, before its GPIO table.
     pub fn read_pads(&self, pads: &[Pad]) -> heapless::Vec<bool, 8> {
         let acpi = self.fch().acpi();
         pads.iter()
@@ -231,8 +166,6 @@ impl<S: Socket, P> Stage<S, P> {
     }
 }
 
-/// ECAM, then the reset tasks of socket 0's FCH ([`Init::enter`] of every
-/// SoC of the socket).
 pub(crate) fn enter<S: Init<Hw = Hw>>(config: &Config) -> Entered<S> {
     let identity = identify();
     let generation = Generation::of(identity.silicon());
@@ -241,7 +174,6 @@ pub(crate) fn enter<S: Init<Hw = Hw>>(config: &Config) -> Entered<S> {
     let timer = hw::tsc();
     let fch = hw::primary_fch(timer);
     step(0x11, "FCH reset tasks");
-    // There is no console yet; the POST code shows where.
     let resume = steps::fch_reset(&fch, generation.silicon(), &config.policy.socket)
         .unwrap_or_else(|what| parts::fail(what));
     Entered {
@@ -257,12 +189,10 @@ pub(crate) fn enter<S: Init<Hw = Hw>>(config: &Config) -> Entered<S> {
     }
 }
 
-/// The identified CPU, logged with the console up: [`Init::identify`].
 pub(crate) fn check_identity(hw: &Hw) -> Result<Identity, &'static str> {
     let generation = Generation::of(hw.identity.silicon());
     fstart_log::info!("sp3: {} console ready", generation.name());
     if hw.resume {
-        // S3 needs the resume path (boot scripts, wake vector); not built.
         fstart_log::error!("sp3: S3 resume is not supported, cold booting");
     }
     step(0x13, "CPU identity");
@@ -275,10 +205,6 @@ pub(crate) fn check_identity(hw: &Hw) -> Result<Identity, &'static str> {
     Ok(hw.identity)
 }
 
-/// The socket's silicon context with the fabric discovered, its buses,
-/// MMIO and I/O planned and routed by the rules of DF version `V`
-/// ([`crate::silicon::data_fabric`]): the first part of every SoC's
-/// [`Init::init_fch`].
 pub(crate) fn fabric<V: Version, S: Init<Hw = Hw, Config = Config>>(
     ctx: &Ctx<'_, S>,
 ) -> Result<silicon::Ctx, &'static str> {
@@ -301,7 +227,6 @@ pub(crate) fn fabric<V: Version, S: Init<Hw = Hw, Config = Config>>(
 }
 
 impl<F> State<F> {
-    /// The fabric, from the plan the DF step programmed.
     pub fn fabric(&self) -> crate::soc::Fabric<'_> {
         crate::soc::Fabric {
             segment: self.soc.pci_root,
@@ -310,21 +235,16 @@ impl<F> State<F> {
         }
     }
 
-    /// The bridge of the port the board's DXIO engines attach its onboard
-    /// display to ([`crate::soc::Init::display_port`]).
     pub fn display_port(&self) -> Option<fstart_pci::PciAddress> {
         crate::soc::display_port(&self.soc.ports)
     }
 
-    /// The legacy VGA ranges to `root` on every DF node
-    /// ([`crate::soc::Init::route_legacy_vga`]).
     pub fn route_legacy_vga<V: Version>(&self, root: &fstart_driver_amd::df::plan::RootBridgePlan) {
         // SAFETY: the BSP owns every node's DF until the payload.
         let nodes = unsafe { self.soc.df.each(&self.soc.topology.nodes) };
         fstart_driver_amd::df::program::vga::<V, _>(&nodes, root.fabric_id);
     }
 
-    /// What the tables read.
     fn view(&self) -> parts::Ctx<'_> {
         parts::Ctx {
             soc: &self.soc,
@@ -333,9 +253,6 @@ impl<F> State<F> {
     }
 }
 
-/// The booted flash half, the APOB its BIOS directory names, the stored
-/// options over the board's policy, the memory map with TSEG, the TPM, then
-/// the FFS.
 pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     hw: &mut Hw,
     config: &mut Config,
@@ -374,8 +291,6 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
             booted,
         },
     )?;
-    // The policy overrides, before the first step that reads the policy after
-    // the FCH reset tasks (the DF plan).
     crate::options::resolve(
         mapped.nvram,
         config.options,
@@ -386,7 +301,6 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     Ok(mapped)
 }
 
-/// EINJ's scratch pages, selected with the live routing map.
 pub(crate) fn smm_memory<F>(
     e820: &fstart_core::services::memory_detect::E820State,
     state: &mut State<F>,
@@ -501,8 +415,6 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
     }
 }
 
-/// CrabEFI keeps its variables, the option overrides among them, in the
-/// settings store, and shows the options in its menu.
 #[cfg_attr(
     not(feature = "payload-uefi"),
     expect(
@@ -554,7 +466,6 @@ impl<S: Steps> Init for S {
     type Config = Config;
     type Identity = Identity;
     type Hw = Hw;
-    /// The DXIO engines of the board's lanes.
     type Lanes<'a> = &'a Engines;
     type Runtime = ();
     type FchUp = State<S::Silicon>;
@@ -563,7 +474,6 @@ impl<S: Steps> Init for S {
     type Cpu = fstart_driver_amd::ccx::mp::Fam17hCpu<Self, fstart_driver_amd::ccx::init::Threads>;
     type State = State<S::Silicon>;
 
-    /// ECAM, then the reset tasks of socket 0's FCH.
     fn enter(config: &Config, _: &NativeMsr) -> Entered<Self> {
         enter(config)
     }
@@ -580,9 +490,6 @@ impl<S: Steps> Init for S {
         hw.identity.silicon().into()
     }
 
-    /// The fabric, NBIO, the SMU and the secondary FCHs: everything up to
-    /// DXIO. The board reads its detect pads and programs its GPIO table
-    /// next.
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<State<S::Silicon>, &'static str> {
         let mut soc = fabric::<S::Fabric, Self>(ctx)?;
         step(0x21, "DF init");
@@ -701,9 +608,6 @@ impl<S: Steps> Init for S {
         Ok(())
     }
 
-    /// ReadyToBoot (SOC_DF §3.7, PSP_APOB §3.4, FCH_SP3 §2.3): the FCH late
-    /// tasks, the DF's extended config off, PSP LockDFReg, and BootDone
-    /// last, before the APs are parked.
     fn finalize(_: &Ctx<'_, Self>, state: &mut State<S::Silicon>) -> Result<(), &'static str> {
         step(0x80, "ReadyToBoot");
         steps::ready_to_boot(&state.soc, || S::fch_late(&state.soc, &state.si))
@@ -735,7 +639,6 @@ macro_rules! flow_soc {
                 crate::sp3::soc::map(hw, config, board, msr)
             }
 
-            /// EINJ's scratch pages, selected with the live routing map.
             fn smm_memory(
                 ctx: &crate::flow::Ctx<'_, Self>,
                 state: &mut crate::sp3::soc::State<$silicon>,

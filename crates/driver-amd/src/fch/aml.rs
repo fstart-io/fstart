@@ -1,19 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! ACPI devices of the FCH's MMIO controllers and of its ISA legacy
-//! devices, as the vendors' DSDTs have them, and the FCH's ports and MMIO
-//! no device claims; shared by every FCH (Sandstone, Taishan, Huashan).
-//!
-//! [`FchAcpi`] describes the controllers fstart leaves running, read back
-//! from the hardware: the AMBA UARTs (`AMDI0020`) or their legacy COM
-//! aliases (`PNP0501`), the I2C controllers (`AMDI0010`) and the GPIO
-//! controller (`AMDI0030`). A controller is described when its DesignWare
-//! component register answers (it is powered and decoded), its interrupt
-//! is the PCI_INTR IOAPIC route fstart programmed, and a UART that the
-//! legacy decode maps to a COM port is described as that port only. The
-//! SP3 donor DSDTs (ACPI_SMM §3.7) carry the same objects with CRB-static
-//! IRQs that disagree with the routes their own FCH code programs; HIDs,
-//! MMIO and DMA blocks are taken from them as facts. PCI_INTR indices are
-//! public (AMD PPR 55570 Table 71).
+//! ACPI AML device descriptions for FCH MMIO controllers, legacy ISA devices, and reserved resources.
 extern crate alloc;
 
 pub mod wake;
@@ -28,9 +14,7 @@ use super::smbus::SMBUS_IO;
 use super::{ACPI_MMIO, HPET, SPI_BASE, irq, uart};
 use crate::window::Window;
 
-/// The GPIO banks in the ACPI MMIO.
 pub const GPIO_BASE: u32 = ACPI_MMIO + 0x1500;
-/// Path of the GPIO controller, [`gpio`].
 pub const GPIO_PATH: &str = "\\_SB.GPIO";
 
 /// AOAC D0/D3 power-state methods (`_S0W = 4`, `_PS0`, `_PS3`) for an FCH
@@ -234,8 +218,6 @@ mod tests {
     }
 }
 
-// ---- The controllers fstart leaves running ----
-
 /// DesignWare component type register (`*_COMP_TYPE`, offset 0xFC); the
 /// high half reads `"DW"` on a powered DesignWare block.
 const DW_COMP_TYPE: u32 = 0xFC;
@@ -261,7 +243,6 @@ const I2C_MMIO: [u32; 6] = [
     0xFEDC_6000,
     0xFEDC_B000,
 ];
-/// The GPIO banks' extent from `fch::aml::GPIO_BASE`.
 const GPIO_LENGTH: u32 = 0x300;
 
 /// The legacy ranges of [`uart::LEGACY_DECODE`]: bit `k` enables range `k`,
@@ -291,7 +272,6 @@ pub struct I2c {
     pub irq: u8,
 }
 
-/// What the FCH contributes to the DSDT.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FchAcpi {
     pub uarts: HVec<Uart, 4>,
@@ -302,7 +282,6 @@ pub struct FchAcpi {
     pub gpio_irq: Option<u8>,
 }
 
-/// Serialise a bound fragment, reporting a bad operand instead of panicking.
 fn emit<const N: usize, const K: usize>(f: BoundAmlFragment<N, K>) -> Result<Vec<u8>, AmlError> {
     let mut v = Vec::new();
     f.emit(&mut v)?;
@@ -439,7 +418,6 @@ fn uart_requester(index: u8) -> DeviceEntry {
     }
 }
 
-/// `prefix` plus one character (`FUR0`, `COM1`, `I2CA`).
 fn name(prefix: &str, last: u8) -> alloc::string::String {
     let mut s = alloc::string::String::from(prefix);
     s.push(char::from(last));
@@ -512,7 +490,6 @@ mod fch_acpi_tests {
         );
     }
 
-    /// The requesters are the MMIO UARTs, each named as its device is.
     #[test]
     fn uart_requesters_name_the_described_uarts() {
         // UART1 is COM1 only (range 3 on, UART1 behind it).

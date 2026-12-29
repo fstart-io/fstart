@@ -36,7 +36,6 @@ const DOWNLOAD_MODE: u16 = 0xef;
 const INDIRECT_US: u64 = 1_000;
 const ACTIVATION_US: u64 = 500_000;
 
-/// These methods are the transactions shared by the hardware and trace model.
 pub(super) trait PtWindow {
     fn byte(&self, index: u32) -> Result<u8, Error>;
     fn write_byte(&self, index: u32, value: u8) -> Result<(), Error>;

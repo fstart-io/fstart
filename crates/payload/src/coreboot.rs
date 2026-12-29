@@ -1,10 +1,4 @@
-//! x86 coreboot payload launcher (SeaBIOS, GRUB, libpayload programs, ...).
-//!
-//! The payload sees what coreboot would show it: a coreboot table reachable
-//! from the forwarding header at [`FORWARD_ADDR`], and a 32-bit protected
-//! mode entry with the table address as argument. Files it would read from
-//! CBFS arrive in RAM instead, listed in the table (see `fstart-coreboot`).
-//! Everything handed over comes from verified FFS files.
+//! x86 coreboot payload launcher (32-bit protected mode entry, forwarding header at [`FORWARD_ADDR`]).
 
 use crate::{Description, Handoff};
 use fstart_core::ffs::FileType;
@@ -39,7 +33,6 @@ impl Window {
     }
 }
 
-/// RAM the platform has to set aside for the [`Window`].
 #[must_use]
 pub fn window_size() -> Option<usize> {
     Some(verified_manifest()?.window_size())
@@ -49,7 +42,6 @@ fn verified_manifest() -> Option<Manifest<'static>> {
     Manifest::decode(ffs_context::read_verified_asset(manifest::ASSET)?)
 }
 
-/// Boots the build-selected coreboot payload.
 pub struct X86CorebootPayload;
 
 impl X86CorebootPayload {
@@ -82,8 +74,6 @@ impl X86CorebootPayload {
     }
 }
 
-/// Copy the files into the table window, write the table behind them and
-/// point the forwarding header at it. Returns the table address.
 fn write_tables(
     description: &Description<'_>,
     window: Window,
@@ -197,7 +187,6 @@ fn framebuffer(info: &FramebufferInfo) -> Framebuffer {
     .with_reserved_mask()
 }
 
-/// Load the verified payload image; returns its load address.
 fn load_payload() -> Result<u64, &'static str> {
     // SAFETY: the context contract makes the legacy shadow loadable RAM.
     unsafe { fstart_stage::directory::grant_load_window(LEGACY_SHADOW) }

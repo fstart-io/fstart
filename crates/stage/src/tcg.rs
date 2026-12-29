@@ -1,27 +1,15 @@
-//! Measured boot (see `fstart-tcg`): the TPM handoff and the static root
-//! of trust's self-measurement.
-//!
-//! What the boot loads is measured on the loading chain
-//! ([`crate::boot::Measurement`]), as the bytes it verified and then uses.
-//! Only the root of trust's own image is measured where the boot media maps
-//! it ([`crate::boot::InPlace`]), like coreboot measures CBFS files: the
-//! SHA-256 bank digest equals the file's stored digest in the authenticated
-//! FFS directory, and the event's blob base is its flash address, which
-//! stays valid for the OS (PFP §10.2.5).
+//! Measured boot: TPM handoff and S-CRTM self-measurement (PFP §3.3.4.1 / §10.2.5).
 
 use crate::boot::{Event, InPlace, Measurement};
 pub use fstart_tcg::Handoff;
 pub use fstart_tcg::event;
 
-/// [`fstart_tcg::handoff`]; halts when the TPM cannot be handed over
-/// safely (unlocked platform hierarchy, uncapped PCRs).
 pub fn handoff(kind: Handoff) {
     if fstart_tcg::handoff(kind).is_err() {
         refuse();
     }
 }
 
-/// [`fstart_tcg::check`] after measurements that follow [`handoff`].
 pub fn check() {
     if fstart_tcg::check().is_err() {
         refuse();
@@ -77,5 +65,4 @@ fn measure_stage_file(name: &str) -> Option<()> {
     Some(())
 }
 
-/// The S-CRTM version string: `fstart <crate version>`.
 pub const CRTM_VERSION: &str = concat!("fstart ", env!("CARGO_PKG_VERSION"));

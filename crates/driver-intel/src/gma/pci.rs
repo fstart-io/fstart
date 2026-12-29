@@ -1,17 +1,11 @@
-//! Intel GMA PCI resource descriptions.
-
 use fstart_core::typed::{Mmio32, MmioAddr};
 
 use crate::gma::types::PciAddress;
 
-/// Prepared chipset resources supplied by the northbridge driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmaResources {
-    /// PCI address of the IGD function.
     pub pci_bdf: PciAddress,
-    /// GTTMMADR BAR base. The whole GMA register window lives here.
     pub gtt_mmio_base: MmioAddr<Mmio32>,
-    /// GTTMMADR BAR size.
     pub gtt_mmio_size: u32,
     /// Optional MMIO-visible GTT PTE table base. Older i9xx/Pineview expose
     /// this through a separate BAR; GM965/G45 use the upper part of GTTMMADR.
@@ -19,13 +13,9 @@ pub struct GmaResources {
     /// CPU-visible graphics aperture base, if programmed. This is a physical
     /// scanout address, not an MMIO window.
     pub gmadr_base: Option<u64>,
-    /// Graphics aperture size.
     pub gmadr_size: u32,
-    /// Physical base of stolen memory.
     pub stolen_base: u64,
-    /// Stolen memory size in bytes.
     pub stolen_size: u32,
-    /// GTT page table size in bytes.
     pub gtt_size: u32,
     /// Optional PCI GCFGC value captured by the chipset/northbridge driver.
     ///
@@ -36,7 +26,6 @@ pub struct GmaResources {
 }
 
 impl GmaResources {
-    /// Validate the minimum resources required for framebuffer mapping.
     pub fn validate(&self) -> Result<(), crate::gma::error::GmaError> {
         let base = self.gtt_mmio_base.raw();
         if base == 0

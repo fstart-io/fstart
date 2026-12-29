@@ -1,8 +1,3 @@
-//! Host bridge ACPI (coreboot `sandybridge/acpi/*.asl`, `acpi.c` and the
-//! `mc_gen_ssdt`/`generate_cpu_entries` SSDT parts): `PCI0` with `MCHC`,
-//! `PDRC`, the producer `_CRS`, the PEG ports and `GFX0`; the CPU
-//! namespace; MCFG and DMAR.
-
 extern crate alloc;
 
 use super::*;

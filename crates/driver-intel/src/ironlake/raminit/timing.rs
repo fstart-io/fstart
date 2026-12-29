@@ -1,11 +1,8 @@
 //! Timing selection, controller programming, JEDEC init and the memory map
-//! (coreboot `raminit.c`: `calculate_timings()` through
-//! `program_total_memory_map()`).
 
 use super::*;
 
 impl Raminit<'_> {
-    /// coreboot `collect_system_info()`.
     pub(super) fn collect_system_info(&mut self) {
         let nb = northbridge();
         let capid0: [u32; 3] = core::array::from_fn(|i| nb.read32(CAPID0 | ((i as u16) << 2)));
@@ -130,7 +127,6 @@ impl Raminit<'_> {
         Ok(())
     }
 
-    /// coreboot `program_base_timings()`.
     pub(super) fn program_base_timings(&mut self) {
         let ext = self.info.extended_silicon_revision();
         let clock = usize::from(self.info.clock_speed_index);
@@ -223,7 +219,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `compute_derived_timings()`.
     pub(super) fn compute_derived_timings(&mut self) {
         let ext = self.info.extended_silicon_revision();
         let info = &mut *self.info;
@@ -489,7 +484,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `program_modules_memory_map()`.
     pub(super) fn program_modules_memory_map(&mut self, pre_jedec: bool) {
         let info = &mut *self.info;
         let mut total_mb = [0u32; NUM_CHANNELS];
@@ -538,7 +532,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `program_board_delay()`.
     #[expect(
         clippy::too_many_lines,
         reason = "the board delay sequence in its reference order"
@@ -804,7 +797,6 @@ impl Raminit<'_> {
         );
     }
 
-    /// coreboot `have_match_ranks()`.
     pub(super) fn have_match_ranks(&self, channel: usize, ranks: u32) -> bool {
         let info = &*self.info;
         let r = &info.populated_ranks[channel];

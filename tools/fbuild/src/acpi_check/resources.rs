@@ -1,10 +1,4 @@
-//! Holds the `_CRS` of every device in an emitted namespace against each
-//! other and against the platform's [`ResourceModel`].
-//!
-//! ACPICA evaluates each `_CRS`, methods included, and prints the buffer;
-//! only the descriptors in it are decoded here. `_STA` is not asked, so a
-//! device counts as present, and what a method reads from hardware is what
-//! `acpiexec` simulates. `docs/resources.md` has the rules and their limits.
+//! Validate emitted ACPI `_CRS` descriptors against each other and [`ResourceModel`].
 
 use super::{ToolPhase, normalize_acpi_path, run_tool};
 use fstart_image_build::acpi::{AddressRange, AddressSpace, ResourceModel};
@@ -19,7 +13,6 @@ enum Role {
     Device,
 }
 
-/// What one `_CRS` says.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Resources {
     /// Addresses the device decodes itself.
@@ -104,7 +97,6 @@ fn decode(mut bytes: &[u8]) -> Result<Resources, String> {
             // GPIO, pin and serial bus connections: no addresses.
             0x04 | 0x05 | 0x0a | 0x0e => {}
             0x82 | 0x84 | 0x89 | 0x8c..=0x92 => {}
-            // I/O ports.
             0x08 => {
                 let (min, max, size) = (field(1, 2)?, field(3, 2)?, field(6, 1)?);
                 if min != max {
@@ -117,12 +109,10 @@ fn decode(mut bytes: &[u8]) -> Result<Resources, String> {
                 let (base, size) = (field(0, 2)?, field(2, 1)?);
                 out.claims.push(range(AddressSpace::Io, base, size)?);
             }
-            // Memory32Fixed.
             0x86 => {
                 let (base, size) = (field(1, 4)?, field(5, 4)?);
                 out.claims.push(range(AddressSpace::Memory, base, size)?);
             }
-            // DWord, Word and QWord address spaces.
             0x87 | 0x88 | 0x8a => {
                 let width = match kind {
                     0x87 => 4,
@@ -354,7 +344,6 @@ fn list(ranges: &[AddressRange]) -> String {
     format!("[{}]", ranges.join(", "))
 }
 
-/// Where the tables and `model` disagree.
 fn mismatches(model: &ResourceModel, devices: &[Device]) -> Vec<String> {
     let mut found = Vec::new();
     let of = |path: &str| {

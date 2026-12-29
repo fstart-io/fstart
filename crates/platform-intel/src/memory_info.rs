@@ -1,6 +1,3 @@
-//! What raminit found out, handed on through the firmware store: the DRAM
-//! inventory for the SMBIOS writer and the driver's own hand-off.
-
 use fstart_core::{memory_info::MemoryInfo, services::ServiceError};
 use fstart_driver_intel::IntelNorthbridgeDriver;
 use fstart_store::{Store, tag};
@@ -23,7 +20,6 @@ pub(crate) fn publish(store: &mut Store, info: Option<&MemoryInfo>) -> Result<()
     Ok(())
 }
 
-/// The inventory raminit published, if any.
 #[cfg(feature = "bundle")]
 pub(crate) fn read(store: &Store) -> Option<MemoryInfo> {
     let entry = store.find(tag::MEMORY_INFO)?;
@@ -51,7 +47,6 @@ pub(crate) fn hand_off(
     Ok(())
 }
 
-/// Give the ramstage's northbridge driver what the bootblock's left.
 pub(crate) fn adopt(
     store: &Store,
     northbridge: &mut impl IntelNorthbridgeDriver,

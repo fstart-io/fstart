@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix link training on the flow ([`crate::soc::Init::train_dxio`]):
-//! the board's ports through the die's MPIO controller
-//! ([`fstart_driver_amd::dxio::phx`]), then each port's link as its root
-//! port reports it.
 use super::Phoenix;
 use crate::soc::Ctx;
 use core::num::NonZeroU32;
@@ -18,9 +14,6 @@ use fstart_pci::{EcamDevice, PCI_CAP_ID_PCIE, PCI_EXP_LNKSTA, PciEcam, ecam::Glo
 use heapless::Vec;
 use tock_registers::LocalRegisterCopy;
 
-/// Board outputs that switch the slots' power (driven low earlier via
-/// `early_gpios`), with the waits around it: before the power comes on,
-/// from then to the release of the resets, and after the release.
 #[derive(Debug, Clone, Copy)]
 pub struct SlotPower {
     pub pins: &'static [u8],
@@ -29,32 +22,20 @@ pub struct SlotPower {
     pub after_reset_ms: u32,
 }
 
-/// How the board takes its slots out of reset after MPIO's PERST phase,
-/// in this order: the slots' power comes on, if the board switches it;
-/// the reset lines that are pads of the board's own are programmed; the
-/// FCH's PERST# lines are released.
 #[derive(Clone, Copy)]
 pub struct SlotReset<'a> {
-    /// The slots' power, of a board that switches it.
     pub power: Option<SlotPower>,
-    /// The board's own reset pads, as they are once the slots leave reset.
     pub pads: &'a [Pad],
-    /// The FCH's PERST# lines to release.
     pub perst: &'a [gpio::Perst],
-    /// Reset GPIOs handed to MPIO for S0i3 exit (independent of `perst`,
-    /// e.g. native `PCIE_RST0/1_L` plus an optional board reset pad).
     pub s0i3_resets: phx::S0i3Resets,
 }
 
-/// What the board hands to Phoenix MPIO link training: the PCIe ports and
-/// how their slots leave reset.
 #[derive(Clone, Copy)]
 pub struct Lanes<'a> {
     pub ports: &'a [Port],
     pub reset: SlotReset<'a>,
 }
 
-/// Each trained board port's physical MPIO assignment, in bridge order.
 pub struct Trained {
     pub(super) bus: u8,
     pub(super) ports: Vec<Binding, MAX_PORTS>,
@@ -98,16 +79,12 @@ impl Trained {
     }
 }
 
-/// The bounds of the request polling, well above what a phase takes: ten
-/// seconds of waits for one request.
 const POLL: Poll = Poll {
     reads: NonZeroU32::new(1_000_000).unwrap(),
     interval_us: NonZeroU32::new(10).unwrap(),
 };
 const IDLE_READS: NonZeroU32 = NonZeroU32::new(100_000).unwrap();
 
-/// Train `lanes.ports`. Any failed request stops the boot: MPIO may still
-/// own its DMA window.
 #[inline]
 pub async fn train(
     ctx: &Ctx<'_, Phoenix>,
@@ -249,7 +226,6 @@ pub async fn train(
     })
 }
 
-/// The root port's negotiated speed and width, if its data link is up.
 fn link(bridge: &EcamDevice) -> Option<(u8, u8)> {
     if bridge.vendor_id() != 0x1022 {
         return None;
@@ -265,8 +241,6 @@ fn link(bridge: &EcamDevice) -> Option<(u8, u8)> {
     })
 }
 
-/// The USB4 tunnel bridges as hotplug slots, as the vendor's code leaves
-/// them after training and USB4 init.
 pub fn usb4_hotplug(usb: &tacoma::usb::Policy) {
     for (devfn, usb4) in pcie::USB4_BRIDGES.into_iter().zip(&usb.usb4) {
         if !usb4.is_some_and(|usb4| usb4.router().is_some()) {

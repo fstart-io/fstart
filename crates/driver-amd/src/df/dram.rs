@@ -1,5 +1,4 @@
-//! DRAM map read-back (the ABL programs it; the x86 only reads) and the
-//! NPS → NUMA domain mapping for SRAT (SOC_DF §3.7, ACPI_SMM §3.5).
+//! DRAM map read-back and NPS-to-NUMA domain mapping for SRAT (SOC_DF §3.7, ACPI_SMM §3.5).
 extern crate alloc;
 
 use fstart_pci::ConfigRegionAccess;
@@ -10,10 +9,8 @@ use super::{DfReg, DramRule, Fabric, Target, Version};
 pub use crate::apob::nps::Nps;
 use crate::df::regs::{self, DRAM_HOLE};
 
-/// The DRAM rules and MMIO hole as one node sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DramMap {
-    /// Valid rules in register order.
     pub rules: Vec<DramRule, 16>,
     /// DramHoleControl base when valid: DRAM in \[hole, 4 GiB) of a rule
     /// with `hole` set is remapped above 4 GiB.
@@ -118,7 +115,6 @@ pub fn numa_domains(nps: Nps, sockets: u8) -> Vec<NumaDomain, 8> {
     }
 }
 
-/// The domain (index into `domains`) owning `(socket, channel)`.
 pub fn domain_of(domains: &[NumaDomain], socket: u8, channel: u8) -> Option<u32> {
     domains
         .iter()
@@ -152,8 +148,6 @@ pub const fn ccd_channel(ccd: u8) -> u8 {
     ccd
 }
 
-/// Merge per-node DRAM views into sorted, unique proximity ranges:
-/// base, end and domain.
 pub fn memory_from_maps(
     maps: impl IntoIterator<Item = DramMap>,
     domains: &[NumaDomain],
@@ -195,7 +189,6 @@ mod tests {
     #[test]
     fn quadrant_domains() {
         let nps4 = numa_domains(Nps::Nps4, 2);
-        // IOMS i → domain i, CCD 2i/2i+1 → domain i, socket 1 → 4 + i.
         assert_eq!(domain_of(&nps4, 0, ioms_channel(2)), Some(2));
         assert_eq!(domain_of(&nps4, 0, ccd_channel(5)), Some(2));
         assert_eq!(domain_of(&nps4, 1, ioms_channel(3)), Some(7));

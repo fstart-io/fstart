@@ -1,5 +1,3 @@
-//! The BL33 stage.
-
 use super::{
     Ac01Board, BL33, HOB, hob,
     memory::map,
@@ -35,7 +33,6 @@ extern "C" fn ac01_el2_exception(esr: u64, elr: u64, far: u64) -> ! {
     halt()
 }
 
-/// Run BL33 on board `B`.
 pub fn run<B: Ac01Board>() -> ! {
     // SAFETY: the first thing the stage does.
     let Ok(mut mmu) = (unsafe { map::enable() }) else {

@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The x86 side of the PSP's boot: the SMM info right after SMM is set up,
-//! LockDFReg after the last DF write and
-//! BootDone right before the payload.
 use super::{
     C2pBuffer, C2pTransport, Command, Mailbox, MmioTransport, PspError, Session, Storage, Variant,
     command::{
@@ -12,8 +9,6 @@ use fstart_arch::x86::cpu::amd::smm::InstalledTseg;
 use fstart_core::services::Timer;
 use spin::mutex::{SpinMutex, SpinMutexGuard};
 
-/// Die 0's PSP mailbox, the one owner of the boot, after it took the SMM
-/// info. BootDone ends its use.
 pub type Psp = Session<MmioTransport>;
 
 /// PSP-to-core buffer, then the core-to-PSP page with the SMM flag at its
@@ -21,7 +16,6 @@ pub type Psp = Session<MmioTransport>;
 const P2C_SIZE: u64 = 0x1000;
 const PSP_REGION: u64 = P2C_SIZE + 0x1000;
 
-/// The SMM info, its buffers in unused TSEG.
 fn smm_info(tseg: &InstalledTseg) -> Option<SmmInfo> {
     let p2c = tseg.free.start;
     (tseg.free.end - p2c >= PSP_REGION).then(|| SmmInfo {
@@ -118,7 +112,6 @@ pub fn lock_df_registers(psp: Option<&mut Psp>, timer: &impl Timer) -> Result<()
     }
 }
 
-/// A command's name with the error it ended in.
 pub(super) fn sent<C: Command>(
     result: Result<C2pBuffer<C>, PspError>,
 ) -> Result<(), (&'static str, PspError)> {
@@ -228,7 +221,6 @@ mod tests {
         let (what, _) = lock(&mut psp, &ManualTimer::new()).unwrap_err();
         assert_eq!(what, "LockDFReg");
         assert_eq!(commands(&model), [0x1b]);
-        // No BootDone after it either.
         let (what, error) =
             unsafe { ready_to_boot(&mut psp, &ManualTimer::new(), false) }.unwrap_err();
         assert_eq!((what, error), ("DisableDrtmCapability", PspError::Poisoned));
@@ -249,8 +241,6 @@ mod tests {
             Err(("LockDFReg", PspError::Timeout(Wait::Done)))
         );
         let (_, buffer) = model.0.borrow().log[0];
-        // The late completion: the status into the header, the command
-        // register done.
         // SAFETY: the session's leaked storage, which the model was given.
         unsafe { fstart_core::mmio::write32((buffer + 4) as *mut u32, 0x5a) };
         {

@@ -1,18 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! An AMD ATOM video BIOS image, as the OS's GPU driver takes it from the
-//! VFCT, and the board's displays written into it.
-//!
-//! A generic APU image (`113-PHXGENERIC-001`) lists placeholder connectors
-//! (object IDs `0x3n15`) the firmware replaces before the OS sees it: no
-//! display has a connector of type 0x15, and the driver would create
-//! none. The vendor firmware does it in two steps, both done here: its SoC
-//! code fills the integrated system information's external display paths
-//! from the board's DDIs, then its GOP driver rewrites each placeholder
-//! from its path. The layouts are those of AMD's ATOM firmware interface.
-//!
-//! Every structure is read as its layout inside the bytes that are its
-//! own: the image inside the ROM, a data table inside the image, an object
-//! and a record inside the display object table.
+//! AMD ATOM video BIOS parser and placeholder connector (0x3n15) patcher.
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -75,23 +62,16 @@ register_bitfields![u32,
     ]
 ];
 
-/// Why an image is not, or cannot become, the video BIOS of a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    /// Not a legacy x86 option ROM image ([`X86Image`]).
     NotRom,
     /// The ROM header at +0x48 is not `ATOM`.
     NotAtom,
-    /// The image's PCI data structure names another device.
     Device,
-    /// A data table is missing, of an unknown revision or out of bounds.
     Table(&'static str),
-    /// A display path names an AUX channel or an HPD input the table's
-    /// IDs cannot count.
     Path,
 }
 
-/// `T` at `offset` of `bytes`, if all of it lies inside.
 fn at<T: FromBytes + KnownLayout + Immutable>(bytes: &[u8], offset: usize) -> Option<&T> {
     Some(T::ref_from_prefix(bytes.get(offset..)?).ok()?.0)
 }
@@ -112,10 +92,6 @@ pub struct Header {
 }
 
 impl Header {
-    /// The table that starts with a header at `offset` of `image`: its
-    /// revision and where its bytes are. `None` for offset 0 (no table),
-    /// for a table that does not lie inside `image` and for a size that
-    /// leaves out the header.
     fn table(image: &[u8], offset: u16) -> Option<((u8, u8), Range<usize>)> {
         let start = usize::from(offset);
         let header = at::<Self>(image, start)?;
@@ -160,20 +136,14 @@ enum DataTable {
     IntegratedSystemInfo = 30,
 }
 
-/// An ATOM video BIOS for one device: an option ROM image whose PCI data
-/// structure names the device (what the VFCT entry claims for it), with
-/// `ATOM` where its ROM header points (what the OS's driver looks for).
 #[derive(Clone, Copy)]
 pub struct VideoBios<'a> {
-    /// What the image was found at the start of.
     rom: &'a [u8],
-    /// The image: as large as its option ROM header says.
     image: &'a [u8],
     header: &'a RomHeader,
 }
 
 impl<'a> VideoBios<'a> {
-    /// The video BIOS for PCI `vendor:device` that `rom` starts with.
     pub fn parse(rom: &'a [u8], vendor: u16, device: u16) -> Result<Self, Error> {
         let image = X86Image::parse(rom).ok_or(Error::NotRom)?;
         if !image.is_for(vendor, device) {
@@ -189,13 +159,9 @@ impl<'a> VideoBios<'a> {
         Ok(Self { rom, image, header })
     }
 
-    /// Where data table `which` is in the image, if it is of `revision`
-    /// (`format.content`).
     fn table(&self, which: DataTable, revision: (u8, u8)) -> Result<Range<usize>, Error> {
         let (_, master) = Header::table(self.image, self.header.master_data_table.get())
             .ok_or(Error::Table("master data table"))?;
-        // The list of offsets is the table behind its header: as many
-        // tables as the master data table's size holds.
         let list = &self.image[master][size_of::<Header>()..];
         let (list, _) = <[U16]>::ref_from_prefix_with_elems(list, list.len() / size_of::<U16>())
             .map_err(|_| Error::Table("master data table"))?;
@@ -207,15 +173,8 @@ impl<'a> VideoBios<'a> {
         }
     }
 
-    /// The image with the board's displays and DRAM in it: the integrated
-    /// system information (v2.2) gets `paths` and `memory`, then each
-    /// placeholder connector of the display object table (v1.4) becomes
-    /// the connector of its path, as the GOP does. What follows the image
-    /// in the ROM stays behind it.
-    ///
-    /// Both tables are found and bounded before a byte changes, and only
-    /// the copy changes: an image whose tables cannot take the displays
-    /// gives an error and no image.
+    /// Patches integrated system info (v2.2) and placeholder connectors
+    /// (display object table v1.4) in a copy of the ROM and updates the checksum.
     pub fn with_displays(
         &self,
         paths: &[ExtPath; EXT_PATHS],
@@ -417,9 +376,6 @@ struct EncoderCapsRecord {
 
 const RECORDS: Error = Error::Table("display object records");
 
-/// The first record of `kind` in the list at `list` of `records` as `T`,
-/// if the list has one before it ends. The list and the record lie
-/// inside `records`.
 fn record<T: FromBytes + IntoBytes + KnownLayout>(
     records: &mut [u8],
     list: usize,
@@ -449,8 +405,6 @@ fn record<T: FromBytes + IntoBytes + KnownLayout>(
     }
 }
 
-/// The ID of a line or pin `index` in a LUT that counts from `base`; 0xff
-/// is none, which is ID 0.
 fn lut(index: u8, base: u8) -> Result<u8, Error> {
     match index {
         0xff => Ok(0),
@@ -458,18 +412,12 @@ fn lut(index: u8, base: u8) -> Result<u8, Error> {
     }
 }
 
-/// The placeholder rewrite in the display object table `table`. Every
-/// connector object `0x3n15` takes path n-1: its device tag, connector
-/// ID, AUX (0x90 + index) and HPD (1 + index) records and encoder
-/// capabilities; a path with tag 0 or 0xffff removes it. The supported
-/// devices are the connectors' tags.
 fn connectors(table: &mut [u8], paths: &[ExtPath; EXT_PATHS]) -> Result<(), Error> {
     let size = Error::Table("display object table size");
     let (head, objects) = ObjectTable::mut_from_prefix(table).map_err(|_| size)?;
     let count = usize::from(head.objects);
     let (objects, records) =
         <[Object]>::mut_from_prefix_with_elems(objects, count).map_err(|_| size)?;
-    // The records follow the objects; their offsets count from the table.
     let first_record = size_of::<ObjectTable>() + count * size_of::<Object>();
     let list = |offset: U16| match usize::from(offset.get()) {
         0 => Ok(None),
@@ -521,8 +469,6 @@ fn connectors(table: &mut [u8], paths: &[ExtPath; EXT_PATHS]) -> Result<(), Erro
     Ok(())
 }
 
-/// A field of a path's capabilities, the field of an encoder capability
-/// record it goes into, and whether the path has it as a disable.
 type EncoderCap = (
     Field<u32, PathCaps::Register>,
     Field<u32, EncoderCaps::Register>,

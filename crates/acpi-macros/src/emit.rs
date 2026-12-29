@@ -1,7 +1,4 @@
 //! AML byte-code emission for `acpi_dsl!`.
-//!
-//! The proc macro performs all structural encoding. The generated expression is
-//! only a const `AmlFragment` plus, when needed, runtime operand bindings.
 
 use proc_macro2::{Span, TokenStream};
 use quote::quote;

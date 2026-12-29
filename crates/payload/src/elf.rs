@@ -1,13 +1,8 @@
-//! Bare ELF payload launcher (TamaGo images, bare-metal programs): loads the
-//! verified, flattened ELF and enters it at the entry point from its
-//! verified manifest, with no arguments.
-
 use crate::Handoff;
 use fstart_core::ffs::FileType;
 use fstart_core::payload_manifest::{ELF_MANIFEST_ASSET, ElfManifest};
 use fstart_core::services::ffs_context;
 
-/// Boots the build-selected bare ELF payload.
 pub struct ElfPayload;
 
 impl ElfPayload {

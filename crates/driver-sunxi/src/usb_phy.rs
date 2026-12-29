@@ -1,10 +1,4 @@
-//! Allwinner sunxi USB host PHY & controller glue (H3/H5).
-//!
-//! Ungates EHCI/OHCI clocks and resets, releases USB PHY resets, clears
-//! `PHY_CTL_H3_SIDDQ`, and enables AHB/ULPI passby so the EHCI/OHCI host
-//! controllers can be driven as standard MMIO `generic-ehci` / `generic-ohci`.
-//!
-//! Reference: U-Boot `drivers/phy/allwinner/phy-sun4i-usb.c`.
+//! Allwinner H3/H5 USB host PHY & controller glue (U-Boot `phy-sun4i-usb.c`).
 
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};

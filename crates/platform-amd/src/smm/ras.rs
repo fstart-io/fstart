@@ -1,103 +1,28 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMM machine-check handler of the SoCs with an SMI trigger for their
-//! MCA (SP3: [`crate::sp3::smm`], RS: [`crate::rs::smm`]), per the board's
-//! [`Policy`] (`Board::RAS`).
-//!
-//! Every CPU that enters SMM runs [`enter`]. On its first SMI (the
-//! installer's self-SMI, after SMRAM is locked) it arms its SMI trigger
-//! I/O cycle to the FCH's SMI command port and the thresholding counters
-//! of its banks (`ccx::ras::arm_thresholds`: [`Policy::threshold`]
-//! corrected errors each, then an SMI; the blocks are locked for the OS,
-//! which keeps the banks), or with [`Policy::observe_mce`] PFEH as well
-//! (`ccx::ras::arm`). On every SMI it reads its local SMI status: a
-//! counter overflow or a deferred error (SmiSrcMca) or a machine check
-//! (MceRedirSts) is recorded in a journal in SMRAM, the counter re-armed,
-//! and with PFEH the event percolated back to the OS on RSM. An OS write
-//! to a bank status PFEH intercepts is replayed if its saved registers
-//! still name a clear; otherwise the CPU leaves PFEH (the vendors'
-//! AmdPlatformRasRsSmm "MCE to Software SMI error handler" takes the same
-//! sources but cloaks the banks and reports to the OS through GHES).
-//!
-//! An error storm is the vendors' leaky bucket ([`Storm`]): more
-//! thresholding SMIs than the bucket holds and SMM stops interrupting.
-//! Every CPU then counts without an interrupt and the rendezvous owner
-//! ([`own`]) runs the FCH's periodic SMI, on which every CPU polls its
-//! counters (`ccx::ras::poll_thresholds`: an overflow is still recorded
-//! and the counter re-armed); after [`Storm::smis`] polls without a
-//! counted error the counters interrupt again. The OS keeps every bank
-//! throughout: Linux polls them itself (its `check_interval`, halved
-//! while it finds errors, down to 10 ms) and decodes them (EDAC); the
-//! locked blocks are SMM's in both modes, so Linux's own thresholding
-//! interrupt and storm control stay off for them.
-//!
-//! The journal goes to the board's BMC, from the rendezvous owner only
-//! ([`own`]): an [`Event`] at a time through the board's hook, which owns
-//! the transport and may use [`sel`] for the record. The owner waits (at
-//! most [`HOLD_US`]) for every CPU to have done its local work, which
-//! journals what it found. On the OS's channel ([`Policy::shared_bmc`])
-//! it delivers only with every CPU held in SMM (so the OS cannot start a
-//! transaction meanwhile) and the interface idle; a transaction of the
-//! OS's in progress is not touched: the report waits for the next
-//! periodic SMI, which the owner keeps running while one waits. Delivery
-//! is bounded: [`SEL_PER_BOOT`] events per boot, at most [`SEL_PER_SMI`]
-//! events and none started after [`DELIVERY_US`] in one SMI however many
-//! CPUs come to own its rendezvous (what is left waits for a later SMI),
-//! the first failure stops it.
-//!
-//! A thresholding counter is SMM's if SMM armed its block, and every write
-//! to it is one CPU's at a time: the handler keeps every armed block by
-//! its node and MCA_IPID ([`Blocks`]), reserved by the one CPU that arms
-//! it (a shared bank, an SMT core's, a CCX's L3, a socket's UMCs, is one
-//! block every CPU of the share sees), then claimed for every write: an
-//! overflow's re-arm by whichever CPU of the share handles it, a switch
-//! between interrupts and polling and a poll by the CPU that armed it. A
-//! block someone else locked is never written.
-//!
-//! No heap, flash writes, OS buffers, GHES, address-to-DIMM guesses or
-//! bank clearing. The first records survive in locked SMRAM until reset;
-//! this is deliberately not a persistent error store.
 
-/// A board's RAS policy ([`crate::board::Board::RAS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
-    /// Corrected errors a bank counts before its thresholding interrupt
-    /// (the vendors' "MCA error thresh count" default is 10); 0 counts
-    /// none. Nonzero: SMM counts them, reports each overflow and leaves
-    /// the errors in the banks for the OS; zero: the OS counts, with its
-    /// own limit.
+    /// Corrected errors per bank before thresholding SMI (0 = OS-owned).
     pub threshold: u16,
-    /// Machine checks and deferred errors observed in SMM too (PFEH),
-    /// then percolated to the OS. Experimental: PFEH turns every OS write
-    /// to a bank status into an SMI that arrives after the write, whose
-    /// registers Linux 7.3 has already cleared (`ccx::ras`).
+    /// Experimental PFEH: intercepts OS writes to bank status (registers may
+    /// already be cleared by Linux 7.3 when the SMI arrives).
     pub observe_mce: bool,
-    /// When the counters stop interrupting.
     pub storm: Storm,
-    /// The board's BMC channel is the OS's too: report only while every
-    /// CPU is in SMM and the interface idle.
     pub shared_bmc: bool,
 }
 
-/// The storm limit, the vendors' leaky bucket (AMD PBS "RAS": "SMI
-/// Threshold" 5 per "SMI Scale" 1000 ms, "SMI Period" 1000 ms, the S8040
-/// V2.00 setup defaults; AmdPlatformRasRsSmm `0x95f4` counts thresholding
-/// SMIs and leaks one per scale/threshold, at the threshold `0x5700`
-/// re-arms the counters without an interrupt and registers the periodic
-/// SMI, `0x5830` polls on it and returns to interrupts after a quiet
-/// bucket).
+/// Leaky-bucket storm limit (AMD PBS RAS defaults: 5 SMIs / 1000 ms, poll 1000 ms;
+/// AmdPlatformRasRsSmm `0x95f4` / `0x5700` / `0x5830`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Storm {
-    /// Thresholding SMIs (of every CPU) the bucket holds.
     pub smis: u16,
-    /// The time one SMI takes to leak out, times [`Storm::smis`], in ms.
+    /// Leak window in ms (`window_ms / smis` per SMI).
     pub window_ms: u16,
-    /// The polling period in ms (1 to 32767); also when a report the
-    /// OS's channel deferred is tried again.
+    /// Polling period in ms (1..=32767).
     pub poll_ms: u16,
 }
 
 impl Storm {
-    /// The vendors' defaults.
     pub const VENDOR: Self = Self {
         smis: 5,
         window_ms: 1000,
@@ -106,15 +31,12 @@ impl Storm {
 }
 
 impl Policy {
-    /// OS-first: no SMM counting, observation or SEL.
     pub const OS_FIRST: Self = Self {
         threshold: 0,
         observe_mce: false,
         storm: Storm::VENDOR,
         shared_bmc: false,
     };
-    /// SMM counts corrected errors with the vendors' threshold of 10 and
-    /// their storm limit, reporting on a channel the OS does not use.
     pub const THRESHOLDS: Self = Self {
         threshold: 10,
         observe_mce: false,
@@ -122,28 +44,18 @@ impl Policy {
         shared_bmc: false,
     };
 
-    /// SMM handles machine-check events at all.
     pub const fn smm(&self) -> bool {
         self.threshold != 0 || self.observe_mce
     }
 }
 
-/// The leaky bucket of [`Storm`]: [`Bucket::hit`] for each thresholding
-/// SMI, true when it overflows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Bucket {
     level: u32,
-    /// Since when the bucket leaks: the time of the last whole SMI it
-    /// leaked, or of the SMI that found it empty.
     last_us: u64,
 }
 
 impl Bucket {
-    /// Count an SMI at `now_us`, after leaking one per `window_ms / smis`
-    /// since the bucket last leaked: whole SMIs, the rest of the time
-    /// carried over to the next hit, so arrivals closer than that still
-    /// leak. True (and empty again) when it reaches [`Storm::smis`], as the
-    /// vendor's `0x95f4`. The SMI that arrives is never leaked itself.
     pub fn hit(&mut self, storm: &Storm, now_us: u64) -> bool {
         let smis = u32::from(storm.smis);
         if smis == 0 {
@@ -154,7 +66,6 @@ impl Bucket {
             let leaked = now_us.saturating_sub(self.last_us) / per_us;
             self.level -= leaked.min(u64::from(self.level)) as u32;
             self.last_us = if self.level == 0 {
-                // Empty: it leaks nothing until the next SMI is in it.
                 now_us
             } else {
                 self.last_us + leaked * per_us
@@ -171,14 +82,10 @@ impl Bucket {
     }
 }
 
-/// What the board's BMC hook did with an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
-    /// The BMC took it.
     Sent,
-    /// The channel is in use (the OS's transaction): try again later.
     Busy,
-    /// The BMC did not take it.
     Failed,
 }
 
@@ -188,24 +95,14 @@ use fstart_driver_amd::ccx::tsc::Tsc;
 use fstart_driver_ipmi::SelRecord;
 use zerocopy::little_endian::{U16, U32};
 
-/// What the handler, and the boot for the last boot's errors, report to
-/// the board's BMC (`Board::BMC_EVENT`).
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
-    /// A machine check, a deferred error or a thresholding overflow, or
-    /// an error of the last boot.
     Mca(&'a Record),
-    /// An error the ABL found before x86 ran (reported at boot).
     Abl(&'a AblError),
-    /// Part `.2` (0 to [`ABL_EVENT_PARTS`] - 1) of the event an
-    /// [`Event::Abl`] of a PMIC error or a CCD BIST failure was logged with
-    /// ([`sel`]), of the boot's ABL error number `.1`.
     AblEvent(&'a AblError, u8, u8),
-    /// The one benign transport check the diagnostic ABI requests.
     Probe,
 }
 
-/// A board without a BMC to report to.
 pub fn no_bmc(_: &Event<'_>, _: Tsc) -> Delivery {
     Delivery::Failed
 }
@@ -235,28 +132,8 @@ fn event(sensor_type: u8, event_data: [u8; 3]) -> SelRecord {
     }
 }
 
-/// A standard SEL record of `event` (IPMI 2.0 table 42-3). A DRAM
-/// error is a memory event (sensor type 0Ch): correctable ECC logging
-/// limit reached (05h) for a counter overflow, uncorrectable ECC (01h)
-/// for an uncorrected one, correctable ECC (00h) otherwise; any other
-/// bank's is a processor event (07h): uncorrectable (0Bh) or
-/// correctable (0Ch) machine check. Event data 2 and 3 are OEM data:
-/// the logical CPU that read the bank and the bank, not a guessed DIMM.
-/// The ABL's errors: a DIMM taken out is memory device disabled (04h), a
-/// PMIC error a power supply failure (sensor type 08h, 01h), with the
-/// socket and channel (event data 2, a nibble each) and the DIMM; a
-/// failed CCD BIST a processor FRB1/BIST failure (02h) with the low
-/// bytes of its data.
-///
-/// The event a PMIC error or a CCD BIST failure was logged with follows
-/// it ([`abl_event`]), in [`ABL_EVENT_PARTS`] OEM events (sensor type
-/// C0h, OEM event type 70h): three OEM bytes each of the event id (16
-/// bits), its data A and its data B (32 bits each), little endian, then
-/// zeros. The sensor number says whose part it is: the error's number in
-/// the boot's ABL errors (its low six bits) and the part (bits 1:0), so
-/// that the parts of an error whose report stopped midway are still
-/// known as its. A Platform Event Message carries no more: these are
-/// standard events, which every BMC here logs.
+/// Standard IPMI 2.0 table 42-3 SEL record (sensor 0Ch memory, 07h processor,
+/// 08h power supply, C0h/70h OEM 4-part ABL payload, 12h auxiliary probe).
 pub fn sel(event: &Event<'_>) -> SelRecord {
     let record = match event {
         Event::Mca(record) => record,
@@ -316,12 +193,8 @@ pub fn sel(event: &Event<'_>) -> SelRecord {
     self::event(sensor, [0xa0 | offset, record.cpu as u8, record.bank as u8])
 }
 
-/// The OEM events that carry an ABL error's event ([`sel`]).
 pub const ABL_EVENT_PARTS: usize = 4;
 
-/// The event an ABL error with data was logged with: its id, data A and
-/// data B; `None` for a DIMM the ABL mapped out (its event is in the
-/// standard record).
 pub fn abl_event(error: &AblError) -> Option<(u32, u32, u32)> {
     match *error {
         AblError::Dimm { .. } => None,
@@ -362,29 +235,15 @@ mod handler {
 
     use super::{Bucket, Delivery, Event, Policy};
 
-    /// Logical CPUs the handler tracks: two Genoa sockets of 96 cores and
-    /// two threads fit. Indices beyond stay OS-first, never armed.
     const MAX_CPUS: usize = 512;
     const RECORDS: usize = 64;
-    /// Events sent to the BMC per boot.
     pub const SEL_PER_BOOT: u32 = 16;
-    /// Events sent in one SMI, whatever comes in meanwhile.
     pub const SEL_PER_SMI: u32 = 2;
-    /// The time one SMI spends delivering: no event starts after it (one
-    /// event takes at most [`super::SEL_POLL_BUDGET`] polls).
     pub const DELIVERY_US: u64 = 50_000;
-    /// The period of the SMI that retries what waits for delivery, when
-    /// no storm sets it.
     pub const RETRY_MS: u16 = 100;
-    /// Periodic SMIs a waiting report gets, from its record or the last
-    /// event that went out ([`Retry`]).
     pub const RETRY_SMIS: u32 = 16;
-    /// Thresholding blocks SMM can own: every thread's core banks, every
-    /// L3 slice and socket bank of two 96-core sockets.
     const BLOCKS: usize = 4096;
     pub use crate::smm::HOLD_US;
-    /// The I/O cycle data of the local SMI trigger; never sufficient to
-    /// establish an MCA cause.
     pub const MCE_SMI_COMMAND: u8 = 0x80;
     /// Diagnostic I/O ABI: OUT AL,DX with RAX=DIAG_REQUEST, RDX=B2, RCX selector.
     /// 0 reads PFEH/cloak/mask into RAX/RCX/RDX. 1 requests one benign SEL probe;
@@ -403,44 +262,30 @@ mod handler {
     pub const DIAG_COMMAND: u8 = 0xd1;
     pub const DIAG_REQUEST: u64 = 0x4653_5241_5300_00d1;
 
-    /// Per CPU: 0 not tried, [`TRIGGER`] armed, with [`PFEH`] too, or
-    /// [`REFUSED`]; [`POLLING`] while its counters count without an
-    /// interrupt.
     static CPU_STATE: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
     const TRIGGER: u8 = 1;
     const PFEH: u8 = 2;
     const REFUSED: u8 = 4;
     const POLLING: u8 = 8;
-    /// Per CPU: the banks whose counters it armed ([`ras::arm_thresholds`]).
     static BANKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
-    /// Per CPU: the banks with a counter it left alone, their scope not
-    /// known ([`ras::Scope::of`]).
     static UNSCOPED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
     static ARMED: Blocks = Blocks::new();
-    /// Per CPU: the sum of its counters at its last poll.
     static COUNTED: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
     static REFUSED_CPUS: AtomicU32 = AtomicU32::new(0);
     static PROBE: AtomicU8 = AtomicU8::new(0);
-    /// The delivery lock.
     static DELIVERING: AtomicBool = AtomicBool::new(false);
     static SEL_FAILED: AtomicBool = AtomicBool::new(false);
     static JOURNAL: Journal = Journal::new();
     static RETRY: Retry = Retry::new();
 
-    /// The storm: the counters count without an interrupt.
     static STORM: AtomicBool = AtomicBool::new(false);
-    /// Taken with `try_lock` only, as the journal: a CPU that finds it
-    /// taken goes on without it (it never spins: a sibling may wait in a
-    /// #MC).
+    // `try_lock` only: never spin in SMM while a sibling may wait in #MC.
     static BUCKET: SpinMutex<Bucket> = SpinMutex::new(Bucket {
         level: 0,
         last_us: 0,
     });
-    /// A poll counted an error since the last periodic SMI.
     static ACTIVITY: AtomicBool = AtomicBool::new(false);
-    /// The rendezvous owner's: the periodic SMI runs, quiet polls left.
     static PERIODIC: AtomicBool = AtomicBool::new(false);
-    /// Its period while it runs.
     static PERIOD_MS: AtomicU16 = AtomicU16::new(0);
     static QUIET_LEFT: AtomicU32 = AtomicU32::new(0);
     static SWITCHES: AtomicU32 = AtomicU32::new(0);
@@ -451,19 +296,7 @@ mod handler {
     static HOLD_LONGEST_US: AtomicU32 = AtomicU32::new(0);
     static HOLD_TOTAL: AtomicU32 = AtomicU32::new(0);
 
-    /// The thresholding blocks SMM armed, each by its hardware instance
-    /// (`ras::Sharing::key`: its scope, the thread, the CCX or the node,
-    /// and its MCA_IPID), with one writer at a time: a shared block's
-    /// counter (a CCX's L3, a node's UMC) is one register every CPU of the
-    /// share reaches, and only those; a core bank's is its thread's. Arming is
-    /// one CPU at a time ([`Self::reserve`] to [`Self::publish`]): it
-    /// checks the block again, a sibling may have locked it, and arms it,
-    /// under the arming lock. After that a CPU of the share claims it for
-    /// every write (an overflow's re-arm) and releases it. A block of
-    /// another instance, even with the same IPID, is another entry: its
-    /// arming authorizes no write to this one. Append only.
     pub(super) struct Blocks {
-        /// Held from a block's [`Self::reserve`] to its [`Self::publish`].
         arming: AtomicBool,
         len: AtomicUsize,
         ipid: [AtomicU64; BLOCKS],
@@ -471,16 +304,10 @@ mod handler {
         state: [AtomicU8; BLOCKS],
     }
 
-    /// A CPU writes the block (it claimed it).
     const HELD: u8 = 0;
-    /// SMM's, nobody writing it.
     const SMMS: u8 = 1;
-
-    /// How long a CPU tries for the arming lock: much more than all the
-    /// CPUs' arming takes, which is a few MSR accesses per block.
     const ARMING_TRIES: u32 = 1 << 26;
 
-    /// The block a CPU holds the arming lock for ([`Blocks::reserve`]).
     pub(super) struct Reservation {
         scope: u64,
         ipid: u64,
@@ -497,9 +324,6 @@ mod handler {
             }
         }
 
-        /// Take the arming lock for the block `(scope, ipid)`: no other CPU
-        /// arms a block until [`Self::publish`]. `None` if it stays taken
-        /// (a CPU that never published): then this one arms nothing.
         pub(super) fn reserve(&self, (scope, ipid): (u64, u64)) -> Option<Reservation> {
             self.reserve_within((scope, ipid), ARMING_TRIES)
         }
@@ -513,8 +337,6 @@ mod handler {
                 tries = tries.checked_sub(1)?;
                 core::hint::spin_loop();
             }
-            // A full table takes no new block: one SMM armed but could
-            // not claim would never be re-armed.
             if self.find((scope, ipid)).is_none() && self.len.load(Ordering::Relaxed) >= BLOCKS {
                 self.arming.store(false, Ordering::Release);
                 return None;
@@ -522,9 +344,6 @@ mod handler {
             Some(Reservation { scope, ipid })
         }
 
-        /// The reserving CPU armed the block, or found it locked: an armed
-        /// one is SMM's from now on (its entry added if it has none), and
-        /// the arming lock is free again.
         pub(super) fn publish(&self, reservation: Reservation, armed: bool) {
             let Reservation { scope, ipid } = reservation;
             if armed && self.find((scope, ipid)).is_none() {
@@ -556,8 +375,6 @@ mod handler {
                 })
         }
 
-        /// Take the SMM block `key` to write it; `None` if it is not SMM's
-        /// or another CPU has it now (and handles it).
         pub(super) fn claim(&self, key: (u64, u64)) -> Option<usize> {
             let index = self.find(key)?;
             self.state
@@ -574,10 +391,6 @@ mod handler {
         }
     }
 
-    /// The counters SMM armed that this CPU claimed for its writes in this
-    /// SMI, this CPU's or a CPU's it shares the bank with; released when
-    /// dropped. A block SMM did not arm, or another CPU writes now, is not
-    /// this one's to write.
     struct Claims {
         sharing: ras::Sharing,
         claimed: heapless::Vec<usize, { ras::MAX_BANKS as usize }>,
@@ -591,7 +404,6 @@ mod handler {
             }
         }
 
-        /// Claim the block of the bank with MCA_IPID `ipid`.
         fn owns(&mut self, ipid: u64) -> bool {
             let Some(key) = self.sharing.key(ipid) else {
                 return false;
@@ -611,7 +423,6 @@ mod handler {
         }
     }
 
-    /// `ras::observe_mca` with the counters SMM armed ([`Claims`]).
     fn observe_owned(
         cpu: &NativeMsr,
         logical_cpu: u32,
@@ -655,16 +466,10 @@ mod handler {
             }
         }
 
-        /// `f` on the state, unless another CPU has it: a CPU that finds it
-        /// taken goes on without it (it never spins: a sibling may wait in
-        /// a #MC).
         fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> Option<T> {
             self.state.try_lock().map(|mut state| f(&mut state))
         }
 
-        /// Keep `record`, unless it is a deferred error already kept (it
-        /// stays in its bank until the OS clears it, and another SMI of
-        /// the bank's thread reads it again).
         #[inline(always)]
         fn push(&self, record: Record) {
             let stored = self
@@ -686,7 +491,6 @@ mod handler {
             }
         }
 
-        /// The next record to send, left in place until [`Journal::sent`].
         fn peek(&self) -> Option<Record> {
             self.with(|state| {
                 if state.pending >= state.count || state.sent >= SEL_PER_BOOT {
@@ -697,9 +501,7 @@ mod handler {
             .flatten()
         }
 
-        /// The record [`Journal::peek`] returned is done with.
         fn sent(&self) {
-            // A producer holds the lock only to store a record.
             while self
                 .with(|state| {
                     state.pending += 1;
@@ -717,11 +519,6 @@ mod handler {
         }
     }
 
-    /// Every entrant runs this, including CPUs that do not own the FCH
-    /// dispatch: the local MCA work of `policy`, which journals what it
-    /// finds for the owner to deliver ([`own`]). Arming happens on the
-    /// installer's per-CPU self-SMI, after SMRAM is locked. No CPU waits
-    /// for a sibling here and a journal collision never delays native #MC.
     #[inline(always)]
     pub fn enter(policy: &Policy, logical_cpu: u32, silicon: Silicon) {
         if policy.smm() {
@@ -822,11 +619,6 @@ mod handler {
             let storm = STORM.load(Ordering::Acquire);
             let was_polling = armed & POLLING != 0;
             if storm != was_polling {
-                // The counters change modes: what they latched is sampled
-                // and journaled first, never reset unseen. Each under its
-                // claim: a sibling may be re-arming its overflow. One that
-                // could not be claimed is switched on a later SMI, this
-                // CPU still in its old mode.
                 let mut claims = Claims::new();
                 let poll = ras::switch_counting(
                     &cpu,
@@ -859,17 +651,12 @@ mod handler {
                         &mut sink,
                     );
                     drop(claims);
-                    // A sum that left a block out (a sibling held it) is not
-                    // the last one's to compare with: no activity from it.
                     let changed = poll.skipped == 0
                         && counted.swap(poll.counted, Ordering::Relaxed) != poll.counted;
                     if poll.overflowed != 0 || changed {
                         ACTIVITY.store(true, Ordering::Release);
                     }
                 }
-                // A deferred error's SMI (PFEH). The counters are the
-                // poll's while it lasts: they are not claimed here, so no
-                // CPU's poll finds one taken by an observer.
                 ras::observe_mca(&cpu, logical_cpu, status, None, |_, _| false, &mut sink);
             } else if observe_owned(&cpu, logical_cpu, status, Some(threshold), &mut sink)
                 .is_some_and(|events| events.thresholds != 0)
@@ -972,16 +759,6 @@ mod handler {
         }
     }
 
-    /// The rendezvous owner's part, with the FCH's ACPI block `acpi`,
-    /// before the FCH's dispatch: wait (at most [`HOLD_US`]) until every
-    /// CPU has done its local work and is parked for this one (`cpus`, the
-    /// handler's `SmmContext::cpus_held`: the CPUs that acknowledged this
-    /// owner's rendezvous, not ones of a previous SMI still on their way
-    /// out); on the periodic SMI take the storm's clock; on the SMI's
-    /// `first` owner (`SmmContext::first_owner`) deliver the journal
-    /// through `bmc` (on the OS's channel only if every CPU is held); then
-    /// run the periodic SMI while the storm lasts, a CPU's counters are
-    /// not in its mode yet, or a report waits ([`Retry`]).
     #[inline(always)]
     pub fn own<W: Window>(
         policy: &Policy,
@@ -1008,8 +785,6 @@ mod handler {
         }
     }
 
-    /// Whether the owner delivers now: on the OS's channel only with
-    /// every CPU held. Counts what waits.
     // The statics stay in this crate (no GOT in the board's SMM image).
     #[inline(never)]
     fn before_delivery(
@@ -1033,14 +808,6 @@ mod handler {
         true
     }
 
-    /// The periodic SMI that delivers what waits without another SMI: a
-    /// record a CPU journaled after its SMI's pass (it reached SMM late),
-    /// or one the pass had no time or budget for. Bounded: a waiting
-    /// report gets [`RETRY_SMIS`] periods from its record or the last
-    /// event that went out; an SMI not every CPU reached the rendezvous
-    /// for gets one period, in which a late record arrives (and renews
-    /// it). The owner's decision, after its pass, sees every CPU parked
-    /// for it (each did its local work) or else keeps one more period.
     struct Retry {
         left: AtomicU32,
     }
@@ -1052,15 +819,10 @@ mod handler {
             }
         }
 
-        /// A record came, or an event went out.
         fn renew(&self) {
             self.left.store(RETRY_SMIS, Ordering::Relaxed);
         }
 
-        /// On an owner, after its pass: whether reports want the periodic
-        /// SMI, `running` or not: `tick` if this SMI is the periodic one,
-        /// `waiting` if a report waits, `held` if every CPU was parked for
-        /// the owner.
         fn wants(&self, tick: bool, running: bool, waiting: bool, held: bool) -> bool {
             if running && tick {
                 let _ = self
@@ -1071,8 +833,6 @@ mod handler {
         }
     }
 
-    /// Whether an armed CPU's counters are not in the storm's mode yet
-    /// (polling during it, interrupting after it).
     fn lagging() -> bool {
         let storm = STORM.load(Ordering::Acquire);
         CPU_STATE.iter().any(|state| {
@@ -1081,10 +841,6 @@ mod handler {
         })
     }
 
-    /// The periodic SMI's clock, on the rendezvous owner after delivery:
-    /// the storm's polls, the CPUs' switches back after it and the reports
-    /// that wait ([`Retry`]). What to do with it (`Some(None)`: stop it,
-    /// `Some(Some(ms))`: run it every `ms`), if anything.
     #[inline(never)]
     fn clock(policy: &Policy, tick: bool, held: bool) -> Option<Option<u16>> {
         let waiting = !SEL_FAILED.load(Ordering::Relaxed)
@@ -1095,25 +851,15 @@ mod handler {
         if tick {
             TICKS.fetch_add(1, Ordering::Relaxed);
         }
-        // Every CPU polled on this SMI, before this owner: its activity
-        // is in. Without them all, wait for a full tick.
         if storm && running && tick && held {
             if ACTIVITY.swap(false, Ordering::AcqRel) {
                 QUIET_LEFT.store(policy.storm.smis.into(), Ordering::Relaxed);
             } else if QUIET_LEFT.load(Ordering::Relaxed) <= 1 {
-                // The bucket's time without an error: interrupts again,
-                // which every CPU sets on its next SMI.
                 STORM.store(false, Ordering::Release);
             } else {
                 QUIET_LEFT.fetch_sub(1, Ordering::Relaxed);
             }
         }
-        // After the storm the periodic SMI runs until every CPU's counters
-        // are back on interrupts: a CPU whose switch left a block a sibling
-        // held (`ras::switch_counting`'s `skipped`) is still polling and
-        // switches on the next SMI. That every CPU was held proves only
-        // that its local work ended, not that it switched.
-        // Reports alone retry at their own period.
         let polls = STORM.load(Ordering::Acquire) || lagging();
         let wanted = polls || reports;
         let period = if polls {
@@ -1133,13 +879,6 @@ mod handler {
         Some(wanted.then_some(period))
     }
 
-    /// On the rendezvous owner: send what the journal holds to the board's
-    /// BMC through `bmc`, in one pass per SMI ([`pass`]) of at most
-    /// [`SEL_PER_SMI`] events and [`DELIVERY_US`], whatever comes in
-    /// meanwhile; what is left waits for a later SMI. A busy channel
-    /// leaves the event for a later SMI; the first failed event stops
-    /// delivery until reset (no retry, no wait for the BMC); OS handoff
-    /// never depends on it.
     #[inline(always)]
     fn deliver(timer: Tsc, first: bool, mut bmc: impl FnMut(&Event<'_>, Tsc) -> Delivery) {
         let start = timer.timestamp_us();
@@ -1150,12 +889,6 @@ mod handler {
         );
     }
 
-    /// One SMI's delivery, on its `first` owner only: a CPU that comes to
-    /// own the rendezvous after another owner of its SMI (late, even with
-    /// a source that latched meanwhile) delivers nothing, so one SMI has
-    /// one pass whatever its owners. Then events, under the delivery lock,
-    /// while fewer than [`SEL_PER_SMI`] went out, `in_time` holds, the
-    /// channel is free and none failed.
     fn pass(first: bool, mut bmc: impl FnMut(&Event<'_>) -> Delivery, in_time: impl Fn() -> bool) {
         if !first || !begin() {
             return;
@@ -1178,8 +911,6 @@ mod handler {
         end();
     }
 
-    /// Take delivery, unless another CPU has it or the BMC failed (read
-    /// under the lock).
     #[inline(never)]
     fn begin() -> bool {
         if DELIVERING
@@ -1198,7 +929,6 @@ mod handler {
         true
     }
 
-    /// The next event: a record (`Some`), or the requested probe (`None`).
     #[inline(never)]
     fn next() -> Option<Option<Record>> {
         if let Some(record) = JOURNAL.peek() {
@@ -1210,7 +940,6 @@ mod handler {
             .then_some(None)
     }
 
-    /// What became of an event (under the lock).
     #[inline(never)]
     fn done(probe: bool, delivery: Delivery) {
         match (probe, delivery) {
@@ -1303,9 +1032,6 @@ mod handler {
             assert_eq!(journal.with(|s| s.count), Some(0));
         }
 
-        /// SEL_PER_SMI events per SMI, what is left for later SMIs, and no
-        /// event after the SMI's time is up.
-        /// The tests of the journal and delivery statics, one at a time.
         static STATICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
         #[test]
@@ -1336,27 +1062,21 @@ mod handler {
             };
             let sent = Delivery::Sent;
             assert_eq!(banks(true, &|| true, sent).len(), 2);
-            // A late entrant of the same SMI owning it after the first
-            // (even with a fresh source), in time or not: nothing.
             assert!(banks(false, &|| true, sent).is_empty());
             assert!(banks(false, &|| false, sent).is_empty());
             assert!(JOURNAL.waiting());
             assert_eq!(banks(true, &|| true, sent).len(), 2);
-            // The SMI's time is up after the first event.
             let calls = core::cell::Cell::new(0);
             let in_time = || {
                 calls.set(calls.get() + 1);
                 calls.get() < 2
             };
             assert_eq!(banks(true, &in_time, sent).len(), 1);
-            // Out of time before the first: nothing, and it stays queued.
             assert!(banks(true, &|| false, sent).is_empty());
-            // A busy channel: the event stays for later.
             assert_eq!(banks(true, &|| true, Delivery::Busy).len(), 1);
             assert!(JOURNAL.waiting());
             assert_eq!(banks(true, &|| true, sent), [105]);
             assert!(!JOURNAL.waiting());
-            // Another CPU holding the lock: nothing.
             JOURNAL.push(Record {
                 bank: 106,
                 status: 1 << 63,
@@ -1365,7 +1085,6 @@ mod handler {
             DELIVERING.store(true, Ordering::Relaxed);
             assert!(banks(true, &|| true, sent).is_empty());
             DELIVERING.store(false, Ordering::Relaxed);
-            // A failed event ends delivery, read under the lock.
             assert_eq!(banks(true, &|| true, Delivery::Failed), [106]);
             JOURNAL.push(Record {
                 bank: 107,
@@ -1378,13 +1097,6 @@ mod handler {
             assert!(!DELIVERING.load(Ordering::Relaxed));
         }
 
-        /// One writer at a time, and only the block's own sharers: while a
-        /// CPU arms a block, no other CPU arms one (its reservation waits,
-        /// here in vain). An L3 counter the CCX's cores share is one block
-        /// (a true alias): another core of the CCX claims it, another
-        /// CCX's core with the same IPID does not. A core bank's counter is
-        /// the thread's: its SMT sibling's, with the same IPID, is another
-        /// block, which the first thread's arming does not authorize.
         #[test]
         fn a_block_is_its_hardware_instance_with_one_writer() {
             let thread = |apic_id| ras::Sharing {
@@ -1404,10 +1116,8 @@ mod handler {
             );
             assert_eq!(blocks.claim(key(t0, l3)), None, "not armed yet");
             blocks.publish(reserved, true);
-            // The other core finds the block locked: nothing new.
             let alias = blocks.reserve_within(key(other_core, l3), 1000).unwrap();
             blocks.publish(alias, false);
-            // Another CCX's L3 with the same IPID, locked by another owner.
             let foreign = blocks.reserve_within(key(other_ccx, l3), 1000).unwrap();
             blocks.publish(foreign, false);
             assert_eq!(blocks.len.load(Ordering::Relaxed), 1);
@@ -1421,7 +1131,6 @@ mod handler {
             blocks.release(claim);
             assert_eq!(blocks.claim(key(t0, l3)), Some(claim));
             blocks.release(claim);
-            // A core bank: t0 armed its own; its sibling's is not t0's.
             let ls = 0x10 << 48 | 0xb0 << 32;
             let own = blocks.reserve(key(t0, ls)).unwrap();
             blocks.publish(own, true);
@@ -1431,15 +1140,12 @@ mod handler {
                 "the sibling's own counter"
             );
             assert!(blocks.claim(key(t0, ls)).is_some());
-            // A node's UMC: one block for every thread of the node.
             let umc = 0x96 << 32 | 0x0035_0f00;
             let armed = blocks.reserve(key(t0, umc)).unwrap();
             blocks.publish(armed, true);
             assert!(blocks.claim(key(thread(0x40), umc)).is_some());
         }
 
-        /// A full table takes no new block, so none is armed that SMM
-        /// could not claim; one it holds is found again.
         #[test]
         fn a_full_table_arms_no_new_block() {
             let blocks = Blocks::new();
@@ -1488,7 +1194,6 @@ mod handler {
             assert_eq!(saved.read_amd64(Rdx), Ok(0));
         }
 
-        /// ACPI-MMIO as bytes, for the periodic SMI's registers.
         struct Acpi(core::cell::RefCell<[u8; 0x400]>);
         impl Acpi {
             fn new() -> Self {
@@ -1526,10 +1231,6 @@ mod handler {
             }
         }
 
-        /// The owner's storm clock: polling starts the periodic SMI, a
-        /// poll that counted keeps it, a quiet bucket ends the storm, and
-        /// the periodic SMI stops only once every armed CPU's counters are
-        /// back on interrupts, not when every CPU was merely held.
         #[test]
         fn a_storm_polls_until_a_quiet_bucket() {
             let _statics = STATICS.lock().unwrap();
@@ -1544,7 +1245,6 @@ mod handler {
             let acpi = Acpi::new();
             let timer = fch_smi::SMI_TIMER.offset;
             let periodic = |policy: &Policy, acpi: &Acpi, tick, held, reports: bool| {
-                // A report waiting on the OS's channel, as `own` sees it.
                 if reports {
                     JOURNAL.push(Record::EMPTY);
                     RETRY.renew();
@@ -1572,16 +1272,12 @@ mod handler {
             assert!(STORM.load(Ordering::Acquire), "not every CPU polled");
             periodic(&policy, &acpi, true, true, false);
             assert!(STORM.load(Ordering::Acquire), "one quiet poll of two");
-            // Two armed CPUs, polling.
             let cpus = [&CPU_STATE[0], &CPU_STATE[1]];
             cpus.iter()
                 .for_each(|cpu| cpu.store(TRIGGER | POLLING, Ordering::Relaxed));
             periodic(&policy, &acpi, true, true, false);
             assert!(!STORM.load(Ordering::Acquire), "a quiet bucket");
             assert!(PERIODIC.load(Ordering::Relaxed), "the CPUs still poll");
-            // The last recovery tick: every CPU held, but CPU 1's switch
-            // skipped a block a sibling held, so it still polls: the
-            // periodic SMI goes on.
             cpus[0].store(TRIGGER, Ordering::Relaxed);
             periodic(&policy, &acpi, true, true, false);
             assert!(
@@ -1593,11 +1289,9 @@ mod handler {
             periodic(&policy, &acpi, true, true, false);
             assert!(!PERIODIC.load(Ordering::Relaxed));
             assert_eq!(acpi.get(timer, 2) & 0x8000, 0);
-            // A report that waits runs it too, at the retry's period.
             periodic(&policy, &acpi, false, true, true);
             assert!(PERIODIC.load(Ordering::Relaxed));
             assert_eq!(acpi.get(timer, 2), 0x8000 | u32::from(RETRY_MS));
-            // A storm meanwhile polls at its own period.
             STORM.store(true, Ordering::Release);
             periodic(&policy, &acpi, false, true, false);
             assert_eq!(acpi.get(timer, 2), 0x8000 | 1000);
@@ -1607,28 +1301,15 @@ mod handler {
             assert_eq!(acpi.get(timer, 2) & 0x8000, 0);
         }
 
-        /// A record journaled after its SMI's pass, by a CPU that reached
-        /// SMM late, with no SMI after it: the owner saw a CPU missing at
-        /// its decision and keeps the periodic SMI for one period, in
-        /// which the record is found and delivered, then lets it stop. A
-        /// report the channel never takes (the OS's busy channel) gets
-        /// RETRY_SMIS periods from its record.
         #[test]
         fn a_late_record_is_retried_without_another_smi() {
             let retry = Retry::new();
-            // The SMI's owner: nothing waits, one CPU is not parked yet.
             assert!(retry.wants(false, false, false, false));
-            // That CPU journals now, after the pass.
             retry.renew();
-            // The periodic SMI: the record waits; every CPU is held.
             assert!(retry.wants(true, true, true, true));
-            // Delivered on that SMI's pass: nothing waits, stop.
             assert!(!retry.wants(true, true, false, true));
-            // Every CPU held and nothing waiting: no periodic SMI at all.
             assert!(!retry.wants(false, false, false, true));
-            // A periodic SMI's own missing CPU adds no period.
             assert!(!retry.wants(true, true, false, false));
-            // A report that never goes out: RETRY_SMIS periods, then none.
             retry.renew();
             assert!(retry.wants(false, false, true, true));
             for _ in 1..RETRY_SMIS {
@@ -1671,23 +1352,15 @@ mod tests {
     fn the_bucket_takes_the_vendors_five_smis_per_second() {
         let storm = Storm::VENDOR;
         let mut bucket = Bucket::default();
-        // One SMI every 200 ms leaks as fast as it fills.
         assert!((1..=20).all(|n| !bucket.hit(&storm, n * 200_000)));
-        // Five within 200 ms do not.
         let mut bucket = Bucket::default();
         let hits: [bool; 5] = core::array::from_fn(|n| bucket.hit(&storm, 1 + n as u64 * 10_000));
         assert_eq!(hits, [false, false, false, false, true]);
-        // It starts empty again.
         assert!(!bucket.hit(&storm, 60_000));
-        // A storm limit of zero never polls.
         let off = Storm { smis: 0, ..storm };
         assert!((0..100).all(|n| !Bucket::default().hit(&off, n)));
     }
 
-    /// Arrivals closer than a leak interval: five per second on average,
-    /// 150 and 250 ms apart in turn. The time below an interval carries
-    /// over, so they leak as fast as they come and never overflow; dropped
-    /// at each hit, the bucket overflowed after seven.
     #[test]
     fn the_bucket_carries_the_time_below_a_leak_over() {
         let storm = Storm::VENDOR;
@@ -1699,9 +1372,6 @@ mod tests {
         }
     }
 
-    /// After a quiet second the bucket is empty: the SMI that comes then is
-    /// in it, not leaked with the quiet time, and five in quick succession
-    /// overflow it at the fifth.
     #[test]
     fn the_bucket_leaks_before_it_takes_the_smi() {
         let storm = Storm::VENDOR;

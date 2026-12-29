@@ -1,5 +1,3 @@
-//! Pineview/ICH7 platform defaults and fixed handwritten flow.
-
 use fstart_driver_intel::ich7;
 pub use fstart_driver_intel::ich7::{
     HdaConfig, HdaVerbTable, IntelIch7Config, LpcDecodeConfig, LpcFixedIoDecode, LpcFloppyDecode,
@@ -21,11 +19,6 @@ pub const ICH7_RCBA: u64 = 0xFED1_C000;
 pub const ICH7_PMBASE: u32 = 0x0500;
 pub const ICH7_SMBUS_BASE: u16 = 0x0400;
 
-/// Builder of a board's Pineview/ICH7 policy: the board sets its wiring,
-/// [`Self::build`] checks it.
-///
-/// Board-attached devices stay in board hooks/code; fixed chipset windows
-/// (MCHBAR/DMIBAR/EPBAR/RCBA/SMBus base) are platform constants.
 #[derive(Debug, Clone, Copy)]
 pub struct PineviewIch7Config(PineviewIch7Platform);
 
@@ -47,7 +40,6 @@ impl PineviewIch7Config {
         })
     }
 
-    /// DIMM slot addresses supplied by the board, as in coreboot's `get_mb_spd_addrmap()`.
     #[must_use]
     pub const fn spd_addresses(mut self, addresses: [u8; 4]) -> Self {
         self.0.northbridge.spd_addresses = addresses;
@@ -181,15 +173,10 @@ const fn validate_pirq_routing(routing: &[u8; 8]) {
     }
 }
 
-/// Built Pineview/ICH7 policy: the derived driver configs the fixed flow binds.
-///
-/// Produced by [`PineviewIch7Config::build`]; boards point their
-/// `IntelBoard::CONFIG` at a `static` of this type.
 #[derive(Debug, Clone, Copy)]
 pub struct PineviewIch7Platform {
     pub northbridge: IntelPineviewConfig,
     pub southbridge: IntelIch7Config,
-    /// Maximum logical CPU count (BSP + APs) the board populates.
     pub max_cpus: u16,
 }
 
@@ -199,10 +186,8 @@ impl Default for PineviewIch7Config {
     }
 }
 
-/// Pineview/ICH7 identity shared by host planning and the runtime flow.
 pub struct PineviewIch7<C>(core::marker::PhantomData<C>);
 
-/// The Pineview/ICH7 devices boards attach to, from the names the drivers give them.
 impl<C> fstart_acpi::PcNamespace for PineviewIch7<C> {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         fstart_driver_intel::pineview::IntelPineview,

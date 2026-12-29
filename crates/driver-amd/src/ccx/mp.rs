@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Family 17h/19h CPU driver of the architectural MP engine, for every
-//! SoC: on every CPU the microcode patch from the FFS, then the SoC's CCX
-//! init (its hook); and the MSRs the APs replay from the BSP. The SoCs
-//! made of dies run the native CCX init one CPU at a time
-//! ([`Fam17hCpu::new`]); the multi-socket SoCs run the vendor sequence
-//! ([`super::init::thread_init`]) on every thread at once, with the
-//! microcode in it and the BSP's DRAM routing replayed
-//! ([`Fam17hCpu::ccx_sequence`]).
+//! Family 17h/19h CPU driver for the architectural MP engine.
 use core::{
     marker::PhantomData,
     sync::atomic::{AtomicU32, Ordering},
@@ -43,11 +36,8 @@ enum Routing {
     InstallAndCopy,
 }
 
-/// The CPU driver of SoC family `M`: the SoC's CCX init `init` with its
-/// `policy` on every CPU.
 pub struct Fam17hCpu<M, P> {
     name: &'static str,
-    /// The staged patch and its revision.
     patch: Option<(&'static [u8], u32)>,
     policy: P,
     init: fn(&P, &NativeMsr) -> bool,
@@ -124,13 +114,11 @@ impl<M: Family, P> Fam17hCpu<M, P> {
         self
     }
 
-    /// Serialize the hooks of a driver that replays the BSP's routing.
     pub fn serialized(mut self) -> Self {
         self.serial = true;
         self
     }
 
-    /// CPUs whose microcode update or CCX init failed.
     pub fn errors(&self) -> u32 {
         self.errors.load(Ordering::Acquire)
     }
@@ -160,7 +148,6 @@ where
     fn id_table(&self) -> &'static [CpuIdMatch] {
         &[]
     }
-    /// The CPUs the SoC's microcode patches are for.
     fn matches(&self, identity: CpuIdentity) -> bool {
         identity.vendor == CpuVendor::Amd && M::SIGNATURES.contains(&(identity.signature & !0xf))
     }

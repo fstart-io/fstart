@@ -1,26 +1,9 @@
-//! Registers behind an index/data pair.
-//!
-//! Many chipset register spaces are reached by writing a register number to
-//! an index register and then accessing a data register: Super I/O and CMOS
-//! ports, the AMD SMN and Data Fabric (FICAA) windows in PCI config space,
-//! the IOAPIC select/window pair. [`Indexed`] is one such register over any
-//! index and data register that implement the tock interfaces, so the
-//! register's own bitfields work with `read`, `write`, `modify`, etc.
-//!
-//! ```ignore
-//! let ldn = Indexed::<_, _, LDN::Register>::new(index_port, data_port, 0x07);
-//! ldn.modify(LDN::NUMBER.val(3));
-//! ```
-//!
-//! The caller serializes the pair: every access selects its register first,
-//! and nothing else may change the selection in between.
+//! Registers behind an index/data pair (caller serializes the pair).
 
 use core::marker::PhantomData;
 use tock_registers::RegisterLongName;
 use tock_registers::interfaces::{Readable, Writeable};
 
-/// Register `at` of the space behind the `index` and `data` registers, with
-/// the bitfields `R`.
 pub struct Indexed<I: Writeable, D, R: RegisterLongName = ()> {
     index: I,
     data: D,

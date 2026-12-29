@@ -1,11 +1,3 @@
-//! Sandy Bridge / Ivy Bridge with a 6/7 Series (Cougar Point / Panther
-//! Point) PCH: the chipset policy the shared fixed Intel flow drives
-//! (coreboot `northbridge/intel/sandybridge`, `southbridge/intel/bd82x6x`,
-//! `cpu/intel/model_206ax`).
-//!
-//! The memory controller and graphics are in the CPU package, so like the
-//! Ironlake pairing this platform owns its CPU model: model 206AX/306AX.
-
 pub use fstart_driver_intel::bd82x6x::{
     EhciController, GpiRoute, GpioPin, HdaConfig, HdaVerbTable, IntelBd82x6xConfig,
     LpcGenericIoDecode, MeState, PchFunction, PcieAspm, PciePortPolicy, PowerAfterG3, RootPort,
@@ -23,13 +15,11 @@ pub const BD82X6X_RCBA: u64 = fstart_driver_intel::bd82x6x::DEFAULT_RCBA;
 pub const BD82X6X_PMBASE: u16 = fstart_driver_intel::bd82x6x::DEFAULT_PMBASE;
 pub const BD82X6X_GPIOBASE: u16 = fstart_driver_intel::bd82x6x::DEFAULT_GPIOBASE;
 
-/// Board policy for a Sandy Bridge / Ivy Bridge machine.
 #[derive(Debug, Clone, Copy)]
 pub struct SandybridgeBd82x6xConfig {
     northbridge: IntelSandybridgeConfig,
     southbridge: IntelBd82x6xConfig,
     max_cpus: u16,
-    /// What the board attaches to PCIe root port `n` (00:1c.n).
     pcie_attached: [Option<&'static fstart_core::smbios::Attached<'static>>; 8],
     pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
 }
@@ -357,18 +347,15 @@ impl Default for SandybridgeBd82x6xConfig {
     }
 }
 
-/// Built configuration, a board static.
 #[derive(Debug, Clone, Copy)]
 pub struct SandybridgeBd82x6xPlatform {
     pub northbridge: IntelSandybridgeConfig,
     pub southbridge: IntelBd82x6xConfig,
     pub max_cpus: u16,
-    /// What the board attaches to PCIe root port `n` (00:1c.n).
     pub pcie_attached: [Option<&'static fstart_core::smbios::Attached<'static>>; 8],
     pub pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
 }
 
-/// The Sandy Bridge / Ivy Bridge + 6/7 Series pairing.
 pub struct SandybridgeBd82x6x;
 
 impl fstart_acpi::PcNamespace for SandybridgeBd82x6x {

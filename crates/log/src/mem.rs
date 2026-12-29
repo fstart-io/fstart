@@ -1,20 +1,7 @@
 //! In-memory ring-buffer console log.
-//!
-//! Stages write console output into a single buffer that travels with the boot:
-//! optionally starting in CAR on platforms with room, moving into the firmware
-//! store's `CONSOLE` entry once DRAM is up, and staying attached across
-//! postcar, ramstage and UEFI payload execution.
-//!
-//! A consumer can snapshot the initialized bytes in order without allocating,
-//! and detach the sink atomically with the final snapshot at handoff.
-//!
-//! All buffer access and state transitions are serialized by an internal
-//! spinlock (`SLOT`). Without an attached buffer, every operation is a
-//! cheap no-op.
 
 use spin::mutex::SpinMutex;
 
-/// Header size in bytes preceding the ring-buffer body.
 pub const HEADER_SIZE: usize = size_of::<Header>();
 
 /// Bit 31 of [`Header::cursor`]: set once the ring buffer has wrapped.
@@ -45,14 +32,12 @@ struct Slot {
 // accessed while `SLOT` is locked.
 unsafe impl Send for Slot {}
 
-/// Serializes every buffer access and state transition.
 static SLOT: SpinMutex<Option<Slot>> = SpinMutex::new(None);
 
 fn with_slot<R>(f: impl FnOnce(&mut Option<Slot>) -> R) -> R {
     f(&mut SLOT.lock())
 }
 
-/// Total bytes needed for a ring buffer holding `body_bytes` of log text.
 #[must_use]
 pub const fn buffer_size(body_bytes: usize) -> usize {
     HEADER_SIZE + body_bytes
@@ -73,8 +58,6 @@ fn check_buffer_bounds(buffer: *mut u8, len: usize) -> Option<u32> {
     body_capacity(len)
 }
 
-/// Read the header from `base`.
-///
 /// # Safety
 /// `base` must be non-null, aligned to `align_of::<Header>()`, and readable
 /// for at least `HEADER_SIZE` initialized bytes.
@@ -83,8 +66,6 @@ unsafe fn read_header(base: *mut u8) -> Header {
     unsafe { base.cast::<Header>().read() }
 }
 
-/// Write `header` to `base`.
-///
 /// # Safety
 /// `base` must be non-null, aligned to `align_of::<Header>()`, and writable
 /// for at least `HEADER_SIZE` bytes.
@@ -332,20 +313,17 @@ pub unsafe fn append_to(buffer: *mut u8, len: usize) -> bool {
     })
 }
 
-/// Detach the current memory log buffer.
 pub fn detach() {
     with_slot(|slot| {
         *slot = None;
     });
 }
 
-/// Whether a memory log buffer is currently attached.
 #[inline]
 pub fn is_attached() -> bool {
     with_slot(|slot| slot.is_some())
 }
 
-/// Body capacity of the attached memory log, or 0 if none is attached.
 pub fn capacity() -> usize {
     with_slot(|slot| {
         slot.map_or(0, |s| {
@@ -355,7 +333,6 @@ pub fn capacity() -> usize {
     })
 }
 
-/// Number of valid log bytes currently stored.
 pub fn len() -> usize {
     with_slot(|slot| {
         slot.map_or(0, |s| {
@@ -365,13 +342,10 @@ pub fn len() -> usize {
     })
 }
 
-/// Whether the attached log has no bytes stored.
 pub fn is_empty() -> bool {
     len() == 0
 }
 
-/// Append `bytes` to the attached memory log, returning `true` if a buffer was
-/// attached and accepted the bytes.
 #[inline]
 pub fn write_bytes(bytes: &[u8]) -> bool {
     with_slot(|slot| {
@@ -469,18 +443,15 @@ mod tests {
         let n = copy_to(&mut out);
         assert_eq!(&out[..n], b"hello\n");
 
-        // Wrap around the 8-byte ring buffer.
         write_bytes(b"12345");
         assert_eq!(len(), 8);
         let n = copy_to(&mut out);
         assert_eq!(&out[..n], b"lo\n12345");
 
-        // Smaller destination keeps the newest tail.
         let mut tail = [0u8; 4];
         let n = copy_to(&mut tail);
         assert_eq!(&tail[..n], b"2345");
 
-        // Move into a larger uninitialized DRAM buffer and keep appending.
         let mut dram = UninitBuf::<{ buffer_size(32) }>::uninit();
         assert!(unsafe { move_to(dram.as_mut_ptr(), dram.len()) });
         assert_eq!(capacity(), 32);
@@ -488,13 +459,11 @@ mod tests {
         let n = copy_to(&mut out);
         assert_eq!(&out[..n], b"lo\n12345-end");
 
-        // Move into a smaller buffer keeps only the newest tail.
         let mut small = UninitBuf::<{ buffer_size(5) }>::uninit();
         assert!(unsafe { move_to(small.as_mut_ptr(), small.len()) });
         let n = copy_to(&mut out);
         assert_eq!(&out[..n], b"5-end");
 
-        // Re-attach validates bounds.
         assert!(unsafe { attach(dram.as_mut_ptr(), dram.len()) });
         assert!(!unsafe { attach(dram.as_mut_ptr(), buffer_size(16)) });
 
@@ -515,7 +484,6 @@ mod tests {
             assert!(!unsafe { move_to(tiny.as_mut_ptr(), short_len) });
         }
 
-        // Misaligned pointer rejected.
         let mut buf = UninitBuf::<32>::uninit();
         let misaligned = unsafe { buf.as_mut_ptr().add(1) };
         assert!(!unsafe { init(misaligned, 24) });

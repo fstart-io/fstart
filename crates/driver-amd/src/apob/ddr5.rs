@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Shared RS/Brh DDR5 record reader, not SP3's DDR4 schema.
-//! Wire definitions: openSIL ApobCmn.h APOB_D5_SPD_STRUCT and Apob.h
-//! APOB_MEM_DMI_PHYSICAL_DIMM: 40ch strides, SPD at +0ch, 12 described
-//! positions in 24 allocated records, matching the 8/8 seeds.
-//! Allocation capacity is not population. No EEPROM/controller accesses.
+//! RS/Brh DDR5 APOB record reader (openSIL APOB_D5_SPD_STRUCT / APOB_MEM_DMI_PHYSICAL_DIMM).
 use crate::apob::{Apob, ApobError, group};
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::{

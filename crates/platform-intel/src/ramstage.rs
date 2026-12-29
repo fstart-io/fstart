@@ -1,29 +1,3 @@
-//! Intel DRAM ramstage phases.
-//!
-//! The board's ramstage `main` calls the phases in order and does its own
-//! work between them. Every phase is a state transition, so the order the
-//! chipset needs is checked by the compiler, and tables can only be emitted
-//! on a cold boot:
-//!
-//! ```ignore
-//! let rs = Ramstage::<Board>::enter();
-//! // board: route the console
-//! let rs = rs.console(&CONSOLE, console_config()).memory_map();
-//! let rs = rs.scan_bus();
-//! // board: population policy the chipset init reads
-//! let rs = rs.init_chipset();
-//! // board: EC, clocks, identity
-//! let rs = rs.start_cpus().verify_boot_media().init_display();
-//! let rs = match rs.boot_path() {
-//!     Path::Cold(rs) => rs.emit_tables(&identity, &board_acpi),
-//!     Path::Resume(rs) => rs.keep_tables(),
-//! };
-//! // board: last word before the OS
-//! rs.boot()
-//! ```
-//!
-//! A failing phase logs and halts, or resets on S3 resume.
-
 extern crate alloc;
 
 use crate::boot::{install_intel_load_policy, mount_intel_ffs};
@@ -41,62 +15,38 @@ use fstart_log::StaticConsole;
 type Nb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::Northbridge;
 type Sb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::Southbridge;
 
-/// Entered: the store and boot media are published; the chipset decode
-/// windows are open, nothing else.
 pub struct Entered;
-/// The console is up and the chipset's early init is done.
 pub struct Console;
-/// The memory map is published, cached and reserved for the firmware.
 pub struct MemoryMap;
-/// PCI is enumerated and allocated, the final page tables are in.
 pub struct Enumerated;
-/// The chipset devices are initialized.
 pub struct Chipset;
-/// All CPUs are up and SMM is installed.
 pub struct Cpus;
-/// The boot media is cached and the northbridge's stage-local state is set up.
 pub struct Verified;
-/// Display init is done; everything the tables describe exists.
 pub struct Displayed;
-/// A cold or warm boot: the tables can be built.
 pub struct Cold;
-/// An S3 resume: the OS owns the tables; they must not be rebuilt.
 pub struct Resume;
-/// The tables are in place; the next step is the OS.
 pub struct Ready;
 
-/// Which way the boot ends, decided once the hardware is up.
 pub enum Path<B: IntelBoard> {
     Cold(Ramstage<B, Cold>),
     Resume(Ramstage<B, Resume>),
 }
 
-/// The ramstage of an Intel board, in phase `S`.
 pub struct Ramstage<B: IntelBoard, S = Entered> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
-    /// Constructed when the ramstage reaches bus scanning.
     pci: Option<fstart_pci::PciEcam>,
     console: Option<&'static dyn fstart_core::services::Console>,
     ctx: MainstageCtx,
     geometry: layout::IntelBootLayout<'static>,
-    /// Firmware store, reopened at entry.
     store: fstart_store::Store,
-    /// Store entry for the coreboot table and the payload's files.
     #[cfg(feature = "payload-coreboot")]
     coreboot_window: Option<(u64, usize)>,
-    /// Board manufacturer and product for payloads that name the board.
     mainboard: (String, String),
-    /// S3 resume: the OS wake vector is where this boot ends, and hardware
-    /// that survived in RAM must not be reinitialized blindly.
     resume: bool,
     wake_vector: Option<u32>,
-    /// How the payload enters S5, from the PM base the ACPI tables describe.
     acpi_s5: Option<fstart_core::description::AcpiSleepControl>,
-    /// The outcome of every option knob resolved so far, for the payload's
-    /// settings menu.
     options: fstart_options::Report,
-    /// Optional PCI display initialized by its authenticated option ROM.
     pci_framebuffer: Option<fstart_core::services::FramebufferInfo>,
     /// Deferred UEFI variable buffer, `Some` only when `reserve_firmware_memory`
     /// actually reserved it out of detected RAM.
@@ -198,7 +148,6 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
         self.southbridge.set_s3_enabled(false);
     }
 
-    /// This boot is an S3 resume.
     #[must_use]
     pub const fn is_resume(&self) -> bool {
         self.resume
@@ -245,9 +194,6 @@ impl<B: IntelBoard, S> Ramstage<B, S> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Entered> {
-    /// Reopen the store, recover the boot path from the postcar stash,
-    /// publish the verified boot context and open the chipset decode the
-    /// console needs.
     pub fn enter() -> Self {
         let entry = fstart_timestamp::now();
         // Leave the bootblock's ROM page tables first: every walk reads
@@ -329,7 +275,6 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         rs
     }
 
-    /// Bring up the console and the chipset's early init.
     pub fn console<C: ConsoleDevice + 'static>(
         mut self,
         slot: &'static StaticConsole<C>,
@@ -377,9 +322,6 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Console> {
-    /// Rebuild the memory map from the chipset (DRAM was trained by the
-    /// bootblock), cache it, reserve the firmware's own windows and commit a
-    /// pending memory-training record.
     pub fn memory_map(mut self) -> Ramstage<B, MemoryMap> {
         let detected = (|| {
             crate::memory_info::adopt(&self.store, &mut self.northbridge)?;
@@ -463,8 +405,6 @@ impl<B: IntelBoard> Ramstage<B, Console> {
 }
 
 impl<B: IntelBoard> Ramstage<B, MemoryMap> {
-    /// Enumerate and allocate PCI around the chipset's fixed BARs and I/O,
-    /// then switch to the final page tables and cache policy.
     pub fn scan_bus(mut self) -> Ramstage<B, Enumerated> {
         self.phase(fstart_timestamp::id::BUS_SCAN, |rs| {
             // SAFETY: the one call, on the BSP, before the scan; no other
@@ -546,7 +486,6 @@ impl<B: IntelBoard> Ramstage<B, MemoryMap> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Enumerated> {
-    /// Program the chipset's devices.
     pub fn init_chipset(mut self) -> Ramstage<B, Chipset> {
         self.phase(fstart_timestamp::id::INIT_DEVICES, |rs| {
             // coreboot sets subsystem IDs while enabling resources, before
@@ -675,9 +614,6 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
         crate::tpm::TisProbe { family, irq }
     }
 
-    /// Bring up the APs with the CPU driver and, when the FFS carries an SMM
-    /// image (`smm.bin`), relocate SMBASE, install the handler in TSEG and
-    /// lock SMRAM.
     pub fn start_cpus(mut self) -> Ramstage<B, Cpus> {
         let smm_image = match self.load_smm_image() {
             Ok(image) => image,
@@ -733,8 +669,6 @@ impl<B: IntelBoard> Ramstage<B, Chipset> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Cpus> {
-    /// Cache the boot media and set up what later phases read from it. The
-    /// FFS itself has been mounted and verified since entry.
     pub fn verify_boot_media(mut self) -> Ramstage<B, Verified> {
         self.phase(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |rs| {
             fstart_arch::x86::boot::enable_boot_media_rom_cache();
@@ -837,7 +771,6 @@ impl<B: IntelBoard> Ramstage<B, Displayed> {
         self
     }
 
-    /// Cold boots build tables; S3 resumes keep the ones the OS owns.
     pub fn boot_path(self) -> Path<B> {
         if self.resume {
             Path::Resume(self.into())
@@ -1023,8 +956,6 @@ impl<B: IntelBoard> Ramstage<B, Resume> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Ready> {
-    /// Lock down the chipset, quiesce the CPUs and leave: to the OS wake
-    /// vector on S3 resume, to the payload otherwise.
     pub fn boot(mut self) -> ! {
         self.phase(fstart_timestamp::id::FINALIZE, |rs| {
             if rs.resume {
@@ -1069,7 +1000,6 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
         self.hand_off()
     }
 
-    /// Describe the machine to the build's payload launcher and boot it.
     fn hand_off(&self) -> ! {
         use fstart_payload::{Description, Handoff, Placement, Range};
         let (firmware_base, firmware_size) = self.ctx.firmware_region();

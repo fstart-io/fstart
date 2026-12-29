@@ -1,17 +1,4 @@
-//! Identity translation for firmware stages at EL3 or EL2 (non-VHE).
-//!
-//! With its MMU off, an AArch64 core treats every data access as
-//! Device-nGnRnE: exclusives (`LDAXR`/`STLXR`) and unaligned accesses fault,
-//! and nothing is cached. A stage that needs Normal memory builds an
-//! [`IdentityMap`] of the regions its platform describes, then enables it.
-//! [`aarch64_paging`] lays the tables out in the pages of a [`TablePool`] the
-//! caller owns; no heap is involved.
-//!
-//! The lifecycle is a typestate: [`IdentityMap::enable`] yields an
-//! [`ActiveMmu`], and [`ActiveMmu::disable`] turns translation off, writes
-//! the data caches back and returns the pool for the next map (for example
-//! the EL2 map after BL31). Nothing disables translation on drop: a payload
-//! that inherits the map just keeps its `ActiveMmu`.
+//! Identity translation for EL3 and non-VHE EL2 stages (`IdentityMap` -> `ActiveMmu`).
 
 use core::arch::{asm, global_asm};
 use core::marker::PhantomData;
@@ -158,20 +145,13 @@ impl Region {
     }
 }
 
-/// Why a map was not built or enabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum MmuError {
-    /// A region is empty, not 4 KiB aligned, or beyond the VA or PA range.
     InvalidRegion,
-    /// More regions than the map's type takes.
     TooManyRegions,
-    /// The pool has fewer pages than the map needs.
     PoolTooSmall,
-    /// The current exception level is not the map's translation regime.
     WrongExceptionLevel,
-    /// Translation is already on at this exception level.
     AlreadyEnabled,
-    /// A region added to an active map overlaps one already mapped.
     Overlap,
 }
 

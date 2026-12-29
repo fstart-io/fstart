@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The NBIO (north bridge IO), all in SMN: the IOHC with its DRAM map and
-//! BARs ([`iohc`]), the IOAPIC ([`ioapic`]), the IOMMU ([`iommu`]), the
-//! NBIF bridges of the integrated functions ([`nbif`]) and the PCIe cores
-//! ([`pcie`]), the same IP on every Zen die. What the dies program
-//! differently, the vendor register tables and their sequence above all, is
-//! per version: [`rv`] (AmdNbioBaseRV), [`zp`] (AmdNbioBaseZP: Zeppelin
-//! and Naples) and [`ssp`] (AmdNbioBaseSsp/Gn: Rome and Milan), with the
-//! table formats of [`table`].
-//!
-//! A die SoC reaches its NBIO through its [`crate::df::Die`]. An [`Nbio`]
-//! is the NBIO of one root bridge of a multi-socket SoC: a ZP die's (up to
-//! 8) or an IOD quadrant (4 per socket, up to 8). Every NBIO is reached
-//! through the SMN pair of its own root bus; an IOD quadrant `n` adds
-//! `n << 20` to the IOHC, IOAPIC, IOMMU, NBIF, IOAGR and SST addresses
-//! (NBIO_SMU §3.1). GN additionally skips every SMN access to a fused-off
-//! aperture ([`Fuses`]).
+//! AMD NBIO (IOHC, IOAPIC, IOMMU, NBIF, PCIe) per-quadrant SMN access and policy.
 use crate::cpu::Silicon;
 use crate::df::topology::RootBridge;
 use crate::smn::{Smn, SmnAddr, SmnRegister};
@@ -73,7 +58,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         }
     }
 
-    /// The root bus.
     pub fn bus(&self) -> u8 {
         self.smn.bus()
     }
@@ -83,7 +67,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         self.smn.clone()
     }
 
-    /// The config-space accessor.
     pub fn pci(&self) -> P {
         self.pci.clone()
     }
@@ -92,7 +75,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         &self.pci
     }
 
-    /// A function on this NBIO's root bus.
     pub fn function(&self, device: u8, function: u8) -> PciAddress {
         PciAddress::new(0, self.bus(), device, function)
     }
@@ -111,7 +93,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         addr + self.offset()
     }
 
-    /// The fuse words this handle filters with.
     pub fn fuses(&self) -> Fuses {
         self.fuses
     }
@@ -120,7 +101,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
     /// writes are dropped when the aperture is fused off.
     pub fn reg_at<R: RegisterLongName>(&self, addr: SmnAddr) -> NbioReg<'_, P, R> {
         NbioReg {
-            // Filtered like AGESA.
             inner: self
                 .fuses
                 .allows(addr)
@@ -129,19 +109,16 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         }
     }
 
-    /// Read `addr`, `None` when fused off.
     pub fn read32(&self, addr: SmnAddr) -> Option<u32> {
         self.fuses.allows(addr).then(|| self.smn.read32(addr))
     }
 
-    /// Write `addr` unless fused off.
     pub fn write32(&self, addr: SmnAddr, value: u32) {
         if self.fuses.allows(addr) {
             self.smn.write32(addr, value)
         }
     }
 
-    /// `(old & !clear) | set` unless fused off.
     pub fn modify32(&self, addr: SmnAddr, clear: u32, set: u32) {
         if self.fuses.allows(addr) {
             self.smn.modify32(addr, clear, set)
@@ -161,7 +138,6 @@ impl<P: ConfigRegionAccess + Clone> crate::smn::SmnAccess for Nbio<P> {
     }
 }
 
-/// An SMN register of an [`Nbio`], fuse filtered.
 pub struct NbioReg<'a, P: ConfigRegionAccess, R: RegisterLongName> {
     inner: Option<SmnRegister<'a, P, R>>,
     _reg: PhantomData<R>,
@@ -401,7 +377,6 @@ impl NbioPolicy {
         }
     }
 
-    /// Whether the IOMMU EFR shadow bits are set on `generation`.
     pub fn iommu_xt_ga(&self, generation: Silicon) -> bool {
         self.iommu_xt_ga.unwrap_or(generation == Silicon::Gn)
     }

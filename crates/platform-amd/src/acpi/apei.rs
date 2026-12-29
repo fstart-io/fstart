@@ -1,37 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The machine-check part of APEI every SoC publishes: the HEST's IA-32
-//! machine-check sources and the BERT with the errors the banks kept
-//! across the last reset (`ccx::mca::take_boot_errors`).
-//!
-//! Machine checks are the OS's (its native MCA, its EDAC): the sources
-//! are not firmware-first, as in the vendors' HEST (S8040 V2.00: MCE and
-//! CMC with only GHES_ASSIST, which Linux ignores). No GHES: an error the
-//! OS also reads in its banks would reach its decoding twice, once
-//! natively and once through the GHES record
-//! (`apei_smca_report_x86_error`). What only firmware sees is the last
-//! boot's fatal error, which the reset took from the OS: that is the BERT.
-//!
-//! The BERT's boot error region is one generic error status block (ACPI
-//! 6.5 §18.3.1) with a data entry per error, the worst first: an IA32/x64
-//! processor section with the bank's registers as an MSR context, the
-//! layout Linux hands to its machine-check decoding ([`mca_entries`]). Its
-//! size policy: only complete errors, a context of the SMCA registers a
-//! bank has (MCA_STATUS to MCA_MISC1), and a region shorter than the 1 KiB
-//! Linux prints and decodes a region up to ([`PRINTABLE`]): the worst
-//! errors that fit; the rest are counted ([`boot_error_region`]), logged,
-//! and each was reported to the BMC.
-//!
-//! What the ABL found before x86 ran (its event log in the APOB,
-//! `apob::event::AblError`) is in the BERT too, as the vendors' platform
-//! RAS DXE drivers record it: a DIMM taken out of the memory map as a
-//! platform memory error (map-out event, socket/channel/DIMM as
-//! node/card/module), a failed CCD BIST as a processor generic error,
-//! a DDR5 PMIC error as a platform memory error of its DIMM, its event
-//! in the FRU text. Each is followed by an entry of fstart's own section
-//! ([`ABL_EVENT`]) with the ABL's event as it logged it: its id and its
-//! data words, which no standard field names (the vendor adds a section
-//! of its own for a PMIC error, AMD's GUID FD2EBF1F-..., whose layout is
-//! not public). The two are one error: the region has both or neither.
 
 use alloc::vec::Vec;
 
@@ -40,27 +7,19 @@ use fstart_acpi::hest::{self, Bank, MachineCheck};
 use fstart_driver_amd::apob::event::AblError;
 use fstart_driver_amd::ccx::ras::Record;
 
-/// The HEST's polling interval for corrected errors, as the vendors'.
 const POLL_MS: u32 = 5000;
 
-/// The longest boot error region Linux prints and decodes: one shorter
-/// than `ACPI_BERT_PRINT_MAX_LEN` (1 KiB, drivers/acpi/apei/bert.c
-/// `bert_print_all`); of a longer one it says only that it skipped it.
-/// Three MCA entries fit (908 bytes), four do not (1204).
+/// Maximum boot error region Linux prints and decodes (`ACPI_BERT_PRINT_MAX_LEN`
+/// is 1 KiB in `drivers/acpi/apei/bert.c`; 3 MCA entries = 908 bytes).
 pub const PRINTABLE: usize = 1023;
 
-/// What the machine-check tables are made of.
 #[derive(Debug, Clone, Copy)]
 pub struct Apei {
-    /// The BSP's MCG_CAP: the bank count and the global capabilities.
     pub mcg_cap: u64,
-    /// The OS's thresholding limit (`Board::RAS`), 0 for its own.
     pub threshold: u16,
-    /// The boot error region: its address and length.
     pub boot_errors: (u64, u32),
 }
 
-/// The HEST and the BERT.
 pub fn tables(apei: &Apei) -> Vec<Vec<u8>> {
     let count = (apei.mcg_cap & 0xff).min(64) as u8;
     let banks: Vec<Bank> = (0..count).map(Bank::smca).collect();
@@ -105,8 +64,6 @@ pub fn tables(apei: &Apei) -> Vec<Vec<u8>> {
     alloc::vec![hest, bert]
 }
 
-/// The severity of `record`: fatal with a corrupt processor context,
-/// recoverable otherwise if uncorrected.
 fn severity(record: &Record) -> Severity {
     if record.fatal() {
         Severity::Fatal
@@ -157,7 +114,6 @@ struct AblEventSection {
 
 const _: () = assert!(core::mem::size_of::<AblEventSection>() == 16);
 
-/// The [`ABL_EVENT`] section of `error`.
 fn abl_event(error: &AblError) -> Vec<u8> {
     use zerocopy::{IntoBytes, little_endian::U32};
     let (event, data_a, data_b, place) = match *error {
@@ -196,7 +152,6 @@ fn abl_event(error: &AblError) -> Vec<u8> {
     .to_vec()
 }
 
-/// The FRU text of an ABL error: `S<socket> C<channel> D<dimm> <what>`.
 fn fru_text(socket: u8, channel: u8, dimm: u8, what: &str) -> [u8; 20] {
     let mut text = [0u8; 20];
     let mut out = &mut text[..];
@@ -219,9 +174,6 @@ impl core::fmt::Write for Cursor<'_, '_> {
     }
 }
 
-/// The generic error data entries of an ABL error (`cpuid`: CPUID leaf 1,
-/// `brand`: the processor's brand string): its standard section, then
-/// its [`ABL_EVENT`].
 fn abl_entries(error: &AblError, cpuid: u32, brand: &[u8; 48]) -> Vec<Entry> {
     use fstart_driver_amd::apob::event::id;
     let dimm = |socket: u8, channel: u8, dimm: u8, kind| {
@@ -295,8 +247,6 @@ fn abl_entries(error: &AblError, cpuid: u32, brand: &[u8; 48]) -> Vec<Entry> {
     alloc::vec![standard, event]
 }
 
-/// The errors in the ABL's event log of `apob` (every instance), its
-/// DIMMs at `bits`.
 pub fn abl_errors(
     apob: &fstart_driver_amd::apob::Apob<'_>,
     bits: fstart_driver_amd::apob::event::DimmBits,
@@ -315,13 +265,6 @@ pub fn abl_errors(
     errors
 }
 
-/// The boot error region of `records` and of the ABL's `abl` (`cpuid`:
-/// CPUID leaf 1 of the CPUs, `brand` their brand string) in at most
-/// `capacity` bytes: one status block of the errors' data entries, the
-/// worst error first, as many complete errors as fit (an ABL error's two
-/// entries both or neither); an empty block if there are none. Each error
-/// is measured before it goes in: nothing is cut. Returns the region and
-/// how many errors it left out.
 pub fn boot_error_region(
     records: &[Record],
     abl: &[AblError],
@@ -339,8 +282,6 @@ pub fn boot_error_region(
     within(errors, capacity)
 }
 
-/// The status block of the first `errors` (each its entries) that fit in
-/// `capacity` bytes, whole, and how many did not.
 pub(crate) fn within(errors: Vec<Vec<Entry>>, capacity: usize) -> (Vec<u8>, usize) {
     let mut length = cper::STATUS_HEADER;
     let fit = errors
@@ -355,7 +296,6 @@ pub(crate) fn within(errors: Vec<Vec<Entry>>, capacity: usize) -> (Vec<u8>, usiz
     (cper::status_block(&entries), omitted)
 }
 
-/// Severities in the order the region lists them: the worst first.
 pub(crate) const fn rank(severity: Severity) -> u8 {
     match severity {
         Severity::Fatal => 0,
@@ -378,11 +318,6 @@ fn mca_entries(record: &Record, cpuid: [u32; 4]) -> impl Iterator<Item = Entry> 
     errors(record).map(move |error| mca_entry(&error, cpuid))
 }
 
-/// The errors of a bank's `record`, one each: its MCA_STATUS and
-/// MCA_ADDR are the error's, its raw MCA_DESTAT and MCA_DEADDR stay
-/// ([`mca_entries`] says which errors). The BERT, the boot's log and the
-/// board's BMC report these, not the bank: a deferred error only MCA_DESTAT
-/// holds is not an MCA_STATUS of 0, and a bank with two errors is two.
 pub fn errors(record: &Record) -> impl Iterator<Item = Record> {
     use fstart_driver_amd::ccx::ras::McaStatus;
     let in_status = McaStatus::VALID.is_set(record.status);
@@ -398,8 +333,6 @@ pub fn errors(record: &Record) -> impl Iterator<Item = Record> {
     status.into_iter().chain(deferred)
 }
 
-/// One error of [`errors`] on its own: what classifies it (its severity,
-/// its SEL event) is its MCA_STATUS alone.
 pub fn alone(error: &Record) -> Record {
     Record {
         deferred_status: 0,
@@ -408,7 +341,6 @@ pub fn alone(error: &Record) -> Record {
     }
 }
 
-/// The data entry of one of [`errors`].
 fn mca_entry(error: &Record, cpuid: [u32; 4]) -> Entry {
     let registers = [
         error.status,
@@ -440,9 +372,6 @@ mod tests {
     use super::*;
     use fstart_driver_amd::ccx::ras::Kind;
 
-    /// A decoder of the boot error region written from ACPI 6.5 §18.3.2.7.1
-    /// (table 18.12, 18.13) and UEFI N.2.4.2, not from the encoder: the
-    /// block's header, then every entry's, each section's MSR context.
     struct Decoded {
         block_status: u32,
         severity: u32,
@@ -484,8 +413,6 @@ mod tests {
         }
     }
 
-    /// The MSR context of an IA32/x64 processor section: its first MSR and
-    /// its registers.
     fn context(section: &[u8]) -> (u32, Vec<u64>) {
         let validation = u64::from_le_bytes(section[..8].try_into().unwrap());
         let (infos, contexts) = (validation >> 2 & 0x3f, validation >> 8 & 0x3f);
@@ -505,8 +432,6 @@ mod tests {
         (msr, registers)
     }
 
-    /// Several errors in one block, the worst first; a block of three
-    /// stays printable by Linux; the region holds complete entries only.
     #[test]
     fn several_errors_are_one_block_worst_first() {
         let error = |bank, status| Record {
@@ -529,7 +454,6 @@ mod tests {
         assert_eq!(omitted, 0);
         let decoded = decode(&region);
         assert_eq!(decoded.severity, Severity::Fatal as u32);
-        // Uncorrected, corrected, several uncorrected; four entries.
         assert_eq!(decoded.block_status & 0xf, 0b0111);
         let banks: Vec<u32> = decoded
             .entries
@@ -542,10 +466,8 @@ mod tests {
         assert_eq!(banks, [3, 2, 4, 1]);
         let severities: Vec<u32> = decoded.entries.iter().map(|e| e.0).collect();
         assert_eq!(severities, [1, 0, 0, 2]);
-        // Three errors: below Linux's 1 KiB print limit.
         let (three, _) = boot_error_region(&records[..3], &[], [0; 4], &[0; 48], 16 << 10);
         assert!(three.len() < 1024);
-        // Room for two complete entries: two, the worst, and two omitted.
         let (two, omitted) = boot_error_region(&records, &[], [0; 4], &[0; 48], 20 + 2 * 296 + 295);
         assert_eq!(omitted, 2);
         let decoded = decode(&two);
@@ -553,9 +475,6 @@ mod tests {
         assert_eq!(decoded.entries[0].0, Severity::Fatal as u32);
     }
 
-    /// The ABL's errors, a standard section and the ABL event section each:
-    /// the DIMM it mapped out, a PMIC error with its raw words, a CCD BIST
-    /// failure whose data is no address.
     #[test]
     fn the_abls_errors_keep_their_events() {
         let abl = [
@@ -586,7 +505,6 @@ mod tests {
         assert_eq!(omitted, 0);
         let decoded = decode(&region);
         let sections: Vec<[u8; 16]> = decoded.entries.iter().map(|e| e.1).collect();
-        // The fatal ones first: the DIMM, the BIST; then the PMIC's.
         assert_eq!(
             sections,
             [
@@ -601,9 +519,6 @@ mod tests {
         assert_eq!(decoded.entries[4].0, Severity::Recoverable as u32);
     }
 
-    /// MCA errors and ABL errors in a region one byte too small for all of
-    /// them: the last (least severe) error is left out whole, the region is
-    /// one complete block, and the count says so.
     #[test]
     fn a_full_region_leaves_whole_errors_out() {
         let mca = |bank, status| Record {
@@ -634,21 +549,13 @@ mod tests {
         let (region, omitted) = boot_error_region(&records, &abl, [0; 4], &[0; 48], all.len() - 1);
         assert_eq!(omitted, 1);
         let decoded = decode(&region);
-        // The fatal MCA error, the BIST (two entries), the PMIC's (two);
-        // the corrected MCA error left out.
         assert_eq!(decoded.entries.len(), 5);
         assert_eq!(region.len(), all.len() - 296);
-        // Just room for the fatal ones: the PMIC's both entries go.
         let fatal = 20 + 296 + (72 + 192) + (72 + 16);
         let (region, omitted) = boot_error_region(&records, &abl, [0; 4], &[0; 48], fatal + 100);
         assert_eq!((omitted, decode(&region).entries.len()), (2, 3));
     }
 
-    /// What Linux's SMCA decoding of a processor section makes of it
-    /// (`apei_smca_report_x86_error`): the context must start at an
-    /// MCA_STATUS (bank bits ignored) and hold at least the registers to
-    /// MCA_SYND; the bank from its address, the error from the first
-    /// registers.
     fn linux_mce(section: &[u8]) -> (u32, u64, u64, u64) {
         let (msr, registers) = context(section);
         assert_eq!(msr & 0xc000_2001, 0xc000_2001, "an SMCA MCA_STATUS");
@@ -657,11 +564,6 @@ mod tests {
         (bank, registers[0], registers[1], registers[4])
     }
 
-    /// A deferred error only MCA_DESTAT holds reaches Linux's decoding as
-    /// the error (MCA_STATUS slot: valid, deferred; its address), the raw
-    /// registers kept. A bank with an uncorrected error in MCA_STATUS and
-    /// another, deferred, in MCA_DESTAT is two entries, both decoded; one
-    /// deferred error logged in both is one.
     #[test]
     fn deferred_errors_reach_the_os_as_linux_decodes_them() {
         let region =
@@ -714,8 +616,6 @@ mod tests {
         assert_eq!(decode(&region(&[twice])).entries.len(), 1);
     }
 
-    /// Four MCA errors: the region Linux prints holds the worst three,
-    /// under 1 KiB, and counts the fourth.
     #[test]
     fn four_errors_leave_the_least_out_of_a_printable_region() {
         let error = |bank, status| Record {
@@ -742,10 +642,6 @@ mod tests {
         assert_eq!(banks, [3, 2, 4], "the corrected one left out");
     }
 
-    /// The log and the BMC get the errors the BERT has: a deferred error
-    /// only MCA_DESTAT holds as its own status and address, a bank with an
-    /// error in each log as two, each classified by its own status (the
-    /// SEL: the UE a memory UE, the deferred one too, not a CE).
     #[test]
     fn the_log_and_the_bmc_get_the_berts_errors() {
         use crate::smm::ras::{Event, sel};
@@ -777,8 +673,6 @@ mod tests {
         );
         let event = sel(&Event::Mca(&alone(&found[0])));
         assert_eq!(&event.as_bytes()[10..], &[0x0c, 0xff, 0x6f, 0xa1, 2, 21]);
-        // A corrected error in MCA_STATUS next to the deferred one: the
-        // corrected one is a CE on its own.
         let ce = Record {
             status: 1 << 63 | 0x11b,
             ..bank
@@ -788,9 +682,6 @@ mod tests {
         assert!(errors(&ce).nth(1).unwrap().uncorrected());
     }
 
-    /// MCA and ABL errors in the printable region: whole errors, the worst
-    /// first, an ABL error's two entries together; what does not fit is
-    /// counted.
     #[test]
     fn mca_and_abl_errors_share_the_printable_region() {
         let mca = |bank, status| Record {

@@ -9,7 +9,6 @@ pub mod bmc;
 pub mod gpio;
 pub mod mpio;
 pub mod options;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 mod smm;
 pub mod usb;

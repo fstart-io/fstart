@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! SMU v13 (AmdNbioSmuV13: Genoa, Siena): its mailbox registers and the
-//! message IDs its firmware takes. The S8040's V2.00 AmdNbioPei
-//! (`ffcfefc8`) and Genoa's public `SMU/Common/SmuCommon.h` agree on the
-//! registers. The common transport is [`super::Smu`] with [`MAILBOX`].
+//! SMU v13 (Genoa/Siena, AmdNbioSmuV13) mailbox and default feature masks.
 
 use super::Mailbox;
 use crate::smn::SmnReg;

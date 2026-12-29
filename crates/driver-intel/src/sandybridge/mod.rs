@@ -1,11 +1,4 @@
 //! Intel Sandy Bridge / Ivy Bridge system agent: the northbridge integrated
-//! into the model 206AX/306AX CPU (coreboot `northbridge/intel/sandybridge`).
-//!
-//! Early decode and graphics stolen memory, DMI link training, native DDR3
-//! initialization ([`raminit`]) with the fast-boot/S3 training cache, the
-//! memory map, the ramstage system-agent and PEG setup, power limits,
-//! VT-d, IGD power management and native graphics, the finalize locks and
-//! the host bridge's ACPI (DSDT, MCFG, DMAR).
 
 mod gma;
 #[expect(
@@ -63,21 +56,18 @@ const TXT_PUBLIC_10_REG: BarReg<u32, TXT_PUBLIC_10::Register> = BarReg::new(0x10
 const TPM_LOCALITY0_BASE: usize = 0xfed4_0000;
 const TPM_ACCESS_REG: BarReg<u8, TPM_ACCESS::Register> = BarReg::new(0x00);
 
-/// CPU / system-agent silicon generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Generation {
     SandyBridge,
     IvyBridge,
 }
 
-/// Platform form factor from the host bridge Device ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlatformType {
     Desktop,
     Mobile,
 }
 
-/// Decoded host-bridge memory map boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct MemoryMap {
     usable: u32,
@@ -97,7 +87,6 @@ pub struct SandybridgeDevices {
     pub dev7: bool,
 }
 
-/// Sandy Bridge / Ivy Bridge northbridge configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelSandybridgeConfig {
     pub mchbar: u64,
@@ -165,13 +154,11 @@ impl Default for IntelSandybridgeConfig {
     }
 }
 
-/// The Sandy Bridge / Ivy Bridge system agent.
 pub struct IntelSandybridge {
     config: &'static IntelSandybridgeConfig,
     boot_path: BootPath,
     /// DRAM was trained in this power cycle (SSKPD_HI marker).
     dram_ready: bool,
-    /// The user options over the board config.
     options: crate::igd::options::Options,
     /// Where PCI MMIO starts below 4 GiB, once memory is detected.
     low_dram_end: Option<u64>,
@@ -216,7 +203,6 @@ impl IntelSandybridge {
         self.generation() == Generation::SandyBridge
     }
 
-    /// coreboot `get_platform_type()`.
     fn platform_type(&self) -> PlatformType {
         if self.host().device_id.get() & 0xc == 0x4 {
             PlatformType::Mobile
@@ -237,7 +223,6 @@ impl IntelSandybridge {
         self.mchbar_enabled() && self.mch().sskpd_hi.read(SSKPD_HI::RAMINIT_MARKER) == RAMINIT_DONE
     }
 
-    /// coreboot `bootblock_early_northbridge_init`.
     fn enable_ecam(&self) {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
@@ -258,7 +243,6 @@ impl IntelSandybridge {
         ecam::init(self.config.ecam_base as usize);
     }
 
-    /// coreboot `systemagent_vtd_init`.
     fn vtd_init(&self) {
         if self.host().capid0_a.is_set(CAPID0_A::VTDD) {
             return;
@@ -283,7 +267,6 @@ impl IntelSandybridge {
         }
     }
 
-    /// coreboot `sandybridge_setup_graphics`.
     fn setup_graphics(&self) {
         let igd = ecam::EcamDevice::new(0, 2, 0);
         if !IGD_IDS.contains(&igd.read16(fstart_pci::PCI_DEVICE_ID)) {
@@ -328,7 +311,6 @@ impl IntelSandybridge {
         }
     }
 
-    /// coreboot `systemagent_early_init`.
     fn systemagent_early_init(&self) {
         let hb = self.host();
         // Derive DIDOR from MSR 0x17[52:50] when CAPID0_A.DIDOE is set
@@ -553,7 +535,6 @@ impl IntelSandybridge {
         (base != 0).then_some((u64::from(base), self.config.tseg_mib << 20))
     }
 
-    /// coreboot `northbridge_dmi_init`.
     fn northbridge_dmi_init(&self) {
         let d = self.dmi();
         let sandy = self.is_sandy();
@@ -583,7 +564,6 @@ impl IntelSandybridge {
         d.lctl.modify(DMI_LCTL::ASPM::L0sAndL1);
     }
 
-    /// coreboot `disable_peg`.
     fn disable_unused_devices(&self) {
         let dev = self.config.devices;
         let hb = self.host();
@@ -622,7 +602,6 @@ impl IntelSandybridge {
         }
     }
 
-    /// coreboot `northbridge_init`, the host bridge device init.
     fn northbridge_init(&self) {
         self.northbridge_dmi_init();
         let mch = self.mch();
@@ -780,7 +759,6 @@ const UMA_SIZES: &[fstart_options::Choice] = &[
 ];
 
 impl IntelSandybridgeConfig {
-    /// The board's values of the user options.
     pub const fn options(&self) -> crate::igd::options::Options {
         crate::igd::options::Options::new(self.devices.igd, (self.gfx_uma_index as u16 + 1) * 32)
     }
@@ -1077,7 +1055,6 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
     }
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        // coreboot `intel_sandybridge_finalize_smm`.
         let hb = self.host();
         hb.ggc.modify(GGC::LOCK::SET);
         // 16-bit lock write to PAVPC.
@@ -1111,7 +1088,6 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         for reg in [&mch.vdmbdfbarkvm, &mch.vdmbdfbarpavp, &mch.hdaudrid] {
             reg.set(reg.get());
         }
-        // coreboot `intel_model_206ax_finalize_smm`.
         model_206ax::finalize();
         Ok(())
     }

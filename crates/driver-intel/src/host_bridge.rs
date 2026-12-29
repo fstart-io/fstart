@@ -1,12 +1,3 @@
-//! The PCI root bridge of an Intel host bridge, as resources.
-//!
-//! These host bridges send to PCI everything that is not DRAM and that the
-//! chipset does not decode itself (coreboot `pci_domain_read_resources`).
-//! [`forwarded`] is the part every one of them has; a northbridge adds what
-//! its chipset owns (the ECAM window, MCHBAR and the other chipset BARs),
-//! and the three readers of a [`fstart_pci::PciRoot`] do the rest: the
-//! allocator, PCI0's `_CRS` and the motherboard device `PDRC`.
-
 use fstart_core::services::memory_detect::{E820Kind, E820State};
 use fstart_pci::PciResource;
 use fstart_pci::PciRole::{Forwarded, Kept, Window};
@@ -15,11 +6,6 @@ use fstart_pci::PciRole::{Forwarded, Kept, Window};
 /// (coreboot `DOMAIN_RESOURCE_32BIT_LIMIT`).
 const MMIO32_END: u64 = 0xfec0_0000;
 
-/// What every host bridge forwards.
-///
-/// `low_dram_end` is where DRAM, stolen graphics memory and TSEG end below
-/// 4 GiB, `None` before memory is detected; `above_4g` is PCI MMIO above
-/// 4 GiB as `base..end`, for a host bridge whose address lines reach it.
 pub(crate) fn forwarded(
     low_dram_end: Option<u64>,
     above_4g: Option<(u64, u64)>,
@@ -27,8 +13,6 @@ pub(crate) fn forwarded(
     forwarded_below(low_dram_end, above_4g, MMIO32_END)
 }
 
-/// [`forwarded`] for a host bridge whose 32-bit MMIO ends before the I/O
-/// APIC: a bridge that does not forward an address must not describe it.
 pub(crate) fn forwarded_below(
     low_dram_end: Option<u64>,
     above_4g: Option<(u64, u64)>,
@@ -37,12 +21,8 @@ pub(crate) fn forwarded_below(
     let low = low_dram_end.unwrap_or(mmio32_end);
     let (high, high_end) = above_4g.unwrap_or((0, 0));
     [
-        // All of I/O: the legacy ISA and chipset ports (PIC, PIT, KBC, EC,
-        // the ACPI PM block), and PCI devices above them.
         Forwarded.io(0, 0x1_0000),
         Window.io(0x1000, 0xf000),
-        // The legacy VGA memory, then the option ROMs and the BIOS shadow
-        // behind the PAM registers.
         Forwarded.mmio(0xa_0000, 0x2_0000),
         Forwarded.mmio(0xc_0000, 0x4_0000),
         Window.mmio(low, mmio32_end.saturating_sub(low)),
@@ -53,8 +33,6 @@ pub(crate) fn forwarded_below(
     ]
 }
 
-/// Where PCI MMIO can start below 4 GiB: above low DRAM and the reserved
-/// memory on top of it (stolen graphics memory, TSEG), rounded to 1 MiB.
 pub(crate) fn low_dram_end(memory: &E820State) -> Option<u64> {
     const FOUR_GIB: u64 = 1 << 32;
     if memory.count() == 0 {
@@ -111,22 +89,17 @@ mod tests {
             Some(0x8000_0000),
             Some((0x1_4000_0000, 0x10_0000_0000)),
         );
-        // `_CRS`.
         assert_eq!(
             spans(root.forwarded()),
             [
                 (Io, 0, 0x1_0000),
-                // Legacy VGA, option ROMs and BIOS shadow: one range.
                 (Mmio, 0xa_0000, 0x10_0000),
-                // TOLUD to the I/O APIC, without the ECAM window.
                 (Mmio, 0x8000_0000, 0xf000_0000),
                 (Mmio, 0xf400_0000, 0xfec0_0000),
                 (Mmio, 0xfed4_0000, 0xfed4_5000),
                 (Mmio, 0x1_4000_0000, 0x10_0000_0000),
             ]
         );
-        // The allocator: the same without the legacy ports, the option
-        // ROMs and the TPM.
         assert_eq!(
             spans(root.allocatable()),
             [
@@ -136,7 +109,6 @@ mod tests {
                 (Mmio, 0x1_4000_0000, 0x10_0000_0000),
             ]
         );
-        // `PDRC`.
         assert_eq!(
             spans(root.motherboard()),
             [
@@ -149,7 +121,6 @@ mod tests {
 
     #[test]
     fn no_window_holds_the_ecam_window_wherever_it_is() {
-        // Above the top of low DRAM, at it, and up against the I/O APIC.
         for ecam in [
             (0xe000_0000, 0xf000_0000),
             (0xf000_0000, 0xf400_0000),

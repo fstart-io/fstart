@@ -173,12 +173,10 @@ pub fn fch() -> TestFch {
     }
 }
 
-/// SMN dword at `addr` on `bus`.
 pub fn smn(pci: &Model, bus: u8, addr: u32) -> u32 {
     pci.0.borrow().smn.get(&(bus, addr)).copied().unwrap_or(0)
 }
 
-/// SMN writes on `bus` in order: `(addr, value)`.
 pub fn smn_writes(pci: &Model, bus: u8) -> Vec<(u32, u32)> {
     pci.0
         .borrow()

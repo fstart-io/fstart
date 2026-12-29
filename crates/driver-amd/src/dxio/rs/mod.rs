@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The RS I/O die's side of MPIO ([`super::mpio`]): where the board's
-//! lanes are on the die, where its trained ports appear in PCI and how its
-//! straps are numbered.
-//!
-//! A board lane belongs to one PCIe wrapper of one IOS: [`translate`] finds
-//! it among the present IOS by their physical index, which a fused-off IOS
-//! does not renumber, and [`build`] makes the port's ASK. [`ports`] places
-//! the trained ports in PCI (device remap, logical bridges) and [`strap`]
-//! numbers the cores' straps.
+//! RS I/O die lane mapping, PCIe port remapping, and strap numbering.
 use super::mpio::ask::{Ask, Error, Mapping, Port, encode};
 
 pub mod ports;

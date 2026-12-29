@@ -110,7 +110,6 @@ fn agrees_with_rustcrypto_verify() {
                 let at = stream.below(msg.len());
                 msg[at] ^= 1 << stream.below(8);
             }
-            // r and s swapped.
             4 => {
                 sig = [&signature[48..], &signature[..48]]
                     .concat()
@@ -124,7 +123,6 @@ fn agrees_with_rustcrypto_verify() {
                     p384::ecdsa::Signature::from_scalars(s.r(), -*s.s().as_ref()).unwrap();
                 sig = flipped.to_bytes().into();
             }
-            // Another key's point.
             6 => {
                 let other =
                     p384::ecdsa::SigningKey::from_slice(&[(round as u8 & 0x7f) | 1; 48]).unwrap();

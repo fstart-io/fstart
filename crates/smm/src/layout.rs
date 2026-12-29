@@ -1,10 +1,4 @@
 //! SMRAM placement math for PIC SMM images.
-//!
-//! The layout follows the same hardware constraints coreboot handles in
-//! `smm_module_loader.c`: each CPU enters at `SMBASE + 0x8000`, while its
-//! save-state area lives at the top of the 64 KiB SMBASE window and grows
-//! downward.  fstart differs by copying one of several precompiled PIC entry
-//! stubs per CPU rather than loading one relocatable stub and duplicating it.
 
 /// Architectural SMM entry offset from SMBASE.
 pub const SMM_ENTRY_OFFSET: u64 = 0x8000;
@@ -14,63 +8,38 @@ pub const SMM_CODE_SEGMENT_SIZE: u64 = 0x1_0000;
 /// The image builder rejects sections requiring a greater alignment.
 pub const SMM_HANDLER_ALIGNMENT: u64 = 4096;
 
-/// Errors from SMRAM layout computation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutError {
-    /// `entry_count` is zero.
     NoEntries,
-    /// The caller-provided output buffer is too small.
     TooManyEntries,
-    /// A size argument is zero or otherwise unusable.
     BadSize,
-    /// The entry stub would overlap the architectural entry offset or save state.
     StubDoesNotFit,
-    /// The requested regions do not fit inside SMRAM.
     SmramTooSmall,
-    /// Address arithmetic overflowed.
     Overflow,
 }
 
-/// Inputs for computing the permanent SMRAM layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SmramLayout {
-    /// Permanent SMRAM/TSEG base.
     pub smram_base: u64,
-    /// Permanent SMRAM/TSEG size.
     pub smram_size: u64,
-    /// Number of precompiled entry stubs / CPU slots to place.
     pub entry_count: u16,
-    /// Size of each CPU save-state area.
     pub save_state_size: u32,
-    /// Per-CPU SMM stack size.
     pub stack_size: u32,
-    /// Maximum copied stub size.
     pub entry_stub_size: u32,
-    /// Complete handler memory size, including BSS and loader-owned blocks.
     pub handler_mem_size: u32,
-    /// Optional page-table bytes below the handler/data region for long mode.
     pub page_table_size: u32,
 }
 
-/// Computed per-CPU SMM placement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuSmmLayout {
-    /// SMBASE written into the CPU save state during relocation.
     pub smbase: u64,
-    /// Address where the entry stub is copied (`smbase + 0x8000`).
     pub entry_addr: u64,
-    /// Save-state area base.
     pub save_state_base: u64,
-    /// Save-state area top (exclusive).
     pub save_state_top: u64,
-    /// Stack bottom.
     pub stack_bottom: u64,
-    /// Stack top (exclusive), selected by the entry stub for this CPU.
     pub stack_top: u64,
 }
 
-/// Round `value` up to a 4 KiB (`SMM_HANDLER_ALIGNMENT`) boundary without
-/// 64-bit division.
 const fn align_up_4k(value: u64) -> Option<u64> {
     const MASK: u64 = SMM_HANDLER_ALIGNMENT - 1;
     match value.checked_add(MASK) {
@@ -79,7 +48,6 @@ const fn align_up_4k(value: u64) -> Option<u64> {
     }
 }
 
-/// Compute the base address of the copied SMM handler/data region.
 pub fn compute_common_base(layout: &SmramLayout) -> Result<u64, LayoutError> {
     if layout.smram_size == 0 {
         return Err(LayoutError::BadSize);
@@ -104,10 +72,6 @@ pub fn compute_common_base(layout: &SmramLayout) -> Result<u64, LayoutError> {
     Ok(base)
 }
 
-/// Compute the per-CPU SMM layout.
-///
-/// `out` must have room for at least `layout.entry_count` entries.  The return
-/// value is the populated prefix of `out`.
 pub fn compute_cpu_layout<'a>(
     layout: &SmramLayout,
     out: &'a mut [CpuSmmLayout],
@@ -211,7 +175,6 @@ pub fn compute_cpu_layout<'a>(
     Ok(&out[..count])
 }
 
-/// Return the page-table base reserved immediately above the handler image.
 pub fn compute_page_table_base(layout: &SmramLayout) -> Result<u64, LayoutError> {
     compute_common_base(layout)?
         .checked_add(align_up_4k(layout.handler_mem_size as u64).ok_or(LayoutError::Overflow)?)

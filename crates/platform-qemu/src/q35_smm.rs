@@ -126,18 +126,9 @@ fn long_mode() -> bool {
     cpuid(0x8000_0000).0 >= 0x8000_0001 && cpuid(0x8000_0001).3 & LM != 0
 }
 
-// ---------------------------------------------------------------------------
-// TSEG geometry (coreboot q35 `memmap.c`)
-// ---------------------------------------------------------------------------
-
-// Called after Q35HostBridge enables and initializes the shared ECAM region.
 pub(crate) fn decode_tseg_size() -> u32 {
     mch_config().tseg_size()
 }
-
-// ---------------------------------------------------------------------------
-// SMRAM window control (coreboot q35 `memmap.c` open/close/lock)
-// ---------------------------------------------------------------------------
 
 #[cfg(feature = "stage")]
 impl SmramControl for Q35HostBridge {

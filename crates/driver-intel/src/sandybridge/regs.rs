@@ -1,7 +1,4 @@
 //! Sandy Bridge / Ivy Bridge system-agent register maps: host-bridge PCI
-//! configuration, MCHBAR (memory controller, IOSAV, power management) and
-//! DMIBAR. Offsets and field layouts follow coreboot
-//! `northbridge/intel/sandybridge/registers/*.h` and `raminit_common.h`.
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_pci::pci_type0_config;
@@ -401,12 +398,10 @@ register_bitfields![u32,
         /// Data scrambling disable.
         DIS_SCRAMBLE OFFSET(28) NUMBITS(1) []
     ],
-    /// IOSAV_n_SP_CMD_CTRL.
     pub SP_CMD_CTRL [
         COMMAND OFFSET(0) NUMBITS(16) [],
         RANKSEL_AP OFFSET(16) NUMBITS(2) []
     ],
-    /// IOSAV_n_SUBSEQ_CTRL.
     pub SUBSEQ_CTRL [
         CMD_EXECUTIONS OFFSET(0) NUMBITS(9) [],
         CMD_DELAY_GAP OFFSET(10) NUMBITS(5) [],
@@ -418,14 +413,12 @@ register_bitfields![u32,
             ReadWrite = 3
         ]
     ],
-    /// IOSAV_n_SP_CMD_ADDR.
     pub SP_CMD_ADDR [
         ADDRESS OFFSET(0) NUMBITS(16) [],
         ROWBITS OFFSET(16) NUMBITS(3) [],
         BANK OFFSET(20) NUMBITS(3) [],
         RANK OFFSET(24) NUMBITS(2) []
     ],
-    /// IOSAV_n_ADDR_UPDATE.
     pub ADDR_UPDATE [
         INC_ADDR_1 OFFSET(0) NUMBITS(1) [],
         INC_ADDR_8 OFFSET(1) NUMBITS(1) [],
@@ -436,13 +429,11 @@ register_bitfields![u32,
         UPD_RATE OFFSET(12) NUMBITS(4) [],
         LFSR_XORS OFFSET(16) NUMBITS(2) []
     ],
-    /// IOSAV_SEQ_CTL.
     pub SEQ_CTL [
         LOOPS OFFSET(0) NUMBITS(8) [],
         LAST_SUBSEQ OFFSET(18) NUMBITS(2) [],
         AS_TIMER OFFSET(22) NUMBITS(1) []
     ],
-    /// IOSAV_STATUS.
     pub IOSAV_STATUS [
         IDLE OFFSET(0) NUMBITS(1) [],
         BUSY OFFSET(1) NUMBITS(1) [],
@@ -452,7 +443,6 @@ register_bitfields![u32,
         RCOMP OFFSET(5) NUMBITS(1) [],
         DRAINED OFFSET(6) NUMBITS(1) []
     ],
-    /// MC_INIT_STATE_G.
     pub MC_INIT_STATE_G [
         PURE_SRX OFFSET(0) NUMBITS(1) [],
         DDR_RESET OFFSET(1) NUMBITS(1) [],

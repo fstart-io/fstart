@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix root-port power resources. The board supplies PERST# and the
-//! wired port; MPIO supplies the physical wrapper and training hold bit.
 extern crate alloc;
 use alloc::vec::Vec;
 use fstart_acpi::{
@@ -21,11 +19,8 @@ use fstart_driver_amd::{
     nbio::pcie,
 };
 
-/// The UUID of the storage device properties, `StorageD3Enable` among them.
 const STORAGE_D3: Uuid = Uuid::new("5025030f-842f-4ab4-a561-99a5189762d0");
 
-/// The physical port assigned by the MPIO map phase. The host ACPI
-/// baseline uses the assignment recorded on the target.
 #[derive(Clone, Copy)]
 pub struct PhysicalPort {
     pub wrapper: u8,
@@ -40,12 +35,10 @@ impl From<&Binding> for PhysicalPort {
     }
 }
 
-/// Children of the root port. A slot can opt into D3 without switching PERST#.
 #[inline]
 pub fn nvme(port: Port, reset: Option<(Pin, PhysicalPort)>) -> Result<Vec<u8>, AmlError> {
     let mut nvme_body = Vec::new();
     Name::new("_ADR".into(), &0u32).to_aml_bytes(&mut nvme_body);
-    // The OS's NVMe driver may put the drive in D3 for suspend-to-idle.
     nvme_body.extend(dsd::aml(&[Section {
         uuid: STORAGE_D3,
         properties: &[Property {
@@ -80,8 +73,6 @@ fn power_resource(port: Port, pin: Pin, physical: PhysicalPort) -> Result<Vec<u8
         GppClkCntrl::CLK5,
         GppClkCntrl::CLK6,
     ];
-    // The resource stops and restarts the slot's reference clock: it
-    // needs the board to state the line that gates it.
     let line = port.clock.line().ok_or(AmlError::InvalidOperand)?;
     let clock = clocks[line as usize];
     let clock_mask = !clock.val(3).value;

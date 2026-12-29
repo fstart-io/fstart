@@ -1,28 +1,3 @@
-//! Intel i945 DDR2 SDRAM initialization (raminit).
-//!
-//! Ported from coreboot `northbridge/intel/i945/raminit.c` (including the
-//! receive-enable training from `rcven.c`). The port follows the C file's
-//! POST order function by function; register offsets come from `i945.h`
-//! (see [`super::mchbar`]).
-//!
-//! Desktop (G/P/GC) and mobile (GM) paths are selected at runtime from
-//! [`super::I945Variant`]: GC tables/values for
-//! [`super::I945Variant::Desktop`] and [`super::I945Variant::DesktopGc`],
-//! GM tables/values for [`super::I945Variant::Mobile`].
-//!
-//! Deviations from coreboot:
-//!
-//! - SPD decoding reuses [`crate::generic::spd::ddr2`]; ECC/registered /
-//!   stacked / burst-length checks read the raw SPD bytes directly.
-//! - `die()` becomes `Err(ServiceError::...)`; the fixed platform flow
-//!   halts the boot on error. `full_reset()` cases call
-//!   [`super::cf9_full_reset`].
-//! - S3 resume and warm reset reboot instead of resuming: fstart has no
-//!   MRC cache, so the CMOS receive-enable save/restore pair is omitted
-//!   (same policy as the GM965 port).
-
-// The DRAM training loops index several per-channel and per-rank arrays in
-// lockstep, as coreboot's raminit does; the shared index keeps them comparable.
 #![expect(
     clippy::needless_range_loop,
     reason = "index loops walk the per-channel and per-lane arrays in step"
@@ -34,10 +9,6 @@ use crate::generic::spd::ddr2;
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::ReadWriteable;
-
-// ---------------------------------------------------------------------------
-// MCHBAR register block (offsets from coreboot `i945.h`)
-// ---------------------------------------------------------------------------
 
 #[expect(
     dead_code,
@@ -117,10 +88,6 @@ mod r {
     pub const ECO: u32 = 0x0ffc;
 }
 
-// ---------------------------------------------------------------------------
-// DRAM command encoding (`do_ram_command`)
-// ---------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DramCommand {
     Nop,
@@ -133,11 +100,6 @@ enum DramCommand {
     Normal,
 }
 
-/// Raminit failure reasons.
-///
-/// Converted to [`ServiceError::HardwareError`] at the `?` boundary after
-/// logging the variant, so a failed boot names the check instead of dying
-/// silent. ufmt has no `{:?}` for core `Debug`, hence the `as_str` match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RaminitError {
     EccUnsupported,
@@ -225,27 +187,20 @@ impl DimmKind {
     }
 }
 
-/// Package kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PackageKind {
     Planar,
     Stacked,
 }
 
-/// Refresh interval encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RefreshRate {
     Us15_6,
     Us7_8,
 }
 
-// LPC D31:F0 power-management registers (ICH7).
 const GEN_PMCON_2: u16 = 0xa2;
 const GEN_PMCON_3: u16 = 0xa4;
-
-// ---------------------------------------------------------------------------
-// Slew-rate and strength tables
-// ---------------------------------------------------------------------------
 
 const DQ2030: [u32; 16] = [
     0x0807_0706,
@@ -365,7 +320,6 @@ const CTL3220: [u32; 16] = [
 
 const NC: [u32; 16] = [0; 16];
 
-/// Slew-group selector values.
 const G_DQ2030: u8 = 0;
 const G_DQ2330: u8 = 1;
 const G_CMD2710: u8 = 2;
@@ -611,11 +565,6 @@ const GM_COMMAND_CROSSING: [u32; 30] = [
     0xffff_ffff,
 ];
 
-// ---------------------------------------------------------------------------
-// Raminit context
-// ---------------------------------------------------------------------------
-
-/// Central memory-controller state (`struct sys_info`).
 #[derive(Clone)]
 struct SysInfo {
     memory_frequency: u16,
@@ -638,7 +587,6 @@ struct SysInfo {
     cols: [u8; 4],
     banks: [u8; 4],
     banksize: [u32; 8],
-    /// SMBIOS description per slot; the configured speed is filled in last.
     modules: [Option<fstart_core::memory_info::MemoryDevice>; 4],
 }
 
@@ -676,7 +624,6 @@ impl SysInfo {
     }
 }
 
-/// SPD-derived common timings (`struct timings`).
 struct CommonTimings {
     min_tclk_cas: [u32; 8],
     min_tras: u32,
@@ -705,7 +652,6 @@ impl CommonTimings {
     }
 }
 
-/// Live raminit context: BARs, PCI devices, board config, SPD bus.
 struct Ctx<'a> {
     mch: MchBar,
     hb: EcamDevice,
@@ -783,7 +729,6 @@ fn do_ram_command(mch: &MchBar, command: DramCommand) {
     udelay(1);
 }
 
-/// Log nonzero MCHBAR registers (`sdram_dump_mchbar_registers`).
 pub(crate) fn dump_mchbar_registers(mch: &MchBar) {
     for off in (0..0xfffu32).step_by(4) {
         let v = mch.read32(off);
@@ -858,7 +803,6 @@ fn normalize_tck(tclk: &mut u32) {
     }
 }
 
-/// Error/status pre-check (`sdram_detect_errors`).
 fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     let mut do_reset = false;
 
@@ -876,7 +820,6 @@ fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
             do_reset = true;
         }
 
-        // Set SLP_S3# assertion stretch enable.
         ctx.lpc.or8(GEN_PMCON_3, 1 << 3);
 
         if do_reset {
@@ -885,10 +828,8 @@ fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
         }
     }
 
-    // Set DRAM initialization bit in ICH7.
     ctx.lpc.or8(GEN_PMCON_2, 1 << 7);
 
-    // Without resume support the self-refresh check always clears status.
     ctx.mch.setbits8(
         mchbar::SLFRCS,
         (SLFRCS_REG::SR_CH1::SET + SLFRCS_REG::SR_CH0::SET).value,
@@ -915,7 +856,6 @@ fn decode_trr_us(raw: u8) -> Option<u32> {
     }
 }
 
-/// Gather SPD timings and geometry for all slots (`gather_common_timing`).
 fn gather_common_timing(
     ctx: &mut Ctx<'_>,
     sys: &mut SysInfo,
@@ -933,7 +873,6 @@ fn gather_common_timing(
     for i in 0..4 {
         sys.dimm[i] = DimmKind::NotPopulated;
 
-        // Dual channel unsupported but channel 1 slot: skip.
         if !ctx.hw_dual_channel() && i >> 1 != 0 {
             continue;
         }
@@ -954,7 +893,6 @@ fn gather_common_timing(
             fstart_log::debug!("i945: SPD read failed at {:#04x}", device);
             continue;
         }
-        // Module identity is only reported to SMBIOS; training does not need it.
         let identity =
             &mut raw[ddr2::SPD_MANUFACTURER_ID as usize..ddr2::SPD_IDENTITY_END as usize];
         if !read_spd_bytes(ctx.smbus, device, ddr2::SPD_MANUFACTURER_ID, identity) {
@@ -1035,8 +973,6 @@ fn gather_common_timing(
     Ok(())
 }
 
-/// Read consecutive SPD bytes, preferring an I2C read and falling back to
-/// byte reads like coreboot.
 fn read_spd_bytes(smbus: &mut dyn SmBus, device: u8, start: u8, buf: &mut [u8]) -> bool {
     smbus.i2c_eeprom_read(device, start, buf).is_ok()
         || buf.iter_mut().zip(start..).all(|(byte, offset)| {
@@ -1068,7 +1004,6 @@ fn memory_info(ctx: &Ctx<'_>, sys: &SysInfo) -> fstart_core::memory_info::Memory
     info
 }
 
-/// Pick tCK and CAS (`choose_tclk`).
 fn choose_tclk(
     ctx: &Ctx<'_>,
     sys: &mut SysInfo,
@@ -1109,7 +1044,6 @@ fn choose_tclk(
     Ok(())
 }
 
-/// Derive cycle timings (`derive_timings`).
 fn derive_timings(sys: &mut SysInfo, saved: &CommonTimings) -> Result<(), ServiceError> {
     sys.tras = saved.min_tras.div_ceil(sys.tclk) as u8;
     if sys.tras > 0x18 {
@@ -1172,7 +1106,6 @@ fn dram_width_nibble(kind: DimmKind, channel1: bool) -> u16 {
     }
 }
 
-/// Program DRAM width (`sdram_program_dram_width`).
 fn program_dram_width(ctx: &Ctx<'_>, sys: &SysInfo) {
     let idx = if ctx.hw_dual_channel() { 2 } else { 1 };
     let mut c0dramw = 0u16;
@@ -1193,7 +1126,6 @@ fn write_slew_rates(mch: &MchBar, offset: u32, table: &[u32; 16]) {
     }
 }
 
-/// Program RCOMP strength and slew (`sdram_rcomp_buffer_strength_and_slew`).
 fn rcomp_buffer_strength_and_slew(ctx: &Ctx<'_>, sys: &SysInfo) {
     let strength: &[u8; 192] = match (ctx.mobile, ctx.hw_dual_channel()) {
         (true, true) => &GM_DUAL_STRENGTH,
@@ -1280,14 +1212,12 @@ fn rcomp_buffer_strength_and_slew(ctx: &Ctx<'_>, sys: &SysInfo) {
     }
 }
 
-/// Enable periodic RCOMP (`sdram_enable_rcomp`).
 fn enable_rcomp(ctx: &Ctx<'_>) {
     udelay(300);
     ctx.mch
         .clrbits32(r::GBRCOMPCTL, GBRCOMPCTL_REG::PERIODIC_DIS::SET.value);
 }
 
-/// Program DLL timings (`sdram_program_dll_timings`).
 fn program_dll_timings(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.clrbits16(
         r::DQSMT,
@@ -1330,13 +1260,11 @@ fn program_dll_timings(ctx: &Ctx<'_>, sys: &SysInfo) {
     }
 }
 
-/// Force an RCOMP cycle (`sdram_force_rcomp`).
 fn force_rcomp(ctx: &Ctx<'_>) {
     ctx.mch
         .setbits32(r::ODTC, ODTC_REG::RCOMP_FORCE_ODT::SET.value);
     ctx.mch
         .setbits32(r::SMSRCTL, SMSRCTL_REG::SM_RCOMP_EN::SET.value);
-    // Start initial RCOMP.
     ctx.mch
         .setbits32(r::GBRCOMPCTL, GBRCOMPCTL_REG::RCOMP_FORCE::SET.value);
 
@@ -1347,7 +1275,6 @@ fn force_rcomp(ctx: &Ctx<'_>) {
     }
 }
 
-/// System-memory IO init (`sdram_initialize_system_memory_io`).
 fn initialize_system_memory_io(ctx: &mut Ctx<'_>, sys: &SysInfo) {
     ctx.mch
         .clrsetbits8(r::C0HCTC, 0x1f, HCTC_REG::HCTC_MODE.val(1).value);
@@ -1370,7 +1297,6 @@ fn initialize_system_memory_io(ctx: &mut Ctx<'_>, sys: &SysInfo) {
     program_dram_width(ctx, sys);
     rcomp_buffer_strength_and_slew(ctx, sys);
 
-    // Indicate that RCOMP programming is done.
     ctx.mch.clrsetbits32(
         r::GBRCOMPCTL,
         (GBRCOMPCTL_REG::RCOMP_DONE::SET
@@ -1387,7 +1313,6 @@ fn initialize_system_memory_io(ctx: &mut Ctx<'_>, sys: &SysInfo) {
     force_rcomp(ctx);
 }
 
-/// System-memory IO buffer enable (`sdram_enable_system_memory_io`).
 fn enable_system_memory_io(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.clrbits32(r::RCVENMT, 0x3f << 6); // [11:6] = 0, see RCVENMT_REG
     ctx.mch.setbits32(
@@ -1435,7 +1360,6 @@ fn enable_system_memory_io(ctx: &Ctx<'_>, sys: &SysInfo) {
     }
 }
 
-/// Program DRB/TOLUD/TOM (`sdram_program_row_boundaries`).
 fn program_row_boundaries(ctx: &Ctx<'_>, sys: &SysInfo) {
     let mut cum0 = 0u32;
     for i in 0..4 {
@@ -1469,7 +1393,6 @@ fn program_row_boundaries(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.hb.write16(hostbridge::TOM, tom as u16);
 }
 
-/// Program page sizes (`sdram_set_row_attributes`).
 fn set_row_attributes(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     let (mut dra0, mut dra1) = (0u16, 0u16);
     for i in 0..4 {
@@ -1499,7 +1422,6 @@ fn set_row_attributes(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> 
     Ok(())
 }
 
-/// Program bank architecture (`sdram_set_bank_architecture`).
 fn set_bank_architecture(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.clrbits16(r::C0BNKARC, 0xff);
     ctx.mch.clrbits16(r::C0BNKARC + r::C1_BASE, 0xff);
@@ -1520,7 +1442,6 @@ fn set_bank_architecture(ctx: &Ctx<'_>, sys: &SysInfo) {
     }
 }
 
-/// Program refresh rate (`sdram_program_refresh_rate`).
 fn program_refresh_rate(ctx: &Ctx<'_>, sys: &SysInfo) {
     let refresh = if sys.refresh == RefreshRate::Us7_8 {
         2
@@ -1536,7 +1457,6 @@ fn program_refresh_rate(ctx: &Ctx<'_>, sys: &SysInfo) {
     );
 }
 
-/// Program CKE tristate (`sdram_program_cke_tristate`).
 fn program_cke_tristate(ctx: &Ctx<'_>, sys: &SysInfo) {
     let mut reg = ctx.mch.read32(r::C0DRC1);
     for i in 0..4 {
@@ -1557,7 +1477,6 @@ fn program_cke_tristate(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.write32(r::C0DRC1 + r::C1_BASE, reg);
 }
 
-/// Program ODT tristate (`sdram_program_odt_tristate`).
 fn program_odt_tristate(ctx: &Ctx<'_>, sys: &SysInfo) {
     let mut reg = ctx.mch.read32(r::C0DRC2);
     for i in 0..4 {
@@ -1579,7 +1498,6 @@ fn program_odt_tristate(ctx: &Ctx<'_>, sys: &SysInfo) {
 // DRT1 CAS encodings indexed by CAS-3.
 const CAS_TABLE: [u32; 4] = [2, 1, 0, 3];
 
-/// Program DRAM timing and control (`sdram_set_timing_and_control`).
 fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     for ch in [0u32, r::C1_BASE] {
         ctx.mch.clrsetbits32(
@@ -1597,7 +1515,6 @@ fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceErr
     program_cke_tristate(ctx, sys);
     program_odt_tristate(ctx, sys);
 
-    // DRT0.
     let w2r_same = (u32::from(sys.cas) - 1) + (8 / 2) + u32::from(sys.twr);
     let twtr = if sys.memory_frequency == 667 { 3 } else { 2 };
     let mut trd_min = u32::from(sys.cas);
@@ -1618,7 +1535,6 @@ fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceErr
     ctx.mch.write32(r::C0DRT0, temp_drt);
     ctx.mch.write32(r::C0DRT0 + r::C1_BASE, temp_drt);
 
-    // DRT1.
     let mut temp_drt = ctx.mch.read32(r::C0DRT1) & 0x0002_0088;
     temp_drt |= (DRT1_REG::TRP.val(u32::from(sys.trp) - 2)
         + DRT1_REG::TRCD.val(u32::from(sys.trcd) - 2)
@@ -1647,11 +1563,9 @@ fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceErr
     ctx.mch.write32(r::C0DRT1, temp_drt);
     ctx.mch.write32(r::C0DRT1 + r::C1_BASE, temp_drt);
 
-    // DRT2 bit 8 clear.
     ctx.mch.clrbits32(r::C0DRT2, 1 << 8);
     ctx.mch.clrbits32(r::C0DRT2 + r::C1_BASE, 1 << 8);
 
-    // DRT3: 788ns - tRFC plus the 1us field.
     let mut temp_drt = ctx.mch.read32(r::C0DRT3) & !0x07ff_ffff;
     let old_trfc = (ctx.mch.read32(r::C0DRT1) >> 10) & 0x3f;
     let (divisor, hi, lo) = match sys.memory_frequency {
@@ -1671,7 +1585,6 @@ fn set_timing_and_control(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceErr
     Ok(())
 }
 
-/// Determine channel mode (`sdram_set_channel_mode`).
 fn set_channel_mode(ctx: &Ctx<'_>, sys: &mut SysInfo) {
     let ch0: u32 = sys.banksize[0..4].iter().sum();
     let ch1: u32 = sys.banksize[4..8].iter().sum();
@@ -1702,7 +1615,6 @@ fn set_channel_mode(ctx: &Ctx<'_>, sys: &mut SysInfo) {
     );
 }
 
-/// Program PLL (`sdram_program_pll_settings`).
 fn program_pll_settings(ctx: &mut Ctx<'_>, sys: &mut SysInfo) -> Result<(), ServiceError> {
     ctx.mch.write32(r::PLLMON, 0x8080_0000);
     sys.fsb_frequency = fsbclk(ctx).ok_or(RaminitError::UnsupportedFsb)?;
@@ -1718,7 +1630,6 @@ fn program_pll_settings(ctx: &mut Ctx<'_>, sys: &mut SysInfo) -> Result<(), Serv
     Ok(())
 }
 
-/// Mobile graphics frequency (`sdram_program_graphics_frequency`).
 fn program_graphics_frequency(ctx: &mut Ctx<'_>, sys: &mut SysInfo) {
     const CRCLK_166MHZ: u8 = 0x00;
     const CRCLK_200MHZ: u8 = 0x01;
@@ -1728,7 +1639,6 @@ fn program_graphics_frequency(ctx: &mut Ctx<'_>, sys: &mut SysInfo) {
     const CDCLK_320MHZ: u8 = 0x40;
 
     let voltage_1_50 = ctx.mch.read32(mchbar::DFT_STRAP1) & (1 << 20) != 0;
-    // Gate graphics hardware for the frequency change.
     ctx.igd
         .write8(hostbridge::IGD_GCFC + 1, (1 << 3) | (1 << 1));
 
@@ -1776,12 +1686,9 @@ fn program_graphics_frequency(ctx: &mut Ctx<'_>, sys: &mut SysInfo) {
     ctx.igd
         .write8(hostbridge::IGD_GCFC + 1, (1 << 3) | (1 << 1));
     ctx.igd.or8(hostbridge::IGD_GCFC + 1, 0x0f);
-    // Ungate core render and display clocks.
     ctx.igd.and8(hostbridge::IGD_GCFC + 1, 0xf0);
 }
 
-/// Program memory frequency with the VCO update dance
-/// (`sdram_program_memory_frequency`).
 fn program_memory_frequency(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     let offset: u32 = if ctx.mobile { 1 } else { 0 };
     let mut clkcfg = ctx.mch.read32(mchbar::CLKCFG);
@@ -1831,7 +1738,6 @@ fn program_memory_frequency(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), Serv
     Ok(())
 }
 
-/// Program clock crossing (`sdram_program_clock_crossing`).
 fn program_clock_crossing(ctx: &Ctx<'_>) {
     let (data, command) = if ctx.mobile {
         (&GM_DATA_CROSSING, &GM_COMMAND_CROSSING)
@@ -1865,13 +1771,11 @@ fn program_clock_crossing(ctx: &Ctx<'_>) {
         .write32(r::C0DCCFT_LO + r::C1_BASE + 4, data[idx + 1]);
 }
 
-/// Disable fast dispatch (`sdram_disable_fast_dispatch`).
 fn disable_fast_dispatch(ctx: &Ctx<'_>) {
     ctx.mch.setbits32(mchbar::FSBPMC3, 1 << 1);
     ctx.mch.setbits32(r::SBTEST, 3 << 1);
 }
 
-/// Pre-JEDEC init (`sdram_pre_jedec_initialization`).
 fn pre_jedec_initialization(ctx: &Ctx<'_>) {
     ctx.mch.clrsetbits32(
         r::WCC,
@@ -1889,7 +1793,6 @@ fn pre_jedec_initialization(ctx: &Ctx<'_>) {
     ctx.mch.write32(r::C0AIT_LO + r::C1_BASE + 4, 0x871a_066d);
 }
 
-// Enhanced-addressing modes.
 const EA_DC_XOR_BANK_RANK: u32 = 0xd4 << 24;
 const EA_DC_XOR_BANK: u32 = 0xf4 << 24;
 const EA_DC_BANK_RANK: u32 = 0xc2 << 24;
@@ -1899,7 +1802,6 @@ const EA_SC_XOR_BANK: u32 = 0xb1 << 24;
 const EA_SC_BANK_RANK: u32 = 0x80 << 24;
 const EA_SC_BANK: u32 = 0xa0 << 24;
 
-/// Enhanced addressing mode (`sdram_enhanced_addressing_mode`).
 fn enhanced_addressing_mode(ctx: &Ctx<'_>, sys: &SysInfo) {
     let ch0_pop = sys.channel_populated(0);
     let ch1_pop = sys.channel_populated(1);
@@ -1967,7 +1869,6 @@ fn enhanced_addressing_mode(ctx: &Ctx<'_>, sys: &SysInfo) {
         .clrsetbits32(r::C0DRC1 + r::C1_BASE, 0xff << 24, chan1);
 }
 
-/// Post-JEDEC init (`sdram_post_jedec_initialization`).
 fn post_jedec_initialization(ctx: &Ctx<'_>, sys: &SysInfo) {
     if sys.interleaved {
         ctx.mch.clrsetbits32(r::DCC, 1 << 10, 1 << 9);
@@ -1982,7 +1883,6 @@ fn post_jedec_initialization(ctx: &Ctx<'_>, sys: &SysInfo) {
     );
 }
 
-/// Power management (`sdram_power_management`).
 fn power_management(ctx: &Ctx<'_>, sys: &SysInfo) {
     let integrated_graphics = ctx.hb.read8(hostbridge::DEVEN)
         & (hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1) as u8
@@ -2087,7 +1987,6 @@ fn power_management(ctx: &Ctx<'_>, sys: &SysInfo) {
         .clrbits32(r::MISC_B18, MISC_B18_REG::MISC_CTRL21::SET.value);
 }
 
-/// Thermal management (`sdram_thermal_management`): DIMM sensors unimplemented.
 fn thermal_management(ctx: &Ctx<'_>) {
     ctx.mch.write8(0xc92, 0);
     ctx.mch.write8(0xce2, 0);
@@ -2097,7 +1996,6 @@ fn thermal_management(ctx: &Ctx<'_>) {
 const ODT_LO: [u32; 3] = [0x0002_4911, 0x0004_9211, 0x0006_db11];
 const ODT_HI: [u32; 3] = [0xe001_0000, 0xe002_0000, 0xe003_0000];
 
-/// On-die termination (`sdram_on_die_termination`).
 fn on_die_termination(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     ctx.mch.clrsetbits32(
         r::ODTC,
@@ -2123,7 +2021,6 @@ fn on_die_termination(ctx: &Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> 
     Ok(())
 }
 
-/// Enable clocks to populated sockets (`sdram_enable_memory_clocks`).
 fn enable_memory_clocks(ctx: &Ctx<'_>, sys: &SysInfo) {
     // GC desktop parts gate 3 clock pairs per channel, GM parts 2.
     let width: u32 = if ctx.mobile { 2 } else { 3 };
@@ -2145,12 +2042,10 @@ fn enable_memory_clocks(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.write8(r::C0DCLKDIS + r::C1_BASE, clocks[1]);
 }
 
-// JEDEC MRS encodings.
 const RTT_ODT_75_OHM: u32 = 1 << 5;
 const RTT_ODT_150_OHM: u32 = 1 << 9;
 const EMRS_OCD_DEFAULT: u32 = (1 << 12) | (1 << 11) | (1 << 10);
 
-/// JEDEC init sequence (`sdram_jedec_enable`).
 fn jedec_enable(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
     let mut bankaddr = 0u32;
     let mut nonzero: Option<usize> = None;
@@ -2264,11 +2159,6 @@ fn setup_processor_side(ctx: &Ctx<'_>) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Receive-enable training (`rcven.c`)
-// ---------------------------------------------------------------------------
-
-/// Sample the strobes (`sample_strobes`).
 fn sample_strobes(ctx: &Ctx<'_>, channel_offset: u32, sys: &SysInfo) -> u32 {
     ctx.mch.setbits32(
         r::C0DRC1 + channel_offset,
@@ -2299,7 +2189,6 @@ fn sample_strobes(ctx: &Ctx<'_>, channel_offset: u32, sys: &SysInfo) -> u32 {
     reg
 }
 
-/// Program receive-enable coarse/medium timing (`set_receive_enable`).
 fn set_receive_enable(ctx: &Ctx<'_>, channel_offset: u32, medium: u8, coarse: u8) {
     ctx.mch.clrsetbits32(
         r::C0DRT1 + channel_offset,
@@ -2484,7 +2373,6 @@ fn receive_enable_autoconfig(ctx: &Ctx<'_>, channel_offset: u32, sys: &SysInfo) 
     Ok(())
 }
 
-/// Train receive enable per populated channel (`receive_enable_adjust`).
 fn receive_enable_adjust(ctx: &Ctx<'_>, sys: &SysInfo) {
     // Like coreboot, a channel 0 failure stops training.
     if sys.channel_populated(0) && receive_enable_autoconfig(ctx, 0, sys).is_err() {
@@ -2496,9 +2384,6 @@ fn receive_enable_adjust(ctx: &Ctx<'_>, sys: &SysInfo) {
     }
 }
 
-/// Program receive-enable timings (`sdram_program_receive_enable`).
-///
-/// Resume always reboots (no MRC cache), so only the training path exists.
 fn program_receive_enable(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.setbits32(r::REPC, REPC_REG::RCVEN_EN::SET.value);
     receive_enable_adjust(ctx, sys);
@@ -2514,15 +2399,6 @@ fn program_receive_enable(ctx: &Ctx<'_>, sys: &SysInfo) {
     ctx.mch.setbits32(r::MIPMC3, 0x0f);
 }
 
-// ---------------------------------------------------------------------------
-// Top-level entry
-// ---------------------------------------------------------------------------
-
-/// Full i945 SDRAM initialization (`sdram_initialize`).
-///
-/// `boot_path` comes from the fixed platform flow. Anything but a cold
-/// normal boot reboots: without an MRC cache fstart cannot resume, matching
-/// the GM965 port's policy.
 pub fn sdram_initialize(
     nb: &IntelI945,
     smbus: &mut dyn SmBus,
@@ -2579,7 +2455,6 @@ pub fn sdram_initialize(
     enable_system_memory_io(&ctx, &sys);
     enable_memory_clocks(&ctx, &sys);
 
-    // Cold boot only (resume reboots above).
     jedec_enable(&mut ctx, &sys)?;
 
     power_management(&ctx, &sys);
@@ -2589,7 +2464,6 @@ pub fn sdram_initialize(
     program_receive_enable(&ctx, &sys);
     enable_rcomp(&ctx);
 
-    // Tell ICH7 that we're done.
     ctx.lpc.and8(GEN_PMCON_2, !(1 << 7));
 
     fstart_log::info!("i945: RAM initialization finished");

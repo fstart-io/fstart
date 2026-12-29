@@ -1,5 +1,3 @@
-//! Intel Haswell System Agent northbridge, registers, and native DDR3/DDR3L raminit.
-
 #[cfg(not(target_arch = "x86"))]
 use fstart_core::mmio::BarReg;
 use fstart_core::mmio::MmioWindow;
@@ -18,16 +16,12 @@ pub use igd::{HaswellIgdConfig, Panel};
 pub use peg::Peg;
 pub use system_agent::{ECAM, Haswell, HaswellConfig, HaswellPch, PchResources, Slots};
 
-/// Size of the Haswell MCHBAR aperture (32 KiB).
 pub const MCHBAR_SIZE: usize = 0x8000;
 
-/// Size of the Haswell DMIBAR aperture (4 KiB).
 pub const DMIBAR_SIZE: usize = 0x1000;
 
-/// Size of the Haswell EPBAR aperture (4 KiB).
 pub const EPBAR_SIZE: usize = 0x1000;
 
-/// An enabled, identity-mapped Haswell MCHBAR window (32 KiB).
 #[derive(Clone, Copy)]
 pub struct MchBar(MmioWindow);
 
@@ -43,18 +37,12 @@ impl MchBar {
         Self(unsafe { MmioWindow::new(base, MCHBAR_SIZE as u32) })
     }
 
-    /// Wrap an already-validated 32 KiB [`MmioWindow`] (for example a
-    /// RAM-backed aperture in host unit tests).
-    ///
-    /// # Panics
-    /// Panics if `window.size() as usize != MCHBAR_SIZE`.
     #[must_use]
     pub const fn from_window(window: MmioWindow) -> Self {
         assert!(window.size() as usize == MCHBAR_SIZE);
         Self(window)
     }
 
-    /// Return the underlying bounded [`MmioWindow`].
     #[must_use]
     pub const fn window(self) -> MmioWindow {
         self.0
@@ -175,7 +163,6 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// An enabled, identity-mapped Haswell DMIBAR window (4 KiB).
 #[derive(Clone, Copy)]
 pub struct DmiBar(MmioWindow);
 
@@ -190,7 +177,6 @@ impl DmiBar {
         Self(unsafe { MmioWindow::new(base, DMIBAR_SIZE as u32) })
     }
 
-    /// Wrap an already-validated 4 KiB [`MmioWindow`].
     #[must_use]
     pub const fn from_window(window: MmioWindow) -> Self {
         assert!(window.size() as usize == DMIBAR_SIZE);
@@ -205,7 +191,6 @@ impl core::ops::Deref for DmiBar {
     }
 }
 
-/// An enabled, identity-mapped Haswell EPBAR window (4 KiB).
 #[derive(Clone, Copy)]
 pub struct EpBar(MmioWindow);
 
@@ -220,7 +205,6 @@ impl EpBar {
         Self(unsafe { MmioWindow::new(base, EPBAR_SIZE as u32) })
     }
 
-    /// Wrap an already-validated 4 KiB [`MmioWindow`].
     #[must_use]
     pub const fn from_window(window: MmioWindow) -> Self {
         assert!(window.size() as usize == EPBAR_SIZE);

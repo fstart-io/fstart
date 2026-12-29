@@ -1,14 +1,10 @@
-//! PCIe root ports 1-4 (00:1c.0-3) (coreboot `pcie.c`).
-
 use super::Function;
 use fstart_pci::ecam::EcamDevice;
 
-/// Root port policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcieConfig {
     /// Ports the board wires; port 1 must stay on while any other is.
     pub ports: [bool; 4],
-    /// Enable CLKREQ# on port 1.
     pub clkreq: bool,
 }
 
@@ -27,7 +23,6 @@ impl Default for PcieConfig {
     }
 }
 
-// Root port configuration registers.
 const XCAP: u16 = 0x40;
 const SI: u32 = 1 << 24;
 const DCAP: u16 = 0x44;
@@ -65,27 +60,21 @@ fn port(n: u8) -> EcamDevice {
     Function::PciePort(n).device()
 }
 
-/// Whether the lane strapping leaves port `n` (1-4) enabled.
 fn strapped(strpfusecfg: u32, n: u8) -> bool {
     let lanes = (strpfusecfg >> 14) & 3;
     match n {
-        // 4x1 only.
         2 => lanes == 0,
-        // Off only in 1x4.
         3 => lanes != 3,
-        // Off in 1x4 and 2x2.
         4 => lanes < 2,
         _ => true,
     }
 }
 
-/// Mark the slot implemented and report whether a device is present.
 fn slot_present(device: &EcamDevice) -> bool {
     device.or32(XCAP, SI);
     device.read32(SLCTL_SLSTS) & PDS != 0
 }
 
-/// The port state enumeration and init need from the enable phase.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PcieState {
     /// PLL_OFF_EN of port 1 shifts every port's L1 exit latency.
@@ -97,8 +86,6 @@ pub struct PcieState {
     pub populated: [bool; 4],
 }
 
-/// Before enumeration: drop strapped-off and empty ports, hide disabled
-/// ones (coreboot `byt_pcie_enable`).
 pub fn enable(config: &PcieConfig) -> PcieState {
     let mut state = PcieState::default();
     let first = port(1);
@@ -136,7 +123,6 @@ pub fn enable(config: &PcieConfig) -> PcieState {
                 enabled = false;
             }
         } else if !enabled {
-            // Disabled port with a device: disable the link.
             device.or32(LCTL, LD);
         }
         state.enabled[i] = enabled;
@@ -178,50 +164,37 @@ pub fn enable(config: &PcieConfig) -> PcieState {
     state
 }
 
-/// After allocation: static settings, exit latencies, slot capabilities
-/// and clock gating (coreboot `byt_pcie_init`).
 pub fn init(config: &PcieConfig, state: &PcieState) {
     for n in 1..=4u8 {
         let device = port(n);
         if !state.enabled[usize::from(n - 1)] || !device.is_present() {
             continue;
         }
-        // No OBFF or LTR, 128-byte MPS, no flush timer or idle counters.
         device.and32(DCAP2, !(0x3 << 18 | 1 << 11));
         device.and32(DSTS2, !(3 << 13 | 1 << 10));
         device.and32(DCAP, !0x7);
         device.and32(PHYCTL2_IOSFBCTL, !(3 << 14 | 3 << 12 | 3 << 26));
-        // L1 exit latency, longer when the PLL turns off in L1.
         let shift = L1EXIT_SHIFT + u32::from(state.pll_off);
         device.modify32(LCAP, !(0x7 << L1EXIT_SHIFT), 2 << shift);
         device.or16(LCTL, CCC);
         device.write32(NFTS, 0x743a_361b);
         device.modify32(MPC, !(0x7 << 15), 0x3 << 15);
         device.modify32(RTP, 0xff00_0000, 0x0085_4c74);
-        // IOSF fast transmit, link speed training policy.
         device.or16(MPC2, 1 << 11 | 1 << 6);
-        // Upstream posted split off, non-posted and posted request size.
         device.modify32(CHCFG, !(1 << 24), 1 << 15 | 1 << 14);
-        // Completion replay, TLP grant count 3.
         device.modify32(CFG2, !(0x7 << 6), 1 << 22 | 3 << 6);
-        // No IOAPIC behind the port: no EOI forwarding.
         device.or16(MPC2, 1 << 1);
-        // Expose AER.
         device.or32(AERCH, 1 << 16 | 1 << 0);
-        // Completion timeout 160-170 ms.
         device.write16(DSTS2, (device.read16(DSTS2) & !(1 << 4)) | 0x6);
         device.or16(DCTL_DSTS, 0xf);
-        // Read back and rewrite the capability pointers.
         device.or32(0x34, 0);
         device.or32(0x80, 0);
         device.or16(LCTL, RL);
-        // No hot plug, 10 W, slot number.
         device.modify32(
             SLCAP,
             !(1 << 6 | 1 << 5),
             1 << 15 | 100 << 7 | u32::from(n - 1) << 19,
         );
-        // Dynamic clock gating.
         device.or32(RPPGEN, 1 << 9 | 1 << 8 | 1 << 15);
         device.or32(PWRCTL, 1 << 1 | 1 << 0);
         device.or32(PCIEDBG, 1 << 5);
@@ -235,8 +208,6 @@ pub fn init(config: &PcieConfig, state: &PcieState) {
     }
 }
 
-/// Wait up to 50 ms concurrently for the links of all enabled populated ports
-/// before scanning behind them.
 pub fn wait_for_links(state: &PcieState) {
     let mut pending = 0u8;
     for n in 1..=4u8 {

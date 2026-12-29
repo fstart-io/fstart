@@ -151,12 +151,10 @@ impl Mei {
         Self(unsafe { MmioWindow::new(base, 0x10) })
     }
 
-    /// Read a 32-bit dword from the HECI MMIO window.
     pub fn read_dword(self, offset: u32) -> u32 {
         self.0.read32(offset)
     }
 
-    /// Write a 32-bit dword to the HECI MMIO window.
     pub fn write_dword(self, offset: u32, value: u32) {
         self.0.write32(offset, value);
     }

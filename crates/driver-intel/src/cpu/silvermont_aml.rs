@@ -1,11 +1,3 @@
-//! Bay Trail (Silvermont) processor power-management AML, from coreboot's
-//! `soc/intel/baytrail/acpi.c`: `_PSS` from the IA core ratio and VID
-//! MSRs with an optional turbo entry, per-core `_PSD`, and MWAIT `_CST`
-//! for C1, C6NS and C6FS.
-//!
-//! The reference's T-states (`_TSS`/`_PTC`/`_TPC`) depend on a GNVS
-//! throttling limit this firmware does not publish and are not emitted.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -17,7 +9,6 @@ use fstart_acpi::processor::{
     processor_device,
 };
 
-/// The CPU facts the tables are built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuFacts {
     pub ratio_min: u32,
@@ -27,13 +18,11 @@ pub struct CpuFacts {
     pub vid_max: u32,
     pub vid_turbo: u32,
     pub bclk_khz: u32,
-    /// Package power limit in mW.
     pub tdp_mw: u32,
     pub turbo: bool,
 }
 
 impl CpuFacts {
-    /// Read the MSRs of the executing core.
     #[cfg(target_os = "none")]
     pub fn read() -> Self {
         use fstart_arch::x86::cpu::intel::silvermont::*;
@@ -71,8 +60,6 @@ fn power(tdp: u32, p1_ratio: u32, ratio: u32) -> u32 {
     power / 1000
 }
 
-/// `_PSS`: turbo (if enabled), the guaranteed ratio, then down to LFM in
-/// at most 15 steps.
 pub fn pstates(facts: &CpuFacts) -> Vec<PerformanceState> {
     let state = |mhz, milliwatts, ratio: u32, vid: u32| PerformanceState {
         mhz,
@@ -131,9 +118,7 @@ pub fn pstates(facts: &CpuFacts) -> Vec<PerformanceState> {
     states
 }
 
-/// MWAIT C-states: C1, C6NS without L2 shrink, C6FS with full shrink.
 fn cstates() -> [PowerState; 3] {
-    // FFixedHW, vendor Intel, MWAIT class, hardware coordination.
     let mwait = |kind, latency_us, milliwatts, hint| PowerState {
         register: GAS::new(
             AddressSpace::FunctionalFixedHardware,
@@ -153,7 +138,6 @@ fn cstates() -> [PowerState; 3] {
     ]
 }
 
-/// The processor devices, `PPKG` and `CNOT`.
 pub fn cpu_devices_aml(cpus: usize, facts: &CpuFacts) -> Vec<u8> {
     let pstates = pstates(facts);
     let cstates = cstates();
@@ -162,7 +146,6 @@ pub fn cpu_devices_aml(cpus: usize, facts: &CpuFacts) -> Vec<u8> {
     } else {
         Coordination::HwAll
     };
-    // The OS drives IA32_PERF_CTL/STATUS (empty `_PCT`).
     let ffh = GAS::new(
         AddressSpace::FunctionalFixedHardware,
         0,
@@ -215,7 +198,6 @@ pub fn cpu_devices_aml(cpus: usize, facts: &CpuFacts) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// E3845: LFM 6, guaranteed 0x13 (19) at 83.3 MHz, no turbo.
     const E3845: CpuFacts = CpuFacts {
         ratio_min: 6,
         ratio_max: 23,

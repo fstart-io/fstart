@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Host model of a multi-die Zeppelin for tests: the DF bus/node registers,
-//! per-die SMN through D0F0 B8/BC of the die's root bus, and an SMU that
-//! completes every message.
 extern crate std;
-/// A ZP die of the model.
 pub type Die<P> = crate::df::Die<super::Zp, P>;
 use crate::df::dies;
 use crate::smu::v9::MAILBOX;
 use fstart_pci::{ConfigRegionAccess, PciAddress};
 use std::{cell::RefCell, collections::BTreeMap, vec::Vec};
 
-/// A message a die's SMU received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Message {
     pub die: u8,
@@ -21,7 +16,6 @@ pub struct Message {
 pub struct Pci {
     buses: Vec<u8>,
     state: RefCell<State>,
-    /// The SMU's reply arguments to a message.
     reply: fn(&Message) -> [u32; 6],
 }
 #[derive(Default)]
@@ -37,7 +31,6 @@ impl Pci {
             state: RefCell::default(),
             reply,
         };
-        // Every SMU is ready.
         (0..buses.len() as u8).for_each(|die| pci.set_smn(die, MAILBOX.response.address(), 1));
         pci
     }

@@ -1,16 +1,4 @@
-//! Typed board lane configuration, lane translation and validation
-//! (PCIE_DXIO §3.5, §3.7; BOARD_S8030 §3).
-//!
-//! Boards describe engines by **lane group** (the SP3 pin-out groups
-//! P0–P3, G0–G3 and WAFL on Rome/Milan; a die and its 32 lanes on Naples).
-//! [`place`] turns that into the PHY lanes the AGESA board descriptors use
-//! and the DXIO lanes the firmware wants, with the recovered SP3 translation
-//! ([`SP3_LANE_MAP`], shared by Rome and Milan).
-//!
-//! Board-time patches (bifurcation, per-slot speed, M.2 PCIe-vs-SATA,
-//! compliance, port presence; BOARD §3.3) are expressed by building the
-//! engine list at runtime with [`Engine::split`], [`Engine::with_max_speed`]
-//! and friends rather than by editing descriptor bytes.
+//! Board lane configuration, SP3/AM4/Naples lane translation, and validation (PCIE_DXIO §3.5, §3.7).
 
 use fstart_options::{Availability, Choice, Kind, Knob, Meta};
 use fstart_pci::devfn;
@@ -57,7 +45,6 @@ pub struct CoreLanes {
 }
 
 impl CoreLanes {
-    /// The SP3 core of `group`.
     pub fn of(group: Group) -> &'static CoreLanes {
         SP3_LANE_MAP
             .iter()
@@ -65,7 +52,6 @@ impl CoreLanes {
             .expect("every group has a core")
     }
 
-    /// Lanes in the core.
     pub const fn width(&self) -> u8 {
         self.phy.1 - self.phy.0 + 1
     }
@@ -80,7 +66,6 @@ impl CoreLanes {
         }
     }
 
-    /// The core containing PHY lane `x`, if any.
     pub fn containing(x: u8) -> Option<&'static CoreLanes> {
         SP3_LANE_MAP
             .iter()
@@ -154,7 +139,6 @@ impl Lanes {
         }
     }
 
-    /// The same lanes as a reversed link.
     pub const fn reversed(mut self) -> Self {
         match &mut self {
             Self::Sp3 { reversed, .. }
@@ -216,7 +200,6 @@ pub enum Bifurcation {
 }
 
 impl Bifurcation {
-    /// The width of every link.
     pub const fn width(self) -> u8 {
         match self {
             Self::X16 => 16,
@@ -225,7 +208,6 @@ impl Bifurcation {
         }
     }
 
-    /// The bifurcation of `width`-lane links.
     pub const fn from_width(width: u32) -> Option<Self> {
         match width {
             16 => Some(Self::X16),
@@ -383,7 +365,6 @@ pub struct PcieExtra {
     pub disable_dlf_exchange: bool,
 }
 
-/// A PCIe engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PcieEngine {
     /// Port present (board `+0xC` bit 0; the S8030 LAN/VGA knobs clear it).
@@ -526,7 +507,6 @@ pub enum EngineKind {
     Ethernet,
 }
 
-/// One board engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Engine<'a> {
     pub socket: u8,
@@ -587,7 +567,6 @@ impl<'a> Engine<'a> {
         Self { tuning, ..self }
     }
 
-    /// The engine with `attached` on its link.
     pub const fn attached(self, attached: &'static fstart_core::smbios::Attached<'static>) -> Self {
         Self {
             attached: Some(attached),
@@ -602,7 +581,6 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// The engine with its PCIe configuration changed by `f`.
     pub fn map_pcie(self, f: impl FnOnce(PcieEngine) -> PcieEngine) -> Self {
         match self.kind {
             EngineKind::Pcie(p) => Self {
@@ -672,7 +650,6 @@ pub struct Placement {
     pub wire: WireLanes,
 }
 
-/// Why a board engine list is rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneError {
     /// Lanes of the other generation's form.
@@ -878,10 +855,7 @@ fn check_engine(generation: Silicon, e: &Engine<'_>) -> Result<(), LaneError> {
     Ok(())
 }
 
-/// Validate a board engine list: each engine on its own (ranges, widths,
-/// alignment, fields) and against the others (overlaps, ports per core,
-/// devfn use per NBIO, engines per DXIO instance). The error carries the
-/// index of the offending engine.
+/// Error carries the index of the offending engine.
 pub fn validate(generation: Silicon, engines: &[Engine<'_>]) -> Result<(), (usize, LaneError)> {
     let placed = |i: usize| place(generation, &engines[i]).map_err(|e| (i, e));
     for (i, e) in engines.iter().enumerate() {

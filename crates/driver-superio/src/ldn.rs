@@ -33,21 +33,18 @@ impl IoResource {
     }
 }
 
-/// Standard PnP interrupt slots, carrying their IRQ numbers.
 #[derive(Clone, Copy)]
 pub enum IrqResource {
     Primary(u8),
     Secondary(u8),
 }
 
-/// Standard PnP DMA-request slots, carrying their channel numbers.
 #[derive(Clone, Copy)]
 pub enum DmaResource {
     Primary(u8),
     Secondary(u8),
 }
 
-/// A selected logical device using the caller's indexed-register transport.
 pub struct LogicalDevice<R: FnMut(u8) -> u8, W: FnMut(u8, u8)> {
     read: R,
     write: W,
@@ -59,7 +56,6 @@ impl<R: FnMut(u8) -> u8, W: FnMut(u8, u8)> LogicalDevice<R, W> {
         Self { read, write }
     }
 
-    /// Write a chip-specific register without changing the selected LDN.
     pub fn write(&mut self, reg: u8, value: u8) {
         (self.write)(reg, value);
     }
@@ -70,7 +66,6 @@ impl<R: FnMut(u8) -> u8, W: FnMut(u8, u8)> LogicalDevice<R, W> {
         self.write(high + 1, lo);
     }
 
-    /// Read back the requested address pair on the currently selected LDN.
     pub fn matches_io_base(&mut self, resource: IoResource) -> bool {
         let (high, [hi, lo]) = resource.registers();
         (self.read)(high) == hi && (self.read)(high + 1) == lo

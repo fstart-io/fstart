@@ -1,7 +1,3 @@
-//! Bootblock and raminit-time PCH setup: coreboot `ibexpeak/bootblock.c`,
-//! `early_pch.c`, `early_cir.c`, `early_usb.c`, `early_thermal.c` and
-//! `bd82x6x/early_rcba.c`.
-
 use super::regs::{
     ACPI_CNTL, DIP, DIR, ETR3, FD, FD2, GCS, GEN_PMCON_2, GEN_PMCON_3, GPIO_CNTL, HPTC, LPC_EN,
     OIC, RC, RCBA, cir, pm,
@@ -26,7 +22,6 @@ const PIRQC: u16 = 2;
 const PIRQD: u16 = 3;
 
 impl IntelIbexPeak {
-    /// coreboot `bootblock_early_southbridge_init()`.
     pub(super) fn bootblock_init(&self) {
         // SAFETY: fixed LPC function; ECAM is up.
         let flash = unsafe { crate::southbridge::lpc::flash_config() };
@@ -38,29 +33,22 @@ impl IntelIbexPeak {
         lpc.rcba
             .write(RCBA::BASE.val(self.config.rcba as u32 >> 14) + RCBA::ENABLE::SET);
         let rcba = self.rcba();
-        // Port 80h cycles go to LPC.
         rcba.gcs.modify(GCS::RPR::CLEAR);
         self.set_spi_speed();
-        // Upper 128 bytes of CMOS.
         rcba.rc.write(RC::UPPER_128_ENABLE::SET);
         self.early_lpc_init();
     }
 
-    /// coreboot `set_spi_speed()`: run software sequencing at the
-    /// write/erase frequency the flash descriptor names.
     fn set_spi_speed(&self) {
         const FDOC: u32 = 0x38b0;
         const FDOD: u32 = 0x38b4;
         const SSFC_FREQ: u32 = 0x3893;
         let rcba = self.rcba_raw();
-        // Observe descriptor component section 0.
         rcba.write32(FDOC, 0x1000);
         let frequency = ((rcba.read32(FDOD) >> 24) & 7) as u8;
         rcba.clrsetbits8(SSFC_FREQ, 7, frequency);
     }
 
-    /// coreboot `early_lpc_init()`: common legacy decodes, PWR_FLR, CF9GR
-    /// and the board's generic decodes.
     fn early_lpc_init(&self) {
         let lpc = self.lpc_regs();
         lpc.lpc_en.write(
@@ -97,18 +85,14 @@ impl IntelIbexPeak {
         }
     }
 
-    /// coreboot `ibexpeak_setup_bars()`: PMBASE, ACPI decode, the
-    /// watchdog and the early HECI BAR; and the GPIO BAR (`early_gpio_init()`).
     pub(super) fn setup_bars(&self) {
         let lpc = self.lpc_regs();
         lpc.pmbase.set(u32::from(self.config.pmbase) | 1);
         lpc.acpi_cntl.write(ACPI_CNTL::ACPI_EN::SET);
-        // No reset on a watchdog timeout, and halt the TCO timer.
         self.rcba().gcs.modify(GCS::NO_REBOOT::SET);
         let tco = self.pm().tco();
         tco.write16(pmio::TCO1_CNT, 1 << 11);
         tco.write16(pmio::TCO2_STS, tco.read16(pmio::TCO2_STS) | 2);
-        // The ME's HECI BAR for the raminit UMA handshake.
         let heci = fstart_pci::ecam::EcamDevice::new(0, 0x16, 0);
         heci.write32(0x10, super::DEFAULT_HECIBAR);
         heci.write32(0x04, 0x6); // memory decode and bus master
@@ -127,9 +111,6 @@ impl IntelIbexPeak {
         rcba.fd2.modify(FD2::DBDF::SET);
     }
 
-    /// coreboot `early_usb_init()`: per-port drive current, the EDS USB
-    /// initialization values, rate-matching hub mode, port disables and
-    /// over-current mapping.
     pub(super) fn early_usb_init(&self) {
         let pm = self.pm();
         let rcba = self.rcba();
@@ -176,7 +157,6 @@ impl IntelIbexPeak {
         pm.write16(pm::UPRWC, 0);
     }
 
-    /// coreboot `pch_setup_cir()`: the Chipset Initialization Registers.
     pub(super) fn setup_cir(&self) {
         let lpc = self.lpc_regs();
         let rcba = self.rcba();
@@ -233,14 +213,11 @@ impl IntelIbexPeak {
         raw.write32(cir::CIR22, cir22);
     }
 
-    /// coreboot `southbridge_configure_default_intmap()`: linear INTx pins
-    /// and PIRQ A..D for the PCH functions, then the I/O APIC enable.
     pub(super) fn configure_default_intmap(&self) {
         let rcba = self.rcba();
         let route = |a: u16, b: u16, c: u16, d: u16| {
             DIR::IAR.val(a) + DIR::IBR.val(b) + DIR::ICR.val(c) + DIR::IDR.val(d)
         };
-        // TTIP=D, SIP2=C, SMIP=B, SIP=A.
         rcba.d31ip
             .write(DIP::F6.val(INTD) + DIP::F5.val(INTC) + DIP::F3.val(INTB) + DIP::F2.val(INTA));
         rcba.d29ip.write(DIP::F0.val(INTA));
@@ -272,8 +249,6 @@ impl IntelIbexPeak {
         let _ = rcba.oic.get();
     }
 
-    /// coreboot `early_thermal_init()`: TjMax and thermal reporting through
-    /// a temporary thermal BAR, before the ME gets its memory.
     pub(super) fn early_thermal_init(&self) {
         const TEMP_BAR: u32 = 0x4000_0000;
         let thermal = fstart_pci::ecam::EcamDevice::new(0, 0x1f, 6);
@@ -322,12 +297,8 @@ impl IntelIbexPeak {
         true
     }
 
-    /// coreboot `pch_lpc_enable()` and `pch_enable()` for every function:
-    /// enabled ones get SERR reporting, disabled ones are quiesced and
-    /// hidden through the function-disable registers.
     pub(super) fn enable_functions(&self) {
         let rcba = self.rcba();
-        // Enable the PCH display port link.
         rcba.dispbdf.set(0x0010);
         rcba.fd2.modify(FD2::DBDF::SET);
         for (dev, func) in PRESENT_FUNCTIONS {
@@ -335,7 +306,6 @@ impl IntelIbexPeak {
             let function = function_of(*dev, *func);
             if function.is_some_and(|function| !self.config.enabled(function)) {
                 if device.is_present() {
-                    // Memory, I/O and bus master off.
                     device.write16(0x04, device.read16(0x04) & !0x7);
                 }
                 self.disable_function(function.expect("checked above"));
@@ -345,7 +315,6 @@ impl IntelIbexPeak {
         }
     }
 
-    /// coreboot `pch_disable_devfn()`.
     fn disable_function(&self, function: PchFunction) {
         let rcba = self.rcba();
         match function {
@@ -368,7 +337,6 @@ impl IntelIbexPeak {
         }
     }
 
-    /// coreboot `enable_hpet()`.
     pub(super) fn enable_hpet(&self) {
         let rcba = self.rcba();
         rcba.hptc
@@ -380,12 +348,10 @@ impl IntelIbexPeak {
     }
 }
 
-/// The first USB port an over-current group maps.
 const fn range_start(first_pin: u8) -> usize {
     if first_pin == 0 { 0 } else { 8 }
 }
 
-/// Every PCH function `pch_enable()` can see, in devicetree order.
 const PRESENT_FUNCTIONS: &[(u8, u8)] = &[
     (0x16, 0),
     (0x16, 1),

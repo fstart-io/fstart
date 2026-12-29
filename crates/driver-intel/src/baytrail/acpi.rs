@@ -1,8 +1,3 @@
-//! Bay Trail ACPI: the PCI host bridge and fixed resources, the processor
-//! objects, MCFG, the south cluster namespace (`_PRT`, LPC, PCIe, USB,
-//! SATA, SMBus, ACPI-mode LPSS/SCC/LPE) and the FADT/MADT facts (coreboot
-//! `soc/intel/baytrail/acpi/*.asl`, `acpi.c` and `fadt.c`).
-
 extern crate alloc;
 
 use super::devices::{AcpiModeDevice, Function};
@@ -36,11 +31,7 @@ impl BaytrailNorth {
 impl AcpiDevice for BaytrailNorth {
     type Config = NorthConfig;
 
-    /// `\_SB.PCI0` with its identity and the graphics device, `TOLM` and the
-    /// processors. What the root forwards and decodes is the root bridge's
-    /// description, which the platform emits inside this device.
     fn dsdt_aml(&self, _config: &Self::Config) -> Vec<u8> {
-        // Live bounds on the target; a fixed 2 GiB map in host tests.
         #[cfg(target_os = "none")]
         let tolm = self.tolm();
         #[cfg(not(target_os = "none"))]
@@ -69,7 +60,6 @@ impl AcpiDevice for BaytrailNorth {
         #[cfg(not(target_os = "none"))]
         let (cpus, facts) = (
             Self::HOST_CPUS,
-            // Representative Bay Trail E3845 facts for host ACPI validation.
             crate::cpu::silvermont_aml::CpuFacts {
                 ratio_min: 6,
                 ratio_max: 23,
@@ -86,7 +76,6 @@ impl AcpiDevice for BaytrailNorth {
         aml
     }
 
-    /// The ECAM window the root bridge decodes, as the MCFG describes it.
     fn extra_tables(&self, _config: &Self::Config) -> Vec<Vec<u8>> {
         alloc::vec![fstart_acpi::build_mcfg(&[self.root_info()])]
     }
@@ -261,8 +250,6 @@ fn acpi_mode_node(device: &AcpiModeDevice) -> Option<Vec<u8>> {
     device_vec(name, &body).ok()
 }
 
-/// The three GPIO communities (coreboot `acpi/gpio.asl`): Linux binds the
-/// Bay Trail pinctrl driver to them.
 fn gpio_nodes() -> Vec<u8> {
     let mut aml = Vec::new();
     for (name, uid, offset, gsi) in [
@@ -288,8 +275,6 @@ fn gpio_nodes() -> Vec<u8> {
 }
 
 impl SouthbridgeAcpi for BaytrailSouth {
-    /// The south cluster's devices in the northbridge's root, and the GPIO
-    /// communities at `\_SB`.
     fn dsdt_aml(&self, config: &Self::Config, pci_root: &AcpiPath) -> Vec<u8> {
         let mut body = fstart_acpi::pirq::prt_name_aml(
             config
@@ -365,14 +350,12 @@ impl X86PlatformProvider for BaytrailSouth {
                 gsi_base: 0,
             }],
             isos: alloc::vec![
-                // ISA IRQ0 on GSI2, edge, active high.
                 IsoConfig {
                     bus: 0,
                     source: 0,
                     gsi: 2,
                     flags: 0x0005,
                 },
-                // SCI on IRQ9, level, active high.
                 IsoConfig {
                     bus: 0,
                     source: SCI_IRQ,

@@ -1,6 +1,3 @@
-//! USB: the EHCI (00:1d.0) and xHCI (00:14.0) controllers, their PHYs and
-//! port routing (coreboot `ehci.c` and `xhci.c`).
-
 use super::{Function, bar0, poll_bar};
 use crate::baytrail::iosf::{Iosf, USBPHY, USHPHY};
 use crate::baytrail::{Stepping, lpc, pmc};
@@ -10,17 +7,14 @@ use fstart_pci::ConfigRegionAccess;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{Readable, Writeable};
 
-/// One USB 2 port's PHY tuning.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usb2Phy {
     pub lane: u32,
     pub rcomp_hs_pullup: u32,
 }
 
-/// USB policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbConfig {
-    /// Route every port to the xHCI and hide the EHCI.
     pub route_to_xhci: bool,
     pub usb2_port_disable_mask: u16,
     pub usb3_port_disable_mask: u16,
@@ -50,7 +44,6 @@ impl Default for UsbConfig {
     }
 }
 
-// EHCI configuration and MMIO registers.
 const EHCI_CMD_STS: u16 = 0x04;
 const INTRDIS: u32 = 1 << 10;
 const EHCI_SBRN_FLA_PWC: u16 = 0x60;
@@ -66,7 +59,6 @@ const USB2STS: u32 = 0x24;
 const USB2STS_HCHALT: u32 = 1 << 12;
 const RCBA_EHCI_DIS: u32 = 1 << 0;
 
-// xHCI configuration and MMIO registers.
 const XHCI_USB2PR: u16 = 0xd0;
 const XHCI_USB2PRM: u16 = 0xd4;
 const XHCI_USB3PR: u16 = 0xd8;
@@ -84,10 +76,8 @@ const PORTSC_WPR: u32 = 1 << 31;
 const USB2_PORT_MAP: u32 = 0xf;
 const USB3_PORT_COUNT: u32 = 1;
 const USB3_PORT_MAP: u32 = 0x1;
-/// 100 ms.
 const RESET_TIMEOUT_US: u32 = 100_000;
 
-/// Open the per-port disable override, run `f`, close it again.
 fn with_port_disable_override(f: impl FnOnce()) {
     let pm = pmc::pm();
     pm.write16(pmc::UPRWC, pm.read16(pmc::UPRWC) | pmc::UPRWC_WR_EN);
@@ -108,7 +98,6 @@ fn usb2_phy_init<P: ConfigRegionAccess>(config: &UsbConfig, iosf: &Iosf<P>) {
     }
 }
 
-/// EHCI init, or its shutdown when the ports go to the xHCI.
 pub fn ehci_init<P: ConfigRegionAccess>(
     config: &UsbConfig,
     iosf: &Iosf<P>,
@@ -120,7 +109,6 @@ pub fn ehci_init<P: ConfigRegionAccess>(
     }
     // SAFETY: EHCI BAR0 is a 1 KiB MMIO window assigned by PCI enumeration.
     let bar = unsafe { bar0(&ehci, 0x400) };
-    // Reset the controller, except on S3 resume.
     if let (false, Some(bar)) = (resume, bar) {
         bar.setbits16(USB2CMD, USB2CMD_HCRESET);
     }
@@ -136,7 +124,6 @@ pub fn ehci_init<P: ConfigRegionAccess>(
         rcba.func_dis.set(rcba.func_dis.get() | RCBA_EHCI_DIS);
         super::set_enabled(Function::Ehci, false);
     } else {
-        // S0 PLL shutdown, local clock gating and dynamic PHY clock gating.
         ehci.or16(0x7a, 0x14de);
         ehci.or32(0x7c, 0x0000_000c);
         ehci.or32(0x8c, 0x0000_0001);
@@ -147,7 +134,6 @@ pub fn ehci_init<P: ConfigRegionAccess>(
         rcba.usb_240.set(rcba.usb_240.get() & !0x1f);
         rcba.usb_318.set((rcba.usb_318.get() & !0x378) | 0x7);
         rcba.usb_31c.set((rcba.usb_31c.get() & !0xc) | 0x3);
-        // Clock gating, B0 and later.
         ehci.or32(0x7c, 0x0000_4000);
         rcba.usb_284.set(0xbe);
         with_port_disable_override(|| {
@@ -173,7 +159,6 @@ fn usb3_phy_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     }
 }
 
-/// `CommonXhciHcInit()`.
 fn hc_init(xhci: &EcamDevice, bar: MmioWindow) {
     bar.modify32(0x000c, 0x0000_ffff, 0x0200_0000);
     bar.modify32(0x000c, 0xffff_ff00, 0x0000_000a);
@@ -191,7 +176,6 @@ fn hc_init(xhci: &EcamDevice, bar: MmioWindow) {
     bar.modify32(0x8058, !0x0000_0100, 0x0011_0000);
     bar.setbits32(0x8060, 0x0200_0000);
     bar.modify32(0x80f0, !0x0010_0000, 0);
-    // LPM.
     bar.setbits32(0x8008, 0x0008_0000);
     bar.setbits32(0x80fc, 0x0200_0000);
     // XHCC1/XHCC2 as bytes, to keep bit 31 alone; no IIL1E (USB wake).
@@ -213,7 +197,6 @@ fn clock_gating(xhci: &EcamDevice) {
     xhci.write32(0x50, 0x0bce_6e5f);
 }
 
-/// Route every port to the xHCI and warm-reset the enabled USB 3 ports.
 fn route_all(xhci: &EcamDevice, bar: MmioWindow, resume: bool) -> Result<(), ServiceError> {
     fstart_log::info!("baytrail: USB ports routed to xHCI");
     xhci.write32(XHCI_USB3PR, USB3_PORT_MAP);
@@ -231,7 +214,6 @@ fn route_all(xhci: &EcamDevice, bar: MmioWindow, resume: bool) -> Result<(), Ser
     Ok(())
 }
 
-/// xHCI init for boot or resume.
 pub fn xhci_init<P: ConfigRegionAccess>(
     config: &UsbConfig,
     iosf: &Iosf<P>,
@@ -252,7 +234,6 @@ pub fn xhci_init<P: ConfigRegionAccess>(
         // Leave bit 24 clear to keep the controller out of reset.
         bar.modify32(0x80e0, !0x0101_0200, 0x0000_0040);
     } else {
-        // Toggle bit 24.
         bar.modify32(0x80e0, !0x0001_0200, 0x0100_0040);
         bar.modify32(0x80e0, !0x0100_0000, 0);
     }
@@ -261,7 +242,6 @@ pub fn xhci_init<P: ConfigRegionAccess>(
         iosf.modify(USHPHY, 0x03c0, 0, 0x0070_0000);
     }
     clock_gating(&xhci);
-    // Finalize XHCC1 and XHCC2, port routing masks.
     xhci.or32(0x44, 0x83c0_0000);
     xhci.modify32(0x40, !0x0080_0000, 0x8000_0000);
     xhci.write32(XHCI_USB2PRM, USB2_PORT_MAP);

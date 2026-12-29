@@ -151,7 +151,6 @@ pub fn init(
     let misc = smn.reg(MISC);
     misc.modify(Misc::UNLOCK::SET);
 
-    // Enable each port with a COMRESET.
     for port in 0..PORTS {
         let mut value = misc.extract();
         value.modify(Misc::PORT_DISABLE.val(value.read(Misc::PORT_DISABLE) & !(1 << port)));
@@ -171,7 +170,6 @@ pub fn init(
     crate::smn::apply(smn, VENDOR[1..].iter().copied().map(vendor));
     misc.modify(Misc::BIT13::SET);
     smn.reg(NBIF_STRAP_0C).modify(NbifStrap0c::BIT18::SET);
-    // No disabled ports
     misc.modify(Misc::PORT_DISABLE.val(0));
 
     // No eSATA ports, no SGPIO: its pins (IOMUX 5 and 6 of the die's FCH)

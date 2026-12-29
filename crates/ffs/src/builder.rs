@@ -1,17 +1,4 @@
-//! FFS builder — constructs firmware images (std only, used by fbuild).
-//!
-//! The builder produces a complete firmware image:
-//!
-//! 1. Finalizes constant verification policy before compression.
-//! 2. Compresses permitted segments and packs files into regions.
-//! 3. Places the fixed-length directory and bounded boot root.
-//! 4. Patches locators only in uncompressed initial storage.
-//! 5. Hashes final stored/loaded file bytes into the directory.
-//! 6. Serializes the directory and signs its bounded boot root.
-//! 7. Returns final bytes plus pre-compression input identities.
-//!
-//! Signing is done by accepting a closure — the builder doesn't know
-//! about private keys directly (the fstart-image-build caller provides the signer).
+//! FFS image builder (std only, used by fbuild).
 
 extern crate std;
 
@@ -45,14 +32,10 @@ pub struct BootRootConfig {
     pub root_at_start: bool,
 }
 
-/// A file being assembled into the FFS image.
 #[derive(Clone)]
 pub struct InputFile {
-    /// File name.
     pub name: String,
-    /// File type.
     pub file_type: FileType,
-    /// Segments of this file, with their raw data.
     pub segments: Vec<InputSegment>,
 }
 
@@ -267,7 +250,6 @@ where
     };
     let mut file_data: Vec<FileDataLocation> = Vec::new();
 
-    // ---- Phase 1: Lay out all regions ----
     let mut manifest_regions: Vec<Region> = Vec::new();
 
     for input_region in &config.regions {
@@ -402,7 +384,6 @@ where
     image.extend(core::iter::repeat_n(0u8, pad));
     image.extend_from_slice(&trust_bytes);
 
-    // ---- Phase 2: Reserve fixed directory and boot-root storage ----
     let directory_bytes = crate::directory::encode_manifest(&manifest)?;
     let directory_offset = u32::try_from(image.len()).map_err(|_| "image exceeds u32")?;
     image.extend_from_slice(&directory_bytes);
@@ -415,7 +396,6 @@ where
         off
     };
 
-    // ---- Phase 3: Build anchor and patch it into the bootblock binary ----
     if config.keys.len() > TRUST_MAX_KEYS {
         return Err(format!(
             "too many keys ({}, max {TRUST_MAX_KEYS})",
@@ -470,8 +450,6 @@ where
         anchor.write_to(&mut image[offset..]);
     }
 
-    // ---- Phase 4: Hash files after locator and bounded packaging fixups ----
-    //
     // Anchors are patched after digests were computed, so each containing
     // file's digest in the manifest is stale.
     anchor_offsets.extend(changed);

@@ -1,39 +1,22 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! SMM on Phoenix: the PSP's SMM info and P2C mailbox (`crate::smm::psp`)
-//! alongside the FCH's ACPI-mode, sleep and power-button SMI handling.
-//!
-//! Sending `SmmInfo` from the SMM handler on [`crate::smm::sw::PSP_SMM_INFO`]
-//! places the 8 KiB P2C buffer (initialized with `p2c::READY`) and 4 KiB C2P
-//! page in the handler's own SMRAM statics, passes the raw `SMM_MASK`, and
-//! answers any P2C SMI the PSP raises (including during or after `BootDone`).
 use fstart_driver_amd::fch::{smi, sx};
 
 use fstart_driver_amd::fch::spi::{Extent, Rpmc, SpiMode};
 
-/// The Phoenix part of [`crate::smm::SmmConfig`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PhoenixSmm {
-    /// Die 0's PSP.
     pub psp: crate::smm::PspLink,
-    /// `PSP_NVRAM` from the PSP directory, empty if absent.
     pub nvram: Extent,
-    /// `PSP_RPMC_NVRAM` from the PSP directory, empty if absent. The PSP
-    /// writes it right after `SmmInfo` and completes no later command
-    /// (LockDFReg first) if that write is refused.
+    /// The PSP writes `PSP_RPMC_NVRAM` right after `SmmInfo` and refuses later
+    /// commands (`LockDFReg`) if that write fails.
     pub rpmc_nvram: Extent,
-    /// The flash part's replay-protected counters, probed before SMM
-    /// install. A PSP that has a key for them increments one right after
-    /// `SmmInfo`, and stops like on a refused write if it can't.
+    /// A PSP with an RPMC key increments a counter right after `SmmInfo` and
+    /// halts further commands if it cannot.
     pub rpmc: Option<Rpmc>,
-    /// SPI100 addressing mode probed before SMM install.
     pub spi_mode: Option<SpiMode>,
 }
 
-/// The FCH's SMI setup: the board's ACPI blocks and SMI command port
-/// (PMx6A, which the FCH init programs; the FADT's SMI_CMD), fstart's ACPI
-/// enable and disable values, and the sleep path through the SMU's
-/// S3Entry ([`sx::Version::Tacoma`]): x86 leaves SLP_EN clear.
 pub fn fch_smi(config: &super::Config) -> smi::Config {
     smi::Config {
         ports: config.fch.acpi.ports,
@@ -65,13 +48,10 @@ mod handler {
     use fstart_driver_amd::psp::p2c::{self, SpiNv, SpiTarget};
     use fstart_driver_amd::smu::Smu;
 
-    /// The Phoenix SMI handler for a board without board-specific SMI hooks.
     pub fn handle(ctx: &mut SmmContext<'_>, config: &SmmConfig<PhoenixSmm>) {
         handle_with_acpi(ctx, config, |_, _| {});
     }
 
-    /// The Phoenix SMI handler with the board's `acpi_mode` callback (run
-    /// after the FCH's ACPI-mode switch).
     pub fn handle_with_acpi(
         ctx: &mut SmmContext<'_>,
         config: &SmmConfig<PhoenixSmm>,
@@ -104,7 +84,6 @@ mod handler {
         smu: Option<&'a Smu<Ecam, Tsc>>,
         config: &'a SmmConfig<PhoenixSmm>,
         acpi_mode: A,
-        /// [`SmmContext::cpus_held`].
         cpus: C,
     }
 

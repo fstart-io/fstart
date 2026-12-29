@@ -1,6 +1,3 @@
-//! FDI link: CPU transmitter and PCH receiver (libgfxinit
-//! `Connectors.FDI` and `PCH.FDI`).
-
 use super::{Caps, FdiPort, FdiTraining, PortConfig};
 use crate::gma::error::GmaError;
 use crate::gma::mmio::{Mmio, delay_us};
@@ -37,29 +34,21 @@ const IIR_ALL: u32 = IIR_INTERLANE_ALIGNMENT | IIR_SYMBOL_LOCK | IIR_BIT_LOCK;
 /// `FDI_TX_CTL_VSWING_PREEMPH`, tried twice each by full and auto training.
 const VSWING_PREEMPH: [u32; 4] = [0x00, 0x3a, 0x39, 0x38];
 
-/// FDI training pattern (libgfxinit `PCH.FDI.Training_Pattern`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Pattern {
-    /// Training pattern 1 (bit lock).
     Tp1 = 0,
-    /// Training pattern 2 (symbol lock).
     Tp2 = 1,
-    /// Idle pattern.
     #[expect(
         dead_code,
         reason = "hardware encoding; nothing selects the idle pattern"
     )]
     Idle = 2,
-    /// Normal operation.
     None = 3,
 }
 
-/// How far `off` shuts the link down (libgfxinit `Connectors.FDI.Off_Type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Off {
-    /// Transmitter and receiver off, clocks running.
     Link,
-    /// Also stop the FDI PLLs.
     Clock,
 }
 
@@ -71,12 +60,10 @@ enum RxOff {
     Clock,
 }
 
-/// `FDI_TX_CTL` of the CPU transmitter feeding `port`.
 pub(super) const fn tx_ctl(port: FdiPort) -> usize {
     0x60100 + 0x1000 * port.index()
 }
 
-/// PCH receiver register block of `port`.
 struct RxRegs {
     ctl: usize,
     misc: usize,
@@ -129,7 +116,6 @@ const fn rx_port_width(lanes: u8) -> u32 {
     FDI_RX_CTL::PORT_WIDTH_SEL.val(lanes as u32 - 1).value
 }
 
-/// `FDI_RX_CTL_BPC` (`Has_FDI_BPC`).
 const fn rx_bpc(bpc: u8) -> u32 {
     FDI_RX_CTL::BPC
         .val(match bpc {
@@ -141,18 +127,15 @@ const fn rx_bpc(bpc: u8) -> u32 {
         .value
 }
 
-/// Whether the transmitter of `port` is on.
 pub(super) fn tx_enabled(mmio: &Mmio, port: FdiPort) -> bool {
     mmio.read32(tx_ctl(port)) & TX_ENABLE != 0
 }
 
-/// Whether the transmitter of `port` is on with all four lanes.
 pub(super) fn tx_uses_four_lanes(mmio: &Mmio, port: FdiPort) -> bool {
     let mask = TX_ENABLE | TX_PORT_WIDTH_4;
     mmio.read32(tx_ctl(port)) & mask == mask
 }
 
-/// libgfxinit `PCH.FDI.Pre_Train`: receiver setup and its PLL.
 fn rx_pre_train(mmio: &Mmio, caps: Caps, port: FdiPort, cfg: &PortConfig) {
     let regs = rx_regs(port);
     mmio.write32(
@@ -181,8 +164,6 @@ fn rx_pre_train(mmio: &Mmio, caps: Caps, port: FdiPort, cfg: &PortConfig) {
     mmio.update32(regs.ctl, 0, RX_RAWCLK_TO_PCDCLK_PCDCLK);
 }
 
-/// libgfxinit `PCH.FDI.Train`: switch the receiver to `pattern` and check
-/// for its lock.
 fn rx_train(mmio: &Mmio, caps: Caps, port: FdiPort, pattern: Pattern) -> bool {
     let regs = rx_regs(port);
     mmio.update32(
@@ -208,7 +189,6 @@ fn rx_train(mmio: &Mmio, caps: Caps, port: FdiPort, pattern: Pattern) -> bool {
     }
 }
 
-/// `Check_Lock`: up to five polls, acknowledging the lock bit.
 fn check_lock(mmio: &Mmio, iir: usize, bit: u32) -> bool {
     for _ in 0..5 {
         if mmio.read32(iir) & bit != 0 {
@@ -220,7 +200,6 @@ fn check_lock(mmio: &Mmio, iir: usize, bit: u32) -> bool {
     false
 }
 
-/// libgfxinit `PCH.FDI.Auto_Train`.
 fn rx_auto_train(mmio: &Mmio, port: FdiPort) {
     let regs = rx_regs(port);
     mmio.update32(regs.ctl, 0, RX_ENABLE | RX_AUTO_TRAIN);
@@ -228,7 +207,6 @@ fn rx_auto_train(mmio: &Mmio, port: FdiPort) {
     delay_us(5);
 }
 
-/// libgfxinit `PCH.FDI.Enable_EC`.
 fn rx_enable_ec(mmio: &Mmio, port: FdiPort) {
     mmio.update32(
         rx_regs(port).ctl,
@@ -237,7 +215,6 @@ fn rx_enable_ec(mmio: &Mmio, port: FdiPort) {
     );
 }
 
-/// libgfxinit `PCH.FDI.Off`.
 fn rx_off(mmio: &Mmio, port: FdiPort, off: RxOff) {
     let regs = rx_regs(port);
     mmio.update32(regs.ctl, RX_ENABLE | RX_AUTO_TRAIN, 0);
@@ -247,7 +224,6 @@ fn rx_off(mmio: &Mmio, port: FdiPort, off: RxOff) {
     }
 }
 
-/// Set the transmitter's training pattern.
 fn tx_set_pattern(mmio: &Mmio, caps: Caps, port: FdiPort, pattern: Pattern) {
     mmio.update32(
         tx_ctl(port),
@@ -257,7 +233,6 @@ fn tx_set_pattern(mmio: &Mmio, caps: Caps, port: FdiPort, pattern: Pattern) {
     mmio.posting_read(tx_ctl(port));
 }
 
-/// Stop the transmitter and receiver after a failed attempt.
 fn link_off(mmio: &Mmio, caps: Caps, port: FdiPort) {
     mmio.update32(
         tx_ctl(port),
@@ -267,13 +242,11 @@ fn link_off(mmio: &Mmio, caps: Caps, port: FdiPort) {
     rx_off(mmio, port, RxOff::Rx);
 }
 
-/// Stop both FDI PLLs after training failed for good.
 fn clock_off(mmio: &Mmio, port: FdiPort) {
     mmio.update32(tx_ctl(port), TX_PLL_ENABLE, 0);
     rx_off(mmio, port, RxOff::Clock);
 }
 
-/// libgfxinit `Connectors.FDI.Pre_On`: lane split, receiver and both PLLs.
 pub(super) fn pre_on(mmio: &Mmio, caps: Caps, port: FdiPort, cfg: &PortConfig) {
     if caps.has_fdi_c() {
         let chicken = PCH_FDI_CHICKEN_B_C::B_AND_C::SET.value;
@@ -300,7 +273,6 @@ pub(super) fn pre_on(mmio: &Mmio, caps: Caps, port: FdiPort, cfg: &PortConfig) {
     delay_us(100);
 }
 
-/// libgfxinit `Simple_Training` (Ironlake).
 fn simple_training(mmio: &Mmio, caps: Caps, port: FdiPort) -> bool {
     mmio.update32(
         tx_ctl(port),
@@ -355,7 +327,6 @@ fn full_training(mmio: &Mmio, caps: Caps, port: FdiPort) -> bool {
     }
 }
 
-/// libgfxinit `Auto_Training` (Ivy Bridge).
 fn auto_training(mmio: &Mmio, caps: Caps, port: FdiPort) -> bool {
     let mut success = false;
     for attempt in 0..VSWING_PREEMPH.len() * 2 {
@@ -389,7 +360,6 @@ fn auto_training(mmio: &Mmio, caps: Caps, port: FdiPort) -> bool {
     success
 }
 
-/// libgfxinit `Connectors.FDI.Post_On`: train the link.
 pub(super) fn post_on(mmio: &Mmio, caps: Caps, port: FdiPort) -> Result<(), GmaError> {
     let trained = match caps.fdi_training() {
         FdiTraining::Simple => simple_training(mmio, caps, port),
@@ -409,7 +379,6 @@ pub(super) fn post_on(mmio: &Mmio, caps: Caps, port: FdiPort) -> Result<(), GmaE
     }
 }
 
-/// libgfxinit `Connectors.FDI.Off`.
 pub(super) fn off(mmio: &Mmio, caps: Caps, port: FdiPort, off: Off) {
     link_off(mmio, caps, port);
     if off >= Off::Clock {
@@ -427,10 +396,8 @@ mod tests {
         let ilk = Caps::new(Cpu::Ironlake).unwrap();
         let snb = Caps::new(Cpu::Sandybridge).unwrap();
         let ivb = Caps::new(Cpu::Ivybridge).unwrap();
-        // Ironlake: both ends at 29:28.
         assert_eq!(tx_pattern(ilk, Pattern::Tp2), 1 << 28);
         assert_eq!(rx_pattern(ilk, Pattern::Tp2), 1 << 28);
-        // Cougar Point moved the receiver to 9:8, Ivy Bridge the transmitter.
         assert_eq!(tx_pattern(snb, Pattern::None), 3 << 28);
         assert_eq!(rx_pattern(snb, Pattern::None), 3 << 8);
         assert_eq!(tx_pattern(ivb, Pattern::Tp2), 1 << 8);

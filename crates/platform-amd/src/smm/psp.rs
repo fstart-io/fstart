@@ -1,23 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The PSP's side of SMM, for every SoC whose handler registers with it
-//! (SP3: [`crate::sp3::smm`], RS: [`crate::rs::smm`], Phoenix:
-//! [`crate::phoenix::smm`], AM4: `crate::am4::smm`): the P2C buffer and
-//! the C2P page in the handler's SMRAM, SmmInfo with them, the SMM-flagged
-//! C2P commands and the answer to the PSP's SMI.
-//!
-//! AGESA sends SmmInfo from its SMM driver's entry (AmdPspSmmV2Ssp,
-//! AmdPspSmmV2Rs); sending it from the handler, on
-//! [`super::sw::PSP_SMM_INFO`], puts the buffers in the handler's own SMRAM
-//! statics, whose addresses normal mode cannot know before the image is
-//! placed. SmmInfo routes the
-//! PSP's SMI (SmiStat1\[1\], raised by the PSP setting SmiTrig0\[25\];
-//! `fch::smi::route_psp` before it) to SMI: the handler must answer every
-//! P2C request and drop that trigger ([`answer`]), or the source stays
-//! asserted and the FCH raises SMIs forever.
-//!
-//! Only the platform's handlers use these: the statics stay in this crate
-//! (a static exported to the board crate's SMM image would need a GOT
-//! relocation, which the SMM image builder rejects).
+//! PSP SMM buffers and mailbox; statics stay in this crate to avoid GOT relocations in PIC SMM.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -39,30 +21,24 @@ struct Page<const N: usize>(UnsafeCell<[u8; N]>);
 // SAFETY: only the SMM rendezvous owner touches the pages.
 unsafe impl<const N: usize> Sync for Page<N> {}
 
-/// The PSP-to-CPU buffer and the C2P page (command buffer at +0, SMM flag
-/// at +0xC00), in the handler's SMRAM.
+/// P2C buffer and C2P page (command buffer at +0, SMM flag at +0xC00) in SMRAM.
 static P2C: Page<{ P2C_BUFFER_SIZE as usize }> =
     Page(UnsafeCell::new([0; P2C_BUFFER_SIZE as usize]));
 static C2P: Page<0x1000> = Page(UnsafeCell::new([0; 0x1000]));
 
-/// The C2P page SmmInfo registers: a command buffer at +0, the SMM flag
-/// at +0xC00 (`psp::command::SMM_FLAG_OFFSET`).
 #[inline(always)]
 fn c2p() -> *mut u8 {
     C2P.0.get().cast()
 }
 
-/// Whose the C2P page is: nobody's until SmmInfo registered it, then the
-/// handler's between commands. A command whose completion is uncertain
-/// ([`PspError::uncertain`]) leaves it to the PSP for the rest of the boot:
-/// the PSP may still write its status into it, so no later command, of
-/// any SMI, may put its request there.
+/// C2P page ownership: an uncertain completion ([`PspError::uncertain`])
+/// leaves the page poisoned for the rest of the boot because the PSP may still
+/// write its status into it.
 static PAGE: AtomicU8 = AtomicU8::new(UNREGISTERED);
 const UNREGISTERED: u8 = 0;
 const FREE: u8 = 1;
 const PSPS: u8 = 2;
 
-/// The page after `result` of a command in it.
 #[inline(always)]
 fn returned(result: &Result<(), PspError>) {
     PAGE.store(
@@ -193,12 +169,10 @@ pub(crate) fn answer_with<W: Window, S: p2c::SpiNv>(
     command
 }
 
-/// An [`answer`] waits for [`release`].
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 
-/// After the SMI that [`answer`]ed ended (the dispatcher's EOS): command 0
-/// and READY, and the PSP may send its next request. Nothing may write
-/// SmiTrig0 after this before RSM ([`p2c::answer`] says why).
+/// After EOS: command 0 and READY so the PSP may send its next request.
+/// Nothing may write SmiTrig0 after this before RSM.
 #[inline(always)]
 pub(crate) fn release() {
     if ANSWERED.swap(false, Ordering::AcqRel) {
@@ -221,7 +195,6 @@ mod tests {
     use fstart_driver_amd::psp::mailbox::{C2pReg, Wait};
     use std::cell::RefCell;
 
-    /// A PSP whose C2P completes every command unless it hangs.
     struct Psp {
         cmd: RefCell<u32>,
         hang: bool,
@@ -242,7 +215,6 @@ mod tests {
         }
     }
 
-    /// The handler's page states, in one test: they are one static.
     #[test]
     fn the_page_is_not_reused_after_an_uncertain_completion() {
         let timer = ManualTimer::new();
@@ -252,7 +224,6 @@ mod tests {
             sent: RefCell::new(0),
         };
         let mailbox = Mailbox::new(&ok, Variant::Gn).with_timeout(100);
-        // Not before SmmInfo registered it.
         assert_eq!(
             unsafe { send(&mailbox, &timer, LockFchReg) },
             Err(PspError::Poisoned)
@@ -260,7 +231,6 @@ mod tests {
         assert_eq!(*ok.sent.borrow(), 0);
         PAGE.store(FREE, Ordering::Release);
         assert_eq!(unsafe { send(&mailbox, &timer, LockFchReg) }, Ok(()));
-        // A timeout: the PSP may complete it late, into the page.
         let hung = Psp {
             cmd: RefCell::new(1 << 31),
             hang: true,
@@ -271,8 +241,6 @@ mod tests {
             unsafe { send(&late, &timer, LockFchReg) },
             Err(PspError::Timeout(Wait::Done))
         );
-        // The PSP completes it late; no later command of any SMI gets
-        // the page.
         *hung.cmd.borrow_mut() = 1 << 31;
         let before = *ok.sent.borrow();
         assert_eq!(

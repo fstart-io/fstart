@@ -1,5 +1,3 @@
-//! MMIO helpers for Intel GMA display initialization.
-
 use fstart_core::mmio::MmioWindow;
 use fstart_core::typed::{Mmio32, MmioAddr};
 
@@ -9,7 +7,6 @@ const fn offset_u32(offset: usize) -> u32 {
     offset as u32
 }
 
-/// Volatile 32-bit MMIO register window backed by a bounded [`MmioWindow`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mmio {
     window: MmioWindow,
@@ -30,17 +27,14 @@ impl Mmio {
         }
     }
 
-    /// Wrap an already-validated GMA [`MmioWindow`].
     pub(crate) const fn from_window(window: MmioWindow) -> Self {
         Self { window }
     }
 
-    /// Read a 32-bit register at byte `offset`.
     pub(crate) fn read32(&self, offset: usize) -> u32 {
         self.window.read32(offset_u32(offset))
     }
 
-    /// Write a 32-bit register at byte `offset`.
     pub(crate) fn write32(&self, offset: usize, value: u32) {
         self.window.write32(offset_u32(offset), value);
     }
@@ -98,17 +92,14 @@ impl Mmio {
         unsafe { S::with_addr(fstart_core::mmio::MmioBus::from_addr(addr)) }
     }
 
-    /// Read back a register to flush posted writes.
     pub(crate) fn posting_read(&self, offset: usize) {
         let _ = self.read32(offset);
     }
 
-    /// Clear selected bits in a 32-bit register.
     pub(crate) fn clear_bits32(&self, offset: usize, mask: u32) {
         self.window.clrbits32(offset_u32(offset), mask);
     }
 
-    /// Clear and set selected bits in a 32-bit register.
     pub(crate) fn update32(&self, offset: usize, clear: u32, set: u32) {
         self.window.clrsetbits32(offset_u32(offset), clear, set);
     }
@@ -133,12 +124,10 @@ impl Mmio {
     }
 }
 
-/// Monotonic microsecond timestamp used for libgfxinit-style deadlines.
 pub(crate) fn now_us() -> u64 {
     fstart_arch::x86::timestamp_us()
 }
 
-/// Wait until the timestamp `deadline_us` (libgfxinit `Time.Delay_Until`).
 pub(crate) fn delay_until(deadline_us: u64) {
     let now = now_us();
     if deadline_us > now {

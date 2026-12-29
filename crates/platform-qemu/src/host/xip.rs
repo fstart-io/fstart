@@ -1,7 +1,3 @@
-//! The machines whose flash or ROM image executes in place, or relocates
-//! itself from there, and which boot from a device tree or as BL33: the virt
-//! presets, sbsa-ref and sifive_u.
-
 use super::{boot_tests, region, span, stack_heap, strings};
 use crate::facts::VirtMachine;
 use crate::sbsa::QEMU_SBSA_FFS_OFFSET;
@@ -24,7 +20,6 @@ use std::{
     vec::Vec,
 };
 
-/// A machine's link geometry, payload placement and launch recipe.
 pub(super) struct Machine {
     platform: Platform,
     bundle: &'static str,
@@ -355,7 +350,6 @@ pub(super) fn sifive_u() -> Machine {
     }
 }
 
-/// Where a build's payload, its runtime and its device tree go.
 #[derive(Default)]
 struct Payload {
     feature: Option<&'static str>,

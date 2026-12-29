@@ -1,31 +1,10 @@
-//! QEMU bochs-display init — MMIO mode.
-//!
-//! This is QEMU-platform code, not a generic display driver: it knows the
-//! exact QEMU PCI endpoint (VID `0x1234`, DID `0x1111`, class `0x0380`)
-//! and programs it after this platform's PCI enumeration has assigned its
-//! BARs. Mirrors coreboot's `src/drivers/emulation/qemu/bochs.c`, where the
-//! bochs init likewise lives under the QEMU emulation driver and advertises
-//! the mode, rather than implementing a reusable display driver.
-//!
-//! After [`BochsDisplay::init`] the framebuffer is a 32-bit XRGB8888 linear
-//! buffer. The mode is handed off as [`FramebufferInfo`] — the common typed
-//! linear-framebuffer handoff (coreboot's `struct lb_framebuffer` via
-//! `fb_add_framebuffer_info`). Future Intel/AMD display init will produce
-//! the same handoff from their own platform flows; payloads (UEFI GOP,
-//! Linux efifb) consume it without knowing which init programmed the mode.
-//!
-//! Only the MMIO register path is implemented (DISPI regs at BAR2 offset
-//! `0x500`, VGA regs at `0x400`). `-vga std` (class `0x0300`, no MMIO BAR)
-//! is not supported — use `-device bochs-display`.
+//! QEMU `bochs-display` MMIO init (DISPI at BAR2+0x500, VGA at BAR2+0x400).
+//! `-vga std` (class `0x0300`, no MMIO BAR) is not supported.
 
 use fstart_core::mmio::{read16, write8, write16};
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::framebuffer::{Framebuffer, FramebufferInfo};
 use fstart_pci::{EcamDevice, PCI_BAR0, PCI_BAR2, PciAddress, PciEcam};
-
-// -----------------------------------------------------------------------
-// VBE DISPI register indices
-// -----------------------------------------------------------------------
 
 const VBE_DISPI_INDEX_ID: u16 = 0x0;
 const VBE_DISPI_INDEX_XRES: u16 = 0x1;
@@ -42,11 +21,9 @@ const VBE_DISPI_INDEX_Y_OFFSET: u16 = 0x9;
 const VBE_DISPI_ID_MASK: u16 = 0xFFF0;
 const VBE_DISPI_ID_MAGIC: u16 = 0xB0C0;
 
-/// Enable flags for `VBE_DISPI_INDEX_ENABLE`.
 const VBE_DISPI_ENABLED: u16 = 0x01;
 const VBE_DISPI_LFB_ENABLED: u16 = 0x40;
 
-/// Expected PCI identity of `bochs-display`.
 const BOCHS_VID: u16 = 0x1234;
 const BOCHS_DID: u16 = 0x1111;
 
@@ -54,33 +31,15 @@ const BOCHS_DID: u16 = 0x1111;
 const MMIO_VGA_OFFSET: usize = 0x400;
 const MMIO_DISPI_OFFSET: usize = 0x500;
 
-// -----------------------------------------------------------------------
-// Config
-// -----------------------------------------------------------------------
-
-/// Typed configuration for the Bochs display driver.
 #[derive(Debug, Clone, Copy)]
 pub struct BochsDisplayConfig {
-    /// Horizontal resolution in pixels.
     pub width: u16,
-    /// Vertical resolution in pixels.
     pub height: u16,
 }
 
-// -----------------------------------------------------------------------
-// Driver struct
-// -----------------------------------------------------------------------
-
-/// Bochs VBE display driver.
-///
-/// Probe with [`BochsDisplay::probe`] after PCI enumeration, then
-/// [`BochsDisplay::init`] to program the mode. Implements
-/// [`Framebuffer`] so the mode lands in UEFI GOP unchanged.
 pub struct BochsDisplay {
     config: BochsDisplayConfig,
-    /// Framebuffer physical address (from PCI BAR0).
     fb_base: u64,
-    /// MMIO register base (from PCI BAR2).
     mmio_base: u64,
 }
 
@@ -129,9 +88,7 @@ impl BochsDisplay {
         }))
     }
 
-    /// Program the requested mode (32-bit XRGB8888 linear framebuffer).
     pub fn init(&mut self) -> Result<(), DeviceError> {
-        // Detect the VBE DISPI interface.
         // SAFETY: BAR2 was allocated from the Q35 MMIO32 window, which the
         // stage identity-maps; valid after PCI init.
         let id = unsafe { self.dispi_read(VBE_DISPI_INDEX_ID) };
@@ -141,16 +98,14 @@ impl BochsDisplay {
         }
         fstart_log::info!("bochs-display: VBE DISPI version {:#06x}", id);
 
-        // Program the display mode.
-        // Exact sequence from coreboot's bochs_init_linear_fb().
         let w = self.config.width;
         let h = self.config.height;
         // SAFETY: BAR2 was allocated from the Q35 MMIO32 window, which the
         // stage identity-maps; valid after PCI init.
         unsafe {
-            self.dispi_write(VBE_DISPI_INDEX_ENABLE, 0); // disable first
+            self.dispi_write(VBE_DISPI_INDEX_ENABLE, 0);
             self.dispi_write(VBE_DISPI_INDEX_BANK, 0);
-            self.dispi_write(VBE_DISPI_INDEX_BPP, 32); // 32bpp XRGB8888
+            self.dispi_write(VBE_DISPI_INDEX_BPP, 32);
             self.dispi_write(VBE_DISPI_INDEX_XRES, w);
             self.dispi_write(VBE_DISPI_INDEX_YRES, h);
             self.dispi_write(VBE_DISPI_INDEX_VIRT_WIDTH, w);
@@ -174,8 +129,6 @@ impl BochsDisplay {
         Ok(())
     }
 
-    /// Convenience: probe, init, and return the framebuffer description.
-    /// Returns `Ok(None)` when no device is present.
     pub fn probe_and_init(
         ecam: &PciEcam,
         config: BochsDisplayConfig,
@@ -243,10 +196,6 @@ impl BochsDisplay {
         unsafe { write8(addr as *mut u8, val) };
     }
 }
-
-// -----------------------------------------------------------------------
-// Framebuffer service trait
-// -----------------------------------------------------------------------
 
 impl Framebuffer for BochsDisplay {
     fn info(&self) -> FramebufferInfo {

@@ -21,7 +21,6 @@ pub enum Split {
     Quarters = 3,
 }
 
-/// A width a root port can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum LinkWidth {
@@ -47,7 +46,6 @@ impl LinkWidth {
     }
 }
 
-/// The size of a set of lanes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lanes {
     X8,
@@ -70,7 +68,6 @@ impl Lanes {
     }
 }
 
-/// A set of lanes as the board splits it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Group {
     lanes: Lanes,
@@ -105,7 +102,6 @@ impl Group {
         })
     }
 
-    /// The ports that have lanes.
     pub fn ports(self) -> impl Iterator<Item = (u8, LinkWidth)> {
         (0..)
             .zip(self.widths)

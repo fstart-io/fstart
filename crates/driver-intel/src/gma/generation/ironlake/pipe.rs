@@ -1,6 +1,3 @@
-//! CPU pipe, transcoder, primary plane, cursor and panel fitter (libgfxinit
-//! `Pipe_Setup` and `Transcoder` for the Ironlake generation).
-
 use super::{Caps, PortConfig};
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::{Rotation, SurfaceConfig, TilingMode};
@@ -20,7 +17,6 @@ const PIPE_OFF_TIMEOUT_US: u64 = 40_000;
 /// `Default_Cursor`: 64x64, centred on the origin.
 const DEFAULT_CURSOR_WIDTH: u32 = 64;
 
-/// Per-pipe CPU registers.
 struct PipeRegs {
     timing: usize,
     pipesrc: usize,
@@ -91,8 +87,6 @@ const fn cursor_regs(caps: Caps, pipe: Pipe) -> CursorRegs {
     }
 }
 
-/// Register values of libgfxinit `Setup_FB` that only depend on the
-/// framebuffer and mode, computed once before the first attempt.
 pub(super) struct DisplayPlan {
     dspcntr: u32,
     stride: u32,
@@ -103,7 +97,6 @@ pub(super) struct DisplayPlan {
     fitter: Option<IronlakePfitEncoding>,
 }
 
-/// `DSPCNTR_MASK`.
 const DSPCNTR_MASK: u32 = CPU_DSPCNTR::ENABLE::SET.value
     | CPU_DSPCNTR::GAMMA_CORRECTION::SET.value
     | CPU_DSPCNTR::FORMAT.val(0xf).value
@@ -112,8 +105,6 @@ const DSPCNTR_MASK: u32 = CPU_DSPCNTR::ENABLE::SET.value
     | CPU_DSPCNTR::TILED_SURFACE::SET.value;
 
 impl DisplayPlan {
-    /// Plan the plane, source size and fitter; rejects what libgfxinit's
-    /// `Validate_Config` rejects on this generation (rotation, Y tiling).
     pub(super) fn new(
         caps: Caps,
         pipe: Pipe,
@@ -162,7 +153,6 @@ impl DisplayPlan {
     }
 }
 
-/// `TRANS_CONF_BPC` plus dithering when the 8 bpc framebuffer is reduced.
 const fn pipeconf(bpc: u8) -> u32 {
     let bpc_bits = match bpc {
         6 => CPU_PIPECONF::BPC::Bits6.value,
@@ -179,8 +169,6 @@ const fn pipeconf(bpc: u8) -> u32 {
         }
 }
 
-/// libgfxinit `Update_Cursor` with `Default_Cursor`: cursor off on `pipe`,
-/// placed at its centre (0, 0).
 fn update_cursor(mmio: &Mmio, caps: Caps, pipe: Pipe) {
     let regs = cursor_regs(caps, pipe);
     mmio.write32(
@@ -217,12 +205,9 @@ fn setup_plane(mmio: &Mmio, regs: &PipeRegs, plan: &DisplayPlan) {
     mmio.write32(regs.dspcntr, CPU_DSPCNTR::ENABLE::SET.value | plan.dspcntr);
 }
 
-/// libgfxinit `Display_Controller.On`: `Transcoder.Setup`, `Setup_FB`, the
-/// cursor and `Transcoder.On`.
 pub(super) fn on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig, plan: &DisplayPlan) {
     let regs = pipe_regs(pipe);
     let mode = cfg.mode;
-    // `Transcoder.Setup`: FDI M/N, or eDP M/N on port A.
     let link = if cfg.route.fdi.is_some() {
         cfg.fdi_link
     } else {
@@ -252,7 +237,6 @@ pub(super) fn on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig, plan: &D
     ] {
         mmio.write32(regs.timing + offset, value);
     }
-    // `Setup_FB`.
     update_cursor(mmio, caps, pipe);
     setup_plane(mmio, &regs, plan);
     mmio.write32(regs.pipesrc, plan.pipesrc);
@@ -266,12 +250,10 @@ pub(super) fn on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig, plan: &D
         None => panel_fitter_off(mmio, pipe),
     }
     update_cursor(mmio, caps, pipe);
-    // `Transcoder.On`.
     mmio.write32(regs.pipeconf, pipeconf(cfg.bpc));
     mmio.posting_read(regs.pipeconf);
 }
 
-/// libgfxinit `Planes_Off`.
 fn planes_off(mmio: &Mmio, caps: Caps, pipe: Pipe) {
     let cursor = cursor_regs(caps, pipe);
     let regs = pipe_regs(pipe);
@@ -283,7 +265,6 @@ fn planes_off(mmio: &Mmio, caps: Caps, pipe: Pipe) {
     mmio.update32(regs.dspcntr, CPU_DSPCNTR::ENABLE::SET.value, 0);
 }
 
-/// libgfxinit `Transcoder.Off` for the CPU pipe.
 fn transcoder_off(mmio: &Mmio, pipe: Pipe) {
     let pipeconf = pipe_regs(pipe).pipeconf;
     let enable = CPU_PIPECONF::ENABLE::SET.value;
@@ -298,22 +279,18 @@ fn transcoder_off(mmio: &Mmio, pipe: Pipe) {
     );
 }
 
-/// libgfxinit `Panel_Fitter_Off`.
 fn panel_fitter_off(mmio: &Mmio, pipe: Pipe) {
     let fitter = IronlakePfitRegs::for_pipe(pipe);
     mmio.update32(fitter.control, PF_CTL::ENABLE::SET.value, 0);
     mmio.write32(fitter.win_size, 0);
 }
 
-/// libgfxinit `Display_Controller.Off`.
 pub(super) fn off(mmio: &Mmio, caps: Caps, pipe: Pipe) {
     planes_off(mmio, caps, pipe);
     transcoder_off(mmio, pipe);
     panel_fitter_off(mmio, pipe);
 }
 
-/// libgfxinit `Legacy_VGA_Off`: blank the VGA sequencer, then disable the
-/// VGA plane.
 fn legacy_vga_off(mmio: &Mmio) {
     vga_screen_off();
     delay_us(100);
@@ -337,7 +314,6 @@ fn vga_screen_off() {
 #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
 fn vga_screen_off() {}
 
-/// libgfxinit `Display_Controller.All_Off`.
 pub(super) fn all_off(mmio: &Mmio, caps: Caps) {
     legacy_vga_off(mmio);
     for pipe in caps.pipes() {

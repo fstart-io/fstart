@@ -1,15 +1,9 @@
-//! The ACPI tables of the flow, from what the silicon steps left
-//! (INTEGRATION_NOTES §10).
-
 extern crate alloc;
 
 use alloc::vec::Vec;
 
 use super::{Ctx, OrHalt};
 
-/// Build and place the ACPI tables (ACPI_SMM, `crate::acpi` with what SP3
-/// adds, `crate::sp3::acpi`); returns the RSDP address. The tables live in
-/// the stage heap, inside the reserved early region.
 pub(crate) fn acpi(
     ctx: &Ctx<'_>,
     numa_plan: Option<crate::sp3::silicon::steps::NumaPlan>,
@@ -45,7 +39,6 @@ pub(crate) fn acpi(
         .topology
         .root_bridges
         .iter()
-        // The root bridges the allocator was built from.
         .zip(pci.roots())
         .zip(nbios)
         .enumerate()
@@ -90,8 +83,6 @@ pub(crate) fn acpi(
             p.memory.len() as u32
         );
     }
-    // The FCH's UARTs, I2C controllers and GPIO as the FCH tasks left them,
-    // and those of them the generation's IVRS lists.
     let (fch_aml, ivrs_devices) = {
         use fstart_driver_amd::fch::FchHw;
         let fch = FchAcpi::read(ctx.soc.fch.mmio(), ctx.soc.fch.io());
@@ -112,7 +103,6 @@ pub(crate) fn acpi(
             ) == 8
         }
     };
-    // EINJ, then the PCCT of the SMU-served CPPC.
     let pcct = crate::iod::cppc::pcct(cppc);
     let tables: Vec<Vec<u8>> = einj_supported
         .then(einj::table)

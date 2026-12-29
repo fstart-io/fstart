@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The NBIO IOMMU of every die: its MMIO window and the registers the IVRS
-//! describes, after the vendor AMI NbDxe and AmdNbioIOMMUZPDxe (sp4r2 report
-//! NBIO_BASE_ZP 3.6 and 3.7). The IOMMU tables of the NBIO early init already
-//! set up the L1s and the L2; translation stays off until the OS enables it.
-//!
-//! The IOMMU is function 2 of device 0 on the die's root bus. Its
-//! configuration space is aliased in SMN, with the IOMMU capability at 0x40:
-//! NbDxe programs the base at SMN 0x13f00044/48 (D0F2 0x44/0x48),
-//! [`Capability`].
-//!
-//! The NBIO IOMMU (D0F2): MMIO BAR, enable, EFR shadow, L1/L2 addresses and
-//! the data IVRS needs (NBIO_SMU §3.7). The L1/L2 init values are in the
-//! generated IOMMU tables.
-//!
-//! D0F2 config registers are reached through their SMN alias at
-//! `0x13F0_0000` (+ quadrant), like the AMI root-bridge driver does.
+//! NBIO IOMMU (D0F2, SMN alias 0x13F0_0000): MMIO BAR, EFR shadow, and IVRS capture.
 use super::iohc::BarHigh;
 use super::{Nbio, NbioPolicy};
 use crate::cpu::Silicon;
@@ -292,7 +277,6 @@ const _: () = assert!(MMIO_SIZE == 1 << IommuBar::BASE.shift);
 pub struct Base(NonZeroU64);
 
 impl Base {
-    /// `base` if the BAR can decode the window there.
     pub const fn new(base: u64) -> Option<Self> {
         match NonZeroU64::new(base) {
             Some(nonzero) if base.is_multiple_of(MMIO_SIZE) && base >> 48 == 0 => {
@@ -306,12 +290,10 @@ impl Base {
         self.0.get()
     }
 
-    /// The base in the BAR's low dword.
     fn low(self) -> FieldValue<u32, IommuBar::Register> {
         IommuBar::BASE.val((self.get() >> IommuBar::BASE.shift) as u32)
     }
 
-    /// The base in the BAR's high dword.
     fn high(self) -> FieldValue<u32, BarHigh::Register> {
         BarHigh::ADDRESS.val((self.get() >> 32) as u32)
     }
@@ -480,7 +462,6 @@ impl<S: SmnAccess> Capability<SmnWindow<S>> {
     }
 }
 
-/// What the BAR holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bar {
     /// No address: the reset state, a fused-off IOMMU, or an enable bit
@@ -579,7 +560,6 @@ impl<W: Window> Capability<W> {
 const L1_0DC: SmnAddr = 0xdc;
 
 impl<P: ConfigRegionAccess + Clone> Nbio<P> {
-    /// The L1 instances of this NBIO.
     pub fn iommu_l1s(&self) -> [SmnAddr; 4] {
         let l1 = match self.generation {
             Silicon::Zp => L1_ZP,
@@ -685,7 +665,6 @@ mod tests {
         assert_eq!(init_bar(&dies[0], base.unwrap()), base);
         assert_eq!(pci.smn(0, low), 0xfe60_0001);
         assert_eq!(pci.smn(0, high), 0);
-        // No IOMMU capability: left alone.
         assert_eq!(init_bar(&dies[1], Base::new(0xc000_0000).unwrap()), None);
         assert_eq!(pci.smn(1, low), 0);
         assert_eq!(unsafe { read(&dies[1]) }, None);

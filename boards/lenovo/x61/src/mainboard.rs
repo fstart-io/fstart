@@ -1,11 +1,4 @@
-//! Lenovo ThinkPad X61 mainboard work the stage `main`s call.
-//!
-//! This module holds the board-specific parts that do not belong in the
-//! reusable GM965 northbridge or ICH8 southbridge drivers. The important
-//! pre-console path is the X6 UltraBase dock: ICH8 opens the LPC/GPIO decode
-//! windows, then [`setup_dock_console`] initializes the laptop-side DLPC,
-//! connects the dock-side LPC bus when present, and enables the dock PC87392
-//! COM1 before the NS16550 console driver probes port 0x3f8.
+//! ThinkPad X61 board-specific init (including X6 UltraBase dock console).
 
 use embedded_hal::digital::{InputPin, OutputPin, PinState};
 use fstart_core::services::{ServiceError, SmBus};

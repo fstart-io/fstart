@@ -1,6 +1,3 @@
-//! The north cluster: IOSF transaction router (00:00.0), memory controller,
-//! graphics and SMRAM (coreboot `northcluster.c`, `memmap.c`, romstage).
-
 use super::bunit::{self, BMBOUND, BMBOUND_HI, MMCONF, SMRR};
 use super::devices::gfx::{self, GfxConfig};
 use super::devices::lpe;
@@ -15,17 +12,14 @@ use fstart_pci::PciRootInfo;
 use fstart_pci::cf8::Cf8;
 use tock_registers::interfaces::{Readable, Writeable};
 
-/// Where raminit finds the SPD of channel 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpdSource {
-    /// A module SPD EEPROM on the PCU SMBus.
     Smbus(u8),
     /// Memory down: the board hands the bytes over with
     /// [`BaytrailNorth::set_spd`] before training.
     Board,
 }
 
-/// North cluster policy.
 #[derive(Debug, Clone, Copy)]
 pub struct NorthConfig {
     pub ecam_base: u64,
@@ -62,7 +56,6 @@ impl Default for NorthConfig {
     }
 }
 
-/// The north cluster driver.
 pub struct BaytrailNorth {
     config: &'static NorthConfig,
     spd: Option<&'static [u8]>,
@@ -78,13 +71,10 @@ pub struct BaytrailNorth {
 const PCI_MMIO32_LIMIT: u64 = 0xfe00_0000;
 
 impl BaytrailNorth {
-    /// Memory-down SPD for channel 0, from the board, before training.
     pub fn set_spd(&mut self, spd: &'static [u8]) {
         self.spd = Some(spd);
     }
 
-    /// The sideband, for the north cluster's hooks: the platform flow
-    /// calls them on the BSP outside any MP section.
     fn iosf(&self) -> Iosf<fstart_pci::ecam::GlobalEcam> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         unsafe { iosf::ecam() }
@@ -115,7 +105,6 @@ impl BaytrailNorth {
         Some(raminit::mc::bounds_from_tom_mb(tom_mb))
     }
 
-    /// Top of low memory: BMBOUND, as latched before the bus scan.
     pub fn tolm(&self) -> u32 {
         if self.tolm != 0 {
             return self.tolm;
@@ -128,7 +117,6 @@ impl BaytrailNorth {
         self.live_drp_bounds().map_or(0, |(tolm, _)| tolm)
     }
 
-    /// End of DRAM above 4 GiB.
     fn bmbound_hi(&self) -> u64 {
         if self.tolm != 0 {
             return self.high_end;
@@ -144,7 +132,6 @@ impl BaytrailNorth {
         self.live_drp_bounds().map_or(0, |(_, high)| high)
     }
 
-    /// TSEG base and end (the SMRR range, 1 MiB granular).
     fn smm_range(&self) -> (u64, u64) {
         let iosf = self.iosf();
         let low = u64::from(iosf.reg(bunit::SMRRL).read(SMRR::MB)) << 20;
@@ -204,7 +191,6 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
     /// nothing above [`PCI_MMIO32_LIMIT`] is forwarded at all.
     fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError> {
         use fstart_pci::PciRole::Own;
-        // Live bounds on the target; a fixed 2 GiB map in host tests.
         #[cfg(target_os = "none")]
         let low = u64::from(self.tolm());
         #[cfg(not(target_os = "none"))]
@@ -212,8 +198,6 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         let ecam = self.config.ecam_base;
         let chipset = [
             Own.mmio(ecam, u64::from(super::ECAM_BUSES) * 0x10_0000),
-            // LPE firmware, PMC, GPIO and the LPSS blocks (coreboot's
-            // `pci_domain_read_resources`).
             Own.mmio(0xfeb0_0000, 0x10_0000),
             Own.mmio(0xfed0_1000, 0x400),
             Own.mmio(0xfed0_3000, 0x400),
@@ -331,8 +315,6 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         self.memory_info
     }
 
-    /// Chip init before the bus scan (coreboot `baytrail_init_pre_device`,
-    /// north part): the CPU attributes and the refresh rate.
     fn chip_init(&mut self) -> Result<(), ServiceError> {
         let rid = super::lpc::device().read8(0x08);
         fstart_log::info!(
@@ -344,14 +326,11 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         );
         (self.tolm, self.high_end) = (self.tolm(), self.bmbound_hi());
         if self.config.ddr_2x_refresh {
-            // DRFC tREFI: 2x refresh.
             self.iosf().modify(iosf::DUNIT_CH0, 0x08, 0x7000, 0x2000);
         }
         Ok(())
     }
 
-    /// Graphics power wells, PM and panel setup after allocation, and the
-    /// B-unit SMRAM eviction policy before the APs start.
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         // Dirty lines written in SMM may be evicted outside it; without the
         // untrusted agent in SMRWAC those writes are silently dropped.
@@ -385,9 +364,6 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
     type Input<'a> = crate::SpdTraining<'a>;
     type Output = Option<usize>;
 
-    /// The romstage sequence: guaranteed core frequency, P-unit start,
-    /// graphics stolen sizes, the TXE UMA size, training (or S3 cache replay)
-    /// and the TXE DRAM Init Done.
     fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
         fstart_arch::x86::cpu::intel::silvermont::set_max_freq();
         let iosf = self.iosf();
@@ -485,7 +461,6 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
 }
 
 impl MemoryDetector for BaytrailNorth {
-    /// The host memory map (coreboot `nc_read_resources`).
     fn detect_memory(&self, entries: &mut [E820Entry]) -> Result<usize, ServiceError> {
         let (smm_low, smm_high) = self.smm_range();
         let tolm = u64::from(self.tolm());
@@ -507,9 +482,7 @@ impl MemoryDetector for BaytrailNorth {
             }
         };
         push(0, 0xa_0000, E820Kind::Ram);
-        // Legacy VGA, then the BIOS shadow kept by firmware.
         push(0xa_0000, 0x10_0000, E820Kind::Reserved);
-        // The LPE audio firmware window is DRAM the DSP owns.
         let lpe_window = lpe::present()
             .then_some((lpe::FIRMWARE_BASE, lpe::FIRMWARE_BASE + lpe::FIRMWARE_SIZE))
             .filter(|&(base, end)| base >= 0x10_0000 && end <= smm_low);
@@ -521,7 +494,6 @@ impl MemoryDetector for BaytrailNorth {
             }
             None => push(0x10_0000, smm_low, E820Kind::Ram),
         }
-        // TSEG, then TXE UMA, graphics stolen memory and GTT.
         push(smm_low, smm_high, E820Kind::Reserved);
         push(smm_high, tolm, E820Kind::Reserved);
         push(0x1_0000_0000, high, E820Kind::Ram);

@@ -1,7 +1,4 @@
-//! Architecture-specific utilities.
-//!
-//! Provides delay functions, processor halt, and other low-level operations
-//! that vary between CPU architectures (ARMv7-A, AArch64, RISC-V, x86_64).
+//! Architecture-specific low-level primitives (delays, halt, boot entry).
 
 #![no_std]
 
@@ -12,10 +9,6 @@ pub mod messages;
 
 #[cfg(all(feature = "x86_64", any(target_arch = "x86", target_arch = "x86_64")))]
 extern crate x86 as x86_crate;
-
-// ---------------------------------------------------------------------------
-// udelay — microsecond delay (generic spin loop)
-// ---------------------------------------------------------------------------
 
 #[cfg(all(
     not(all(feature = "x86_64", any(target_arch = "x86", target_arch = "x86_64"))),
@@ -53,9 +46,6 @@ pub mod riscv64;
 /// `x86_64` feature name predates protected-mode support and covers both.
 #[cfg(all(feature = "x86_64", any(target_arch = "x86", target_arch = "x86_64")))]
 pub mod x86;
-// ---------------------------------------------------------------------------
-// mdelay — millisecond delay
-// ---------------------------------------------------------------------------
 
 #[cfg(any(
     feature = "armv7",
@@ -68,10 +58,6 @@ pub fn mdelay(ms: u32) {
         udelay(1000);
     }
 }
-
-// ---------------------------------------------------------------------------
-// sdelay — cycle-accurate delay (ARM only)
-// ---------------------------------------------------------------------------
 
 #[cfg(all(feature = "armv7", target_arch = "arm"))]
 pub fn sdelay(count: u32) {
@@ -126,25 +112,8 @@ pub fn sdelay(count: u32) {
 )))]
 pub fn sdelay(_count: u32) {}
 
-// ---------------------------------------------------------------------------
-// set_cntfrq — ARM Generic Timer frequency register
-// ---------------------------------------------------------------------------
-
-/// Program the ARM Generic Timer frequency register (CNTFRQ).
-///
-/// The CNTFRQ register tells software (Linux, other OSes) the tick rate
-/// of the Generic Timer.  It is NOT automatically set by hardware — the
-/// boot firmware must program it.
-///
-/// Must be called from secure mode — CNTFRQ is a banked secure register
-/// and writes from non-secure state are silently ignored.
-///
-/// On Allwinner ARMv7 SoCs, the Generic Timer is clocked from OSC24M,
-/// so `freq` should be `24_000_000`.
-///
-/// U-Boot does this in `board_init()` (board/sunxi/board.c) and again
-/// in `_nonsec_init()` (arch/arm/cpu/armv7/nonsec_virt.S) as a safety
-/// net before the secure→non-secure transition.
+/// Program ARM Generic Timer `CNTFRQ` (must be called from secure mode;
+/// non-secure writes are silently ignored).
 #[cfg(all(feature = "armv7", target_arch = "arm"))]
 pub fn set_cntfrq(freq: u32) {
     // SAFETY: writing CNTFRQ from secure SVC mode is architecturally
@@ -166,16 +135,11 @@ pub fn set_cntfrq(freq: u32) {
     }
 }
 
-/// No-op on non-ARM targets.
 #[cfg(not(any(
     all(feature = "armv7", target_arch = "arm"),
     all(feature = "aarch64", target_arch = "aarch64"),
 )))]
 pub fn set_cntfrq(_freq: u32) {}
-
-// ---------------------------------------------------------------------------
-// halt — put processor in low-power wait state
-// ---------------------------------------------------------------------------
 
 #[cfg(all(feature = "armv7", target_arch = "arm"))]
 pub fn halt() -> ! {

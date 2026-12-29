@@ -1,10 +1,4 @@
-//! SMU V11 (Rome, Milan; one SMU per IOD): mailbox registers, message IDs
-//! (with the Rome/Milan differences), feature masks, the DXE table
-//! transfers and the CCX-done sequence (NBIO_SMU §3.8).
-//!
-//! Every function takes any [`SmuMessages`]; on hardware that is a
-//! [`Smu`](crate::smu::Smu) with [`MAILBOX`] through any root bus
-//! of the socket.
+//! SMU V11 (Rome, Milan; one SMU per IOD; NBIO_SMU §3.8).
 
 #[cfg(feature = "acpi")]
 pub mod cppc;
@@ -265,7 +259,6 @@ pub fn set_debug_dram<M: SmuMessages + ?Sized>(
     smu.send(msg::SET_DEBUG_DRAM_ADDR, &mut args)
 }
 
-/// Read the 48-byte brand string.
 pub fn brand_string<M: SmuMessages + ?Sized>(smu: &M) -> Result<[u8; 48], SmuError> {
     let mut out = [0u8; 48];
     for (i, chunk) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {

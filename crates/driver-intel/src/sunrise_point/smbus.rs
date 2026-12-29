@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native enabled PCH-H SMBus power policy, skylake/pch.c SHA256
-//! da2f5460aa14d21335852802f08ba2cea163f98bcbf630a8b71cd90c07e736c6.
-//! Receiver setup: common/block/smbus/smbus.c
-//! 7d8be9d44fbafc6419bdd424ea0c86cafa7819a8849f6a38a3f12e8d8afad90c;
-//! common/pch/include/intelpch/smbus.h
-//! f09761162b067abd6ac59f075d96343794240ae3634933dd1f3dbb2964a8b6b1.
 //! Transactions and PIO registers remain single-owned by the shared I801
 //! driver. No disabled mode: this owner keeps the actual TCO decode/lock PCI
 //! function accessible through finalization rather than hiding it early.

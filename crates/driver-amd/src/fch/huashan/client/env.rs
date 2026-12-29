@@ -1,5 +1,3 @@
-//! Client DXE environment tasks.
-
 use tock_registers::interfaces::{ReadWriteable, Readable};
 
 use crate::fch::acpimmio::{
@@ -12,7 +10,6 @@ use crate::window::{Window, update};
 
 use super::Die;
 
-/// Board reference-clock policy shared by both client clock paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockPolicy {
     /// Enable reference-clock spread on the clock path the die uses.
@@ -80,7 +77,6 @@ fn aoac_shadow(acpi: &impl Window, policy: ClockPolicy) {
     acpi.write32(0x1110, 9);
 }
 
-/// Board policy of FchHuashanDxe's client HW ACPI environment task.
 #[derive(Debug, Clone, Copy)]
 pub struct AcpiPolicy<'a> {
     pub power_fail: PowerFailState,
@@ -92,7 +88,6 @@ pub struct AcpiPolicy<'a> {
     pub sci_overrides: &'a [(u8, u8)],
 }
 
-/// HPET decode/MSI action of af50.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HpetPolicy {
     Retain,

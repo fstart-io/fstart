@@ -74,7 +74,6 @@ impl<'a, W: Window, T: Timer> Host<'a, W, T> {
         Self { acpi, timer }
     }
 
-    /// Read `register` of `device`, or write `data` to it.
     fn transfer(&self, device: u8, register: u8, data: Option<u8>) -> Result<u8, ServiceError> {
         let semaphore = self.acpi.at(SLAVE_CONTROL);
         poll_until(self.timer, SEMAPHORE_US, || {
@@ -156,7 +155,6 @@ pub(crate) fn set_clock_divider(acpi: &impl Window, divider: u8) {
     acpi.at(CLOCK_DIVIDER).set(divider);
 }
 
-/// The SMBus function.
 pub fn function() -> PciAddress {
     PciAddress::new(0, 0, 0x14, 0)
 }
@@ -190,7 +188,6 @@ pub unsafe fn i2c_for_smu<D: embedded_hal::delay::DelayNs>(
 
 /// SMBus host I/O base after ResetHwAcpi (PMx00\[15:8\] = `0Bh`).
 pub const SMBUS_IO: u16 = 0xB00;
-/// ASF I/O base.
 pub const ASF_IO: u16 = SMBUS_IO + 0x20;
 /// DesignWare I2C MMIO base of controller `n` (sp4r2 ACPI `I2CA..I2CF`).
 pub const fn i2c_base(n: u8) -> u64 {
@@ -212,7 +209,6 @@ pub(super) const I2C: [(u8, [u16; 2], u8, u32); 6] = [
     (10, [151, 152], 0, 0xfedc_b000),
 ];
 
-/// Power I2C controller `n` and route its pads.
 pub fn enable_i2c<H: FchHw>(hw: &H, n: u8) {
     let (dev, pins, function, _) = I2C[usize::from(n)];
     pins.iter()
@@ -233,7 +229,6 @@ mod tests {
         acpi.0.borrow_mut().reads.insert(0xa00, status.to_vec());
         let timer = ManualTimer::ticking();
         let result = Host::new(&acpi, &timer).transfer(0x20, 0x50, data);
-        // The semaphore is given back whatever happened.
         assert_eq!(acpi.writes_to(0xa08), [0x10, 0x20]);
         (result, acpi)
     }
@@ -257,11 +252,9 @@ mod tests {
     fn failed_transfers() {
         assert_eq!(transfer(&[0, 0, 4], None).0, Err(ServiceError::NoDevice));
         assert_eq!(transfer(&[0, 0, 8], None).0, Err(ServiceError::IoError));
-        // An old error that doesn't clear: nothing is started.
         let (result, acpi) = transfer(&[4], None);
         assert_eq!(result, Err(ServiceError::IoError));
         assert!(acpi.writes_to(0xa02).is_empty());
-        // It stays busy: killed.
         let (result, acpi) = transfer(&[0, 0, 1], None);
         assert_eq!(result, Err(ServiceError::Timeout));
         assert_eq!(acpi.writes_to(0xa02), [0x48, 0x02, 0]);

@@ -9,7 +9,6 @@ pub mod ddr3;
 pub mod ddr4;
 pub mod ddr5;
 
-/// DDR chip width classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChipWidth {
     X4 = 0,
@@ -19,7 +18,6 @@ pub enum ChipWidth {
 }
 
 impl ChipWidth {
-    /// The device's data width in bits.
     #[must_use]
     pub const fn bits(self) -> u8 {
         match self {
@@ -31,7 +29,6 @@ impl ChipWidth {
     }
 }
 
-/// DDR chip capacity classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChipCapacity {
     Cap256M = 0,
@@ -62,7 +59,6 @@ pub fn crc16(bytes: &[u8]) -> u16 {
 mod tests {
     #[test]
     fn crc16_check_value() {
-        // The CRC-16/XMODEM check value.
         assert_eq!(super::crc16(b"123456789"), 0x31c3);
     }
 }

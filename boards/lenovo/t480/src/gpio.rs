@@ -31,8 +31,6 @@ pub const EC_SCI_GPE: u8 = 22;
 pub const EC_WAKE_GPE: u8 = 23;
 
 pub const PAD_TABLE: &[PadConfig] = &[
-    // ------- GPIO Community 0 -------
-    // ------- GPIO Group GPP_A -------
     cfg::native(
         pad(Group::A, 0),
         Pull::None,
@@ -127,7 +125,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
     cfg::not_connected(pad(Group::A, 21), Pull::None),
     cfg::not_connected(pad(Group::A, 22), Pull::None),
     cfg::not_connected(pad(Group::A, 23), Pull::None),
-    // ------- GPIO Group GPP_B -------
     cfg::not_connected(pad(Group::B, 0), Pull::None),
     cfg::not_connected(pad(Group::B, 1), Pull::None),
     cfg::not_connected(pad(Group::B, 2), Pull::None),
@@ -204,8 +201,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
     cfg::not_connected(pad(Group::B, 21), Pull::None),
     cfg::not_connected(pad(Group::B, 22), Pull::None),
     cfg::not_connected(pad(Group::B, 23), Pull::None),
-    // ------- GPIO Community 1 -------
-    // ------- GPIO Group GPP_C -------
     cfg::native(
         pad(Group::C, 0),
         Pull::None,
@@ -284,7 +279,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
         true,
         Route::Sci,
     ), // -EC_WAKE
-    // ------- GPIO Group GPP_D -------
     cfg::not_connected(pad(Group::D, 0), Pull::None),
     cfg::not_connected(pad(Group::D, 1), Pull::None),
     cfg::not_connected(pad(Group::D, 2), Pull::None),
@@ -333,7 +327,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
         Owner::Acpi,
     ), // -NFC_DTCT
     cfg::not_connected(pad(Group::D, 23), Pull::None),
-    // ------- GPIO Group GPP_E -------
     cfg::not_connected(pad(Group::E, 0), Pull::None),
     cfg::native(
         pad(Group::E, 1),
@@ -421,8 +414,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
     ), // DDIP2_CTRLDATA
     cfg::output_with_pull(pad(Group::E, 22), false, Pull::Up20k, Reset::Resume), // -GPU_RST
     cfg::output_with_pull(pad(Group::E, 23), false, Pull::Up20k, Reset::Resume), // 1R8VIDEO_AON_ON
-    // ------- GPIO Community 2 -------
-    // -------- GPIO Group GPD --------
     cfg::native(
         pad(Group::Gpd, 0),
         Pull::None,
@@ -490,8 +481,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
         Reset::PowerOk,
         NativeFunction::Nf1,
     ), // LANPHYPC
-    // ------- GPIO Community 3 -------
-    // ------- GPIO Group GPP_F -------
     cfg::not_connected(pad(Group::F, 0), Pull::None),
     cfg::input(
         pad(Group::F, 1),
@@ -600,7 +589,6 @@ pub const PAD_TABLE: &[PadConfig] = &[
         Trigger::Off,
         Owner::Acpi,
     ), // -SC_DTCT
-    // ------- GPIO Group GPP_G -------
     cfg::not_connected(pad(Group::G, 0), Pull::None),
     cfg::not_connected(pad(Group::G, 1), Pull::None),
     cfg::not_connected(pad(Group::G, 2), Pull::None),

@@ -1,7 +1,3 @@
-//! Board C-state policy consumed by the Core 2 CPU AML.
-
-/// One MWAIT-entered ACPI C-state (`acpi_cstate_t` with an FFixedHW
-/// Intel MWAIT register, as in coreboot's mainboard `cstates.c`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CState {
     pub ctype: u8,
@@ -10,8 +6,6 @@ pub struct CState {
     pub mwait_hint: u8,
 }
 
-/// Board `_CST` policy: AC states, and battery states selected through
-/// `\PWRS` when non-empty (coreboot `get_bat_cst_entries()`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Core2Cstates {
     pub ac: &'static [CState],

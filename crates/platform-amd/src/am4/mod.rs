@@ -1,13 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The AM4 SoCs with an I/O die, Matisse and Vermeer: one or two CCDs on
-//! the client I/O die (DF3 with one IOMS, NBIO quadrant 3, SMU V11, DXIO,
-//! the Huashan FCH), and the Promontory chipset behind one of its links.
-//!
-//! The silicon steps are those of the SoCs of an I/O die
-//! ([`crate::iod::silicon`]); the flow's services those of the SoCs whose
-//! dies each have a data fabric node ([`crate::noncar`]), of which these
-//! have one. The image keeps the PSP firmware of the board's vendor image
-//! ([`layout`]).
 pub mod acpi;
 mod chip;
 mod chipset;
@@ -37,7 +28,6 @@ impl<V: Variant> DieSoc for Am4<V> {
     const BIOS_DIRECTORY: fstart_amdfw_format::efs::BiosDirectorySlot =
         fstart_amdfw_format::efs::BiosDirectorySlot::Family17hModel30;
     const SERVER: bool = false;
-    /// Socket AM4; two channels of UDIMMs up to 32 GiB.
     const SMBIOS: crate::smbios::SocSmbios = crate::smbios::SocSmbios {
         socket_upgrade: 0x31,
         max_dimm_mib: 32 * 1024,
@@ -54,7 +44,6 @@ impl<V: Variant> DieSoc for Am4<V> {
         &up.die.ctx.cppc
     }
 
-    /// The PSP gets the IVRS, as from the vendor firmware.
     fn tables_installed(ctx: &crate::noncar::Ctx<'_, Self>, up: &mut Up, rsdp: u64) {
         psp::send_ivrs(&mut up.die.psp, &ctx.clock, rsdp);
     }
@@ -68,9 +57,6 @@ impl<V: Variant> DieSoc for Am4<V> {
     }
 }
 
-/// The host data of a board with AM4 SoCs and up to `max_cpus` CPUs. One
-/// image serves every CPU: the vendor's PSP firmware has a directory for
-/// each family, and the stage picks the SoC.
 #[cfg(feature = "host")]
 pub fn host(max_cpus: u16) -> crate::host::Host {
     use crate::host::{Host, Image, vendor};

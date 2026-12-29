@@ -1,45 +1,26 @@
-//! Memory detection service trait.
-//!
-//! Implemented by devices that can discover the system memory layout
-//! at runtime, such as QEMU's fw_cfg device (which provides an e820 map)
-//! or future SPD/memory-training drivers.
+//! Memory detection service and e820 map state.
 
 use super::ServiceError;
 
-/// e820 memory region types.
-///
-/// These values match the x86 e820 / ACPI AddressRangeDescriptor types
-/// and are used regardless of architecture (the same enum can feed
-/// FDT `/memory` node updates on ARM/RISC-V).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum E820Kind {
-    /// Usable RAM.
     Ram = 1,
-    /// Reserved by firmware / hardware.
     Reserved = 2,
-    /// ACPI reclaimable memory (usable after ACPI tables are read).
     Acpi = 3,
-    /// ACPI Non-Volatile Storage.
     Nvs = 4,
-    /// Unusable / defective memory.
     Unusable = 5,
 }
 
-/// A single memory region entry (matches the x86 e820 layout).
 #[derive(Debug, Clone, Copy)]
 #[repr(C, packed)]
 pub struct E820Entry {
-    /// Physical start address of the region.
     pub addr: u64,
-    /// Size of the region in bytes.
     pub size: u64,
-    /// Region type.
     pub kind: u32,
 }
 
 impl E820Entry {
-    /// Create a zeroed (invalid) entry.
     pub const fn zeroed() -> Self {
         Self {
             addr: 0,
@@ -48,7 +29,6 @@ impl E820Entry {
         }
     }
 
-    /// Create a new entry.
     pub const fn new(addr: u64, size: u64, kind: E820Kind) -> Self {
         Self {
             addr,
@@ -112,21 +92,8 @@ pub fn build_pc_compatible_e820(
     Ok(count)
 }
 
-// ---------------------------------------------------------------------------
-// Global e820 state — populated by fixed memory init, read by PCI host bridges
-// ---------------------------------------------------------------------------
-
-/// Maximum number of e820 entries stored in the global state.
 pub const MAX_E820_ENTRIES: usize = 128;
 
-/// Shared e820 memory map state.
-///
-/// Populated by fixed memory init after calling
-/// [`MemoryDetector::detect_memory`]. Read by PCI host bridge drivers (e.g.,
-/// Q35) to compute MMIO windows without threading e820 data through every call.
-///
-/// This is firmware-level global state: single-threaded, set once during a
-/// platform flow, then read-only.
 pub struct E820State {
     entries: [E820Entry; MAX_E820_ENTRIES],
     count: usize,
@@ -148,13 +115,10 @@ impl E820State {
         }
     }
 
-    /// Raw entry storage for in-place population by a `MemoryDetector`.
     pub fn entries_mut(&mut self) -> &mut [E820Entry; MAX_E820_ENTRIES] {
         &mut self.entries
     }
 
-    /// Record the detected entry count and total RAM after in-place
-    /// population via [`entries_mut`](Self::entries_mut).
     pub fn set_detected(&mut self, count: usize, total_ram: u64) -> Result<(), ServiceError> {
         if count > MAX_E820_ENTRIES {
             return Err(ServiceError::InvalidParam);
@@ -164,33 +128,25 @@ impl E820State {
         Ok(())
     }
 
-    /// Get the stored e820 entries.
     pub fn entries(&self) -> &[E820Entry] {
         &self.entries[..self.count]
     }
 
-    /// Get the stored entry count.
     pub fn count(&self) -> usize {
         self.count
     }
 
-    /// Get the total detected RAM in bytes.
     pub fn total_ram(&self) -> u64 {
         self.total_ram
     }
 
     /// Carve a reserved range out of RAM entries in-place.
-    ///
-    /// RAM entries that overlap `[base, base + size)` are split into before /
-    /// reserved / after pieces. Non-RAM entries are preserved. Zero-sized
-    /// ranges are ignored. Intended for firmware-owned allocations (stage
-    /// image, heap tables) before OS handoff.
     pub fn reserve_range(&mut self, base: u64, size: u64) -> Result<(), ServiceError> {
         self.reserve_range_as(base, size, E820Kind::Reserved)
     }
 
-    /// Carve a range with a specific e820 kind out of RAM entries in-place.
-    /// An oversized result leaves the original map intact rather than losing entries.
+    /// Carve a range with `kind` out of RAM entries in-place; fails without
+    /// modifying the map if it would exceed `MAX_E820_ENTRIES`.
     pub fn reserve_range_as(
         &mut self,
         base: u64,
@@ -338,24 +294,9 @@ fn append_entry(
     Ok(())
 }
 
-// No global e820 state: the mainstage context owns the authoritative
-// E820State and passes references to consumers. A global static would sit
-// in every stage's .bss — including bootblocks with tiny CAR windows — and
-// invited divergence between the global and per-stage copies.
-
-/// A device that can detect the system memory layout at runtime.
 pub trait MemoryDetector {
-    /// Discover memory regions and write them to `entries`.
-    ///
-    /// Returns the number of entries written. The caller provides a
-    /// buffer of at least 128 entries (the x86 e820 protocol maximum).
     fn detect_memory(&self, entries: &mut [E820Entry]) -> Result<usize, ServiceError>;
 
-    /// Return the total usable RAM in bytes.
-    ///
-    /// This is the sum of all `E820Kind::Ram` regions. Implementations
-    /// may compute this from `detect_memory()` results or from a
-    /// separate query (e.g., fw_cfg `FW_CFG_RAM_SIZE`).
     fn total_ram_bytes(&self) -> Result<u64, ServiceError>;
 }
 

@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A flash image with a vendor image's PSP firmware kept byte for byte
-//! ([`fstart_image_build::amd::vendor`]), for a SoC no packer writes
-//! (Phoenix): the vendor image is the SoC blob table's `vendor-image`, the
-//! donor itself (`--donor`, or `--blobs` with it). The stage is the reset
-//! image at its own flash offset, the FFS in the layout's window.
 extern crate std;
 use super::Host;
 use crate::HostOptions;
@@ -20,25 +15,16 @@ use fstart_image_build::{
 };
 use std::{format, path::Path, vec, vec::Vec};
 
-/// The image of one SoC with a vendor's PSP firmware.
 pub struct Image {
     pub layout: crate::layout::Layout,
-    /// The SoC's blob table (`[package.metadata.fstart.amd.<soc>]`).
     pub soc: &'static str,
-    /// Where the SoC's PSP finds the BIOS directory.
     pub bios_directory: BiosSource,
-    /// Where the PSP writes the APOB.
     pub apob_destination: u64,
-    /// The flash part's size: the vendor image's.
     pub flash_size: u32,
-    /// The stage's flash offset.
     pub reset_offset: u32,
 }
 
 impl Image {
-    /// The image steps: the FFS `ffs` builds, then the flash of the vendor
-    /// image's PSP firmware, the stage and the FFS. Without blobs, just the
-    /// FFS.
     pub(super) fn images(
         &self,
         host: &Host,
@@ -47,8 +33,6 @@ impl Image {
         ffs: impl FnOnce(Option<MicrocodeConfig>, bool) -> Option<FfsAssembly>,
     ) -> Result<Vec<ImageStep>, String> {
         let layout = &self.layout;
-        // The microcode and video BIOSes of the SoC's blob table go into the
-        // FFS: the kept PSP firmware doesn't hand them to x86.
         let resolved = match options.blobs {
             Some(_) => Some(self.resolve(host, selection)?),
             None => None,
@@ -74,7 +58,6 @@ impl Image {
             },
             ffs: ffs.as_ref().zip(layout.ffs).map(|(_, window)| FfsWindow {
                 step: ImageStep::FFS.into(),
-                // The x86 view of the flash shows it from its start.
                 offset: (window.base - layout.flash.base) as u32,
                 size: window.size as u32,
             }),
@@ -104,8 +87,6 @@ impl Image {
         Ok(steps)
     }
 
-    /// The SoC's blob table in the build's blob directory: the vendor
-    /// image, the microcode and the video BIOS files.
     fn resolve(&self, host: &Host, selection: &BuildSelection) -> Result<blobs::Resolved, String> {
         let tables = &selection.manifests;
         let inventory = blobs::tables(&tables.board, &tables.platform)?;

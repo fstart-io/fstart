@@ -1,6 +1,3 @@
-//! Cold-boot DDR3-1067 training, from coreboot GM45 raminit_read_write_training.c.
-//! The temporary sequential 128 MiB/rank map remains active throughout.
-
 use super::super::regs::{Channel, MchBar, ReadLane, TrainingReadCtrl, WriteGroup};
 use super::*;
 use fstart_core::ConstVec;
@@ -353,7 +350,6 @@ impl TrainingRecord {
         }
     }
 
-    /// Validate a journaled record against this boot's modules and timing.
     pub(crate) fn parse(bytes: &[u8], dimms: &Ddr3Channels, timing: &Ddr3Timing) -> Option<Self> {
         let record = Self::read_from_bytes(bytes).ok()?;
         let expected = Self::new(dimms, timing);
@@ -387,7 +383,6 @@ impl TrainingRecord {
         self.trained = 1;
     }
 
-    /// Coreboot `read/write_training_restore_results()`, then pointer reset.
     pub(super) fn restore(&self, mch: MchBar) {
         for ch in Channel::ALL {
             for lane in 0..8 {
@@ -406,7 +401,6 @@ impl TrainingRecord {
     }
 }
 
-/// Cold-boot DDR3-1067 read/write training and capture for future S3 resume.
 pub(super) fn train_and_capture(
     mch: MchBar,
     dimms: &Ddr3Channels,
@@ -472,7 +466,6 @@ mod tests {
             ),
             Ok((11 + 19) / 2),
         );
-        // The initial upper code may itself exceed the register's range.
         assert_eq!(
             find_eye(
                 108,
@@ -517,7 +510,6 @@ mod tests {
         record.write[7] = ((9 << 28) | (4 << 24) | (1 << 18)).into();
         let bytes = record.as_bytes();
         assert!(TrainingRecord::parse(bytes, &dimms, &timing) == Some(record));
-        // Swapped module, other clock or CAS, or an untrained 1067 record.
         let mut swapped = dimms;
         swapped.spd[1][120] ^= 1;
         assert!(TrainingRecord::parse(bytes, &swapped, &timing).is_none());
@@ -529,7 +521,6 @@ mod tests {
         assert!(TrainingRecord::parse(bytes, &dimms, &Ddr3Timing { cas: 8, ..timing }).is_none());
         let untrained = TrainingRecord::new(&dimms, &timing);
         assert!(TrainingRecord::parse(untrained.as_bytes(), &dimms, &timing).is_none());
-        // Bits outside the restored fields and truncated payloads are rejected.
         let mut stray = record;
         stray.read[0] = (1 << 31).into();
         assert!(TrainingRecord::parse(stray.as_bytes(), &dimms, &timing).is_none());

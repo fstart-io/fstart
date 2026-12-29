@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Direct-attached 400-series Promontory. Run after the SoC has trained the
-//! southbridge link and before PCI enumeration. The caller owns PCI routing,
-//! MMIO reservations and the SoC-specific DXIO link-speed operation.
+//! Direct-attached 400-series Promontory chipset initialization.
 
 mod program;
 #[cfg(test)]
@@ -61,7 +59,6 @@ struct FirmwareHeader {
 pub struct Firmware<'a>(&'a [u8; FIRMWARE_PAYLOAD_SIZE]);
 
 impl<'a> Firmware<'a> {
-    /// Validate once before the image can be handed to the hardware loader.
     pub fn parse(image: &'a [u8]) -> Result<Self, Error> {
         let (header, bytes) =
             FirmwareHeader::ref_from_prefix(image).map_err(|_| Error::InvalidImage)?;

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Lewisburg (C620) PCH. It is a Sunrise Point-H derivative and shares
-//! that PCH's sideband, LPC, interrupt, PMC, SMI and TCO blocks; the FSP does
-//! the rest of its silicon setup.
-//!
-//! Reference: coreboot `soc/intel/xeon_sp/lbg` and its bootblock.
 
 mod acpi;
 pub mod smm;

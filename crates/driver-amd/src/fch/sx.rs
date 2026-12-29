@@ -1,21 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMM side of every FCH: ACPI mode, sleep entry, the power button and
-//! the NBIO USB SMI. These are the steps an SMM handler calls; source
-//! decoding and dispatch are [`super::smi`]'s.
-//!
-//! The sleep entry is the vendor FchTaishanSmmInit/FchHuashan Sx path
-//! (FCH_SP3 §5, sp4r2 FCH_TAISHAN): the Sx callbacks, the USB entry, the
-//! FCH armed for the OS's SLP_TYP, the SMU's SleepEntry, then SLP_EN.
-//! Sandstone (Picasso) has no Sx callbacks and no SMU message. Tacoma
-//! (Phoenix) has no Sx callbacks either, and its SMU enters the state:
-//! x86 never sets SLP_EN there ([`Version::Tacoma`]).
-//!
-//! A sleep request is committed once the handler takes it: the OS has put
-//! its devices to sleep and the callbacks mask its interrupts, so the
-//! handler never returns to it. A USB or SMU step that fails is recorded
-//! ([`Armed::preparation`]) and the entry goes on; a transition the FCH
-//! does not take within a second of SLP_EN ends in a full reset
-//! (`fstart_arch::x86::boot::full_reset`).
+//! FCH SMM power-state transitions: ACPI mode, Sx sleep entry, power button, and NBIO USB SMI (FCH_SP3 §5).
 
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -60,7 +44,6 @@ impl Version {
     }
 }
 
-/// Why an Sx step failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SxError {
     Smu(SmuError),
@@ -95,7 +78,6 @@ fn gpe0<'a, I: Window>(io: &'a I, ports: &AcpiPorts, enable: bool) -> Reg<&'a I,
     io.at(At::new(u32::from(ports.gpe) + if enable { 4 } else { 0 }))
 }
 
-/// Clear the PM1 and GPE0 status (write-1-to-clear).
 fn clear_pm_gpe_status<I: Window>(io: &I, ports: &AcpiPorts) {
     let event = pm1_status(io, ports);
     event.set(event.get());
@@ -109,7 +91,6 @@ pub fn waking_from<I: Window>(io: &I, ports: &AcpiPorts) -> Option<Pm1Control::S
     pm1_control(io, ports).read_as_enum(Pm1Control::SLP_TYP)
 }
 
-/// Whether the OS owns ACPI (PM1_CNT.SCI_EN).
 pub fn sci_enabled<I: Window>(io: &I, ports: &AcpiPorts) -> bool {
     pm1_control(io, ports).is_set(Pm1Control::SCI_EN)
 }
@@ -234,7 +215,6 @@ pub fn arm<'a, H: FchHw, S: SmuMessages + ?Sized>(
         .then(|| arm_state(hw, ports, version, slp_typ, smu, usb_dies))
 }
 
-/// [`arm`] for a state that needs SMM.
 fn arm_state<'a, H: FchHw, S: SmuMessages + ?Sized>(
     hw: &'a H,
     ports: &AcpiPorts,
@@ -251,7 +231,6 @@ fn arm_state<'a, H: FchHw, S: SmuMessages + ?Sized>(
         fstart_arch::x86::writeback_invalidate_caches()
     };
     if version.callbacks() {
-        // The Sx callbacks.
         if slp_typ != 5 {
             update::<u8, _>(acpi, PM_EE.offset, 0, 0x03);
         }
@@ -392,7 +371,6 @@ mod tests {
         assert_eq!(hw.io.writes_to(0x804), vec![0x1400]);
     }
 
-    /// An SMU that rejects every message.
     struct Failing;
     impl SmuMessages for Failing {
         async fn send_async(&self, _: u32, _: &mut [u32; 6]) -> Result<(), SmuError> {
@@ -400,21 +378,17 @@ mod tests {
         }
     }
 
-    /// A failed USB or SMU step does not leave the OS running with its
-    /// interrupts masked: the entry goes on, the failure recorded.
     #[test]
     fn a_failed_smu_still_arms_the_sleep_state() {
         let hw = fch();
         let armed = arm(&hw, &PORTS, Version::Milan, 5, Some(&Failing), &[]).unwrap();
         assert_eq!(armed.preparation, Err(SxError::Smu(SmuError::Unavailable)));
-        // IOAPIC masked, SLP_TYP armed and its SMI off, SlpTypeEn set.
         assert_eq!(hw.mmio.writes_to(IOAPIC + 0x10).len(), 25);
         assert_eq!(hw.io.writes_to(0x804), vec![0x1400]);
         assert_eq!(hw.acpi.get(PM + 0xbe, 1) & 0x20, 0x20);
         assert_eq!(hw.acpi.get(0x2b0, 4) & 0xc, 0);
     }
 
-    /// The Naples S3 USB handshake that times out is recorded the same way.
     #[test]
     fn a_failed_usb_handshake_still_arms_the_sleep_state() {
         let hw = fch();

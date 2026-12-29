@@ -1,10 +1,4 @@
-//! Machine-check bank setup, every thread (CCX_SP3 §3.11, instruction-
-//! checked: ZP `0x6074`, SSP `0x6bf4`, GN `0x7f40`), and the errors the
-//! banks kept across the last reset ([`take_boot_errors`]).
-//!
-//! This only acknowledges MCAX and sets the error masks the donors set.
-//! Thresholds and deferred-error interrupts stay OS-owned unless the SMM
-//! handler counts them ([`super::ras`], armed after SMM install).
+//! Machine-check bank setup (CCX_SP3 §3.11) and warm-reset boot error collection.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -92,7 +86,6 @@ pub const NBIO_PCIE_SIDEBAND: IpMask = IpMask {
     bits: 1 << 1,
 };
 
-/// Set each of `masks` in the executing thread's banks of its IP.
 pub fn mask_by_ip<M: MsrAccess + ?Sized>(cpu: &M, masks: &[IpMask]) {
     let banks = cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32;
     (0..banks).for_each(|b| mask_bank_by_ip(cpu, b, masks));
@@ -114,7 +107,6 @@ pub fn configure_banks<M: MsrAccess + ?Sized>(cpu: &M) {
     (0..banks).for_each(|b| modify(cpu, mca_config(b), |v| configure(v, banks)));
 }
 
-/// Set up the MCA banks of the executing thread.
 pub fn init<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread) {
     if thread.silicon() != Silicon::Vmr {
         configure_banks(cpu);
@@ -174,13 +166,11 @@ pub struct BootErrors {
     /// socket share its non-thread banks.
     claim: SpinMutex<()>,
     count: AtomicUsize,
-    /// Errors there was no room for, left in their banks.
     dropped: AtomicUsize,
     ready: [AtomicBool; BOOT_ERRORS],
     records: [UnsafeCell<super::ras::Record>; BOOT_ERRORS],
 }
 
-/// Boot errors kept; the rest are counted and dropped.
 pub const BOOT_ERRORS: usize = 32;
 
 // SAFETY: a slot is written once by the thread that took its index and
@@ -198,7 +188,6 @@ impl BootErrors {
         }
     }
 
-    /// Keep `record`; false, and counted as dropped, if there is no room.
     fn push(&self, record: super::ras::Record) -> bool {
         let taken = self
             .count
@@ -215,16 +204,11 @@ impl BootErrors {
         true
     }
 
-    /// Run `f` alone among the threads.
     fn claimed<T>(&self, f: impl FnOnce() -> T) -> T {
         let _claim = self.claim.lock();
         f()
     }
 
-    /// The errors kept and how many were dropped. A bank the threads of a
-    /// share see is kept once already: the thread that takes it reads it
-    /// again under the claim and clears it ([`take_boot_errors`]). Two
-    /// records alike are two errors, of two threads' or sockets' banks.
     pub fn records(&self) -> (heapless::Vec<super::ras::Record, BOOT_ERRORS>, usize) {
         let mut records = heapless::Vec::new();
         for (slot, ready) in self.records.iter().zip(&self.ready) {
@@ -243,7 +227,6 @@ impl Default for BootErrors {
     }
 }
 
-/// What the banks of every thread held at boot ([`take_boot_errors`]).
 pub static BOOT: BootErrors = BootErrors::new();
 
 /// On the executing thread (APIC ID `apic_id`): keep every uncorrected or
@@ -314,7 +297,6 @@ mod tests {
 
     #[test]
     fn config_bits() {
-        // McaX | transparent | deferred supported, transparent enabled.
         assert_eq!(configure(0x2_0000_0007, 23), 0x5_0000_0007);
         assert_eq!(configure(0x1_0000_0001, 64), 0x1);
     }
@@ -368,7 +350,6 @@ mod tests {
         );
         assert_eq!(cpu.get(mca_ctl_mask(14).index()), 0x80);
         assert_eq!(cpu.get(mca_ctl_mask(0).index()), 0x600);
-        // Rome: L3 masks and C001_0419 only on the first thread of a CCD.
         let cpu = MsrSpace::new([(0x179, 23)]);
         init(&cpu, &Thread::new(Silicon::Ssp, 0x08, true, false));
         assert!(!cpu.into_inner().written(mca_ctl_mask(0x19).index()));
@@ -377,9 +358,6 @@ mod tests {
         assert_eq!(cpu.into_inner().get(0xc001_0419), 0x3c0);
     }
 
-    /// A shared bank is taken once: the sibling finds it cleared. Two
-    /// threads' (or sockets') banks holding errors alike are two errors,
-    /// both kept.
     #[test]
     fn boot_errors_are_kept_once_and_cleared_corrected_ones_left() {
         let uc = (1 << 63) | (1 << 61) | (1 << 57);
@@ -394,7 +372,6 @@ mod tests {
         };
         let cpu = shared();
         take_boot_errors(&cpu, 0x21);
-        // A sibling of the same socket finds the shared bank cleared.
         take_boot_errors(&cpu, 0x22);
         let (records, dropped) = BOOT.records();
         assert_eq!((records.len(), dropped), (1, 0));
@@ -405,7 +382,6 @@ mod tests {
         assert!(records[0].fatal() && records[0].memory());
         assert_eq!(cpu.read(0xc000_2001), 0, "kept and cleared");
         assert_eq!(cpu.read(0xc000_2011), ce, "corrected: the OS's");
-        // The other socket's bank, with the same IPID and status.
         let other = shared();
         take_boot_errors(&other, 0x81);
         let (records, _) = BOOT.records();
@@ -413,9 +389,6 @@ mod tests {
         assert_eq!((records[1].cpu, records[1].status), (0x81, uc));
     }
 
-    /// One bank, a corrected error in MCA_STATUS and a deferred one in
-    /// MCA_DESTAT: the deferred error is the boot's, the corrected one the
-    /// OS's, each register on its own.
     #[test]
     fn a_banks_two_logs_are_taken_independently() {
         use crate::ccx::ras::{McaStatus, Record};
@@ -445,14 +418,12 @@ mod tests {
         assert_eq!(cpu.read(0xc000_2001), ce, "the corrected error stays");
         assert_eq!(cpu.read(0xc000_2008), 0, "the deferred error is taken");
 
-        // A valid deferred error in MCA_STATUS and nothing in MCA_DESTAT.
         let cpu = MsrSpace::new([(0x179, 1), (0xc000_2001, deferred), (0xc000_2004, 1 << 2)]);
         let errors = BootErrors::new();
         take_boot_errors_into(&errors, &cpu, 1);
         assert_eq!(errors.records().0[0].status, deferred);
         assert!(!cpu.into_inner().written(0xc000_2008));
 
-        // No room: the evidence stays in the bank, counted as dropped.
         let full = BootErrors::new();
         for bank in 0..BOOT_ERRORS as u32 {
             assert!(full.push(Record {

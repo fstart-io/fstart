@@ -1,7 +1,3 @@
-//! What the silicon steps of the SP3 SoCs share (Naples in
-//! [`crate::naples::silicon`], Rome and Milan in [`crate::iod::silicon`])
-//! beyond [`crate::silicon`]: the board's policy for the socket's FCHs and
-//! SMUs, the state of the socket's locks, and the FCH and PSP steps.
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -14,21 +10,16 @@ use fstart_driver_amd::fch::tasks::env::EnvPolicy;
 use crate::silicon::hw::PrimaryFch;
 use crate::silicon::{Step, psp};
 
-/// Board policy for the SP3 silicon initialization steps.
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
-    /// The fabric, the NBIOs, the cores and the links.
     pub silicon: crate::silicon::Policy,
     pub socket: SocketPolicy,
 }
 
-/// The part of [`Policy`] for what the SP3 socket has: two sockets' FCHs
-/// and the server SMU's table.
 #[derive(Debug, Clone, Copy)]
 pub struct SocketPolicy {
     /// SMU PPTable inputs (Rome/Milan; Naples has no PPTable).
     pub power: fstart_driver_amd::smu::v11::pptable::PowerPolicy,
-    /// FCH env: power-failure state after AC loss.
     pub fch_env: EnvPolicy,
     /// Per-socket AHCI policy, used consistently at reset, env and late.
     /// A secondary socket with SATA lanes must not inherit the donor's
@@ -39,18 +30,15 @@ pub struct SocketPolicy {
     pub usb: [fstart_driver_amd::fch::huashan::usb::UsbPolicy; 2],
 }
 
-/// What the SP3 socket adds to the steps' context.
 pub struct Socket {
     pub policy: SocketPolicy,
     pub resume: bool,
-    /// An SMM handler is installed and locked.
     pub smm_installed: bool,
     /// SMM and PSP locks were already active on entry (CPU-only retaining reset).
     pub retained_locks: bool,
 }
 
 impl Socket {
-    /// Before the first step.
     pub fn new(policy: SocketPolicy) -> Self {
         #[cfg(target_os = "none")]
         let retained_locks = {
@@ -71,18 +59,12 @@ impl Socket {
     }
 }
 
-/// The context of the SP3 SoCs' steps.
 pub type Ctx = crate::silicon::Ctx<Socket>;
 
-/// NUMA domains as ACPI needs them.
 pub struct NumaPlan {
-    /// Socket of each proximity domain.
     pub domains: Vec<u8>,
-    /// DRAM `(base, end, domain)`.
     pub memory: Vec<(u64, u64, u32)>,
-    /// Domain of each thread, in [`Ctx::apic_ids`] order.
     pub cpus: Vec<u32>,
-    /// Domain of each root bridge, in topology order.
     pub root_bridges: Vec<u32>,
 }
 
@@ -120,7 +102,6 @@ pub fn fch_reset(
     Ok(reset::resume_sleep_type(fch) == 3)
 }
 
-/// FCH env (DXE) tasks on socket 0 (FCH_SP3 §2.2).
 pub fn fch_env(ctx: &Ctx) -> Result<(), &'static str> {
     use fch::tasks::env;
     let fch = &ctx.fch;

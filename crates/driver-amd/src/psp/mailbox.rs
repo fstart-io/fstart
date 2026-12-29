@@ -1,28 +1,4 @@
-//! The C2P mailbox (PSP_APOB §3.1).
-//!
-//! Three dwords at `PSP_BAR + 0x10570`: command/status, buffer address low
-//! and high. The x86 side waits for the PSP to be ready, writes the physical
-//! address of a command buffer, writes the command id and waits for the PSP
-//! to clear it again.
-//!
-//! Per PSP generation (AGESA, instruction-checked except where noted; RV
-//! as the native Picasso flow found it on the Vilboz):
-//!
-//! | | Naples, Zeppelin (ZP) | Picasso (RV) | Rome (SSP) | Milan (GN) |
-//! |---|---|---|---|---|
-//! | precheck | wait for bit 29, 30 (or 31); recovery iff only 30 | bit 30 set: recovery | as RV | as RV |
-//! | done | `READY` and no command | as ZP | no command | as SSP |
-//! | status | `cmd[15:0]`, the header status or a changed header size is an error (AGESA Naples ignores them) | as ZP | copied into the buffer header, `!= 0` is an error | `cmd[15:0] != 0` is an error |
-//!
-//! Matisse and Vermeer use the SSP command/status rules, preserving bits
-//! 30:24 in the command write (MSI AmdPspPeiV2Ssp 0x09e7058b and
-//! AmdPspDxeV2Ssp RVA 0x4913), but have their own command support.
-//!
-//! Every poll checks for an all-ones register and the recovery firmware.
-//! [`Session`] owns a mailbox and its buffer for a boot flow.
-//!
-//! AGESA waits forever in every loop; here each wait is bounded by
-//! [`Mailbox::with_timeout`] (default 1 s, PSP_APOB §5).
+//! PSP C2P mailbox (PSP_APOB §3.1) over MMIO or SMN.
 
 use core::marker::PhantomData;
 use core::sync::atomic::{Ordering, fence};
@@ -89,15 +65,11 @@ pub enum C2pReg {
     BufHi = 8,
 }
 
-/// Access to the mailbox dwords; implemented for MMIO and SMN, and by test
-/// models.
 pub trait C2pTransport {
     fn read(&self, reg: C2pReg) -> u32;
     fn write(&self, reg: C2pReg, value: u32);
 }
 
-/// A mailbox dword with the bitfields `R`, for the tock-registers
-/// interfaces.
 struct Reg<'a, T, R: RegisterLongName = ()> {
     transport: &'a T,
     reg: C2pReg,
@@ -276,7 +248,6 @@ impl PspError {
     }
 }
 
-/// Default bound for each wait.
 pub const DEFAULT_TIMEOUT_US: u64 = 1_000_000;
 const POLL_US: u64 = 10;
 
@@ -290,7 +261,6 @@ pub enum Flags {
     Kept,
 }
 
-/// One PSP's C2P mailbox.
 pub struct Mailbox<T> {
     transport: T,
     generation: Variant,
@@ -318,7 +288,6 @@ impl<T: C2pTransport> Mailbox<T> {
         self
     }
 
-    /// Bound each wait to `timeout_us` microseconds.
     pub const fn with_timeout(mut self, timeout_us: u64) -> Self {
         self.timeout_us = timeout_us;
         self
@@ -548,7 +517,6 @@ impl<T: C2pTransport> Session<T> {
         })
     }
 
-    /// Send `request` and return the buffer as the PSP left it.
     pub fn send<C: Command>(
         &mut self,
         timer: &impl Timer,
@@ -606,12 +574,10 @@ impl<T: C2pTransport> Session<T> {
         result
     }
 
-    /// The generation of its PSP.
     pub const fn silicon(&self) -> Variant {
         self.mailbox.silicon()
     }
 
-    /// Whether BootDone was sent.
     pub fn finished(&self) -> bool {
         self.state == State::Finished
     }
@@ -619,7 +585,6 @@ impl<T: C2pTransport> Session<T> {
 
 #[cfg(test)]
 pub(crate) mod model {
-    //! A PSP mailbox model: completes each command through a handler.
     use std::cell::RefCell;
 
     use super::*;
@@ -627,13 +592,9 @@ pub(crate) mod model {
     pub struct Psp {
         pub cmd: u32,
         pub buf: u64,
-        /// Commands seen, with the buffer address.
         pub log: Vec<(u8, u64)>,
-        /// Completion: `(command, buffer) -> status`.
         pub handler: Box<dyn Fn(u8, u64) -> u16>,
-        /// Polls until `READY` shows (Naples boot wait / busy PSP).
         pub busy_polls: u32,
-        /// Never complete commands.
         pub hang: bool,
     }
 
@@ -795,7 +756,6 @@ mod tests {
         let buffer = session
             .send(&ManualTimer::new(), Default32::<LockDfReg>::new())
             .unwrap();
-        // The native 32-byte default buffer.
         assert_eq!(buffer.header.size, 32);
         session
             .send(&ManualTimer::new(), Default32::<BootDone>::new())
@@ -872,7 +832,6 @@ mod tests {
     fn rv_checks_the_command_and_the_header_status() {
         let send = |cmd, header_status: u32| {
             let model = Model::new(cmd, move |_, buffer| {
-                // The PSP writes the header status of the buffer it got.
                 unsafe { fstart_core::mmio::write32((buffer as *mut u32).add(1), header_status) };
                 0
             });

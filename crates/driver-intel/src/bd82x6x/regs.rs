@@ -1,13 +1,8 @@
-//! Intel 6/7-series PCH (Cougar Point / Panther Point) registers: the LPC
-//! bridge configuration and the root complex register block, after coreboot
-//! `southbridge/intel/bd82x6x/pch.h` and `southbridge/intel/common`.
-
 use crate::southbridge::spibar::SpiRegs;
 use fstart_core::mmio::MmioReadWrite;
 use fstart_pci::pci_type0_config;
 use tock_registers::{register_bitfields, register_structs};
 
-/// The PCH's bus-0 functions as `devfn`s.
 pub mod dev {
     use fstart_pci::devfn;
     /// Panther Point only.
@@ -19,7 +14,6 @@ pub mod dev {
     pub const GBE: u8 = devfn(0x19, 0);
     pub const EHCI2: u8 = devfn(0x1a, 0);
     pub const HDA: u8 = devfn(0x1b, 0);
-    /// The root ports' device; the function is the port.
     pub const PCIE: u8 = 0x1c;
     pub const EHCI1: u8 = devfn(0x1d, 0);
     pub const PCI_BRIDGE: u8 = devfn(0x1e, 0);

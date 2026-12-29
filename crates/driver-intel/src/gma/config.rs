@@ -1,8 +1,5 @@
-//! Board display policy shared with chipset drivers.
-
 use crate::gma::types::Port;
 
-/// Board policy for selecting a display mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferredMode {
     /// Use `framebuffer.fallback_mode` as the fixed board-policy mode.
@@ -14,11 +11,8 @@ pub enum PreferredMode {
     Edid,
 }
 
-/// Per-output board enable policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutputConfig {
-    /// Logical output port.
     pub port: Port,
-    /// Whether this output should be considered for init.
     pub enabled: bool,
 }

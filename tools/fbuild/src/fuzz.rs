@@ -1,10 +1,4 @@
-//! Fuzz the parsers of what users hand the assemblers (`fbuild fuzz`):
-//! donor images and ZIPs, AMD directories and APCBs, payload device trees.
-//!
-//! The targets are `fuzz/fuzz_targets/*.rs`, a cargo-fuzz project outside
-//! the firmware workspace. Each runs for a fixed time with its dictionary
-//! (`fuzz/dict/TARGET.dict`) and seeds (`fuzz/seeds/TARGET/`); a failing
-//! target never stops the ones after it.
+//! Fuzzing runner (`fbuild fuzz`) over `fuzz/fuzz_targets/*.rs`.
 
 use std::path::Path;
 use std::process::Command;

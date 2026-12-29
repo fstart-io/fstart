@@ -1,10 +1,4 @@
 //! Adapter layer between fstart drivers and CrabEFI platform traits.
-//!
-//! Bridges fstart's runtime services (`Console`, `Timer`, PCI config access) to the
-//! trait objects that [`crabefi::PlatformConfig`] expects (`DebugOutput`,
-//! `Timer`, `ResetHandler`).
-//!
-//! The adapter types are safe wrappers — no `unsafe` at the call site.
 
 use core::{cell::Cell, fmt};
 
@@ -16,7 +10,6 @@ pub mod settings;
 mod tpm;
 use runtime::{EMPTY_REGION, runtime_platform_config};
 
-// Type aliases used by board-owned UEFI payload configuration.
 #[cfg(target_arch = "x86_64")]
 use crate::machine::TscTimer;
 pub use crate::machine::{
@@ -40,9 +33,6 @@ pub const COHERENT_IDENTITY_DMA: DmaDomain = DmaDomain {
     coherency: DmaCoherency::Coherent,
 };
 
-/// Bridges an `fstart` [`fstart_core::services::BlockDevice`] to CrabEFI's
-/// [`BlockDevice`] trait so platform-owned storage (such as sunxi MMC/SD) can
-/// be exposed as an EFI block device.
 pub struct BlockDeviceAdapter<'a> {
     inner: &'a dyn fstart_core::services::BlockDevice,
     name: &'a str,
@@ -51,7 +41,6 @@ pub struct BlockDeviceAdapter<'a> {
 }
 
 impl<'a> BlockDeviceAdapter<'a> {
-    /// Wrap an `fstart` block device for CrabEFI.
     #[must_use]
     pub const fn new(
         inner: &'a dyn fstart_core::services::BlockDevice,
@@ -124,114 +113,66 @@ impl BlockDevice for BlockDeviceAdapter<'_> {
     }
 }
 
-/// fstart-owned UEFI payload configuration.
-///
-/// This keeps fstart stage code independent of CrabEFI internals and only
-/// exposes the fields fstart boards currently support.
 pub struct PlatformConfig<'a> {
-    /// Physical memory map describing RAM, MMIO, and reserved regions.
     pub memory_map: &'a [MemoryRegion],
-    /// Monotonic timer for `Stall()` and EFI timer events.
     pub timer: &'a dyn crabefi::Timer,
-    /// System reset handler for EFI reset services.
     pub reset: &'a dyn crabefi::ResetHandler,
-    /// Block devices to expose to EFI.
     pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
-    /// Optional bounded, boot-lifetime variable region. None is explicitly
-    /// volatile; this adapter never discovers or unlocks whole-chip flash.
+    /// `None` keeps variables volatile.
     pub variable_storage: Option<&'a mut dyn StorageBackend>,
-    /// The firmware update writer, consumed before external execution.
     pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
-    /// Debug/log output.
     pub debug_output: Option<&'a mut dyn crabefi::DebugOutput>,
-    /// Console input.
     pub console_input: Option<&'a mut dyn crabefi::ConsoleInput>,
-    /// Devices on fstart-owned buses, driven by CrabEFI.
     pub peripherals: alloc::vec::Vec<peripheral::Peripheral>,
-    /// Framebuffer configuration for GOP.
     pub framebuffer: Option<FramebufferConfig>,
-    /// ACPI RSDP physical address.
     pub acpi_rsdp: Option<u64>,
-    /// SMBIOS entry point physical address.
     pub smbios: Option<u64>,
-    /// Flattened Device Tree blob.
     pub fdt: Option<&'a [u8]>,
-    /// Hardware random number generator.
     pub rng: Option<&'a dyn crabefi::Rng>,
-    /// Actual PCI ECAM segment/bus bounds (empty enables ACPI/FDT discovery).
+    /// Empty enables ACPI/FDT discovery.
     pub ecam_regions: &'a [PciEcamRegion],
-    /// Normalized separate runtime image and value-only platform mechanisms.
     pub runtime_image: RuntimeImageSource<'a>,
     pub runtime: RuntimePlatformConfig<'a>,
-    /// Enabled fixed-address devices from the same facts used for ACPI.
     pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
-    /// The firmware settings entry of CrabEFI's boot menu.
     pub hooks: Option<&'a dyn crabefi::PlatformHooks>,
-    /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
-    /// How the devices of each PCI segment reach memory, where no device
-    /// tree says so. CrabEFI drives no device of a segment without one.
+    /// Required per PCI segment when no device tree describes DMA ranges.
     pub pci_dma_domains: alloc::vec::Vec<PciDmaDomain>,
 }
 
-/// Recommended warm-reset-preserved RAM window size for CrabEFI's deferred
-/// runtime variable journal (matches CrabEFI's retained staging layout).
+/// Retained RAM window size for CrabEFI's deferred runtime variable journal.
 pub const DEFERRED_BUFFER_SIZE: u64 = 128 * 1024;
 
-/// Devices, storage and policy a platform gives CrabEFI beyond the machine's
-/// description. The default gives it none: volatile variables, the
-/// architecture's reset and no settings menu.
 #[derive(Default)]
 pub struct UefiServices<'a> {
-    /// Devices on fstart-owned buses, driven by CrabEFI.
     pub peripherals: alloc::vec::Vec<peripheral::Peripheral>,
-    /// Bounded flash region for CrabEFI's variable store. None keeps the
-    /// variables volatile.
+    /// `None` keeps variables volatile.
     pub variable_storage: Option<&'a mut dyn StorageBackend>,
-    /// A slot boot may offer an authenticated firmware update target.
     pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
-    /// Optional warm-reset-preserved reserved RAM window for CrabEFI's
-    /// deferred runtime variable journal. Honored only when
-    /// `variable_storage` is also provided; `None` keeps deferred writes
-    /// disabled.
+    /// Warm-reset-preserved RAM window for deferred runtime variable writes;
+    /// honored only when `variable_storage` is also provided.
     pub deferred_buffer: Option<fstart_core::description::Range>,
-    /// Optional reset method callable after `ExitBootServices`; `None` uses
-    /// the architecture default. Distinct from the boot-time ACPI controls.
+    /// Reset method callable after `ExitBootServices`; `None` uses arch default.
     pub runtime_reset: Option<RuntimeResetConfig>,
-    /// The options the firmware settings menu shows.
     pub settings: Option<settings::FirmwareSettings>,
-    /// USB initialization and external-media boot policy.
     pub boot_policy: BootPolicy,
-    /// How the devices of each PCI segment reach memory, on platforms
-    /// without a device tree other than x86.
     pub pci_dma_domains: alloc::vec::Vec<PciDmaDomain>,
 }
 
-/// Common fstart-owned UEFI launch inputs.
 pub struct UefiLaunchConfig<'a, 's> {
-    /// What the platform lends CrabEFI beyond the machine's description.
     pub services: UefiServices<'s>,
-    /// Boot-lifetime ACPI shutdown controls supplied by the platform.
-    /// These do not extend the pinned separate runtime image's reset ABI.
     pub acpi_s5: &'a [fstart_core::description::AcpiSleepControl],
-    /// Enabled fixed-address devices from the platform, without re-parsing AML.
     pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
-    /// Console selected by board policy for UEFI debug/input adapters.
     pub console: Option<&'a dyn fstart_core::services::Console>,
-    /// Platform-supplied block devices to expose to EFI (e.g. sunxi SD/MMC).
     pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
-    /// Framebuffer configuration for GOP.
     pub framebuffer: Option<FramebufferConfig>,
-    /// ACPI RSDP physical address.
     pub acpi_rsdp: Option<u64>,
     /// Pre-reserved `FLOG` ACPI table (`base` = SDT address, `size` = reserved
     /// bytes including the 36-byte header) patched before OS handoff.
     pub acpi_log: Option<fstart_core::description::Range>,
-    /// SMBIOS entry point physical address.
     pub smbios: Option<u64>,
-    /// Flattened Device Tree blob.
     pub fdt: Option<&'a [u8]>,
-    /// Actual PCI ECAM segment/bus bounds (empty enables ACPI/FDT discovery).
+    /// Empty enables ACPI/FDT discovery.
     pub ecam_regions: &'a [PciEcamRegion],
 }
 
@@ -299,18 +240,15 @@ fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
     crabefi::init_platform(platform)
 }
 
-/// Call `crabefi::init_platform()`. This is the entry point that never returns.
 pub fn init_platform(config: PlatformConfig<'_>) -> ! {
     init_platform_raw(config)
 }
 
-/// Record the OpenSBI boot hart before CrabEFI installs its RISC-V EFI protocol.
 #[cfg(target_arch = "riscv64")]
 pub fn set_riscv_boot_hartid(hart_id: u64) {
     crabefi::efi::set_boot_hartid(hart_id);
 }
 
-/// Launch CrabEFI on x86 using fstart runtime state.
 #[cfg(target_arch = "x86_64")]
 pub fn launch_x86_uefi(
     launch: UefiLaunchConfig<'_, '_>,
@@ -332,7 +270,6 @@ pub fn launch_x86_uefi(
     launch_with_adapters(launch, memory_map, &timer, &reset, Some(&rng))
 }
 
-/// Launch CrabEFI from a board-provided flat RAM/static memory description.
 pub fn launch_flat_uefi(
     launch: UefiLaunchConfig<'_, '_>,
     static_entries: &[MemoryRegion],
@@ -368,9 +305,6 @@ pub fn launch_flat_uefi(
     launch_with_adapters(launch, memory_map, &timer, &reset, None)
 }
 
-/// Launch CrabEFI at the current exception level from the RAM banks `ram`.
-/// `platform_entries` are kept out of them, and MMIO is added to the map.
-/// The stage's own image, heap and stack are reserved here.
 #[cfg(target_arch = "aarch64")]
 pub fn launch_aarch64_uefi(
     launch: UefiLaunchConfig<'_, '_>,
@@ -385,10 +319,7 @@ pub fn launch_aarch64_uefi(
     launch_with_adapters(launch, &memory_map[..len], &timer, &PsciReset, None)
 }
 
-/// Launch on x86 with an already reserved EFI memory map. CrabEFI finds its
-/// devices through `launch.ecam_regions`, as on the boards whose map comes
-/// from e820 ([`launch_x86_uefi`]); it only reads the BARs fstart assigned.
-/// An empty region set disables PCI discovery, legacy fallback included.
+/// Empty `ecam_regions` disables PCI discovery, legacy fallback included.
 #[cfg(target_arch = "x86_64")]
 pub fn launch_x86_memory_map(launch: UefiLaunchConfig<'_, '_>, memory_map: &[MemoryRegion]) -> ! {
     let timer = TscTimer::new();
@@ -479,9 +410,6 @@ fn launch_with_adapters(
     })
 }
 
-/// Platform hooks bridging CrabEFI lifecycle transitions back to fstart:
-/// the firmware-settings menu and finalization of the `FLOG` ACPI log table
-/// right before OS handoff.
 struct FstartHooks {
     settings: bool,
     #[cfg(feature = "acpi-log")]
@@ -522,12 +450,9 @@ impl crabefi::PlatformHooks for FstartHooks {
     }
 }
 
-/// Enable architectural CPU features expected by common UEFI applications.
 #[cfg(target_arch = "x86_64")]
 fn enable_payload_cpu_features() {
-    // GRUB's x86_64 EFI binary may use SSE instructions. Coreboot's CrabEFI
-    // entry path enables SSE before entering Rust; fstart enters CrabEFI as a
-    // library, so do the equivalent setup here before launching EFI payloads.
+    // Enable SSE before launching EFI payloads (e.g. GRUB x86_64).
     unsafe {
         core::arch::asm!(
             "cld",
@@ -545,27 +470,15 @@ fn enable_payload_cpu_features() {
     }
 }
 
-/// Non-x86 platforms currently need no additional CPU-feature setup here.
 #[cfg(not(target_arch = "x86_64"))]
 fn enable_payload_cpu_features() {}
 
-// ---------------------------------------------------------------------------
-// Console → DebugOutput adapter
-// ---------------------------------------------------------------------------
-
-/// Wraps an fstart [`Console`](fstart_core::services::Console) as a CrabEFI
-/// [`DebugOutput`](crabefi::DebugOutput).
-///
-/// fstart's `Console` uses `&self` (MMIO is inherently interior-mutable)
-/// and returns `Result`. CrabEFI's `DebugOutput` uses `&mut self` and
-/// ignores errors. The adapter bridges both differences.
 pub struct ConsoleAdapter<'a, C: fstart_core::services::Console + ?Sized> {
     console: &'a C,
     pending: Cell<Option<u8>>,
 }
 
 impl<'a, C: fstart_core::services::Console + ?Sized> ConsoleAdapter<'a, C> {
-    /// Create a new adapter around an fstart console.
     pub const fn new(console: &'a C) -> Self {
         Self {
             console,
@@ -611,8 +524,6 @@ impl<C: fstart_core::services::Console + ?Sized> crabefi::DebugOutput for Consol
     }
 }
 
-// `crabefi::DebugOutput` has `core::fmt::Write` as a supertrait,
-// so this impl is required — not optional.
 impl<C: fstart_core::services::Console + ?Sized> fmt::Write for ConsoleAdapter<'_, C> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for byte in s.bytes() {
@@ -629,15 +540,6 @@ impl<C: fstart_core::services::Console + ?Sized> fmt::Write for ConsoleAdapter<'
 // ConsoleAdapter holds an immutable reference to it, which is Send.
 unsafe impl<C: fstart_core::services::Console + ?Sized> Send for ConsoleAdapter<'_, C> {}
 
-// ---------------------------------------------------------------------------
-// EFI memory map construction
-// ---------------------------------------------------------------------------
-
-/// Read the FDT total size from a raw pointer to an FDT blob and round it up
-/// to the next 4 KiB page boundary.
-///
-/// Returns 0 if `fdt_addr` is null or does not point to a valid FDT.
-///
 /// # Safety
 ///
 /// `fdt_addr` must be null or point to a readable, immutable FDT blob.
@@ -654,8 +556,6 @@ pub unsafe fn fdt_page_aligned_size(fdt_addr: u64) -> u64 {
         .map_or(0, |n| n & !0xFFF)
 }
 
-/// Build the EFI map without exposing boot firmware or the FDT as allocatable
-/// RAM. The separate runtime loader owns runtime-code/data reservations.
 pub fn build_efi_memory_map(
     static_entries: &[MemoryRegion],
     ram_base: u64,
@@ -677,7 +577,6 @@ pub fn build_efi_memory_map(
     build_efi_memory_map_from_e820(&[ram], &reserved[..count], buf)
 }
 
-// Re-export types used by the CrabEFI adapter.
 pub use fstart_core::services::memory_detect::E820Entry;
 
 fn collect_firmware_reservations(entries: &[MemoryRegion], buf: &mut [MemoryRegion]) -> usize {
@@ -707,15 +606,6 @@ fn collect_firmware_reservations(entries: &[MemoryRegion], buf: &mut [MemoryRegi
     count
 }
 
-// ---------------------------------------------------------------------------
-// ARM Generic Timer → CrabEFI Timer adapter
-// ---------------------------------------------------------------------------
-
-/// CrabEFI [`Timer`](crabefi::Timer) backed by the ARM Generic Timer.
-///
-/// Reads `CNTPCT_EL0` for the tick count and `CNTFRQ_EL0` for the
-/// frequency. Works on any AArch64 platform where the generic timer
-/// is available (QEMU virt, SBSA, real hardware).
 pub struct ArmGenericTimer {
     freq: u64,
 }
@@ -727,7 +617,6 @@ impl Default for ArmGenericTimer {
 }
 
 impl ArmGenericTimer {
-    /// Create a new timer by reading `CNTFRQ_EL0`.
     pub fn new() -> Self {
         let freq: u64;
         #[cfg(target_arch = "aarch64")]
@@ -769,14 +658,7 @@ impl crabefi::Timer for ArmGenericTimer {
     }
 }
 
-// ---------------------------------------------------------------------------
-// PSCI Reset Handler
-// ---------------------------------------------------------------------------
-
-/// CrabEFI [`ResetHandler`](crabefi::ResetHandler) using ARM PSCI calls.
-///
-/// Calls PSCI SYSTEM_RESET (warm/cold) or SYSTEM_OFF (shutdown) with an SMC:
-/// TF-A runs at EL3 before CrabEFI starts, and no hypervisor takes an HVC.
+/// Calls PSCI SYSTEM_RESET or SYSTEM_OFF via SMC (TF-A at EL3).
 pub struct PsciReset;
 
 impl crabefi::ResetHandler for PsciReset {
@@ -811,11 +693,6 @@ impl crabefi::ResetHandler for PsciReset {
     }
 }
 
-// ---------------------------------------------------------------------------
-// RISC-V time/SBI reset adapters
-// ---------------------------------------------------------------------------
-
-/// CrabEFI [`Timer`](crabefi::Timer) backed by QEMU virt's 10 MHz `time` CSR.
 #[cfg(target_arch = "riscv64")]
 pub struct RiscvTimer;
 
@@ -839,7 +716,6 @@ impl crabefi::Timer for RiscvTimer {
     }
 }
 
-/// CrabEFI [`ResetHandler`](crabefi::ResetHandler) using OpenSBI SRST.
 #[cfg(target_arch = "riscv64")]
 pub struct RiscvSbiReset;
 
@@ -856,12 +732,6 @@ impl crabefi::ResetHandler for RiscvSbiReset {
     }
 }
 
-// ---------------------------------------------------------------------------
-// x86 platform reset mechanisms → CrabEFI ResetHandler
-// ---------------------------------------------------------------------------
-
-/// Boot-lifetime reset adapter: platform-owned ACPI shutdown controls and
-/// the shared x86 CF9 reboot mechanism (also advertised by runtime and FADT).
 #[cfg(target_arch = "x86_64")]
 pub struct X86Reset<'a> {
     controls: &'a [fstart_core::description::AcpiSleepControl],
@@ -879,13 +749,6 @@ impl crabefi::ResetHandler for X86Reset<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// x86 RDRAND → CrabEFI Rng adapter
-// ---------------------------------------------------------------------------
-
-/// CrabEFI [`Rng`](crabefi::Rng) backed by the x86 RDRAND instruction.
-///
-/// Falls back to a simple LFSR if RDRAND is not available (very old CPUs).
 #[cfg(target_arch = "x86_64")]
 pub struct X86Rng {
     has_rdrand: bool,
@@ -900,15 +763,14 @@ impl Default for X86Rng {
 
 #[cfg(target_arch = "x86_64")]
 impl X86Rng {
-    /// Check CPUID for RDRAND support (ECX bit 30 of leaf 1).
     pub fn new() -> Self {
+        // CPUID.01H:ECX[30] = RDRAND
         let (_, _, ecx, _) = fstart_arch::x86::cpuid(1);
         Self {
             has_rdrand: ecx & (1 << 30) != 0,
         }
     }
 
-    /// Read a 64-bit random value via RDRAND with retry.
     fn rdrand64() -> Option<u64> {
         let mut val: u64;
         let mut ok: u8;
@@ -949,25 +811,6 @@ impl crabefi::Rng for X86Rng {
     }
 }
 
-// ---------------------------------------------------------------------------
-// e820 → EFI memory map conversion (x86_64)
-// ---------------------------------------------------------------------------
-
-/// Build an EFI memory map from e820 entries, carving out firmware regions.
-///
-/// Converts e820 type codes and carves platform/boot-firmware reservations
-/// out of RAM. Only CrabEFI's separate loader allocates runtime code/data.
-///
-/// Returns the number of entries written to `buf`.
-///
-/// # Arguments
-///
-/// - `e820`: slice of e820 entries from MemoryDetect
-/// - `rom_entries`: platform and firmware reservations
-/// - `buf`: output buffer for EFI memory regions
-///
-/// Panics if a range overflows or bounded buffers cannot represent the map;
-/// never drops a reservation.
 pub fn build_efi_memory_map_from_e820(
     e820: &[E820Entry],
     rom_entries: &[MemoryRegion],
@@ -975,8 +818,7 @@ pub fn build_efi_memory_map_from_e820(
 ) -> usize {
     let mut idx = 0;
 
-    // 1. Static entries outside RAM (flash, MMIO apertures, etc.).  Static
-    // entries that overlap RAM are emitted while splitting the RAM e820 range
+    // Static entries overlapping e820 ranges are emitted while splitting RAM
     // below; copying them here would create overlapping EFI descriptors.
     for entry in rom_entries {
         let entry_end = entry.base.saturating_add(entry.size);
@@ -993,8 +835,6 @@ pub fn build_efi_memory_map_from_e820(
         idx += 1;
     }
 
-    // 2. Convert e820 entries, splitting RAM that overlaps firmware or
-    // platform table allocations (ACPI/SMBIOS) supplied as static entries.
     for e in e820 {
         let r_start = e.addr;
         let r_end = e
@@ -1004,7 +844,6 @@ pub fn build_efi_memory_map_from_e820(
         let region_type = e820_type(e.kind);
 
         if region_type != MemoryType::Ram {
-            // Non-RAM: pass through as-is.
             buf[idx] = region(Range::new(e.addr, e.size), region_type);
             idx += 1;
             continue;

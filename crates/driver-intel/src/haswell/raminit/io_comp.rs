@@ -1,5 +1,3 @@
-//! Move average per-byte drive/ODT/slew offsets into global compensation,
-//! keeping all individual lane codes as close to their trained values as possible.
 use super::{
     configure_mc::{DdrioReg, TrainingState, force_comp},
     spd::Topology,
@@ -16,11 +14,9 @@ enum Param {
     Odt,
     Slew,
 }
-/// Sign-extend the low `width` bits of `word`.
 pub(super) fn signed(word: u32, width: u32) -> i32 {
     ((word << (32 - width)) as i32) >> (32 - width)
 }
-/// DDRIO global compensation controls (data, command, control and clock).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Global {
     DqDrive,
@@ -209,7 +205,6 @@ fn optimise(m: MchBar, t: &Topology, s: &mut TrainingState, p: Param) {
         }
     }
 }
-/// Signed per-lane compensation deltas; TCO adjusts the clock-out leg.
 pub enum LaneComp {
     Drive,
     Odt,

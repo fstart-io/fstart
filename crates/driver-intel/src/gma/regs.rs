@@ -1,16 +1,7 @@
-//! Typed Intel GMA display register definitions.
-//!
-//! This module keeps raw MMIO offsets and bit layouts close to typed
-//! `tock-registers` definitions. Generation executors should prefer these
-//! register blocks/bitfields over ad-hoc integer masks.
-
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::{register_bitfields, register_structs};
 
 register_bitfields! [u32,
-    // ---------------------------------------------------------------------
-    // Legacy GMCH connector, pipe, plane, scaler, and panel registers.
-    // ---------------------------------------------------------------------
 
     /// Legacy GMCH ADPA VGA/CRT port control register.
     pub ADPA [
@@ -321,10 +312,6 @@ register_bitfields! [u32,
         ENABLE OFFSET(31) NUMBITS(1) []
     ],
 
-    // ---------------------------------------------------------------------
-    // Broxton port PLL and PHY helper registers.
-    // ---------------------------------------------------------------------
-
     /// Broxton port PLL enable register.
     pub BXT_PORT_PLL_ENABLE [
         /// Enable the selected port PLL.
@@ -410,10 +397,6 @@ register_bitfields! [u32,
         /// Lane-stagger value.
         LANE_STAGGER OFFSET(0) NUMBITS(5) []
     ],
-
-    // ---------------------------------------------------------------------
-    // Legacy GMCH PLL, GTT, fence, and hotplug registers.
-    // ---------------------------------------------------------------------
 
     /// Legacy GMCH DPLL control register.
     pub DPLL [
@@ -514,10 +497,6 @@ register_bitfields! [u32,
         /// CRT hotplug status bit.
         CRT_HOTPLUG_STATUS OFFSET(11) NUMBITS(1) []
     ],
-
-    // ---------------------------------------------------------------------
-    // Split-PCH connector, PLL, transcoder, and FDI registers.
-    // ---------------------------------------------------------------------
 
     /// Split-PCH 120 MHz display reference clock control (0xc6200).
     pub PCH_DREF_CONTROL [

@@ -63,30 +63,23 @@ pub struct AlgorithmSize {
     pub digest_size: U16,
 }
 
-/// Banks a log can describe.
 pub const MAX_BANKS: usize = 4;
 
-/// Log entry layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Sha1,
     CryptoAgile,
 }
 
-/// The log does not have room for an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Full;
 
-/// Why a digest bank rejected a push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PushError {
-    /// The algorithm is unknown or its digest length does not match.
     InvalidDigest,
-    /// All [`MAX_BANKS`] slots are occupied.
     Full,
 }
 
-/// One digest per bank of a measurement.
 #[derive(Clone, Copy)]
 pub struct Digests {
     entries: [(u16, [u8; MAX_DIGEST_SIZE]); MAX_BANKS],
@@ -101,7 +94,6 @@ impl Digests {
         }
     }
 
-    /// Add `digest` for `alg`, or return why the bank rejected it.
     pub fn push(&mut self, alg: u16, digest: &[u8]) -> Result<(), PushError> {
         let expected = digest_size(alg).ok_or(PushError::InvalidDigest)?;
         if digest.len() != expected {
@@ -114,7 +106,6 @@ impl Digests {
         Ok(())
     }
 
-    /// `(algorithm, digest)` pairs.
     pub fn iter(&self) -> impl Iterator<Item = (u16, &[u8])> {
         self.entries[..self.count]
             .iter()
@@ -132,7 +123,6 @@ impl Default for Digests {
     }
 }
 
-/// An event log being written.
 pub struct EventLog {
     buf: &'static mut [u8],
     used: usize,
@@ -257,7 +247,6 @@ impl EventLog {
         self.format
     }
 
-    /// Physical address of the log.
     pub fn base(&self) -> u64 {
         self.buf.as_ptr() as u64
     }
@@ -266,22 +255,18 @@ impl EventLog {
         self.buf.len()
     }
 
-    /// Bytes written so far.
     pub fn used(&self) -> usize {
         self.used
     }
 
-    /// Offset of the last entry.
     pub fn last_entry(&self) -> Option<usize> {
         self.last
     }
 
-    /// Give the log area back: the whole buffer and the bytes used.
     pub fn into_area(self) -> (&'static mut [u8], usize) {
         (self.buf, self.used)
     }
 
-    /// The entries written so far.
     pub fn bytes(&self) -> &[u8] {
         &self.buf[..self.used]
     }

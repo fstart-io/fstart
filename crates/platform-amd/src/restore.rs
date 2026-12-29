@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Memory context restore: the boot keeps the ABL's DRAM training in the
-//! flash, and the ABL of the next boot restores it instead of training
-//! ([`fstart_driver_amd::apob::restore`]).
-//!
-//! The flash copy is the BIOS directory's APOB NV entry (0x63), written
-//! through the FCH's SPI100 command engine only when this boot's training
-//! is not what it holds. The CMOS sign-off tells the ABL that the boot on
-//! that training reached the payload: the ABL clears it on every boot and
-//! trains when the last boot left none, whatever the flash holds (S8040,
-//! S4056). So a boot that stops before the payload costs the next one a
-//! training, and nothing is restored that never booted. Writing the copy
-//! takes 3 to 4 s (S8040: 0x436d0 bytes, S4056: 0x57908), on the boots
-//! that trained.
+//! Memory context restore: persists APOB NV (`0x63`) and sets CMOS sign-off (ABL clears it each boot).
 use crate::media::{BiosDirectories, Booted};
 use fstart_amdfw_format::directory::bios;
 use fstart_core::services::{FlashRegion, ServiceError};
@@ -24,8 +12,6 @@ use fstart_driver_amd::fch::spi::{
 use fstart_driver_amd::fch::{FchHw, rtc};
 use tock_registers::interfaces::ReadWriteable;
 
-/// The APOB NV entry of `media` and bytes of its directory to probe the
-/// command engine with, both with their offset in the booted 16 MiB.
 fn entry<B: BiosDirectories>(media: &Booted<B>) -> Option<(Extent, u32, &'static [u8])> {
     let (directory, entry) = media.find(bios::APOB_NV)?;
     let range = directory.range(entry).ok()?;
@@ -37,7 +23,6 @@ fn entry<B: BiosDirectories>(media: &Booted<B>) -> Option<(Extent, u32, &'static
     Some((extent, table as u32, directory.table()))
 }
 
-/// Replace what `extent` holds with `apob`, and read it back.
 fn write<F: FchHw>(
     fch: &F,
     clock: Tsc,
@@ -79,11 +64,6 @@ fn write<F: FchHw>(
     }
 }
 
-/// Keep the training of `apob`, this boot's, for the ABL of the next: in
-/// the flash unless it is there, then signed off. A boot whose memory
-/// failed has the ABL train again, as does anything that goes wrong here:
-/// the sign-off is only for a copy that is in the flash.
-/// `locate` finds where the booted 16 MiB is in the part, before a write.
 pub(crate) fn keep<F: FchHw, B: BiosDirectories>(
     name: &str,
     fch: &F,

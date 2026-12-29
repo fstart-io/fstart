@@ -1,13 +1,3 @@
-//! The FU740 stage, from the reset vector to the payload, as phases:
-//!
-//! ```ignore
-//! Fu740::enter(&CONFIG)            // PRCI: core, DDR and peripheral clocks
-//!     .console(&CONSOLE, &UART)
-//!     .train_memory()
-//!     .boot_media()
-//!     .boot()
-//! ```
-
 use core::marker::PhantomData;
 
 use fstart_core::description::Range;
@@ -21,16 +11,11 @@ use fstart_stage::{fail, step};
 
 use crate::config::{FU740_ECAM_BASE, FU740_MMIO, Fu740Config};
 
-/// The clocks run.
 pub struct Clocks;
-/// The console is up.
 pub struct Console;
-/// DRAM is trained.
 pub struct Dram;
-/// The verified boot media is mounted.
 pub struct Ready;
 
-/// The FU740 stage, in phase `S`.
 pub struct Fu740<S> {
     config: &'static Fu740Config,
     prci: Fu740Prci,
@@ -52,7 +37,6 @@ impl<S> Fu740<S> {
 }
 
 impl Fu740<Clocks> {
-    /// Enter the stage and bring up the core, DDR and peripheral clocks.
     pub fn enter(config: &'static Fu740Config) -> Self {
         fstart_stage::anchor::initial_stage();
         let Ok(mut prci) = Fu740Prci::new(&config.prci) else {
@@ -79,7 +63,6 @@ impl Fu740<Clocks> {
         self
     }
 
-    /// Bring the UART up in `slot` as the log console.
     pub fn console(
         mut self,
         slot: &'static StaticConsole<SifiveUart>,
@@ -98,7 +81,6 @@ impl Fu740<Clocks> {
 }
 
 impl Fu740<Console> {
-    /// Train the board's DDR.
     pub fn train_memory(mut self) -> Fu740<Dram> {
         let mut ddr = step("DDR", || Fu740Ddr::new(&self.config.ddr));
         self.dram = step("DDR training", || ddr.bring_up(()));
@@ -108,10 +90,7 @@ impl Fu740<Console> {
 }
 
 impl Fu740<Dram> {
-    /// Grant the loader the trained DRAM and mount the verified FFS on the
-    /// SPI flash.
     pub fn boot_media(self) -> Fu740<Ready> {
-        // The only stage: no predecessor handoff to keep out of loads.
         step("boot media", || {
             install_boot_context(self.config, self.dram.size, 0)
         });
@@ -120,7 +99,6 @@ impl Fu740<Dram> {
 }
 
 impl Fu740<Ready> {
-    /// Describe the board to the build's payload launcher and boot it.
     pub fn boot(self) -> ! {
         fstart_log::info!("fu740 ramstage: ready for payload");
         let console = self.console.unwrap_or_else(|| fail("console"));
@@ -130,7 +108,6 @@ impl Fu740<Ready> {
     }
 }
 
-/// OpenSBI's return into S-mode: launch CrabEFI with the console in `slot`.
 #[cfg(feature = "payload-uefi")]
 pub fn resume_sbi(
     config: &'static Fu740Config,
@@ -158,7 +135,6 @@ pub fn resume_sbi(
     })
 }
 
-/// Without CrabEFI nothing returns from OpenSBI here.
 #[cfg(not(feature = "payload-uefi"))]
 pub fn resume_sbi(
     _: &'static Fu740Config,

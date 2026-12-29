@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Zeppelin silicon init. Generic over the register
-//! transports, so the host model of the dies can log the whole sequence.
-//! It is split where the vendor board PEIMs run, so a board does that work
-//! between the steps ([`super::init`] binds them to [`crate::soc::Init`]).
 use super::{self as soc, Config, Die, ECAM, ECAM_BUSES, MAX_DIES, NONPCI_MMIO_SIZE};
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;
@@ -21,7 +17,6 @@ use fstart_log::Hex;
 use fstart_pci::{ConfigRegionAccess, PciAddress};
 use zerocopy::IntoBytes;
 
-/// The vendor fabric policy.
 const FABRIC: df::zp::FabricPolicy = df::zp::FabricPolicy {
     scrub_hours: 24,
     scrub_redirect: true,
@@ -32,25 +27,19 @@ const FABRIC: df::zp::FabricPolicy = df::zp::FabricPolicy {
     global_cstate: true,
 };
 
-/// What the CPU identification found.
 #[derive(Debug, Clone, Copy)]
 pub struct Identity {
     pub revision: Revision,
     pub package: Package,
 }
 
-/// The DF plan's root bridge of each die, in die order.
 pub type Bridges = heapless::Vec<df::plan::RootBridgePlan, MAX_DIES>;
 
-/// The silicon state the later phases need.
 #[derive(Debug, Clone)]
 pub struct State {
     pub identity: Identity,
-    /// What the DF routes to each die's root complex.
     pub bridges: Bridges,
-    /// The non-PCI MMIO pool of each die.
     pub nonpci: [u32; MAX_DIES],
-    /// The NBIO IOAPIC of each die.
     pub ioapics: [u32; MAX_DIES],
     pub psp_bars: [u32; MAX_DIES],
     pub cac_weights: Option<CacWeights>,
@@ -58,7 +47,6 @@ pub struct State {
     pub memory_encryption: bool,
 }
 impl State {
-    /// What every CPU's CCX init needs.
     pub fn cpu_policy(&self) -> ccx::zp::CpuPolicy {
         ccx::zp::CpuPolicy {
             revision: self.identity.revision,
@@ -71,27 +59,19 @@ impl State {
     }
 }
 
-/// DRAM the SMU uses with DMA: an AGM log and a perfmon page per die and the
-/// policy table.
 #[repr(C, align(4096))]
 pub struct SmuPages(pub [[u8; 4096]; 2 * MAX_DIES]);
 #[repr(C, align(64))]
 pub struct SmuPolicy(pub [u8; 0x80]);
 
-/// FCH setup before the console: ACPI MMIO, LPC/SPI, SMBus, CF9, legacy I/O.
 pub fn fch_pre_init(fch: &impl FchHw) -> Result<(), early::Error> {
     taishan::pre_init(fch, true)
 }
 
-/// Right after the console: the AC power-loss policy.
 pub fn fch_early_init(fch: &impl FchHw, config: &Config) {
     early::set_power_failure_state(fch, config.fch.power_failure);
 }
 
-/// The silicon init before MP, first step (AmdSocSp4ZpPei, AmdFabricZpPei,
-/// FchTaishanPei reset): the DF MMIO/IO map and init, then the FCH reset
-/// init. Returns each die's non-PCI MMIO pool. The board PEIMs that wait for
-/// the FCH's SMBus run after this.
 pub fn pre_mp_reset<P: ConfigRegionAccess + Copy>(
     dies: &[Die<P>],
     fch: &impl FchHw,
@@ -103,7 +83,6 @@ pub fn pre_mp_reset<P: ConfigRegionAccess + Copy>(
     let clock = &mut TimerDelay(timer);
     let Identity { revision, package } = identity;
     let count = dies.len() as u8;
-    // DF MMIO/IO distribution, then the per-die DF init.
     let tom2 = top_mem2.unwrap_or(0);
     let plan = df::zp::route_resources(dies, (ECAM, ECAM_BUSES), top_mem, tom2)
         .map_err(|_| "DF MMIO plan")?;
@@ -116,8 +95,6 @@ pub fn pre_mp_reset<P: ConfigRegionAccess + Copy>(
             Hex(r.fabric_id.into())
         );
     }
-    // Each die's root complex in die order, with its NBIO's own MMIO at
-    // the top of its window below 4 GiB.
     let mut bridges = Bridges::new();
     let mut nonpci = [0; MAX_DIES];
     for (i, rb) in plan.root_bridges.iter().enumerate().take(MAX_DIES) {
@@ -144,14 +121,12 @@ pub fn pre_mp_reset<P: ConfigRegionAccess + Copy>(
         }
     }
 
-    // FchTaishanPei.
     taishan::reset_init(fch, revision);
     taishan::sata::reset(&dies[0].smn(), clock);
     taishan::multi::reset(fch, dies, package, |die| nonpci[usize::from(die)], clock);
     Ok((bridges, nonpci))
 }
 
-/// What [`pre_mp_dxio`] leaves for [`pre_mp_finish`].
 pub struct Trained {
     bridges: Bridges,
     nonpci: [u32; MAX_DIES],
@@ -160,10 +135,6 @@ pub struct Trained {
     name: ccx::brand::Name,
 }
 
-/// The silicon init before MP, second step (AmdNbioBaseZPPei,
-/// AmdCcxZenZpPei, AmdNbioPcieZPPei): NBIO and the BSP, the DRAM map, the
-/// IOAPIC and IOMMU BARs, then DXIO link training. Board work that needs
-/// trained links runs after this.
 #[expect(
     clippy::too_many_arguments,
     reason = "the dies, services and buffers of DXIO training"
@@ -246,8 +217,6 @@ pub async fn pre_mp_dxio<P: ConfigRegionAccess + Copy>(
     })
 }
 
-/// The silicon init before MP, last step (FchTaishanPei USB, then the DXE
-/// drivers): USB, the SMU, the late DF, the NBIO and FCH environment.
 #[expect(
     clippy::too_many_arguments,
     reason = "the dies, services and SMU tables of the pre-MP finish"
@@ -352,7 +321,6 @@ pub fn pre_mp_finish<P: ConfigRegionAccess + Copy>(
     }
 }
 
-/// The SMU's MP-services and CCX-done callbacks, once the APs ran their init.
 pub fn cpus_up<P: ConfigRegionAccess + Copy>(dies: &[Die<P>], delay: &mut impl DelayNs) {
     if smu::aps_ready(dies, delay).is_err() {
         fstart_log::error!("zeppelin: SMU messages after AP launch failed");
@@ -362,19 +330,14 @@ pub fn cpus_up<P: ConfigRegionAccess + Copy>(dies: &[Die<P>], delay: &mut impl D
     }
 }
 
-/// The PCI interrupt router, before enumeration.
 pub fn route_interrupts(fch: &impl FchHw, config: &Config) -> Result<(), &'static str> {
     irq::write_routing(fch.io(), config.fch.irq_routes).map_err(|_| "PCI interrupt routing")
 }
 
-/// After the resource allocation, before the board's final hook.
 pub fn after_resources(fch: &impl FchHw) {
     fstart_driver_amd::fch::acpimmio::acpi_ports(fch.acpi(), taishan::ACPI_PORTS);
 }
 
-/// The ReadyToBoot of the vendor firmware: the SATA controller of die 0 at
-/// `sata`, the other dies' FCHs and the FCH late init. The board's own
-/// ready-to-boot work runs after this, then [`end_of_post`].
 pub fn ready_to_boot<P: ConfigRegionAccess + Copy>(
     dies: &[Die<P>],
     fch: &impl FchHw,
@@ -387,7 +350,6 @@ pub fn ready_to_boot<P: ConfigRegionAccess + Copy>(
     taishan::late_init(fch);
 }
 
-/// The end of the vendor ReadyToBoot: the DF extended config off.
 pub fn end_of_post<P: ConfigRegionAccess + Copy>(dies: &[Die<P>]) {
     for die in dies {
         df::zp::disable_ext_cfg(&die.df());

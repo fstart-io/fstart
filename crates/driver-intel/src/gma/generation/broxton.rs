@@ -1,10 +1,3 @@
-//! Broxton Intel GMA generation support.
-//!
-//! This module carries Broxton DDI/PHY planning that mirrors the
-//! libgfxinit Broxton PLL programming model.  The plans are intentionally pure:
-//! callers can validate clock selection and register programming order without
-//! touching MMIO.
-
 #![expect(dead_code, reason = "no Broxton output uses these PLL plans yet")]
 
 use crate::gma::error::GmaError;
@@ -18,7 +11,6 @@ use crate::gma::regs::{
 };
 use crate::gma::types::{Generation, Port};
 
-/// Broxton generation marker.
 pub struct Broxton;
 
 impl sealed::Sealed for Broxton {}
@@ -37,27 +29,19 @@ fn map_gtt(ctx: &crate::gma::GmaContext<'_>) -> Result<(), GmaError> {
     Ok(())
 }
 
-/// Broxton DPLL selected from a DDI port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BxtDpll {
-    /// DPLL A for DDI/eDP A.
     A,
-    /// DPLL B for DDI B.
     B,
-    /// DPLL C for DDI C.
     C,
 }
 
-/// Broxton DDI display class for PLL allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BxtDisplayKind {
-    /// DisplayPort/eDP uses fixed link-rate PLL settings.
     Dp,
-    /// HDMI uses calculated DPLL settings.
     Hdmi,
 }
 
-/// Broxton DisplayPort link bandwidth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BxtDpBandwidth {
     /// 1.62 GHz link clock.
@@ -68,14 +52,11 @@ pub(crate) enum BxtDpBandwidth {
     Hbr2,
 }
 
-/// Broxton DPLL clock tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BxtPllClock {
     /// Fixed-point M2 divider as programmed by libgfxinit.
     pub m2: u64,
-    /// P1 divider.
     pub p1: u8,
-    /// P2 divider.
     pub p2: u8,
     /// VCO frequency in Hz.
     pub vco_hz: u64,
@@ -83,7 +64,6 @@ pub(crate) struct BxtPllClock {
     pub dotclock_hz: u64,
 }
 
-/// Register block for one Broxton port PLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BxtPllRegs {
     pub enable: usize,
@@ -101,14 +81,10 @@ pub(crate) struct BxtPllRegs {
     pub pcs_dw12_grp: usize,
 }
 
-/// Complete Broxton PLL programming plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BxtPllPlan {
-    /// Selected PLL.
     pub pll: BxtDpll,
-    /// Selected clock tuple.
     pub clock: BxtPllClock,
-    /// Ordered register operations matching libgfxinit's `Program_DPLL`.
     pub ops: [PortRegisterOp; BXT_PLL_OP_COUNT],
 }
 
@@ -144,7 +120,6 @@ const PORT_PLL_10_DCO_AMP_OVR_EN_H: u32 = BXT_PORT_PLL10::DCO_AMP_OVR_EN_H::SET.
 const PORT_PCS_LANE_STAGGER_MASK: u32 = BXT_PORT_PCS_DW12::LANE_STAGGER.val(0x1f).value;
 const PORT_PCS_LANE_STAGGER_STRAP_OVRD: u32 = BXT_PORT_PCS_DW12::LANE_STAGGER_STRAP_OVRD::SET.value;
 
-/// Resolve Broxton DPLL for a logical port, matching libgfxinit's DIGI_A/B/C map.
 pub(crate) const fn bxt_dpll_for_port(port: Port) -> Result<BxtDpll, GmaError> {
     match port {
         Port::Edp | Port::HdmiA | Port::DpA => Ok(BxtDpll::A),
@@ -154,7 +129,6 @@ pub(crate) const fn bxt_dpll_for_port(port: Port) -> Result<BxtDpll, GmaError> {
     }
 }
 
-/// Return register offsets for a Broxton port PLL.
 pub(crate) const fn bxt_pll_regs(pll: BxtDpll) -> BxtPllRegs {
     match pll {
         BxtDpll::A => BxtPllRegs {
@@ -205,7 +179,6 @@ pub(crate) const fn bxt_pll_regs(pll: BxtDpll) -> BxtPllRegs {
     }
 }
 
-/// Select a Broxton PLL clock for DP/eDP or HDMI.
 pub(crate) fn bxt_pll_clock(
     kind: BxtDisplayKind,
     dotclock_hz: u64,
@@ -217,7 +190,6 @@ pub(crate) fn bxt_pll_clock(
     }
 }
 
-/// Build a full Broxton PLL programming plan.
 pub(crate) fn bxt_pll_plan(
     port: Port,
     kind: BxtDisplayKind,

@@ -1,34 +1,4 @@
-//! The loading chain: read → verify → measure → decompress → place.
-//!
-//! Every load of firmware or payload bytes goes through these steps, each a
-//! type the next one needs:
-//!
-//! - [`read`] copies bytes from a [`BootMedia`] into memory the caller owns,
-//!   giving [`Unverified`] bytes;
-//! - [`Unverified::verify`] checks them against a digest, giving
-//!   [`Verified`] bytes: nothing parses or decodes bytes before this;
-//! - [`Verified::measure`] records them ([`Measure`]), giving [`Measured`]
-//!   bytes. Every load measures, or passes [`Measurement::NONE`];
-//! - [`Measured::decompress`] runs a [`Codec`] the caller chose into an
-//!   output buffer, giving new [`Unverified`] bytes to check against the
-//!   loaded digest;
-//! - [`place`] checks a destination against a [`MemoryPolicy`] before the
-//!   first write.
-//!
-//! The bytes verified, measured and used are the same: the chain reads into
-//! memory it then borrows until it hands the bytes on, so nothing in safe
-//! code can change them between the check and the use. Bytes that stay in
-//! the boot media, such as the static root of trust's own image, are
-//! [`InPlace`]: measuring them records what the media held at that moment.
-//!
-//! The codec is an argument: a stage that only loads stored data passes
-//! [`Stored`] and never links a decoder. Platforms select matching
-//! [`Compression`] values for the host plan and the stage's [`codec`].
-//! [`load_bootstrap`] composes the chain for a [`BootstrapDescriptor`].
-//!
-//! Descriptors imported from a handoff are trusted only because their producer
-//! was verified before entry and the handoff RAM remains protected. These APIs
-//! do not authenticate RAM, enforce flash write protection, or prevent rollback.
+//! Firmware loading chain: read -> verify -> measure -> decompress -> place.
 
 #![no_std]
 
@@ -52,17 +22,11 @@ pub enum LoadError {
     Decompression,
 }
 
-// ---------------------------------------------------------------------------
-// Digests and codecs
-// ---------------------------------------------------------------------------
-
-/// A digest the chain verifies bytes against.
 pub trait Digest {
     type Output: PartialEq;
     fn digest(bytes: &[u8]) -> Self::Output;
 }
 
-/// SHA-256: the digest of the FFS stored and loaded images.
 pub struct Sha256;
 
 impl Digest for Sha256 {
@@ -72,14 +36,9 @@ impl Digest for Sha256 {
     }
 }
 
-/// Decompression of verified bytes. A stage passes the codec it links; an
-/// image compressed in a way the codec does not handle fails to load
-/// ([`LoadError::Unsupported`]).
 pub trait Codec: Sync {
-    /// Whether this codec decodes `compression`. Checked before any read.
     fn supports(&self, compression: Compression) -> bool;
 
-    /// Decode `input`, compressed as `compression`, into exactly `output`.
     fn decompress(
         &self,
         compression: Compression,
@@ -88,7 +47,6 @@ pub trait Codec: Sync {
     ) -> Result<(), LoadError>;
 }
 
-/// No decoder: stored (uncompressed) images only.
 pub struct Stored;
 
 impl Codec for Stored {
@@ -101,7 +59,6 @@ impl Codec for Stored {
     }
 }
 
-/// LZ4 block decompression.
 pub struct Lz4;
 
 impl Codec for Lz4 {
@@ -212,19 +169,12 @@ pub const fn codec(compression: Compression) -> &'static dyn Codec {
     }
 }
 
-// ---------------------------------------------------------------------------
-// The chain
-// ---------------------------------------------------------------------------
-
-/// Bytes read or decoded but not checked yet.
 #[must_use]
 pub struct Unverified<'a>(&'a mut [u8]);
 
-/// Bytes that matched their digest. Only these are measured.
 #[must_use]
 pub struct Verified<'a>(&'a [u8]);
 
-/// Verified bytes that were measured. Only these are decoded or handed on.
 #[must_use]
 pub struct Measured<'a>(&'a [u8]);
 
@@ -250,12 +200,10 @@ pub fn read<'a>(
 }
 
 impl<'a> Unverified<'a> {
-    /// Bytes the caller already holds (a decoder's output).
     pub fn new(bytes: &'a mut [u8]) -> Self {
         Self(bytes)
     }
 
-    /// Check the bytes against `expected`; `error` names the failure.
     pub fn verify<D: Digest>(
         self,
         expected: &D::Output,
@@ -270,7 +218,6 @@ impl<'a> Unverified<'a> {
 }
 
 impl<'a> Verified<'a> {
-    /// Record these bytes as `measurement`.
     pub fn measure(self, measurement: &Measurement<'_>) -> Measured<'a> {
         measurement.record(self.0);
         Measured(self.0)
@@ -282,7 +229,6 @@ impl<'a> Measured<'a> {
         self.0
     }
 
-    /// Decode into `output` with `codec`: the result is checked again.
     pub fn decompress<'o>(
         self,
         codec: &dyn Codec,
@@ -301,7 +247,6 @@ impl<'a> Measured<'a> {
 pub struct InPlace<'a>(&'a [u8]);
 
 impl<'a> InPlace<'a> {
-    /// `len` bytes at `offset` of memory-mapped `media`.
     pub fn new(
         media: &'a (impl BootMedia + ?Sized),
         offset: u64,
@@ -316,17 +261,14 @@ impl<'a> InPlace<'a> {
         media.map(start, len).map(Self).ok_or(LoadError::Io)
     }
 
-    /// Bytes the boot media maps, already found.
     pub fn mapped(bytes: &'a [u8]) -> Self {
         Self(bytes)
     }
 
-    /// The flash address of the bytes, for the event's base.
     pub fn address(&self) -> u64 {
         self.0.as_ptr() as u64
     }
 
-    /// Check the bytes against `expected`.
     pub fn check<D: Digest>(self, expected: &D::Output) -> Result<Self, LoadError> {
         if D::digest(self.0) == *expected {
             Ok(self)
@@ -335,17 +277,12 @@ impl<'a> InPlace<'a> {
         }
     }
 
-    /// Record the bytes the media holds now as `measurement`.
     pub fn measure(self, measurement: &Measurement<'_>) {
         measurement.record(self.0);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Placement
-// ---------------------------------------------------------------------------
-
-/// Half-open physical memory window, provided by trusted platform code.
+/// Half-open physical memory window `[start, start + size)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryWindow {
     pub start: u64,
@@ -413,10 +350,6 @@ pub fn place(
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// Bootstrap descriptors
-// ---------------------------------------------------------------------------
 
 /// Only created after exact initialized destination bytes have been verified.
 #[derive(Debug)]
@@ -639,7 +572,6 @@ mod proofs {
                 && end <= end_u128(*w))
         );
         for r in policy.reserved {
-            // No byte of the accepted range lies in any reservation.
             assert!(fits(*r));
             assert!(r.size == 0 || end <= u128::from(r.start) || u128::from(start) >= end_u128(*r));
         }
@@ -683,7 +615,6 @@ mod proofs {
         let in_start = u128::from(input.start);
         let in_end = in_start + u128::from(input.size);
 
-        // The whole footprint is addressable without wrap.
         assert!(limit <= u128::from(u64::MAX));
         assert!(d.loaded_size != 0 && input.size == d.stored_size && input.size != 0);
         assert!(out_end <= limit && in_start >= base && in_end <= limit);
@@ -697,7 +628,6 @@ mod proofs {
                 u128::from(footprint),
                 u128::from(d.loaded_size) + u128::from(d.stored_size)
             );
-            // Scratch starts where output ends: disjoint half-open intervals.
             assert!(in_start >= out_end);
         }
     }

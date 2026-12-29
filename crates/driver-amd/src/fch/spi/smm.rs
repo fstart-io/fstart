@@ -64,7 +64,6 @@ register_structs! {
     }
 }
 
-/// SPI100 SMM error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Busy,
@@ -239,7 +238,6 @@ impl<T: Timer> SmmFlash<T> {
         }
     }
 
-    /// Read `buf.len()` bytes starting at region-relative `rel`.
     pub fn read(&self, rel: u32, buf: &mut [u8]) -> Result<(), Error> {
         let base = self
             .extent

@@ -20,8 +20,6 @@ impl Tsc {
         self.mhz.get()
     }
 
-    /// The TSC at the frequency of its P-state, `None` if the P-state is
-    /// disabled.
     pub fn measured(msr: &impl fstart_arch::x86::cpu::msr::MsrAccess) -> Option<Self> {
         fstart_arch::x86::cpu::amd::msr::tsc_mhz(msr)
             .and_then(NonZeroU32::new)
@@ -73,10 +71,8 @@ impl fstart_core::services::Timer for Tsc {
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
-    //! Delays for tests.
     use super::DelayNs;
 
-    /// Hands every microsecond delay to a closure: `Delay(|us| ...)`.
     #[derive(Clone, Copy)]
     pub struct Delay<F: FnMut(u32)>(pub F);
     impl<F: FnMut(u32)> DelayNs for Delay<F> {
@@ -87,11 +83,9 @@ pub mod testing {
             (self.0)(us)
         }
     }
-    /// No delay at all.
     pub fn none() -> Delay<impl FnMut(u32)> {
         Delay(|_| {})
     }
-    /// Adds up the delays, in microseconds.
     #[derive(Debug, Default, Clone, Copy)]
     pub struct Elapsed(pub u64);
     impl DelayNs for Elapsed {

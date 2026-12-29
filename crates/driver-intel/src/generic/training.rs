@@ -1,8 +1,3 @@
-//! Pure hashing of driver-supplied memory-training hardware and policy facts.
-//!
-//! Chipset drivers own discovery. Platform flows own cache acceptance and the
-//! decision to reset on resume failure; this module performs no hardware I/O.
-
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy)]

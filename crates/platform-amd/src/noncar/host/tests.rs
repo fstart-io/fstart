@@ -27,8 +27,6 @@ impl Board for ZeppelinBoard {
     }
 }
 
-/// The plan of `B` with the selection's options parsed as the plan
-/// runner parses them.
 fn resolve<B: Board>(selection: BuildSelection) -> Result<BuildPlan, String> {
     let options = selection.options().map_err(|e| e.to_string())?;
     crate::host::resolve_board::<B>(&selection, &options).map_err(|e| e.to_string())
@@ -96,7 +94,6 @@ fn picasso_ui_reserves_the_larger_reset_image_and_entry() {
     assert_eq!(expectations.symbols["_sp3_page_tables"], 0x0202_0000);
     assert_eq!(picasso::LAYOUT.early.end(), 0x0340_0000);
     assert_eq!(picasso::LAYOUT.image.end(), picasso::LAYOUT.early.end());
-    // The shared entry: firmware RAM below the image, the image in place.
     assert_eq!(expectations.runtime[1].base, 0x0200_0000);
     assert_eq!(expectations.runtime[1].size, 0x100_0000);
     let script = unit.linker_script.as_ref().unwrap();
@@ -105,8 +102,6 @@ fn picasso_ui_reserves_the_larger_reset_image_and_entry() {
     assert!(script.contains("PAGES (rw)  : ORIGIN = 0x2020000, LENGTH = 0x2000"));
 }
 
-/// A blob directory in a deeply nested checkout: longer than any
-/// fixed-size field of the plan.
 fn nested_blobs(name: &str) -> String {
     let nested = "a-deeply-nested-checkout/".repeat(12);
     format!("/home/someone/{nested}target/fstart-blobs/{name}/0123456789abcdef-01234567")
@@ -157,8 +152,6 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     assert!(
         matches!(&ffs.microcode, Some(MicrocodeConfig::Amd(m)) if m.files[..] == ["/inputs/blobs/ucode.bin"])
     );
-    // The plan, and the units compiled from it, name no host directory:
-    // the same blobs anywhere make the same plan.
     let json = serde_json::to_string(&plan).unwrap();
     assert!(!json.contains("a-deeply-nested-checkout"), "{json}");
     let mut elsewhere = selection.clone();
@@ -167,7 +160,6 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
         serde_json::to_string(&resolve::<PicassoBoard>(elsewhere).unwrap()).unwrap(),
         json
     );
-    // The tables are for another SoC.
     selection.manifests.board["amd"]["soc"] = "zeppelin".into();
     assert!(resolve::<PicassoBoard>(selection).is_err());
 }
@@ -229,7 +221,6 @@ fn zeppelin_packs_a_two_level_native_image() {
     assert!(
         matches!(&plan.ffs_assembly().unwrap().microcode, Some(MicrocodeConfig::Amd(m)) if m.files.len() == 1)
     );
-    // A vendor image is no option: it only donates blobs.
     let mut vendor = selection;
     vendor.options.remove("blobs");
     vendor.set_option("image-config", "vendor.rom");

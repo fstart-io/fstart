@@ -231,7 +231,6 @@ fn a_second_knob_with_a_known_key_is_not_resolved() {
     let stored = source(&[("power_on_after_fail", Ok(0))]);
     resolve(&KNOBS, &stored, &mut config, &mut report);
     assert_eq!(config.power, 0);
-    // The same knobs again: every key is taken, nothing changes.
     let mut again = BOARD;
     resolve(&KNOBS, &stored, &mut again, &mut report);
     assert_eq!(again, BOARD);
@@ -277,7 +276,6 @@ fn resolve_each_needs_no_report() {
             }
         ))
     ));
-    // The same set, rejected as a whole: the board's values, reported so.
     let mut config = BOARD;
     let mut rejected = 0;
     resolve_each(
@@ -310,7 +308,6 @@ fn kinds_check_their_values() {
     assert!(Kind::Enum(WIDTH).contains(8) && !Kind::Enum(WIDTH).contains(2));
 }
 
-/// A CFR record: tag, the header words after the size, children.
 #[derive(Debug)]
 struct Record {
     tag: u32,
@@ -323,8 +320,6 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
 }
 
-/// Parse records the way coreboot's payloads do: every record is tag,
-/// size, a fixed header for its tag, then child records.
 fn parse(mut b: &[u8]) -> Vec<Record> {
     let mut out = Vec::new();
     while !b.is_empty() {
@@ -393,7 +388,6 @@ fn cfr_has_one_form_per_page_with_board_defaults() {
     let power = &forms[0].children[1];
     assert_eq!(power.tag, 3);
     assert_eq!(text(&power.children, 7), "power_on_after_fail");
-    // Default: the board's value, not the override.
     assert_eq!(u32_at(&power.header, 20), 2);
     let values: Vec<_> = power
         .children
@@ -413,7 +407,6 @@ fn cfr_has_one_form_per_page_with_board_defaults() {
     assert!(help.contains("Unavailable: fused off."), "{help}");
     assert!(help.contains("Stored value 4 not applied"), "{help}");
 
-    // Object IDs are unique and nonzero.
     let mut ids: Vec<u64> = forms
         .iter()
         .flat_map(|f| {
@@ -472,21 +465,16 @@ mod cmos {
         assert!(cmos.valid());
         assert_eq!(cmos.read("debug_level"), Ok(Some(4)));
         assert_eq!(cmos.read("power_on_after_fail"), Ok(None));
-        // The checksum: the byte sum, big-endian in the last two bytes.
         let sum: u16 = (0x40..0x4e).map(|i| u16::from(bank.read(i))).sum();
         assert_eq!([bank.read(0x4e), bank.read(0x4f)], sum.to_be_bytes());
-        // Bytes outside the window keep their contents.
         assert_eq!(bank.read(0x3f), 0x77);
         assert_eq!(bank.read(0x50), 0x77);
-        // Later writes keep and replace records.
         assert_eq!(cmos.write("power_on_after_fail", 0x1_0002), Ok(()));
         assert_eq!(cmos.write("debug_level", 7), Ok(()));
         assert_eq!(cmos.read("debug_level"), Ok(Some(7)));
         assert_eq!(cmos.read("power_on_after_fail"), Ok(Some(0x1_0002)));
-        // A cleared CMOS is unset again.
         bank.write(0x45, 0xaa);
         assert_eq!(cmos.read("debug_level"), Ok(None));
-        // All-zero CMOS sums to its zero checksum: valid and empty.
         let zero = Bank(RefCell::new([0; 128]));
         assert_eq!(Cmos::new(WINDOW, &zero).read("debug_level"), Ok(None));
     }
@@ -495,7 +483,6 @@ mod cmos {
     fn records_fill_the_window_and_no_further() {
         let bank = Bank(RefCell::new([0; 128]));
         let cmos = Cmos::new(WINDOW, &bank);
-        // 14 record bytes: four records of a small value (3 bytes each) fit.
         assert_eq!(WINDOW.capacity(), 14);
         for key in ["a", "b", "c", "d"] {
             assert_eq!(cmos.write(key, 1), Ok(()));
@@ -503,7 +490,6 @@ mod cmos {
         assert_eq!(cmos.write("e", 1), Err(WriteError::Full));
         assert_eq!(cmos.read("d"), Ok(Some(1)));
         assert_eq!(cmos.read("e"), Ok(None));
-        // A removed record's bytes are free again; removing twice is fine.
         assert_eq!(cmos.remove("b"), Ok(()));
         assert_eq!(cmos.remove("b"), Ok(()));
         assert_eq!(cmos.read("b"), Ok(None));
@@ -524,7 +510,6 @@ mod cmos {
             assert_eq!(cmos.write("volume", value), Ok(()));
             assert_eq!(cmos.read("volume"), Ok(Some(value)));
         }
-        // A record written with its value after the hash reads the same.
         let [low, high] = hash("wlan").to_le_bytes();
         for (i, byte) in [1, low, high, 1].into_iter().enumerate() {
             bank.write(0x40 + i as u8, byte);
@@ -535,7 +520,6 @@ mod cmos {
         bank.write(0x4e, high);
         bank.write(0x4f, low);
         assert_eq!(cmos.read("wlan"), Ok(Some(1)));
-        // Removing from a window that holds nothing leaves it unset.
         let unset = Bank(RefCell::new([0x77; 128]));
         let cmos = Cmos::new(WINDOW, &unset);
         assert_eq!(cmos.remove("wlan"), Ok(()));

@@ -1,16 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Phoenix and Hawk Point on the flow.
-//!
-//! [`crate::soc::Init::init_fch`] checks the CPU and its SMU, then come
-//! the data fabric's routes to the root complex and the NBIO early init
-//! (`fabric`), MPIO, the GPU's DRAM map, the SMU and every thread, then
-//! SMM, PCI, the PSP's late commands and the tables to the payload.
-//!
-//! The composer keeps the vendor's PSP firmware and fits the stage in a
-//! free range. Where the PSP puts the stage and the APOB in DRAM, the
-//! flash part and the space for the FFS and the variable store on its
-//! lower page are the board's ([`Placement`], [`Flash`]): its vendor's
-//! image decides them. See `docs/amd-phoenix.md`.
 pub mod acpi;
 mod chip;
 mod cpu;
@@ -45,16 +33,12 @@ const IMAGE_SLOTS: ImageSlots = ImageSlots {
     psp_id: 0xbc0d_0400,
 };
 
-/// A command to Phoenix's PSP leaves the flags of its command register as
-/// they read.
 #[cfg(any(feature = "smm", all(feature = "bundle", target_os = "none")))]
 const PSP_FLAGS: fstart_driver_amd::psp::Flags = fstart_driver_amd::psp::Flags::Kept;
 
-/// The flash Phoenix booted from.
 #[cfg(feature = "media")]
 pub(crate) type Media = crate::media::Booted<ImageSlots>;
 
-/// Die 0's SMU mailbox handle for Phoenix.
 pub(super) fn smu(
     ctx: &crate::soc::Ctx<'_, Phoenix>,
 ) -> fstart_driver_amd::smu::Smu<fstart_pci::ecam::GlobalEcam, fstart_driver_amd::ccx::tsc::Tsc> {
@@ -67,7 +51,6 @@ pub(super) fn smu(
     )
 }
 
-/// The console on FCH UART `uart`.
 pub const fn console(uart: ConsoleUart) -> Ns16550Config {
     Ns16550Config {
         regs: AccessMode::Mmio {
@@ -85,9 +68,6 @@ pub const fn console(uart: ConsoleUart) -> Ns16550Config {
 /// so the stage probes the EFS.
 pub(super) const ROM2: Region = Region::new(0xff00_0000, 0x100_0000);
 
-/// The board's flash part and the space the board selects in its lower
-/// page. The composer checks both windows against the donor's retained
-/// directories and blobs.
 #[derive(Debug, Clone, Copy)]
 pub struct Flash {
     size: u32,
@@ -96,8 +76,6 @@ pub struct Flash {
 }
 
 impl Flash {
-    /// A part of `size` bytes, one or two of ROM2's pages, with a
-    /// page-relative FFS followed by the sector-aligned variable store.
     #[inline]
     pub const fn new(size: u32, offset: u32, ffs_size: u32, nvram_size: u32) -> Self {
         let ffs = Region::new(offset as u64, ffs_size as u64);
@@ -108,43 +86,29 @@ impl Flash {
         Self { size, ffs, nvram }
     }
 
-    /// The size of the part.
     pub const fn size(&self) -> u32 {
         self.size
     }
 
-    /// Resolve both offsets against the same ROM2 or ROM3 mapping.
     pub fn windows(&self, base: u64) -> (Region, Region) {
         let at = |r: Region| Region::new(base + r.base, r.size);
         (at(self.ffs), at(self.nvram))
     }
 }
 
-/// Where the board's vendor firmware has the PSP put the stage and the
-/// APOB in DRAM: its BIOS directory (entries 62h and 61h) and its ABL
-/// decide them, so they are the board's, not the SoC's.
 #[derive(Debug, Clone, Copy)]
 pub struct Placement {
-    /// The stage's layout: the reset image, the firmware's own DRAM below
-    /// it and the ROM2 window.
     pub layout: Layout,
-    /// Where the PSP writes the APOB.
     pub apob: Region,
 }
 
 impl Placement {
-    /// The stage's BSS and AP stacks, its heap, its stack and the buffer
-    /// for deferred EFI variable writes, in this order below the image.
     const DATA: u64 = 0x10_0000;
     const HEAP: u64 = 0x48_0000;
     const STACK: u64 = 0xc_0000;
     const DEFERRED: u64 = 0x2_0000;
-    /// The PSP may make the APOB up to 256 KiB.
     const APOB: u64 = 0x4_0000;
 
-    /// The reset image where the PSP copies it (`image`, which ends on a
-    /// 64 KiB boundary) and the APOB at `apob`. The firmware's own DRAM
-    /// goes below the image, with 64 KiB for the page tables first.
     #[inline]
     pub const fn new(image: Region, apob: u64) -> Self {
         let deferred = (image.base & !0xffff) - Self::DEFERRED;
@@ -172,15 +136,11 @@ impl Placement {
         Self { layout, apob }
     }
 
-    /// Reserved DRAM buffer for CrabEFI's deferred runtime variable
-    /// writes: between the stack and the image.
     pub const fn deferred_buffer(&self) -> Region {
         Region::new(self.layout.stack.end(), Self::DEFERRED)
     }
 }
 
-/// Base address of the lower 16 MiB flash page: ROM2 if it holds the EFS at
-/// `+0x20000`, otherwise the matching half of ROM3 above 4 GiB.
 #[cfg(any(test, all(feature = "bundle", target_os = "none")))]
 fn lower_page(read: impl Fn(u64) -> u32) -> Result<u64, &'static str> {
     use fstart_driver_amd::fch::rom3;
@@ -291,9 +251,6 @@ impl crate::flow::Soc for Phoenix {
     #[cfg(not(feature = "media"))]
     type Flow = ();
 
-    /// The APOB where the PSP's directory puts it, the e820 with the
-    /// firmware's DRAM and TSEG reserved, WB DRAM and WP flash, then the
-    /// FFS of the layout.
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn map(
         hw: &mut crate::soc::Hw<Self>,
@@ -364,7 +321,6 @@ impl crate::flow::Soc for Phoenix {
         })
     }
 
-    /// The GPU's VFCT, if it is the legacy VGA display.
     fn init_display(
         silicon: &mut crate::flow::Silicon<Self>,
         ctx: &crate::flow::Ctx<'_, Self>,
@@ -444,10 +400,6 @@ impl crate::flow::Soc for Phoenix {
     }
 }
 
-/// The host data of a board with Phoenix and up to `max_cpus` CPUs: the
-/// stage and the FFS where the board's configuration places them, in the
-/// flash of the vendor image `--donor` names (Phoenix's blob table), its
-/// PSP firmware kept as it is.
 #[cfg(feature = "host")]
 pub fn host(max_cpus: u16, config: &Config) -> crate::host::Host {
     use crate::host::{Host, Image, vendor};

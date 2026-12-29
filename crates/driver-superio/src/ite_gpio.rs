@@ -6,7 +6,6 @@ use tock_registers::{interfaces::ReadWriteable, register_bitfields};
 
 register_bitfields![u8, GPIO_PINS [ PINS OFFSET(0) NUMBITS(8) [] ]];
 
-/// Chip differences within this verified GPIO register layout.
 pub trait IteGpioChip: SuperIoChip + Copy + core::fmt::Debug {
     const MAX_GPIO: u8;
     const HAS_GP15: bool;

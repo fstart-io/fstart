@@ -17,7 +17,6 @@ pub const IOMS: [u8; 4] = [0x18, 0x19, 0x1A, 0x1B];
 pub const PRIMARY_IOMS: u8 = 0x1B;
 /// CCM0: the instance whose CfgAddressMap copy AGESA reads (SOC_DF §3.1).
 pub const CCM0: u8 = 0x10;
-/// CCM instances.
 pub const CCMS: core::ops::RangeInclusive<u8> = 0x10..=0x17;
 /// The component (type 4) whose DRAM map and hole AGESA reads (§3.6).
 pub const PIE: u8 = 0x1E;
@@ -59,7 +58,6 @@ pub const SCRUB_THRESHOLDS: [u64; 16] = [
     2_620_000, 5_240_000, 10_490_000, 20_970_000,
 ];
 
-/// Fabric ID of `component` on `socket`.
 pub const fn fabric_id(socket: u8, component: u8) -> u16 {
     ((socket as u16) << 5) + component as u16
 }
@@ -172,7 +170,6 @@ pub const CS_F2X6C: DfReg = DfReg::new(2, 0x6C);
 /// CCM F4xC8 (Rome; Milan skips it).
 pub const CCM_F4XC8: DfReg = DfReg::new(4, 0xC8);
 
-/// The DF3 layout.
 pub enum Df3 {}
 
 impl Version for Df3 {
@@ -562,7 +559,6 @@ mod tests {
         assert_eq!(m.get(0, Some(0x0A), 2, 0x48), 0x8682_00F1);
         pie_ras(&df, 1, RasFields::default(), true);
         assert_eq!(m.get(0, Some(1), 6, 0x1F0), 0);
-        // Fields B = 6, bit 3 clear, rest kept.
         assert_eq!(m.get(0, Some(0x18), 0, 0x3F8), 0xFE_EEF7);
     }
 }

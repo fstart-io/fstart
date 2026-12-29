@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A PCI root bridge of the fabric (a die's root complex, an IOMS
-//! quadrant) as a PCI root: what the DF routes to it and what that is for.
-//! The allocator and the ACPI host bridge both take it from here
-//! ([`planned`]), from the DF plan the silicon init programmed (SOC_DF
-//! §3.4, NBIO_SMU §3.2), or from the plan of the routes another agent
-//! programmed ([`routed`]).
+//! Data Fabric root bridges as PCI roots (SOC_DF §3.4, NBIO_SMU §3.2).
 use super::map::RootComplex;
 use super::plan::{Pools, RootBridgePlan, Window as PlanWindow};
 use fstart_pci::PciRole::{self, Forwarded, Own};
@@ -19,7 +14,6 @@ const FIXED_MMIO: u64 = 0xfec0_0000;
 /// cannot hold MMIO (coreboot `DF_RESERVED_TOP_12GB_MMIO_SIZE`).
 const FABRIC_RESERVED: u64 = (1 << 48) - (12 << 30);
 
-/// A root bridge of the fabric as a PCI root.
 pub type Root = PciRoot;
 
 /// The plan of a root complex whose routes another agent programmed
@@ -38,8 +32,6 @@ pub fn routed(
     non_pci: PlanWindow,
 ) -> Option<RootBridgePlan> {
     let below_4g = |&(base, size): &(u64, u64)| base + size <= 1 << 32;
-    // The routes below 4 GiB, abutting ones joined: the main window and a
-    // second one at most.
     let mut low = heapless::Vec::<(u64, u64), 2>::new();
     let mut routes_below: heapless::Vec<(u64, u64), { super::map::MMIO_PAIRS }> =
         routes.mmio.iter().copied().filter(below_4g).collect();
@@ -55,7 +47,6 @@ pub fn routed(
     if above_4g.next().is_some() {
         return None;
     }
-    // The window ending highest is the main one, as on the planner's primary.
     low.sort_unstable_by_key(|&(base, size)| core::cmp::Reverse(base + size));
     let (below, second) = (low.first(), low.get(1));
     let window = |&(base, size): &(u64, u64), limit: u64| {
@@ -98,8 +89,6 @@ pub fn routed(
     })
 }
 
-/// The span of the PCI pools (prefetch then non-prefetch, contiguous by
-/// construction of the planner) of a window.
 fn pci_span(pools: &Pools) -> PlanWindow {
     let base = pools.prefetch.base.min(pools.non_prefetch.base);
     let end = pools.prefetch.end().max(pools.non_prefetch.end());
@@ -121,7 +110,6 @@ pub fn planned(rb: &RootBridgePlan, pci: &PciRootInfo) -> Option<Root> {
     planned_in(rb, pci, 1)
 }
 
-/// The bytes of one PCI segment's ECAM (256 buses).
 const SEGMENT_ECAM_SIZE: u64 = fstart_pci::ecam::SEGMENT_SIZE as u64;
 
 /// Segment `segment` of an ECAM window whose first segment is `first`:
@@ -180,7 +168,6 @@ pub fn planned_in(rb: &RootBridgePlan, first: &PciRootInfo, segments: u16) -> Op
             mmio(Own, pools.non_pci),
         ]
     };
-    // What only the primary has: the ECAM window.
     let primary = |size: u64| if rb.primary { size } else { 0 };
     PciRoot::new(
         PciRootInfo {
@@ -192,8 +179,6 @@ pub fn planned_in(rb: &RootBridgePlan, first: &PciRootInfo, segments: u16) -> Op
             .chain(rb.io_pool.map(|pool| io(PciRole::Window, pool)))
             .chain([mmio(Forwarded, rb.below)])
             .chain(pools(&rb.below_pools))
-            // The primary's second window below 4 GiB, after its pools: PCI
-            // devices get it whole.
             .chain(rb.second_below.map(|window| mmio(PciRole::Window, window)))
             .chain(rb.above.map(|route| mmio(Forwarded, route)))
             .chain(rb.above_pools.iter().flat_map(pools))
@@ -209,7 +194,6 @@ mod tests {
     use crate::df::plan::{Pools, Window};
     use fstart_pci::PciWindowKind;
 
-    /// Milan's segment: ECAM at 0xE000_0000, 256 buses.
     fn segment() -> PciRootInfo {
         PciRootInfo {
             segment: 0,
@@ -259,7 +243,6 @@ mod tests {
         let spans = |ranges: &[fstart_pci::PciWindow]| -> Vec<_> {
             ranges.iter().map(|r| (r.kind, r.base, r.end())).collect()
         };
-        // `_CRS`: the routes without the non-PCI pools.
         assert_eq!(
             spans(root.forwarded()),
             [
@@ -268,18 +251,14 @@ mod tests {
                 (Mmio, 0x100_2020_0000, 0x140_0000_0000),
             ]
         );
-        // The allocator: the PCI pools.
         assert_eq!(
             spans(root.allocatable()),
             [
                 (Io, 0x1000, 0x4000),
                 (Mmio, 0xa000_0000, 0xaf00_0000),
-                // The test plan's pools stop short of the routed window.
                 (Mmio, 0x100_2020_0000, 0x130_3020_0000),
             ]
         );
-        // The motherboard device: the non-PCI pools and, on the primary,
-        // the ECAM window of the segment.
         assert_eq!(
             spans(root.motherboard()),
             [
@@ -288,9 +267,6 @@ mod tests {
                 (Mmio, 0xe000_0000, 0xf000_0000),
             ]
         );
-        // Another root bridge does not own the ECAM window. The last one
-        // has the rest of the DF's I/O space routed to it: the ports end at
-        // 64 Ki.
         let last = RootBridgePlan {
             primary: false,
             io: Some(Window::new(0xd000, 0x200_0000 - 0xd000)),
@@ -306,9 +282,6 @@ mod tests {
         planned(plan, &segment()).unwrap()
     }
 
-    /// A single die (one root bridge, TOM at 2 GiB): the leftover below the
-    /// ECAM is the primary's second low window, and BARs may go there once
-    /// the pools above the ECAM are full.
     #[test]
     fn the_second_low_window_is_for_pci_devices() {
         use PciWindowKind::Mmio;
@@ -319,12 +292,9 @@ mod tests {
             .filter(|r| r.kind == Mmio && r.base < 1 << 32)
             .map(|r| (r.base, r.end()))
             .collect();
-        // It abuts the pools above it: one range up to the non-PCI pool.
         assert_eq!(allocatable, [(0x8000_0000, 0xaf00_0000)]);
     }
 
-    /// Picasso: the ABL routes one window below the fixed MMIO, the ECAM
-    /// and the SMU's MMIO inside it; the root is that window without them.
     #[test]
     fn routed_window_without_ecam_and_non_pci() {
         use crate::df::map::RootComplex;
@@ -373,13 +343,11 @@ mod tests {
                 (Mmio, 0xf800_0000, 0xfc00_0000)
             ]
         );
-        // The same window as two abutting routes is the same root.
         let mut split = routes.clone();
         split.mmio = [(0xd000_0000, 0x2800_0000), (0xf800_0000, 0x06c0_0000)]
             .into_iter()
             .collect();
         assert_eq!(routed(&split, 0, &pci, smu), Some(plan));
-        // A second, disjoint window below 4 GiB is the plan's second one.
         let mut two = routes.clone();
         two.mmio.push((0x8000_0000, 0x1000_0000)).unwrap();
         let second = routed(&two, 0, &pci, smu).unwrap();
@@ -388,7 +356,6 @@ mod tests {
             second.second_below,
             Some(Window::new(0x8000_0000, 0x1000_0000))
         );
-        // Three are more than a plan holds.
         two.mmio.push((0x6000_0000, 0x1000_0000)).unwrap();
         assert_eq!(routed(&two, 0, &pci, smu), None);
     }
@@ -404,7 +371,6 @@ mod tests {
         assert_eq!(super::segment(&first, 2), Some(first));
         let next = super::segment(&first, 3).unwrap();
         assert_eq!((next.ecam_base, next.bus_end), (0x1000_1000_0000, 0xff));
-        // Before the first: not in the window.
         assert_eq!(super::segment(&first, 1), None);
         let top = PciRootInfo {
             ecam_base: u64::MAX - 0xfff_ffff,

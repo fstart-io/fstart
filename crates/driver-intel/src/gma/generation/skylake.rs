@@ -1,12 +1,9 @@
-//! Skylake/Kabylake Intel GMA generation support.
-
 use crate::gma::error::GmaError;
 use crate::gma::generation::{GenerationOps, sealed};
 mod scanout;
 use crate::gma::mmio::Mmio;
 use crate::gma::types::{Generation, Pipe, Port};
 
-/// Skylake generation marker.
 pub struct Skylake;
 
 impl sealed::Sealed for Skylake {}

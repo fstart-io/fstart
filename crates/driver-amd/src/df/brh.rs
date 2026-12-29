@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Breithorn's DF4 discovery: V241 AmdSocSp5BrhPei topology and bus-map
-//! readers (0x75d32f1a and 0x75d32d6a). No config-map writes here.
+//! Breithorn DF4 discovery (V241 AmdSocSp5BrhPei 0x75d32f1a, 0x75d32d6a).
 use super::{
     DfReg,
     v4::{self, BusRoute, Df},
@@ -251,7 +250,6 @@ pub fn dram_domains_multi<P: ConfigRegionAccess>(
     Some(ranges)
 }
 
-/// Read the DF state left by the PSP on a single-socket Brh system.
 pub fn roots_1p<P: ConfigRegionAccess>(
     df: &Df<P>,
     model_zero: bool,
@@ -267,7 +265,6 @@ pub fn roots_1p<P: ConfigRegionAccess>(
     bind(&ids, &routes, order)
 }
 
-/// Read the DF state left by the PSP on a 1P or 2P Brh system.
 pub fn roots_multi<P: ConfigRegionAccess>(
     sockets: u8,
     df_of: impl Fn(u8) -> Df<P>,

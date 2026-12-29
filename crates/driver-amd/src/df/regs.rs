@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Data Fabric registers whose layout DF2 (Raven, ZP) and DF3 (Rome,
-//! Milan) share. Names follow the public PPR/Linux/illumos names where they
-//! exist; registers only seen as vendor values keep their `FnxOff` name.
+//! Data Fabric registers shared by DF2 and DF3.
 use super::DfReg;
 use tock_registers::register_bitfields;
 
@@ -77,7 +75,6 @@ pub const CFG_ACCESS_CTRL: DfReg<CFG_ACCESS_CTRL::Register> = DfReg::new(4, 0x44
 pub const PIE_RAS_STATUS_LO: DfReg = DfReg::new(6, 0x1F0);
 pub const PIE_RAS_STATUS_HI: DfReg = DfReg::new(6, 0x1F4);
 
-/// Strides of the register arrays.
 pub const MMIO_STRIDE: u16 = 0x10;
 pub const IO_STRIDE: u16 = 8;
 pub const CFG_MAP_STRIDE: u16 = 4;

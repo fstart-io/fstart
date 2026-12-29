@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMBIOS tables of the die SoCs ([`crate::smbios`]): one socket, the
-//! DRAM ranges of the APOB's memory map, what the board attaches to the
-//! DXIO engines, built into reserved firmware memory.
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -9,9 +6,6 @@ use fstart_acpi::smbios::Attached;
 use fstart_driver_amd::dxio::{Descriptor, EngineType};
 use fstart_pci::PciAddress;
 
-/// The PCIe ports of `descriptors[die]` the board attached something to:
-/// each with its bridge on the root bus `roots[die]`, `(segment, bus)`,
-/// and its lanes.
 pub fn ports(
     descriptors: &[&'static [Descriptor]],
     roots: &[(u16, u8)],
@@ -43,7 +37,6 @@ mod stage {
         sysmap,
     };
 
-    /// Build the tables; returns their entry point's address.
     pub fn install<S: DieSoc>(
         identity: &fstart_acpi::smbios::SmbiosIdentity<'_>,
         ctx: &Ctx<'_, S>,
@@ -103,8 +96,6 @@ mod tests {
     static SLOT: Attached<'static> = Attached::Slot(SystemSlot::new("PCIE_1"));
     static M2: Attached<'static> = Attached::Slot(SystemSlot::new("M.2"));
 
-    /// MJ11-EC1-like engines: SATA lanes, an M.2 x4, an untagged port and
-    /// a slot split x8/x8; a second die with nothing attached.
     #[test]
     fn the_attached_ports_with_their_bridges_and_lanes() {
         static DIE0: [Descriptor; 5] = [

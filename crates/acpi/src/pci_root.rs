@@ -1,16 +1,4 @@
-//! The ACPI view of a PCI root bridge, from the [`PciRoot`] the allocator
-//! was built from and from nothing else.
-//!
-//! [`crs`] is the host bridge's `_CRS`: what the bridge forwards. An OS
-//! takes every address descriptor in it for a window it may give to PCI
-//! devices (the consumer/producer bit is ignored in Word, DWord and QWord
-//! descriptors), so what the chipset decodes itself is not in it: the
-//! configuration ports are a fixed I/O descriptor, and the ECAM window and
-//! the chipset's own registers are in [`motherboard`], a `PNP0C02` device
-//! next to the bridge.
-//!
-//! A platform whose tables come from elsewhere (QEMU's own, a device tree)
-//! describes its root bridge for the allocator only and uses neither.
+//! ACPI `_CRS` and `PNP0C02` motherboard-resource builders derived from [`PciRoot`].
 
 use alloc::vec::Vec;
 use core::ops::RangeInclusive;

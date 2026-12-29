@@ -1,24 +1,13 @@
-//! Logical CPU and core IDs: the family/revision bit masks the MSR tables
-//! and the revision-specific steps are guarded by (CCX_SP3 §3.2).
-//!
-//! AGESA maps CPUID to these with "unknown stepping = first row of its
-//! family" (Naples → B2, Rome → B0, Milan → B2). Here the mapping starts
-//! from a [`Revision`], which [`Revision::from_signature`] only yields for known
-//! steppings, so an unknown CPU never gets a logical ID.
-//!
-//! Naples has no core logical ID (its 11-opcode engine has no core guard);
-//! Rome and Milan add one per core microarchitecture (Zen 2, Zen 3).
+//! Logical CPU and core ID masks for MSR tables and revision checks (CCX_SP3 §3.2).
 
 use crate::cpu::{Revision, Unsupported};
 
-/// One logical ID: a family bit and a revision bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Id {
     pub family: u32,
     pub revision: u32,
 }
 
-/// The CPU and core logical IDs of a revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogicalId {
     pub cpu: Id,
@@ -76,7 +65,6 @@ pub mod vmr {
 }
 
 impl LogicalId {
-    /// The logical IDs of `revision`.
     pub const fn of(revision: Revision) -> Self {
         const fn ids(cpu: u32, core: u32, revision: u32) -> LogicalId {
             LogicalId {
@@ -127,8 +115,6 @@ impl LogicalId {
         }
     }
 
-    /// From CPUID Fn0000_0001_EAX; fails closed on any CPU
-    /// [`Revision::from_signature`] rejects.
     pub const fn from_signature(signature: u32) -> Result<Self, Unsupported> {
         match Revision::from_signature(signature) {
             Ok(revision) => Ok(Self::of(revision)),
@@ -136,13 +122,10 @@ impl LogicalId {
         }
     }
 
-    /// The CPU ID is in `family` with a revision in `revisions`.
     pub const fn cpu_is(&self, family: u32, revisions: u32) -> bool {
         self.cpu.family & family != 0 && self.cpu.revision & revisions != 0
     }
 
-    /// The core ID is in `family` with a revision in `revisions` (never on
-    /// Naples).
     pub const fn core_is(&self, family: u32, revisions: u32) -> bool {
         match self.core {
             Some(c) => c.family & family != 0 && c.revision & revisions != 0,

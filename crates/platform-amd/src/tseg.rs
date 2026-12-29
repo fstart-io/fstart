@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The board's SMM handler in TSEG, for every SoC: every CPU's SMBASE in
-//! it and SMM locked, then the SoC's SMI sources enabled
-//! ([`fstart_arch::x86::cpu::amd::smm::SmiControl`]).
 use fstart_arch::x86::{
     cpu::amd::msr::{HWCR, Hwcr},
     cpu::amd::smm::{AmdSmm, InstalledTseg},
@@ -10,8 +7,6 @@ use fstart_arch::x86::{
 };
 use tock_registers::interfaces::ReadWriteable;
 
-/// Install the board's SMM handler in the TSEG at `base`, with `smi` as
-/// the owner of the SMI sources; `name` is the log prefix.
 pub fn install(
     name: &'static str,
     mp: &MpHandle,

@@ -1,4 +1,3 @@
-//! Host-clean board facts and chipset identity shared by build and firmware.
 use fstart_core::{Compression, FlashLayout};
 pub use fstart_pci::{PciAddress, PciHotplugPort, PciHotplugResources};
 
@@ -229,15 +228,12 @@ impl BoardFacts {
         self
     }
 
-    /// Opt in to a persistent UEFI variable store (`"varstore"`) and deferred
-    /// runtime variable buffer for CrabEFI.
     #[must_use]
     pub const fn with_variable_storage(mut self) -> Self {
         self.variable_storage = true;
         self
     }
 
-    /// Defer CrabEFI USB bring-up until needed (menu or non-internal boot).
     #[must_use]
     pub const fn with_uefi_usb_on_demand(mut self) -> Self {
         self.uefi_usb_on_demand = true;
@@ -273,7 +269,6 @@ impl BoardFacts {
         }) + if flash_console { FLASH_CONSOLE_SIZE } else { 0 }
     }
 
-    /// Opt in to 32-bit protected-mode stages (see [`Self::protected_mode`]).
     #[must_use]
     pub const fn with_protected_mode(mut self) -> Self {
         self.protected_mode = true;
@@ -286,14 +281,12 @@ impl BoardFacts {
         self
     }
 
-    /// Override the ramstage compression (see [`Self::ramstage_compression`]).
     #[must_use]
     pub const fn with_ramstage_compression(mut self, compression: Compression) -> Self {
         self.ramstage_compression = Some(compression);
         self
     }
 
-    /// Size of the BIOS region in bytes.
     #[must_use]
     pub const fn bios_size(&self) -> u32 {
         match self.flash {

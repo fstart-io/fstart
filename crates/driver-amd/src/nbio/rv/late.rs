@@ -48,7 +48,6 @@ pub fn clock_map(topology: &Topology) -> u32 {
         .enumerate()
         .fold(0, |map, (i, pin)| map | u32::from(pin) << (i * 4))
 }
-/// The vendor clock gating values of the core: raw.
 fn core_gating() -> impl Iterator<Item = crate::smn::Reg> {
     [
         rmw(
@@ -273,7 +272,6 @@ mod tests {
                 self.registers.insert(address, value);
                 if address == smu::MESSAGE.address() {
                     self.frames.push(value);
-                    // A synchronous fake completion, not physical SMU evidence.
                     let status = if self.frames.len() > self.unavailable_after {
                         u32::MAX
                     } else {

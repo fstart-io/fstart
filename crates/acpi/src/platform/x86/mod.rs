@@ -1,23 +1,4 @@
-//! x86 platform ACPI table builders.
-//!
-//! Builds x86-specific tables: MADT (Local APIC + I/O APIC), optional
-//! HPET, and provides x86-specific FADT configuration.
-//!
-//! Gated behind the `x86` feature.
-//!
-//! # Status
-//!
-//! This module provides the type definitions and table builder stubs.
-//! Full implementation will be added when x86 board support lands.
-//!
-//! # Differences from ARM
-//!
-//! | Aspect | ARM (GICv3) | x86 (APIC) |
-//! |---|---|---|
-//! | MADT | GICC, GICD, GICR, GIC ITS | Local APIC, I/O APIC, ISO, NMI |
-//! | Timer | GTDT (generic timers) | HPET / PM Timer (FADT) |
-//! | FADT | HW-reduced, PSCI | Legacy or modern (SCI, PM1a/b) |
-//! | IORT | GIC ITS mapping | N/A (use DMAR for VT-d instead) |
+//! x86 platform ACPI table builders (MADT, optional HPET, FADT config).
 
 extern crate alloc;
 
@@ -134,50 +115,31 @@ pub trait X86PlatformProvider {
     fn x86_platform_config(&self, online_cpus: u32) -> X86Config;
 }
 
-/// I/O APIC configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IoApicConfig {
-    /// I/O APIC ID.
     pub id: u8,
-    /// Memory-mapped base address.
     pub base: u64,
-    /// Global System Interrupt base (first GSI handled by this I/O APIC).
     pub gsi_base: u32,
 }
 
-/// Interrupt Source Override (ISO) configuration.
-///
-/// Maps an ISA interrupt to a different GSI with specified
-/// trigger/polarity settings. The most common override maps
-/// ISA IRQ 0 (PIT timer) to GSI 2.
 #[derive(Debug, Clone, Copy)]
 pub struct IsoConfig {
     /// Bus source (0 = ISA).
     pub bus: u8,
-    /// Source IRQ (ISA IRQ number).
     pub source: u8,
-    /// Global System Interrupt target.
     pub gsi: u32,
-    /// Trigger mode and polarity flags (MADT MPS INTI flags).
+    /// MADT MPS INTI flags.
     pub flags: u16,
 }
 
-/// HPET (High Precision Event Timer) table configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct HpetConfig {
-    /// HPET base address.
     pub base: u64,
-    /// HPET timer block ID (from HPET registers).
     pub timer_block_id: u32,
     /// Minimum clock tick in femtoseconds.
     pub min_tick: u16,
 }
 
-/// Build x86 platform tables (MADT + optional HPET) and FADT configuration.
-///
-/// Returns `(platform_tables, fadt_config)` where `platform_tables`
-/// are pre-serialized MADT and optional HPET bytes, and `fadt_config`
-/// carries x86-specific FADT parameters.
 pub fn build_platform_tables(config: &X86Config) -> (Vec<Vec<u8>>, FadtConfig) {
     let platform_tables = core::iter::once(build_madt(config))
         .chain(config.hpet.as_ref().map(build_hpet))
@@ -284,22 +246,22 @@ fn build_madt(config: &X86Config) -> Vec<u8> {
 
     // I/O APIC entries (type 1, length 12)
     for ioapic in &config.ioapics {
-        madt.append(1u8); // Type: I/O APIC
-        madt.append(12u8); // Length
-        madt.append(ioapic.id); // I/O APIC ID
-        madt.append(0u8); // Reserved
-        madt.append_slice(&(ioapic.base as u32).to_le_bytes()); // Address
-        madt.append_slice(&ioapic.gsi_base.to_le_bytes()); // GSI Base
+        madt.append(1u8);
+        madt.append(12u8);
+        madt.append(ioapic.id);
+        madt.append(0u8);
+        madt.append_slice(&(ioapic.base as u32).to_le_bytes());
+        madt.append_slice(&ioapic.gsi_base.to_le_bytes());
     }
 
     // Interrupt Source Override entries (type 2, length 10)
     for iso in &config.isos {
-        madt.append(2u8); // Type: Interrupt Source Override
-        madt.append(10u8); // Length
-        madt.append(iso.bus); // Bus
-        madt.append(iso.source); // Source
-        madt.append_slice(&iso.gsi.to_le_bytes()); // Global System Interrupt
-        madt.append_slice(&iso.flags.to_le_bytes()); // MPS INTI Flags
+        madt.append(2u8);
+        madt.append(10u8);
+        madt.append(iso.bus);
+        madt.append(iso.source);
+        madt.append_slice(&iso.gsi.to_le_bytes());
+        madt.append_slice(&iso.flags.to_le_bytes());
     }
 
     // The Local APIC NMI input of every processor, edge-triggered active-high
@@ -326,43 +288,32 @@ fn build_madt(config: &X86Config) -> Vec<u8> {
     bytes
 }
 
-/// Build an HPET (High Precision Event Timer) table.
 fn build_hpet(config: &HpetConfig) -> Vec<u8> {
     use acpi_tables::Aml;
     use acpi_tables::sdt::Sdt;
 
-    // HPET table: 36 (SDT header) + 20 (HPET-specific fields)
+    // 36-byte SDT header + 20-byte HPET body.
     let mut hpet = Sdt::new(
         *b"HPET",
         56,
-        1, // HPET revision 1
+        1,
         crate::OEM_ID,
         crate::OEM_TABLE_ID,
         crate::OEM_REVISION,
     );
 
-    // Event Timer Block ID
     hpet.write_u32(36, config.timer_block_id);
-
-    // Base Address (GAS: Generic Address Structure)
-    // Address Space ID = 0 (System Memory)
-    hpet.write_u8(40, 0); // Address Space ID
-    hpet.write_u8(41, 64); // Register Bit Width
-    hpet.write_u8(42, 0); // Register Bit Offset
-    hpet.write_u8(43, 0); // Access Size (undefined)
-    // Address (64-bit)
+    // Base Address GAS: SystemMemory (0), 64-bit, offset 0, access undefined (0).
+    hpet.write_u8(40, 0);
+    hpet.write_u8(41, 64);
+    hpet.write_u8(42, 0);
+    hpet.write_u8(43, 0);
     let addr_bytes = config.base.to_le_bytes();
     for (i, &b) in addr_bytes.iter().enumerate() {
         hpet.write_u8(44 + i, b);
     }
-
-    // HPET Number
     hpet.write_u8(52, 0);
-
-    // Minimum Clock Tick
     hpet.write_u16(53, config.min_tick);
-
-    // Page Protection
     hpet.write_u8(55, 0);
 
     hpet.update_checksum();

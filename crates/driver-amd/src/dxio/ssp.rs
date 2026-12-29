@@ -52,7 +52,6 @@ pub fn speed_fixup(engine: &mut Engine<'_>, fuse: Option<u32>) {
     }
 }
 
-/// Everything up to and including SM_START for one socket.
 pub async fn setup<M: SmuMessages + ?Sized>(
     generation: Silicon,
     unit: &mut Unit<'_, M>,
@@ -177,7 +176,6 @@ pub const fn rules(policy: &DxioPolicy) -> LoopRules {
     }
 }
 
-/// Two-pass training of every socket.
 pub async fn train<M, H, T>(
     generation: Silicon,
     units: &mut [Unit<'_, M>],

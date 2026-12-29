@@ -1,4 +1,3 @@
-//! Exercise the bootblock-to-ramstage transition over simulated ECAM/MMIO.
 extern crate std;
 
 use super::*;
@@ -66,11 +65,9 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
         hb.deven.set(0);
         bootblock.early_init().unwrap();
         assert_eq!(bootblock.peg_display, discrete);
-        // IGD remains available to the pre-DRAM clock code on either model.
         assert!(bootblock.igd_visible());
         assert!(!bootblock.igd_enabled());
 
-        // Raminit reserves memory from this selection, then clock setup ends.
         hb.ggc.set(bootblock.igd_ggc());
         hb.tolud.set(0x8000);
         hb.esmramc.set(1); // 1 MiB TSEG.
@@ -97,7 +94,6 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
             ramstage
                 .post_verify_init(&mut |_| panic!("PEG must not allocate an IGD OpRegion"))
                 .unwrap();
-            // A stale visible function must still never get a native GTT.
             hb.deven
                 .set(selected | hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1);
             assert!(!ramstage.igd_enabled());

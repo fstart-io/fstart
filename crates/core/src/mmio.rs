@@ -1,61 +1,5 @@
 //! Barrier-aware MMIO accessors and tock-register-compatible register types.
-//!
-//! Provides two things:
-//!
-//! 1. **Free functions** (`read8`, `write8`, `read32`, `write32`, etc.) for
-//!    one-off MMIO accesses where a full register struct isn't warranted.
-//!
-//! 2. **Drop-in replacements** for tock-registers' `ReadWrite`, `ReadOnly`,
-//!    and `WriteOnly` that bracket every access with memory barriers.
-//!    Use these in `register_structs!` definitions for hardware peripherals.
-//!
-//! Every MMIO write is bracketed by barriers (before AND after) and every
-//! MMIO read is followed by a barrier.  The write pattern follows coreboot's
-//! belt-and-suspenders approach:
-//!
-//! - **Write**: `fence → write_volatile → fence`
-//! - **Read**:  `read_volatile → fence`
-//!
-//! On ARMv7, ARMv6-M and AArch64, barriers use inline `dmb sy` (full-system data
-//! memory barrier), matching U-Boot exactly.  Rust's
-//! `core::sync::atomic::fence(SeqCst)` cannot be used here because LLVM
-//! lowers it to `dmb ish` (inner-shareable), which does NOT order accesses
-//! to device memory outside the inner-shareable domain.
-//!
-//! ARMv5TE and the ARMv6 A-profile have no `dmb`; there the CP15
-//! drain-write-buffer operation (the ARMv6 DSB) takes its place. Earlier
-//! ARM architectures may lack CP15 altogether and are rejected at build
-//! time.
-//!
-//! On RISC-V, targeted `fence iorw, iorw` instructions are used since
-//! Rust's generic fence doesn't map to these precise orderings.
-//!
-//! # Usage — free functions
-//!
-//! ```ignore
-//! use fstart_core::mmio::{read32, write32, read8, write8};
-//!
-//! let val = unsafe { read32(0x01C2_0000 as *const u32) };
-//! unsafe { write32(0x01C2_0000 as *mut u32, val | 0x01) };
-//! unsafe { write8(addr, 0x03) };
-//! ```
-//!
-//! # Usage — register structs
-//!
-//! ```ignore
-//! use fstart_core::mmio::{MmioReadWrite, MmioReadOnly};
-//! use tock_registers::{register_structs, register_bitfields};
-//!
-//! register_bitfields![u32, CTRL [ EN OFFSET(0) NUMBITS(1) [] ]];
-//!
-//! register_structs! {
-//!     MyRegs {
-//!         (0x00 => ctrl: MmioReadWrite<u32, CTRL::Register>),
-//!         (0x04 => status: MmioReadOnly<u32>),
-//!         (0x08 => @END),
-//!     }
-//! }
-//! ```
+//! Writes: `fence -> write_volatile -> fence`; reads: `read_volatile -> fence`.
 
 #![expect(
     clippy::disallowed_methods,
@@ -69,22 +13,15 @@ use core::ptr;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{RegisterLongName, UIntLike};
 
-// Re-export tock_registers for consumers that need register_structs!/register_bitfields!
 pub use tock_registers;
-
-// ---------------------------------------------------------------------------
-// Barriers
-// ---------------------------------------------------------------------------
 
 /// Full-system data memory barrier for MMIO ordering.
 ///
 /// - ARMv7/ARMv6-M/AArch64: `dmb sy` — must be full-system (`sy`), NOT inner-shareable
-///   (`ish`).  Rust's `fence(SeqCst)` emits `dmb ish` which does NOT order
-///   device-memory accesses.  U-Boot uses `dmb sy` everywhere for MMIO.
-/// - ARMv5TE/ARMv6 A-profile: `mcr p15, 0, rN, c7, c10, 4` (drain write
-///   buffer; DSB on ARMv6), the only barrier these cores have.
-/// - RISC-V: targeted `fence iorw, iorw` (full device+memory barrier).
-/// - Other targets (host tests): no-op.
+///   (`ish`). Rust's `fence(SeqCst)` emits `dmb ish` which does NOT order
+///   device-memory accesses.
+/// - ARMv5TE/ARMv6 A-profile: `mcr p15, 0, rN, c7, c10, 4` (drain write buffer).
+/// - RISC-V: `fence iorw, iorw`.
 #[cfg(all(target_arch = "arm", not(target_feature = "v5te")))]
 compile_error!("MMIO barriers need ARMv5TE or later: earlier cores may have no CP15");
 
@@ -142,12 +79,6 @@ fn iomb() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Public MMIO accessors — free functions
-// ---------------------------------------------------------------------------
-
-/// Read a `u8` from an MMIO register with a trailing barrier.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped MMIO register.
 #[inline(always)]
@@ -160,8 +91,6 @@ pub unsafe fn read8(addr: *const u8) -> u8 {
     }
 }
 
-/// Write a `u8` to an MMIO register with leading and trailing barriers.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped MMIO register.
 #[inline(always)]
@@ -174,8 +103,6 @@ pub unsafe fn write8(addr: *mut u8, val: u8) {
     }
 }
 
-/// Read a `u16` from an MMIO register with a trailing barrier.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped, 2-byte-aligned MMIO register.
 #[inline(always)]
@@ -188,8 +115,6 @@ pub unsafe fn read16(addr: *const u16) -> u16 {
     }
 }
 
-/// Write a `u16` to an MMIO register with leading and trailing barriers.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped, 2-byte-aligned MMIO register.
 #[inline(always)]
@@ -202,8 +127,6 @@ pub unsafe fn write16(addr: *mut u16, val: u16) {
     }
 }
 
-/// Read a `u32` from an MMIO register with a trailing barrier.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped, 4-byte-aligned MMIO register.
 #[inline(always)]
@@ -216,8 +139,6 @@ pub unsafe fn read32(addr: *const u32) -> u32 {
     }
 }
 
-/// Write a `u32` to an MMIO register with leading and trailing barriers.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped, 4-byte-aligned MMIO register.
 #[inline(always)]
@@ -336,8 +257,6 @@ pub unsafe fn write32_unaligned(addr: *mut u8, value: u32) {
     }
 }
 
-/// Read a `u64` from an MMIO register with a trailing barrier.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped, 8-byte-aligned MMIO register.
 #[inline(always)]
@@ -350,8 +269,6 @@ pub unsafe fn read64(addr: *const u64) -> u64 {
     }
 }
 
-/// Write a `u64` to an MMIO register with leading and trailing barriers.
-///
 /// # Safety
 /// `addr` must point to a valid, mapped, 8-byte-aligned MMIO register.
 #[inline(always)]
@@ -389,18 +306,6 @@ mod unaligned_tests {
     }
 }
 
-// ---------------------------------------------------------------------------
-// tock-registers-compatible MMIO register types
-// ---------------------------------------------------------------------------
-
-/// MMIO read-write register with memory barriers.
-///
-/// Drop-in replacement for `tock_registers::registers::ReadWrite<T, R>`.
-/// Same layout — a single `UnsafeCell<T>` — so it works in
-/// `register_structs!` offset calculations.
-///
-/// Every `get()` is followed by a barrier; every `set()` is bracketed
-/// by barriers.
 #[repr(transparent)]
 pub struct MmioReadWrite<T: UIntLike, R: RegisterLongName = ()> {
     value: UnsafeCell<T>,
@@ -431,10 +336,6 @@ impl<T: UIntLike, R: RegisterLongName> Writeable for MmioReadWrite<T, R> {
     }
 }
 
-/// MMIO read-only register with memory barriers.
-///
-/// Drop-in replacement for `tock_registers::registers::ReadOnly<T, R>`.
-/// Every `get()` is followed by a barrier.
 #[repr(transparent)]
 pub struct MmioReadOnly<T: UIntLike, R: RegisterLongName = ()> {
     value: UnsafeCell<T>,
@@ -453,10 +354,6 @@ impl<T: UIntLike, R: RegisterLongName> Readable for MmioReadOnly<T, R> {
     }
 }
 
-/// MMIO write-only register with memory barriers.
-///
-/// Drop-in replacement for `tock_registers::registers::WriteOnly<T, R>`.
-/// Every `set()` is bracketed by barriers.
 #[repr(transparent)]
 pub struct MmioWriteOnly<T: UIntLike, R: RegisterLongName = ()> {
     value: UnsafeCell<T>,
@@ -475,10 +372,6 @@ impl<T: UIntLike, R: RegisterLongName> Writeable for MmioWriteOnly<T, R> {
     }
 }
 
-/// A typed MMIO register at an address, the MMIO counterpart of
-/// `pio::PioRegister`: `Copy`, so it can be passed around and used inside
-/// composite registers such as [`crate::indexed::Indexed`]. Accesses have
-/// the barriers of [`MmioReadWrite`].
 pub struct MmioRegister<T: UIntLike, R: RegisterLongName = ()> {
     address: usize,
     _reg: PhantomData<(T, R)>,
@@ -533,10 +426,6 @@ impl<T: UIntLike, R: RegisterLongName> Writeable for MmioRegister<T, R> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Bounded MMIO windows and typed BAR register descriptors
-// ---------------------------------------------------------------------------
-
 mod sealed {
     pub trait MmioPrimitive: tock_registers::UIntLike {
         const WIDTH: u32;
@@ -564,12 +453,6 @@ impl MmioPrimitive for u16 {}
 impl MmioPrimitive for u32 {}
 impl MmioPrimitive for u64 {}
 
-/// A typed register offset inside an [`MmioWindow`].
-///
-/// Encodes the register's byte offset, integer width `T`, and optional
-/// `tock-registers` bitfield type `R` so sparse or computed-offset BARs
-/// (such as DRAM training register spaces) can still use typed
-/// [`MmioRegister`] accessors without an all-encompassing `register_structs!`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BarReg<T: MmioPrimitive, R: RegisterLongName = ()> {
     offset: u32,
@@ -585,7 +468,6 @@ impl<T: MmioPrimitive, R: RegisterLongName> Clone for BarReg<T, R> {
 impl<T: MmioPrimitive, R: RegisterLongName> Copy for BarReg<T, R> {}
 
 impl<T: MmioPrimitive, R: RegisterLongName> BarReg<T, R> {
-    /// Declare a register at `offset` bytes from the start of a BAR.
     #[must_use]
     pub const fn new(offset: u32) -> Self {
         Self {
@@ -594,12 +476,6 @@ impl<T: MmioPrimitive, R: RegisterLongName> BarReg<T, R> {
         }
     }
 
-    /// Shift this register descriptor by `delta` bytes (for per-channel or
-    /// per-lane register arrays).
-    ///
-    /// # Panics
-    ///
-    /// Panics on `u32` offset overflow.
     #[must_use]
     pub const fn offset_by(self, delta: u32) -> Self {
         Self {
@@ -611,19 +487,13 @@ impl<T: MmioPrimitive, R: RegisterLongName> BarReg<T, R> {
         }
     }
 
-    /// Byte offset from the BAR base.
     #[must_use]
     pub const fn offset(self) -> u32 {
         self.offset
     }
 }
 
-/// A bounded MMIO register window (`[base, base + size)`).
-///
-/// The single `unsafe` boundary is [`MmioWindow::new`], which establishes
-/// that the entire `[base, base + size)` range is a valid mapped MMIO
-/// region. Every access and [`subwindow`](Self::subwindow) is bounds-checked
-/// against `size`.
+/// Bounded MMIO register window `[base, base + size)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MmioWindow {
     base: usize,
@@ -631,8 +501,6 @@ pub struct MmioWindow {
 }
 
 impl MmioWindow {
-    /// Construct a bounded MMIO window over `[base, base + size)`.
-    ///
     /// # Safety
     ///
     /// - `[base, base + size)` must be a valid, mapped MMIO register region
@@ -641,13 +509,8 @@ impl MmioWindow {
     /// - The underlying device/buffer must support the access widths (and on
     ///   x86, any unaligned accesses) issued through this window without
     ///   violating hardware or memory-model invariants.
-    /// - Callers must synchronize concurrent accesses (e.g. single-threaded
-    ///   boot or external locking) so RAM-backed test buffers do not race.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `base == 0`, `size == 0`, or the last byte `base + size - 1`
-    /// overflows `usize`.
+    /// - Callers must synchronize concurrent accesses so RAM-backed test
+    ///   buffers do not race.
     #[must_use]
     pub const unsafe fn new(base: usize, size: u32) -> Self {
         assert!(base != 0, "MMIO window base must be non-null");
@@ -659,23 +522,16 @@ impl MmioWindow {
         Self { base, size }
     }
 
-    /// Physical/virtual base address of this window.
     #[must_use]
     pub const fn base(self) -> usize {
         self.base
     }
 
-    /// Size of this window in bytes.
     #[must_use]
     pub const fn size(self) -> u32 {
         self.size
     }
 
-    /// Carve a bounded sub-window `[offset, offset + size)` out of `self`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `size == 0` or `offset + size > self.size()`.
     #[must_use]
     pub const fn subwindow(self, offset: u32, size: u32) -> Self {
         assert!(size != 0, "MMIO subwindow size must be non-zero");
@@ -689,11 +545,6 @@ impl MmioWindow {
         }
     }
 
-    /// Compute and bounds-check the address for an access of `width` bytes at `off`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `width == 0`, `off + width` overflows, or `off + width > self.size()`.
     #[inline]
     pub const fn register_address(self, off: u32, width: u32) -> usize {
         assert!(width != 0, "MMIO access width must be non-zero");
@@ -702,15 +553,7 @@ impl MmioWindow {
         self.base + off as usize
     }
 
-    /// Resolve a typed [`BarReg`] inside this window into a barrier-aware
-    /// [`MmioRegister`] for `tock-registers` `.read()`/`.modify()`/`.write()`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the register exceeds `self.size()` or its resolved address
-    /// is not naturally aligned for `T` (even on x86; deliberately unaligned
-    /// registers must use [`read16`](Self::read16)/[`write16`](Self::write16)
-    /// or [`read32`](Self::read32)/[`write32`](Self::write32)).
+    /// Panics if the register exceeds `self.size()` or is not naturally aligned for `T`.
     #[inline]
     #[must_use]
     pub fn reg<T: MmioPrimitive, R: RegisterLongName>(
@@ -843,38 +686,23 @@ impl MmioWindow {
         self.write32(off, (self.read32(off) & !clear) | set);
     }
 
-    /// Read-modify-write a 32-bit register with keep-mask semantics:
-    /// `write32(off, (read32(off) & mask) | set)`.
+    /// Keep-mask RMW: `(read32(off) & mask) | set`.
     #[inline]
     pub fn modify32(self, off: u32, mask: u32, set: u32) {
         self.write32(off, (self.read32(off) & mask) | set);
     }
 }
 
-// ---------------------------------------------------------------------------
-// tock-registers 0.11+ Bus implementation (barrier-aware MMIO)
-// ---------------------------------------------------------------------------
-
 /// Barrier-aware MMIO bus for `tock_registers::register_map!`.
-///
-/// Works on both 32-bit and 64-bit targets without taking a `&T` reference to
-/// MMIO memory. Delegates to [`read8`]..[`read64`] (trailing [`iomb`]) and
-/// [`write8`]..[`write64`] (leading and trailing [`iomb`]).
 #[derive(Clone, Copy)]
 pub struct MmioBus(core::ptr::NonNull<()>);
 
 impl MmioBus {
-    /// Construct a bus handle from a non-null pointer (safe to use with stack
-    /// or heap buffers in host tests because provenance is preserved).
     #[must_use]
     pub const fn new(ptr: core::ptr::NonNull<()>) -> Self {
         Self(ptr)
     }
 
-    /// Construct a bus handle from a non-zero physical/virtual MMIO address.
-    ///
-    /// # Panics
-    /// Panics if `addr == 0`.
     #[must_use]
     #[track_caller]
     pub const fn from_addr(addr: usize) -> Self {

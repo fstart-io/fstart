@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Reusable ChromeEC boot/resume event initialization and SMM ownership handoff.
-//!
-//! Boards supply only their [`EventPolicy`], SMI GPI bitmask, EC discovery
-//! callback, and sleep-rail hook; the event-routing protocol, channel draining,
-//! one-shot APM handoff, and poisoned-channel cancellation live here once.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use fstart_core::services::Timer;
@@ -17,7 +12,6 @@ pub const APM_EC_OFF: u8 = 0x78;
 pub const APM_EC_LEGACY: u8 = 0x79;
 pub const APM_EC_UNIFIED: u8 = 0x7a;
 
-/// Encode the ramstage-detected [`EventMasks`] mode for the one-shot APM handoff.
 #[must_use]
 pub const fn apm_handoff_cmd(policy: Option<EventMasks>) -> u8 {
     match policy {
@@ -31,7 +25,6 @@ pub const fn apm_handoff_cmd(policy: Option<EventMasks>) -> u8 {
 /// request failed both completion deadlines.
 const EC_OUTSTANDING: u8 = 0xff;
 
-/// Board-selected ChromeEC host-event masks and S4/S5 USB charging port count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventPolicy {
     pub sci: u32,
@@ -89,7 +82,6 @@ pub fn init_events<I: Io>(
     failed.map_or(Ok(masks), Err)
 }
 
-/// Coincident SMI event sources processed within a single SMM entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SmiSources {
     pub legacy_gpi: bool,
@@ -97,8 +89,6 @@ pub struct SmiSources {
     pub sleep: Option<u8>,
 }
 
-/// Execute ChromeEC event-channel work for one SMM entry (legacy GPI drain,
-/// ACPI enable/disable mask transfer, and sleep-entry preparation).
 #[expect(
     clippy::too_many_arguments,
     reason = "the EC, the event policy and one callback per board action"
@@ -184,7 +174,6 @@ pub fn handle_events<I: Io>(
     error.map_or(Ok(()), Err)
 }
 
-/// Inputs extracted from the chipset SMI dispatcher for [`SmmState::dispatch`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SmiInput {
     pub apm: Option<u8>,
@@ -229,7 +218,6 @@ impl SmmState {
         self.smi_routed.load(Ordering::Relaxed)
     }
 
-    /// Handle one SMI for a board using ChromeEC LPC handoff.
     #[expect(
         clippy::too_many_arguments,
         reason = "the event policy and one callback per board action"
@@ -247,8 +235,6 @@ impl SmmState {
     ) -> Result<(), HandoffCancelled> {
         let initial_handoff =
             if let Some(cmd @ (APM_EC_OFF | APM_EC_LEGACY | APM_EC_UNIFIED)) = input.apm {
-                // One installation-time handoff; later APM writes cannot re-arm
-                // a feature that ramstage or an ambiguous EC response disabled.
                 self.policy
                     .compare_exchange(0, cmd, Ordering::Relaxed, Ordering::Relaxed)
                     .is_ok()
@@ -331,8 +317,6 @@ impl SmmState {
         } else if let Some(acpi) = mode {
             self.smi_routed.store(!acpi, Ordering::Relaxed);
         }
-        // Optional EC tuning never requests a reset; refuse only an ownership
-        // transfer while firmware output is still pending in the channel.
         if outstanding {
             Err(HandoffCancelled)
         } else {
@@ -600,7 +584,6 @@ mod tests {
         let trace = RefCell::new(Vec::new());
         let mut poweroffs = 0usize;
 
-        // 1. Cold-boot handoff (SCI_EN = 0): must arm legacy lid-close SMI.
         state
             .dispatch(
                 &TEST_POLICY,
@@ -626,7 +609,6 @@ mod tests {
         assert!(state.smi_routed());
         assert_eq!(poweroffs, 0);
 
-        // 2. Lid close in payload mode triggers lid_close callback.
         trace.borrow_mut().clear();
         state
             .dispatch(
@@ -641,7 +623,7 @@ mod tests {
                 },
                 || {
                     let mut p = Ports::new(&trace);
-                    p.left = 1; // HostEvent::LidClosed = 1
+                    p.left = 1;
                     Ec::discover(p)
                 },
                 |_| {},
@@ -653,7 +635,6 @@ mod tests {
         assert_eq!(poweroffs, 1);
         assert_eq!(trace.borrow().as_slice(), &[(0x84, 0), (0x84, 0)]);
 
-        // 3. OS writes APM_CNT_ACPI_ENABLE: switches EC to SCI and disarms SMI.
         trace.borrow_mut().clear();
         state
             .dispatch(
@@ -679,7 +660,6 @@ mod tests {
         );
         assert!(!state.smi_routed());
 
-        // 4. Spurious GPI while SCI_EN=1 is ignored (OS owns EC via SCI).
         trace.borrow_mut().clear();
         state
             .dispatch(
@@ -703,7 +683,6 @@ mod tests {
             .unwrap();
         assert!(trace.borrow().is_empty());
 
-        // 5. OS writes APM_CNT_ACPI_DISABLE: re-arms legacy lid-close SMI.
         state
             .dispatch(
                 &TEST_POLICY,
@@ -728,7 +707,6 @@ mod tests {
         );
         assert!(state.smi_routed());
 
-        // 6. Lid close after ACPI disable triggers lid_close callback again.
         trace.borrow_mut().clear();
         state
             .dispatch(
@@ -759,7 +737,6 @@ mod tests {
     fn s3_resume_handoff_preserves_sci_and_ignores_rogue_replays() {
         let state = SmmState::new();
 
-        // S3 resume handoff arrives with SCI_EN=1: must latch policy without touching EC.
         state
             .dispatch(
                 &TEST_POLICY,
@@ -782,7 +759,6 @@ mod tests {
             .unwrap();
         assert!(!state.smi_routed());
 
-        // Later replay of APM_EC_LEGACY (even if SCI_EN were cleared) must be ignored.
         state
             .dispatch(
                 &TEST_POLICY,
@@ -804,7 +780,6 @@ mod tests {
             )
             .unwrap();
 
-        // APM_EC_OFF handoff latches disabled policy and never touches EC.
         let disabled = SmmState::new();
         for cmd in [APM_EC_OFF, APM_EC_LEGACY, APM_EC_UNIFIED] {
             disabled

@@ -12,7 +12,6 @@ extern crate alloc;
 
 pub mod dxio;
 mod i2c;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 mod smm;
 

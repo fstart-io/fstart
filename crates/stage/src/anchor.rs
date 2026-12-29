@@ -23,8 +23,6 @@ pub fn fstart_trust_bytes() -> &'static [u8] {
     unsafe { core::slice::from_raw_parts(FSTART_TRUST.0.get().cast(), TRUST_SIZE) }
 }
 
-/// This stage's build-patched policy, or `None` if it is malformed or holds
-/// no key.
 pub fn trust() -> Option<TrustBlock> {
     // SAFETY: the immutable build-patched static owns this policy's provenance.
     unsafe { TrustRef::read_volatile(fstart_trust_bytes()) }
@@ -39,23 +37,14 @@ pub fn trust() -> Option<TrustBlock> {
 static FSTART_ANCHOR: Patchable<LocatorBlock> =
     Patchable(UnsafeCell::new(LocatorBlock::placeholder()));
 
-/// A later stage's locator, received from its predecessor.
 static INHERITED: Patchable<[u8; LOCATOR_SIZE]> = Patchable(UnsafeCell::new([0; LOCATOR_SIZE]));
 
-/// The locator this stage reads: its own patched anchor or the inherited
-/// copy, published once; null until then.
 static LOCATOR: AtomicPtr<u8> = AtomicPtr::new(core::ptr::null_mut());
 
-/// Mark this stage as the image's initial stage: its own patched anchor
-/// locates the image. The initial phase of each platform calls this
-/// first; a later stage installs its predecessor's locator instead
-/// ([`install_locator`]).
 pub fn initial_stage() {
     LOCATOR.store(FSTART_ANCHOR.0.get().cast(), Ordering::Release);
 }
 
-/// A locator is already published, or the carried one does not fit the
-/// platform's bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocatorRejected;
 
@@ -79,15 +68,12 @@ pub unsafe fn install_locator(locator: LocatorBlock, capacity: u64) -> Result<()
     Ok(())
 }
 
-/// The published locator. Location data only; reading it does not
-/// authenticate any root or file.
 pub fn locator() -> Option<LocatorBlock> {
     // SAFETY: initial or published predecessor storage is readable and stable.
     unsafe { fstart_core::ffs::locator::LocatorRef::read_volatile(locator_bytes()) }
         .map(|locator| locator.value())
 }
 
-/// [`locator`] as media-relative values.
 pub fn media_locator() -> Option<fstart_core::ffs::locator::MediaLocator> {
     locator().map(LocatorBlock::media)
 }
@@ -98,8 +84,6 @@ pub fn image_size() -> usize {
         .unwrap_or(0)
 }
 
-/// The published locator's bytes; empty before [`initial_stage`] or
-/// [`install_locator`].
 pub fn locator_bytes() -> &'static [u8] {
     let locator = LOCATOR.load(Ordering::Acquire);
     if locator.is_null() {

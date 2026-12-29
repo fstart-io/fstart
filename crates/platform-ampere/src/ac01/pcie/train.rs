@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Copyright (c) 2020 - 2023, Ampere Computing LLC. All rights reserved.
 
-//! Bring the root complexes up and give their devices resources.
-
 use super::{
     LinkSpeed, ROOT_COUNT, RootComplex, RootKind,
     lanes::{Group, Lanes, LinkWidth, PORTS},
@@ -231,7 +229,6 @@ fn program_host_bridge(
     mailbox.write(bridge + HOST_BRIDGE_ID, ampere_id(id))
 }
 
-/// Port `number` of `root`.
 fn port_at(
     root: RootComplex,
     csr: MmioWindow,

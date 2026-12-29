@@ -1,41 +1,4 @@
 //! Intel ICH/PCH southbridge GPIO controller.
-//!
-//! Provides per-pin GPIO pad configuration and runtime get/set/input/output
-//! for Intel southbridges that use the legacy GPIOBASE I/O port interface:
-//! ICH7, ICH8, ICH9, ICH10, NM10, and 5/6-series PCH.
-//!
-//! # GPIO space layout
-//!
-//! The GPIO space is divided into three sets of 32 pins each (76 total):
-//!
-//! | Set | Pins  | GPIOBASE offsets                          |
-//! |-----|-------|-------------------------------------------|
-//! | 1   | 0–31  | USE_SEL 0x00, IO_SEL 0x04, LVL 0x0C, ... |
-//! | 2   | 32–63 | USE_SEL2 0x30, IO_SEL2 0x34, LVL2 0x38   |
-//! | 3   | 64–75 | USE_SEL3 0x40, IO_SEL3 0x44, LVL3 0x48   |
-//!
-//! ICH7 to ICH9 decode 64 bytes: sets 1 and 2 without the reset selects at
-//! 0x60. A PCH decodes 128 bytes ([`IchGpio::pch`]).
-//!
-//! # Board configuration
-//!
-//! GPIO pads are configured from Rust board metadata using [`GpioConfig`],
-//! which contains a list of [`GpioPin`] entries, one per pin that differs
-//! from the default (Native mode). Pins not listed are left in their
-//! native/reset state.
-//!
-//! ```rust
-//! use fstart_driver_intel::southbridge::gpio_ich::{input, output, GpioConfig, GpioLevel};
-//!
-//! let gpio = GpioConfig::default()
-//!     .pin(output(0, GpioLevel::Low))
-//!     .pin(output(6, GpioLevel::Low))
-//!     .pin(input(33))
-//!     .pin(output(24, GpioLevel::High));
-//! ```
-//!
-//! Since you only list pins that are GPIO (not Native), the default for
-//! `mode` is `Gpio` — if you list a pin, you want it in GPIO mode.
 
 use fstart_core::ConstVec;
 
@@ -65,11 +28,6 @@ pub(crate) fn encode_gpi_routes(routes: &[GpiRoute; 16]) -> u32 {
         .fold(0, |value, (pin, route)| value | route.encode() << (2 * pin))
 }
 
-// ---------------------------------------------------------------------------
-// GPIOBASE register offsets
-// ---------------------------------------------------------------------------
-
-// Set 1 (pins 0–31)
 const GPIO_USE_SEL: u16 = 0x00;
 const GP_IO_SEL: u16 = 0x04;
 const GP_LVL: u16 = 0x0C;
@@ -77,13 +35,11 @@ const GPO_BLINK: u16 = 0x18;
 const GPI_INV: u16 = 0x2C;
 const GP_RST_SEL1: u16 = 0x60;
 
-// Set 2 (pins 32–63)
 const GPIO_USE_SEL2: u16 = 0x30;
 const GP_IO_SEL2: u16 = 0x34;
 const GP_LVL2: u16 = 0x38;
 const GP_RST_SEL2: u16 = 0x64;
 
-// Set 3 (pins 64–75)
 const GPIO_USE_SEL3: u16 = 0x40;
 const GP_IO_SEL3: u16 = 0x44;
 const GP_LVL3: u16 = 0x48;
@@ -117,27 +73,15 @@ const fn lvl_reg(set: u8) -> u16 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Per-pin configuration types used by Rust board metadata
-// ---------------------------------------------------------------------------
-
-/// GPIO pin function select.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioMode {
     /// Pin controlled by its native hardware function (USE_SEL = 0).
     Native,
     /// Pin is a general-purpose I/O (USE_SEL = 1).
+    #[default]
     Gpio,
 }
 
-impl Default for GpioMode {
-    /// Defaults to `Gpio` — if you list a pin, you want it in GPIO mode.
-    fn default() -> Self {
-        Self::Gpio
-    }
-}
-
-/// GPIO pin direction (only meaningful in GPIO mode).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioDir {
     /// Pin drives an output (IO_SEL = 0).
@@ -147,7 +91,6 @@ pub enum GpioDir {
     Input,
 }
 
-/// GPIO output level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioLevel {
     /// Output driven low / reads as low (LVL = 0).
@@ -157,7 +100,6 @@ pub enum GpioLevel {
     High,
 }
 
-/// GPIO reset type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GpioReset {
     /// Reset on PWROK de-assertion (RST_SEL = 0).
@@ -167,61 +109,21 @@ pub enum GpioReset {
     Rsmrst,
 }
 
-/// Configuration for a single GPIO pin.
-///
-/// Only pins that differ from the default (Native mode) need to be
-/// listed in board metadata. For the most common case, a GPIO output
-/// driven low, use `GpioPin { pin: N, ..GpioPin::default() }`.
-///
-/// # Rust examples
-///
-/// ```rust
-/// # use fstart_driver_intel::southbridge::gpio_ich::*;
-/// output(0, GpioLevel::Low);                  // GPIO output, low
-/// input(33);                                  // GPIO input
-/// output(24, GpioLevel::High);                // output high
-/// GpioPin { pin: 7, blink: true, ..output(7, GpioLevel::Low) }; // blink
-/// GpioPin { pin: 10, reset: GpioReset::Rsmrst, ..output(10, GpioLevel::Low) }; // S3/S4
-/// GpioPin { pin: 5, mode: GpioMode::Native, ..output(5, GpioLevel::Low) }; // explicit native
-/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct GpioPin {
-    /// Pin number (0–75).
     pub pin: u8,
-    /// Function select: `Gpio` (default) or `Native`.
     pub mode: GpioMode,
-    /// I/O direction: `Output` (default) or `Input`.
     pub dir: GpioDir,
-    /// Output level: `Low` (default) or `High`.
     pub level: GpioLevel,
     /// Blink enable (set 1 only, pins 0–31). Default: `false`.
     pub blink: bool,
     /// Input inversion (set 1 only, pins 0–31). Default: `false`.
     pub invert: bool,
-    /// Reset type: `Pwrok` (default) or `Rsmrst`.
     pub reset: GpioReset,
 }
 
-/// Full GPIO configuration for an ICH/PCH southbridge.
-///
-/// Contains a sparse list of per-pin configurations. Pins not listed
-/// remain in their power-on default state (typically Native mode).
-///
-/// # Rust example
-///
-/// ```rust
-/// # use fstart_driver_intel::southbridge::gpio_ich::*;
-/// let gpio = GpioConfig::default()
-///     .pin(output(0, GpioLevel::Low))
-///     .pin(output(6, GpioLevel::Low))
-///     .pin(output(7, GpioLevel::Low))
-///     .pin(output(8, GpioLevel::Low))
-///     .pin(input(33))
-///     .pin(input(34));
-/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct GpioConfig {
-    /// Per-pin configurations. Only list pins that differ from defaults.
     pub pins: ConstVec<GpioPin, 76>,
 }
 
@@ -246,7 +148,6 @@ impl Default for GpioConfig {
     }
 }
 
-/// Construct a GPIO output pad configuration.
 #[must_use]
 pub const fn output(pin: u8, level: GpioLevel) -> GpioPin {
     GpioPin {
@@ -260,7 +161,6 @@ pub const fn output(pin: u8, level: GpioLevel) -> GpioPin {
     }
 }
 
-/// Construct a GPIO input pad configuration.
 #[must_use]
 pub const fn input(pin: u8) -> GpioPin {
     GpioPin {
@@ -297,11 +197,6 @@ impl GpioPin {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Internal: register-level representation
-// ---------------------------------------------------------------------------
-
-/// Raw GPIO register values, computed from per-pin config.
 struct GpioRegisters {
     use_sel: [u32; 3],
     io_sel: [u32; 3],
@@ -312,7 +207,6 @@ struct GpioRegisters {
 }
 
 impl GpioRegisters {
-    /// Convert a [`GpioConfig`] into raw register values.
     fn from_config(cfg: &GpioConfig) -> Self {
         let mut regs = Self {
             use_sel: [0; 3],
@@ -330,19 +224,15 @@ impl GpioRegisters {
             let set = (p.pin / 32) as usize;
             let bit = 1u32 << (p.pin % 32);
 
-            // USE_SEL: 1 = GPIO mode.
             if p.mode == GpioMode::Gpio {
                 regs.use_sel[set] |= bit;
             }
-            // IO_SEL: 1 = input.
             if p.dir == GpioDir::Input {
                 regs.io_sel[set] |= bit;
             }
-            // LVL: 1 = high.
             if p.level == GpioLevel::High {
                 regs.lvl[set] |= bit;
             }
-            // RST_SEL: 1 = RSMRST.
             if p.reset == GpioReset::Rsmrst {
                 regs.rst_sel[set] |= bit;
             }
@@ -361,19 +251,9 @@ impl GpioRegisters {
     }
 }
 
-// ---------------------------------------------------------------------------
-// GPIO controller
-// ---------------------------------------------------------------------------
-
-/// ICH/PCH GPIO controller.
-///
-/// Wraps the GPIOBASE I/O port and provides batch setup plus
-/// individual pin get/set/input/output operations.
 #[derive(Debug, Clone, Copy)]
 pub struct IchGpio {
-    /// GPIOBASE I/O port base address.
     base: u16,
-    /// Ports decoded there.
     size: u16,
 }
 
@@ -399,7 +279,6 @@ impl IchGpio {
         }
     }
 
-    /// The ports the controller decodes.
     pub const fn io(self) -> super::IoBlock {
         super::IoBlock {
             base: self.base,
@@ -407,13 +286,11 @@ impl IchGpio {
         }
     }
 
-    /// The last pin with registers in the block.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     const fn last_pin(self) -> u8 {
         if self.is_pch() { MAX_GPIO } else { 63 }
     }
 
-    /// Whether the block has the third set and the reset selects.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     const fn is_pch(self) -> bool {
         self.size > GPIO_USE_SEL3
@@ -426,14 +303,6 @@ impl IchGpio {
         IchPin { gpio: self, pin }
     }
 
-    // -------------------------------------------------------------------
-    // Batch setup (from board config)
-    // -------------------------------------------------------------------
-
-    /// Program all GPIO pads from a [`GpioConfig`].
-    ///
-    /// Converts the per-pin configuration into register values, then
-    /// writes the sets the chip has with the correct glitch-free ordering
     /// from coreboot `setup_pch_gpios()`:
     ///
     /// 1. Write level first (to set output values before pins switch)
@@ -448,7 +317,6 @@ impl IchGpio {
         // SAFETY: GPIOBASE was programmed by the southbridge driver
         // and decodes `self.size` ports.
         unsafe {
-            // Set 1 (pins 0–31): level-first ordering.
             fstart_core::pio::outl(self.base + GP_LVL, regs.lvl[0]);
             fstart_core::pio::outl(self.base + GPIO_USE_SEL, regs.use_sel[0]);
             fstart_core::pio::outl(self.base + GP_IO_SEL, regs.io_sel[0]);
@@ -459,13 +327,11 @@ impl IchGpio {
             fstart_core::pio::outl(self.base + GPI_INV, regs.invert);
             fstart_core::pio::outl(self.base + GPO_BLINK, regs.blink);
 
-            // Set 2 (pins 32–63).
             fstart_core::pio::outl(self.base + GP_LVL2, regs.lvl[1]);
             fstart_core::pio::outl(self.base + GPIO_USE_SEL2, regs.use_sel[1]);
             fstart_core::pio::outl(self.base + GP_IO_SEL2, regs.io_sel[1]);
             fstart_core::pio::outl(self.base + GP_LVL2, regs.lvl[1]);
 
-            // Set 3 (pins 64–75).
             if self.is_pch() {
                 fstart_core::pio::outl(self.base + GP_RST_SEL2, regs.rst_sel[1]);
                 fstart_core::pio::outl(self.base + GP_LVL3, regs.lvl[2]);
@@ -484,14 +350,6 @@ impl IchGpio {
         fstart_log::info!("ich-gpio: setup ({} pins, stub)", cfg.pins.len());
     }
 
-    // -------------------------------------------------------------------
-    // Runtime single-pin operations
-    // -------------------------------------------------------------------
-
-    /// Read the current level of a GPIO pin.
-    ///
-    /// Returns `true` for high, `false` for low. If the pin number
-    /// is not one of the chip's, returns `false`.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn get(&self, pin: u8) -> bool {
         if pin > self.last_pin() {
@@ -508,10 +366,6 @@ impl IchGpio {
         false
     }
 
-    /// Set the output level of a GPIO pin.
-    ///
-    /// Writes to the GP_LVL register for the pin's set. The pin must
-    /// be configured as GPIO mode + output for this to take effect.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn set(&self, pin: u8, high: bool) {
         if pin > self.last_pin() {
@@ -533,9 +387,6 @@ impl IchGpio {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     pub fn set(&self, _pin: u8, _high: bool) {}
 
-    /// Check if a pin is in native mode (not GPIO).
-    ///
-    /// Returns `true` if the USE_SEL bit is 0 (native function).
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn is_native(&self, pin: u8) -> bool {
         if pin > self.last_pin() {
@@ -552,9 +403,6 @@ impl IchGpio {
         false
     }
 
-    /// Configure a pin as GPIO mode.
-    ///
-    /// Sets the USE_SEL bit for the pin. Does not change direction or level.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn set_gpio_mode(&self, pin: u8) {
         if pin > self.last_pin() {
@@ -573,10 +421,6 @@ impl IchGpio {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     fn set_gpio_mode(&self, _pin: u8) {}
 
-    /// Configure a pin as a GPIO input.
-    ///
-    /// Switches the pin to GPIO mode (if native) and sets the IO_SEL
-    /// bit to input direction.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn input(&self, pin: u8) {
         if pin > self.last_pin() {
@@ -596,12 +440,6 @@ impl IchGpio {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     pub fn input(&self, _pin: u8) {}
 
-    /// Configure a pin as a GPIO output with the given initial level.
-    ///
-    /// Switches the pin to GPIO mode (if native), sets the output
-    /// level, then clears the IO_SEL bit for output direction.
-    /// The level is set again after direction change in case the
-    /// output register was gated.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn output(&self, pin: u8, high: bool) {
         if pin > self.last_pin() {
@@ -624,10 +462,6 @@ impl IchGpio {
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     pub fn output(&self, _pin: u8, _high: bool) {}
 
-    /// Set or clear the GPI_INV bit for a pin (set 1 only, pins 0–31).
-    ///
-    /// When inverted, the input value is logically inverted before
-    /// being read from the GP_LVL register.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     pub fn invert(&self, pin: u8, enable: bool) {
         if pin >= 32 {
@@ -657,7 +491,6 @@ pub struct IchPin {
 }
 
 impl IchPin {
-    /// The GPIO number.
     #[must_use]
     pub const fn number(&self) -> u8 {
         self.pin
@@ -689,10 +522,6 @@ impl embedded_hal::digital::OutputPin for IchPin {
         Ok(())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -741,7 +570,6 @@ mod tests {
             reset: GpioReset::Pwrok,
         });
         let regs = GpioRegisters::from_config(&cfg);
-        // Pin 33 → set 1 (index 1), bit 1.
         assert_eq!(regs.use_sel[1], 1 << 1);
         assert_eq!(regs.io_sel[1], 1 << 1);
     }
@@ -749,7 +577,6 @@ mod tests {
     #[test]
     fn blink_and_invert_only_set1() {
         let cfg = GpioConfig::default()
-            // Pin 3 with blink.
             .pin(GpioPin {
                 pin: 3,
                 mode: GpioMode::Gpio,

@@ -3,11 +3,9 @@
 #![no_std]
 
 pub mod config;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 
-/// QEMU q35 board marker.
 pub struct Board;
 
 pub use config::*;

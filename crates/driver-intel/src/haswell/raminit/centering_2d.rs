@@ -1,7 +1,3 @@
-//! 2D command voltage, data voltage, and data timing centering.
-//! Commits temporary first-axis offsets into `s.offset` when sweeping the
-//! orthogonal read axis so both fields stay intact in `DDR_DATA_OFFSET_TRAIN`.
-
 use super::{
     ber_margin::{byte_min, channel_min, measure_bit, measure_byte, measure_channel},
     centering::EyeMargins,
@@ -30,7 +26,6 @@ fn sign_i32(v: i32) -> i32 {
     if v < 0 { -1 } else { 1 }
 }
 
-/// Center CA Vref (`CMDVC`) using CADB pattern sweeps.
 pub fn train_command_voltage(
     m: MchBar,
     t: &Topology,
@@ -134,7 +129,6 @@ pub fn train_command_voltage(
     Ok(())
 }
 
-/// 2D write voltage centering (`WRVC2D`).
 pub fn train_write_voltage_2d(
     m: MchBar,
     t: &Topology,
@@ -266,7 +260,6 @@ fn rdvc_pass(
     let lanes = usize::from(t.lanes);
 
     IoTest {
-        // Stop once every lane has failed.
         stop_on_error: 2,
         ..Profile::Basic.io_test()
     }
@@ -484,7 +477,6 @@ fn rdvc_pass(
     Ok(())
 }
 
-/// Center the read voltage of each lane at the trained timing only.
 pub fn center_read_voltage(
     m: MchBar,
     t: &Topology,
@@ -496,7 +488,6 @@ pub fn center_read_voltage(
     rdvc_pass(m, t, step, s, RdvcPass::Pass1d, false, rd_t, rd_v)
 }
 
-/// 2D read voltage centering (`RDVC2D`): 1D pass with per-bit reset, then 2D pass.
 pub fn train_read_voltage_2d(
     m: MchBar,
     t: &Topology,
@@ -515,16 +506,12 @@ pub enum Direction {
     Write,
 }
 
-/// Data timing centering (`WRTC2D` / `RDTC2D`).
 pub struct TimeCentering {
     pub direction: Direction,
     pub channels: u8,
     pub log_loops: u32,
-    /// Deskew the bits of each lane first.
     pub per_bit: bool,
-    /// Center the read strobe edges separately.
     pub duty_cycle: bool,
-    /// Weigh the eye at several voltages.
     pub two_d: bool,
 }
 impl TimeCentering {
@@ -602,7 +589,6 @@ impl TimeCentering {
                     }
                 }
             }
-            // One point needs no weights and no voltage scale.
             let mut eh = [[1i32; 9]; 2];
             let mut ew = [[0i32; 9]; 2];
             let mut v_scale = [[MAX_V_SCALE; 9]; 2];
@@ -837,7 +823,6 @@ impl TimeCentering {
     }
 }
 
-/// 2D write timing centering (`WRTC2D`).
 pub fn train_write_timing_2d(
     m: MchBar,
     t: &Topology,
@@ -857,7 +842,6 @@ pub fn train_write_timing_2d(
     .train(m, t, step, s, margins)
 }
 
-/// 2D read timing centering (`RDTC2D`).
 pub fn train_read_timing_2d(
     m: MchBar,
     t: &Topology,

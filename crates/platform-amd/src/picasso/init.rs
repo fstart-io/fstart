@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Picasso silicon init as the steps of [`Init`]: the cold init in the
-//! native coreboot sequence. After [`Init::init_fch`] the FCH is up for a
-//! board's GPIO tables, ROM sharing and the EC; after [`Init::train_dxio`]
-//! the links are trained.
 use super::{Config, EARLY_AOAC, FchConfig, Picasso, UART_AOAC};
 use crate::soc::{Ctx, DieInit, Entered, Fabric, Hw, Init, Soc as _};
 use fstart_arch::x86::{
@@ -38,49 +34,37 @@ use fstart_log::Hex;
 use fstart_pci::{PciAddress, PciEcam};
 use tock_registers::interfaces::Readable;
 
-/// After the DF, NBIO early init, the BSP, DRAM routing and the FCH: what
-/// the early silicon init found, for the later steps.
 #[derive(Clone, Copy)]
 pub struct FchUp {
     identity: Identity,
     capabilities: nbio::Capabilities,
 }
 
-/// After DXIO link training.
 pub struct Trained {
     found: FchUp,
     topology: dxio::rv::Topology,
 }
 
-/// After the SMU power policy, legacy/LPC, clocks, USB, the late DF and
-/// eMMC.
 pub struct Chipset {
     found: FchUp,
     emmc: Option<emmc::Config>,
 }
 
-/// What a board learned at run time once the FCH was up, e.g. from the EC.
 #[derive(Debug, Clone, Copy)]
 pub struct Runtime {
     pub power: power::Config,
     pub emmc_fitted: bool,
 }
 
-/// What the silicon init leaves for the steps after MP.
 pub struct State {
-    /// The root complex as the ABL routed it.
     bridge: RootBridgePlan,
-    /// The reserved UMA and the part, when it has a GPU.
     pub uma: Option<(Hole, cpu::Silicon)>,
-    /// The eMMC controller, if it is fitted and set up.
     pub emmc: Option<emmc::Config>,
     bsp_apic: u8,
-    /// The PSP mailbox, once it took the SMM info.
     psp: Option<Psp>,
 }
 
 impl Picasso {
-    /// The root complex as the ABL routed it, the SMU's MMIO its own.
     fn bridge(ctx: &Ctx<'_, Self>) -> Option<RootBridgePlan> {
         use fstart_driver_amd::df::{map, plan::Window, root};
         let smu = Window::new(nbio::SMU_MMIO_BASE.into(), 0x28_0000);
@@ -88,7 +72,6 @@ impl Picasso {
         root::routed(&routes, 0, &Self::pci_segment(ctx.hw), smu)
     }
 
-    /// The NBIO IOAPIC.
     pub const IOAPIC: u32 = 0xfec0_1000;
 }
 
@@ -106,8 +89,6 @@ impl Init for Picasso {
     type Cpu = Fam17hCpu<Self, cpu::thread::Policy>;
     type State = State;
 
-    /// The console: ACPI MMIO decode, legacy decode, AOAC power of the
-    /// early devices and the console UART, its pads.
     fn enter(config: &Config, msr: &NativeMsr) -> Entered<Self> {
         Hw::enter(msr, super::ECAM, super::ECAM_BUSES.into(), |fch, clock| {
             let mut delay = clock.ok_or("TSC frequency")?;
@@ -174,8 +155,6 @@ impl Init for Picasso {
         psp::Variant::Rv
     }
 
-    /// Data fabric, NBIO early init, the BSP, DRAM routing and the FCH:
-    /// LPC/SPI, eSPI, SPI ROM, SMBus. The board's own pads come after.
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<FchUp, &'static str> {
         let Ctx { msr, memory, .. } = *ctx;
         let dies = &ctx.hw.dies;
@@ -221,7 +200,6 @@ impl Init for Picasso {
         })
     }
 
-    /// IOAPIC decode, the IOMMU BAR and DXIO link training.
     async fn train_dxio<'a, 'b>(
         ctx: &'a Ctx<'a, Self>,
         found: FchUp,
@@ -257,7 +235,6 @@ impl Init for Picasso {
         Ok(Trained { found, topology })
     }
 
-    /// The SMU power policy, legacy/LPC, clocks, USB, the late DF and eMMC.
     fn init_chipset(
         ctx: &Ctx<'_, Self>,
         Trained { found, topology }: Trained,
@@ -346,7 +323,6 @@ impl Init for Picasso {
         cpu.errors()
     }
 
-    /// The SMU's CCX-done, graphics and the final NBIO init.
     fn cpus_up(
         ctx: &Ctx<'_, Self>,
         Chipset { found, emmc }: Chipset,
@@ -396,8 +372,6 @@ impl Init for Picasso {
         }
     }
 
-    /// The GPU's bridge if the part has one, else the board's onboard
-    /// display's port.
     fn display_port(ctx: &Ctx<'_, Self>, state: &State, pci: &PciEcam) -> Option<PciAddress> {
         match state.uma {
             Some(_) => Some(super::gpu_bridge()),
@@ -405,7 +379,6 @@ impl Init for Picasso {
         }
     }
 
-    /// To the die's IOMS: its root complex is the one root bridge.
     fn route_legacy_vga(ctx: &Ctx<'_, Self>, _: &State, _: &RootBridgePlan) {
         fabric::route_vga(&ctx.hw.dies[0]);
     }
@@ -443,7 +416,6 @@ impl Init for Picasso {
     }
 }
 
-/// Log an SMU message that did not return OK.
 fn smu_notice(message: u32, status: u32) {
     fstart_log::warn!(
         "SMU message {} returned {}",
@@ -452,7 +424,6 @@ fn smu_notice(message: u32, status: u32) {
     )
 }
 
-/// The early FCH setup: LPC/SPI aperture, eSPI, SPI ROM, SMBus.
 fn fch_init(
     fch: &Native<Tsc>,
     config: &FchConfig,

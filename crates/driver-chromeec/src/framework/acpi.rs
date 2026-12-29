@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the Framework EC adds to ChromeEC's namespace ([`crate::acpi`]):
-//! the power button, thermal zones from its temperature channels, the AC
-//! and thermal profile events and, where a board has them, the UCSI
-//! mailboxes of its memory map, the Modern Standby hook and the sleep
-//! hooks.
-//!
-//! The EC is `\_SB.PCI0.LPCB.EC0`. A board says in [`Ec`] what it has and
-//! places the two pieces of [`Ec::aml`]; the register map and the queries
-//! are the EC's. A query, a hook and what it calls or notifies come
-//! together or not at all.
 extern crate alloc;
 use super::EXTENSION;
 use crate::acpi::{LpcPolicy, PowerNotify};
@@ -22,12 +12,8 @@ use fstart_acpi::{
     usb::{Pld, UpcType, port_aml},
 };
 
-/// The EC.
 const EC0: AcpiPath = AcpiPath::SB.child("PCI0").child("LPCB").child("EC0");
-/// The UCSI device.
 const UBTC: AcpiPath = AcpiPath::SB.child("UBTC");
-/// The method of the EC that ChromeEC's AML runs when the OS's EC driver
-/// registers and on an AC event, with the integers it keeps for it.
 const ACAL: AcpiPath = EC0.child("ACAL");
 const PWRS: AcpiPath = EC0.child("PWRS");
 const LIDC: AcpiPath = EC0.child("LIDC");
@@ -62,7 +48,6 @@ const NO_READING: u8 = 0xFC;
 pub struct Temperature(u32);
 
 impl Temperature {
-    /// `degrees` Celsius, of a trip point.
     pub const fn celsius(degrees: u16) -> Self {
         Self(2732 + 10 * degrees as u32)
     }
@@ -72,7 +57,6 @@ impl Temperature {
 /// may be not fitted or not powered.
 const WITHOUT_READING: u32 = Temperature::celsius(0).0;
 
-/// The trip points of a temperature channel's thermal zone.
 #[derive(Debug, Clone, Copy)]
 pub struct Trips {
     hot: Temperature,
@@ -88,7 +72,6 @@ impl Trips {
     }
 }
 
-/// A USB Type-C connector of the EC's PD controllers.
 #[derive(Debug, Clone, Copy)]
 pub struct Connector {
     pub name: &'static str,
@@ -116,7 +99,6 @@ pub struct Ucsi<'a> {
     pub connectors: &'a [Connector],
 }
 
-/// A Framework EC's ACPI devices for a board.
 #[derive(Debug, Clone, Copy)]
 pub struct Ec<'a> {
     /// The GPE of the EC's SCI.
@@ -156,9 +138,6 @@ pub struct Namespace {
 }
 
 impl Ec<'_> {
-    /// What ChromeEC's own devices say of a Framework board, which has
-    /// none of a Chromebook's: its keyboard is no MKBP device, its PD
-    /// controllers are the UCSI device's.
     const fn chromeec(&self) -> crate::acpi::Ec {
         crate::acpi::Ec {
             sci_gpe: self.sci_gpe,
@@ -177,8 +156,6 @@ impl Ec<'_> {
         self.chromeec().sci_events() | HostEvent::PowerButton.mask()
     }
 
-    /// The EC's devices, methods and queries, and what the board has of
-    /// the UCSI device, the thermal zones and the hooks.
     pub fn aml(&self) -> Result<Namespace, AmlError> {
         let mut sb = Vec::new();
         if self.modern_standby {
@@ -215,15 +192,11 @@ impl Ec<'_> {
         })
     }
 
-    /// The channels with a thermal zone: their number from 0 and their
-    /// trip points.
     fn zones(&self) -> impl Iterator<Item = (usize, Trips)> {
         (self.sensors.into_iter().enumerate())
             .filter_map(|(channel, trips)| Some((channel, trips?)))
     }
 
-    /// [`crate::acpi::Ec::lpc_aml`] on Framework's host interface, with
-    /// Framework's fields, methods and queries in `EC0`.
     fn lpc(&self) -> Result<Vec<u8>, AmlError> {
         let policy = LpcPolicy {
             power_notify: Some(PowerNotify {
@@ -246,7 +219,6 @@ impl Ec<'_> {
                 TAMB, 8,
                 TMPG, 8,
             }
-            // Framework's bytes of the memory map.
             OperationRegion("FWMM", SystemIO, #{const word EXTENSION}, 0x100u32);
             Field("FWMM", ByteAcc, NoLock, Preserve) {
                 // What the OS tells the EC of itself: its ACPI driver is
@@ -280,8 +252,6 @@ impl Ec<'_> {
             Name("LIDC", 1u8);
         }
         .into();
-        // `ACAL` runs when the OS's EC driver registers and on an AC event:
-        // the OS's ACPI driver is ready from then on.
         let ready = acpi_dsl! {
             Acquire(FWMX, 0xFFFFu16);
             ADRD = 1u8;
@@ -362,7 +332,6 @@ impl Ec<'_> {
             }
         });
         if self.ucsi.is_some() {
-            // The UCSI event: the device takes what the EC has for it.
             body.extend_from_slice(&acpi_dsl! {
                 Method("_Q3B", 0, NotSerialized) {
                     #{const path 3 UBTC.child("RCCI")}();
@@ -370,7 +339,6 @@ impl Ec<'_> {
                 }
             });
         }
-        // The thermal event: every zone reads its temperature again.
         let zones: Vec<Path> = (self.zones())
             .map(|(channel, _)| Path::new(&format!("\\_TZ_.TZ{channel:02}")))
             .collect();
@@ -384,7 +352,6 @@ impl Ec<'_> {
         Ok(lpc_aml)
     }
 
-    /// `\_TZ.TZ00` and up, the zones of the channels in use.
     fn thermal_zones(&self) -> Result<Vec<u8>, AmlError> {
         let mut body = Vec::new();
         for (channel, trips) in self.zones() {
@@ -412,7 +379,6 @@ impl Ec<'_> {
     }
 }
 
-/// The path of a method: an object below the root.
 fn method(path: &AcpiPath) -> Result<Path, AmlError> {
     if path.depth() == 0 {
         return Err(AmlError::InvalidPath);
@@ -543,10 +509,8 @@ mod tests {
         };
         let aml = ec.aml().unwrap();
         let mut sb: Vec<u8> = acpi_dsl! {
-            // The platform's methods for the power events.
             Method("ACDC", 1, NotSerialized) {}
             Method("STTP", 1, NotSerialized) {}
-            // Every sensor's byte as the EC has it.
             Method("TEMP", 1, Serialized) {
                 Store(Arg0, ^PCI0.LPCB.EC0.TMPL);
                 Store(Arg0, ^PCI0.LPCB.EC0.TMPD);
@@ -557,8 +521,6 @@ mod tests {
                 Store(Arg0, ^PCI0.LPCB.EC0.TAMB);
                 Store(Arg0, ^PCI0.LPCB.EC0.TMPG);
             }
-            // An EC of UCSI version Arg0 with a MESSAGE_IN in either
-            // layout, and the OS's MESSAGE_OUT in either.
             Method("UCSI", 1, Serialized) {
                 Store(Arg0, ^PCI0.LPCB.EC0.UVER);
                 Store(0x11u8, ^PCI0.LPCB.EC0.UMGI);
@@ -566,8 +528,6 @@ mod tests {
                 Store(0x33u8, ^UBTC.MGO1);
                 Store(0x44u8, ^UBTC.MGO2);
             }
-            // The first byte of the MESSAGE_IN the OS got, then of the
-            // MESSAGE_OUT the EC got.
             Method("UGOT", 0, Serialized) {
                 Local0 = ^UBTC.MGI1;
                 Local1 = ^PCI0.LPCB.EC0.UMGO;
@@ -598,14 +558,10 @@ mod tests {
             assert!(dsl.contains(object), "{object} missing");
         }
 
-        // What the OS's UCSI driver passes: the UUID, revision 1, the
-        // function and an empty package.
         let read = "\\_SB.UBTC._DSM (C2 98 83 6F A4 7C E4 11 AD 36 63 10 42 B5 00 8F) 1 2 []";
         let write = "\\_SB.UBTC._DSM (C2 98 83 6F A4 7C E4 11 AD 36 63 10 42 B5 00 8F) 1 1 []";
         let zones: Vec<String> = (0..8).map(|n| std::format!("\\_TZ.TZ0{n}._TMP")).collect();
-        // No reading (0xFF: no sensor) is 0 °C on every channel.
         let without_reading = zones.iter().map(|zone| (zone.as_str(), Some(0x0aac)));
-        // Each with the integer it returns, where that is the point.
         let mut methods = std::vec![
             ("\\_SB.PCI0.LPCB.EC0._Q03", None),
             ("\\_SB.PCI0.LPCB.EC0._Q04", None),
@@ -616,7 +572,6 @@ mod tests {
             ("\\_SB.MS0X 0", None),
             ("\\_PTS 5", None),
             ("\\_WAK 5", None),
-            // 161 °C is above the hot trip point of 160 °C.
             ("\\_SB.TEMP 0xEA", None),
             ("\\_TZ.TZ00._TMP", Some(0x10f4)),
             ("\\_TZ.TZ00._HOT", Some(0x10ec)),
@@ -624,7 +579,6 @@ mod tests {
         ];
         methods.extend(without_reading);
         methods.extend([
-            // UCSI 1.x, then 2.x: the messages of that layout move.
             ("\\_SB.UCSI 0x0100", None),
             (read, None),
             (write, None),
@@ -655,8 +609,6 @@ mod tests {
                 assert!(result.contains(&returned), "{method}: {result}");
             }
         }
-        // Once more with ACPICA's trace of the execution: it names a mutex
-        // that a method still held at its end, which it then releases.
         let traced = ["-dt", "-fv", "0", "-x", "0x200", "-b", &batch, "dsdt.aml"];
         let trace = run(&dir, "acpiexec", &traced).unwrap();
         assert!(trace.contains("Acquired: Mutex"), "no mutex in the trace");

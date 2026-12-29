@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix's ACPI and SMBIOS tables, gathered for the shared builders
-//! (`crate::acpi`, `crate::smbios`): one root bridge with the NBIO
-//! IOAPIC (ID 1, GSI 24) and the IOMMU, the threads with their power
-//! objects and, with the board's `native_cppc`, FFH `_CPC`, the FCH
-//! controllers fstart left running, the PEP and the board's part.
 extern crate alloc;
 
 use super::{Phoenix, late::Late};
@@ -16,18 +11,14 @@ use alloc::vec::Vec;
 use fstart_driver_amd::fch::{FchHw, aml::FchAcpi};
 use fstart_pci::PciEcam;
 
-/// FP7/FP7r2/FP8 are BGA packages with two DDR5/LPDDR5 channels.
 const SMBIOS: crate::smbios::SocSmbios = crate::smbios::SocSmbios {
     socket_upgrade: 0x06,
     max_dimm_mib: 48 * 1024,
     channels_per_die: 2,
 };
 
-/// Room for the tables with the GPU's video BIOS in the VFCT.
 const TABLE_CAPACITY: usize = 0x4_0000;
 
-/// Build and install the tables: what `crate::flow::Soc::tables` does with
-/// the [`Late`] the state keeps.
 #[inline]
 pub fn install(
     ctx: &Ctx<'_, Phoenix>,
@@ -85,7 +76,6 @@ fn acpi_tables(
             aml: cppc.next().unwrap_or_default(),
         })
         .collect();
-    // The first thread of every core first, then the second ones.
     cpus.sort_unstable_by_key(|cpu| (cpu.apic_id & 1, cpu.apic_id));
     let fch = &ctx.hw.fch;
     let fch_acpi = FchAcpi::read(fch.mmio(), fch.io());
@@ -131,8 +121,6 @@ fn acpi_tables(
     .map_err(|_| "tables don't fit")
 }
 
-/// One socket, the DRAM of the APOB's memory map, and the DDR5 DIMM
-/// inventory from APOB `1/17` + `8/8`.
 #[inline]
 fn smbios(
     ctx: &Ctx<'_, Phoenix>,

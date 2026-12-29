@@ -1,17 +1,4 @@
-//! Split the boards into the firmware jobs CI runs.
-//!
-//! Hosted runners are scarce and every job pays for its own toolchain, host
-//! tools and empty Cargo target directory, so boards are built several to a
-//! job: grouped by architecture, where they share core/alloc and most
-//! dependencies, and split into shards of at most [`MAX_BUILDS`] builds.
-//! Nightly CI boots the subset of shards that declare QEMU packages in
-//! separate `qemu` jobs.
-//!
-//! `fbuild shards` prints the job matrix `{"include": [{"shard", "boards",
-//! "packages"}, ...]}`. `boards` is space separated board ids, `packages` the
-//! apt packages that emulate the shard's architecture for whichever of its
-//! boards have boot tests (their plans' run recipes say which), empty where
-//! QEMU has no machine for it.
+//! Split boards into CI firmware job shards (`fbuild shards`).
 
 use crate::board_manifest::BoardManifest;
 use serde::Serialize;

@@ -1,20 +1,4 @@
-//! Static worst-case x86/x86-64 stack-depth audit using LLVM's `.stack_sizes`
-//! metadata and `iced-x86` call-graph reconstruction.
-//!
-//! Shared between SMM handlers (strict: no indirect calls or jumps) and fixed-
-//! stack CAR/bootstrap stages (which may allow indirect jumps for jump tables
-//! or diverging stage handoffs, and charge a conservative slack for indirect
-//! calls such as `core::fmt::Write`).
-//!
-//! Note: `.stack_sizes` records compiler-generated stack frames; hand-written
-//! inline `asm!` that adjusts `rsp`/`esp` inside a Rust function is not
-//! tracked by LLVM's `.stack_sizes` emission. So the audit follows the stack
-//! pointer through each function's code, and charges a function at least its
-//! recorded frame. Constant power-of-two stack realignment (`and rsp/esp, -N`)
-//! adds `N - 1` bytes of conservative slack; anything else that sets the stack
-//! pointer, and recursion cycles, are always rejected.
-//! Fatal CPU exception handlers (`_exc_stub` -> `x86_exception_handler`) run
-//! asynchronously on the active stack and are outside this call-graph audit.
+//! Static worst-case x86/x86-64 stack-depth audit via LLVM `.stack_sizes` and `iced-x86`.
 
 #[cfg(not(target_arch = "wasm32"))]
 use iced_x86::{

@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The RS (Genoa, Siena) NBIO: one per IOS, its registers at `IOS << 20`
-//! in the I/O die's one SMN space, which every IOS's root bus reaches
-//! ([`Ios`]). The IOHC, IOAPIC and IOMMU registers are the shared ones
-//! ([`super::iohc`], [`super::ioapic`], [`super::iommu`]); what RS programs
-//! differently is its vendor base configuration (AmdNbioPei
-//! `AmdNbioBaseConfiguration`; S8040 `ffa31e96..ffa322f2`, openSIL
-//! `NbioBaseInitGenoa.c`), its IOMMU policy, the wrapper addressing of its
-//! PCIe cores and its IOHC bridge controls.
-//!
-//! Order, every IOS before the next step: [`early`] (bus number, SB
-//! location), then [`base_init`] (the tables, which route the IOAPIC, and
-//! the NBIF identities) and [`iommu_init`]; after the links trained,
-//! [`after_training`] and [`set_bridge_visible`].
+//! RS (Genoa/Siena) NBIO per-IOS init (IOHC, NBIF, IOMMU, IOAPIC, PCIe wrappers).
 use super::ioapic::Route;
 use super::iohc::{IohcBridgeCntl, NB_BUS_NUM_CNTL, NbBusNumCntl, iohc_bridge_cntl};
 use super::iommu::{
@@ -44,7 +32,6 @@ pub const PSP_IOS: u8 = 0;
 pub struct Ios<P> {
     smn: Smn<P>,
     pci: P,
-    /// The physical IOS.
     pub index: u8,
 }
 
@@ -63,12 +50,10 @@ impl<P: ConfigRegionAccess + Clone> Ios<P> {
         }
     }
 
-    /// The configuration space.
     pub fn pci(&self) -> &P {
         &self.pci
     }
 
-    /// The root bus.
     pub fn bus(&self) -> u8 {
         self.smn.bus()
     }
@@ -79,7 +64,6 @@ impl<P: ConfigRegionAccess + Clone> Ios<P> {
         &self.smn
     }
 
-    /// The IOS with the FCH.
     pub fn fch(&self) -> bool {
         self.index == PRIMARY_IOS
     }
@@ -193,7 +177,6 @@ pub const fn properties(ios: u8, policy: Policy) -> u32 {
     live
 }
 
-/// Run a vendor table on `nbio` with its property word `live`.
 pub fn apply<P: ConfigRegionAccess + Clone>(nbio: &Ios<P>, table: &[Record], live: u32) {
     table::apply_when(
         table.iter().copied(),
@@ -559,7 +542,6 @@ mod tests {
     use super::*;
     use crate::smn::model::Model;
 
-    /// The SMN of a modeled IOS on `bus`.
     struct Hw(Model, u8);
     impl Hw {
         fn get(&self, address: u32) -> u32 {

@@ -1,38 +1,14 @@
-//! DSL token stream parser.
-//!
-//! Parses the `acpi_dsl!` input into an AST of [`DslItem`] nodes.
-//! Supports both ASL 1.0 function-call syntax and ASL 2.0 C-style
-//! expression/assignment syntax.
-//!
-//! ```text
-//! items       = item*
-//! item        = Scope | Device | Name | Method | Return | If | While
-//!             | Break | Notify | Sleep | Stall | Assign | Increment
-//!             | Decrement | CreateDwordField | OperationRegion | Field
-//!             | Store | ShiftLeft | Subtract | Add | #{expr}
-//! expr        = atom (binop atom)*          // Pratt parser
-//! atom        = "(" expr ")" | "!" expr | "~" expr | literal | ident
-//!             | ToUUID(..) | SizeOf(..) | DeRefOf(..) | CondRefOf(..)
-//!             | Index(..) | Concatenate(..) | ToString(..) | #{expr}
-//! ```
+//! DSL token stream parser for `acpi_dsl!`.
 
 use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use syn::{Error, Result};
 
-// -----------------------------------------------------------------------
-// AST types
-// -----------------------------------------------------------------------
-
-/// A literal name or a const string literal.
 #[derive(Debug, Clone)]
 pub enum NameOrInterp {
-    /// Literal ACPI name string (e.g., `"COM0"`).
     Literal(String),
-    /// Const path operand. Currently restricted to string literals.
     Const(TokenStream),
 }
 
-/// Width of a runtime operand.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum OperandKind {
     Byte,
@@ -41,7 +17,6 @@ pub enum OperandKind {
     QWord,
 }
 
-/// An explicitly typed interpolation.
 #[derive(Debug, Clone)]
 pub enum Operand {
     Runtime {
@@ -61,7 +36,6 @@ pub enum Operand {
     ConstName { expr: TokenStream },
 }
 
-/// Binary operator in an expression.
 #[derive(Debug, Clone, Copy)]
 pub enum BinaryOp {
     Add,
@@ -84,53 +58,31 @@ pub enum BinaryOp {
     GreaterEqual,
 }
 
-/// A parsed expression (ASL 2.0).
 #[derive(Debug, Clone)]
 pub enum DslExpr {
-    /// Integer literal (`0u32`, `0x1000u64`)
     IntLit(TokenStream),
-    /// String literal (`"hello"`)
     StringLit(String),
-    /// ACPI named path (`CDW1`, `TLUD`)
     Path(String),
-    /// Local variable (`Local0`..`Local7`)
     Local(u8),
-    /// Method argument (`Arg0`..`Arg6`)
     Arg(u8),
-    /// AML Zero constant
     Zero,
-    /// AML One constant
     One,
-    /// AML Ones constant (0xFFFF_FFFF_FFFF_FFFF)
     Ones,
-    /// Explicitly-sized runtime or const integer operand.
     Operand(Operand),
-    /// `ToUUID("...")`
     ToUUID(String),
-    /// `SizeOf(expr)`
     SizeOf(Box<DslExpr>),
-    /// `DeRefOf(expr)`
     DeRefOf(Box<DslExpr>),
-    /// `CondRefOf(source)` or `CondRefOf(source, target)`
     CondRefOf(Box<DslExpr>, Option<Box<DslExpr>>),
-    /// `Index(source, index)`
     Index(Box<DslExpr>, Box<DslExpr>),
-    /// `Concatenate(a, b)`
     Concatenate(Box<DslExpr>, Box<DslExpr>),
     /// `ToString(source)`: up to the first NUL.
     ToString(Box<DslExpr>),
-    /// Method invocation used as an expression: `NAME(arg0, ...)` or
-    /// `#{const PATH}(arg0, ...)`.
     Call(NameOrInterp, Vec<DslExpr>),
-    /// Binary operation: `a + b`, `a == b`, etc.
     Binary(BinaryOp, Box<DslExpr>, Box<DslExpr>),
-    /// Logical NOT: `!expr`
     LNot(Box<DslExpr>),
-    /// Bitwise NOT: `~expr`
     BitNot(Box<DslExpr>),
 }
 
-/// A parsed DSL item (statement).
 #[derive(Debug)]
 pub enum DslItem {
     Scope {
@@ -158,7 +110,6 @@ pub enum DslItem {
     Return {
         value: DslReturnValue,
     },
-    /// `OperationRegion("NAME", space, offset, length);`
     OpRegion {
         name: String,
         space: RegionSpace,
@@ -166,7 +117,6 @@ pub enum DslItem {
         length: DslValue,
         span: Span,
     },
-    /// `Field("REGION", access, lock, update) { entries }`
     Field {
         region: String,
         access: FieldAccess,
@@ -175,77 +125,62 @@ pub enum DslItem {
         entries: Vec<FieldEntryDsl>,
         span: Span,
     },
-    /// `CreateDwordField(buffer, index, "NAME");`
     CreateDwordField {
         buffer: DslValue,
         index: DslValue,
         name: String,
         span: Span,
     },
-    /// `Store(value, target);` (legacy ASL 1.0 syntax)
     Store {
         value: DslValue,
         target: DslValue,
     },
-    /// `ShiftLeft(target, value, count);` (legacy ASL 1.0 syntax)
     ShiftLeft {
         target: DslValue,
         value: DslValue,
         count: DslValue,
     },
-    /// `Subtract(target, a, b);` (legacy ASL 1.0 syntax)
     Subtract {
         target: DslValue,
         a: DslValue,
         b: DslValue,
     },
-    /// `Add(target, a, b);` (legacy ASL 1.0 syntax)
     Add {
         target: DslValue,
         a: DslValue,
         b: DslValue,
     },
 
-    /// `If (condition) { body } [Else { body }]`
     If {
         condition: DslExpr,
         body: Vec<DslItem>,
         else_body: Option<Vec<DslItem>>,
     },
-    /// `While (condition) { body }`
     While {
         condition: DslExpr,
         body: Vec<DslItem>,
     },
-    /// `target = expr;` (ASL 2.0 assignment)
     Assign {
         target: DslExpr,
         value: DslExpr,
     },
-    /// `Notify(object, value);`
     Notify {
         object: DslExpr,
         value: DslExpr,
     },
-    /// `Sleep(msec);`
     Sleep {
         msec: DslExpr,
     },
-    /// `Stall(usec);`
     Stall {
         usec: DslExpr,
     },
-    /// `Break;`
     Break,
-    /// `target++` or `Increment(target);`
     Increment {
         target: DslExpr,
     },
-    /// `target--` or `Decrement(target);`
     Decrement {
         target: DslExpr,
     },
-    /// `METHOD(arg0, arg1, ...);`
     MethodCall {
         name: NameOrInterp,
         args: Vec<DslExpr>,
@@ -256,30 +191,25 @@ pub enum DslItem {
         target: DslExpr,
         value: DslExpr,
     },
-    /// `Mutex("NAME", sync_level);`
     Mutex {
         name: String,
         sync_level: TokenStream,
         span: Span,
     },
-    /// `Acquire(NAME, timeout);` -- bare statement form.
     Acquire {
         mutex: String,
         timeout: TokenStream,
         span: Span,
     },
-    /// `Release(NAME);`
     Release {
         mutex: String,
         span: Span,
     },
-    /// `ThermalZone("NAME") { ... }` container.
     ThermalZone {
         name: String,
         children: Vec<DslItem>,
         span: Span,
     },
-    /// `PowerResource("NAME", level, order) { ... }` container.
     PowerResource {
         name: String,
         level: TokenStream,
@@ -289,14 +219,12 @@ pub enum DslItem {
     },
 }
 
-/// Return value can be either a legacy DslValue or a new-style DslExpr.
 #[derive(Debug)]
 pub enum DslReturnValue {
     Legacy(DslValue),
     Expr(DslExpr),
 }
 
-/// OperationRegion address space.
 #[derive(Debug, Clone, Copy)]
 pub enum RegionSpace {
     SystemMemory,
@@ -305,7 +233,6 @@ pub enum RegionSpace {
     EmbeddedControl,
 }
 
-/// Field access type.
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::enum_variant_names,
@@ -319,14 +246,12 @@ pub enum FieldAccess {
     QWordAcc,
 }
 
-/// Field lock rule.
 #[derive(Debug, Clone, Copy)]
 pub enum FieldLock {
     NoLock,
     Lock,
 }
 
-/// Field update rule.
 #[derive(Debug, Clone, Copy)]
 pub enum FieldUpdate {
     Preserve,
@@ -334,39 +259,25 @@ pub enum FieldUpdate {
     WriteAsZeroes,
 }
 
-/// A field entry: named field, reserved (gap), or offset directive.
 #[derive(Debug)]
 pub enum FieldEntryDsl {
-    /// `NAME, bits,` -- named bitfield
     Named(String, usize),
-    /// `, bits,` -- anonymous reserved gap
     Reserved(usize),
-    /// `offset(byte_offset),` -- jump to a byte offset (emits a gap)
     Offset(usize),
 }
 
-/// A parsed value expression (legacy form for Name values, etc.).
 #[derive(Debug)]
 pub enum DslValue {
-    /// String literal: `"ARMH0011"`
     StringLit(String),
-    /// Integer literal: `0u32`, `0x1000u32`
     IntLit(TokenStream),
-    /// EISA ID: `EisaId("PNP0501")`
     EisaId(String),
-    /// Package: `Package(val1, val2, ...)`
     Package(Vec<DslValue>),
-    /// Resource template: `ResourceTemplate { ... }`
     ResourceTemplate(Vec<ResourceDesc>),
-    /// Explicitly-sized runtime or const integer operand.
     Operand(Operand),
-    /// An AML expression or name reference used by legacy statement forms.
     Expr(DslExpr),
-    /// Literal AML buffer payload.
     Buffer(Vec<DslValue>),
 }
 
-/// A resource descriptor within a resource_template.
 #[derive(Debug)]
 pub enum ResourceDesc {
     Memory32Fixed {
@@ -381,34 +292,35 @@ pub enum ResourceDesc {
         exclusive: bool,
         irq: DslValue,
     },
-    /// Small legacy ISA IRQ descriptor: `IRQ(Edge, ActiveHigh, Exclusive, irq);`.
     Irq {
         edge: bool,
         active_high: bool,
         exclusive: bool,
         irq: DslValue,
     },
-    /// Small legacy ISA IRQNoFlags descriptor: `IRQNoFlags(irq);`.
-    IrqNoFlags { irq: DslValue },
-    /// `IO(base, end, align, len);` -- legacy I/O port descriptor.
+    IrqNoFlags {
+        irq: DslValue,
+    },
     IoPort {
         base: DslValue,
         end: DslValue,
         align: DslValue,
         len: DslValue,
     },
-    /// `DWordIO(base, end);` -- DWord I/O range.
-    DWordIO { base: DslValue, end: DslValue },
-    /// WordBusNumber -- PCI bus number range.
-    WordBusNumber { start: DslValue, end: DslValue },
-    /// DWordMemory -- 32-bit MMIO address range.
+    DWordIO {
+        base: DslValue,
+        end: DslValue,
+    },
+    WordBusNumber {
+        start: DslValue,
+        end: DslValue,
+    },
     DWordMemory {
         cacheable: CacheableKind,
         read_write: bool,
         base: DslValue,
         end: DslValue,
     },
-    /// QWordMemory -- 64-bit MMIO address range.
     QWordMemory {
         cacheable: CacheableKind,
         read_write: bool,
@@ -417,7 +329,6 @@ pub enum ResourceDesc {
     },
 }
 
-/// AddressSpace cacheability attribute.
 #[derive(Debug, Clone, Copy)]
 pub enum CacheableKind {
     NotCacheable,
@@ -426,21 +337,11 @@ pub enum CacheableKind {
     Prefetchable,
 }
 
-// -----------------------------------------------------------------------
-// Top-level parse entry point
-// -----------------------------------------------------------------------
-
-/// Parse the top-level DSL input.
 pub fn parse_dsl(input: TokenStream) -> Result<Vec<DslItem>> {
     let mut parser = Parser::new(input);
     parser.parse_items()
 }
 
-// -----------------------------------------------------------------------
-// Helpers -- identifier classification
-// -----------------------------------------------------------------------
-
-/// Check if an identifier is a Local variable (Local0..Local7).
 fn parse_local(name: &str) -> Option<u8> {
     if let Some(rest) = name.strip_prefix("Local")
         && rest.len() == 1
@@ -453,7 +354,6 @@ fn parse_local(name: &str) -> Option<u8> {
     None
 }
 
-/// Check if an identifier is an Arg variable (Arg0..Arg6).
 fn parse_arg(name: &str) -> Option<u8> {
     if let Some(rest) = name.strip_prefix("Arg")
         && rest.len() == 1
@@ -466,8 +366,6 @@ fn parse_arg(name: &str) -> Option<u8> {
     None
 }
 
-/// Returns true if the identifier is reserved as a DSL keyword that
-/// starts a statement and should NOT be treated as an ACPI path name.
 fn is_statement_keyword(name: &str) -> bool {
     matches!(
         name,
@@ -500,10 +398,6 @@ fn is_statement_keyword(name: &str) -> bool {
     )
 }
 
-// -----------------------------------------------------------------------
-// Parser core
-// -----------------------------------------------------------------------
-
 struct Parser {
     tokens: Vec<TokenTree>,
     pos: usize,
@@ -521,7 +415,6 @@ impl Parser {
         }
     }
 
-    /// Parse a parenthesized argument list, see [`Self::parse_group`].
     fn parse_args<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.parse_group(Delimiter::Parenthesis, parse)
     }
@@ -616,7 +509,6 @@ impl Parser {
         }
     }
 
-    /// Parse the `(arg0, arg1, ...)` of a method invocation.
     fn parse_call_args(&mut self) -> Result<Vec<DslExpr>> {
         self.parse_args(|p| {
             let mut args = Vec::new();
@@ -634,8 +526,6 @@ impl Parser {
         matches!(self.peek(), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
     }
 
-    /// Expect a bare identifier used as an ACPI object reference (e.g. the
-    /// mutex name in `Acquire(ECLK, ...)`).
     fn expect_bare_name(&mut self) -> Result<String> {
         match self.advance() {
             Some(TokenTree::Ident(ident)) => Ok(ident.to_string()),
@@ -644,7 +534,6 @@ impl Parser {
         }
     }
 
-    /// Capture a literal integer expression as raw tokens (e.g. `0xffffu16`).
     fn parse_int_literal_tokens(&mut self) -> Result<TokenStream> {
         match self.advance() {
             Some(TokenTree::Literal(lit)) => Ok(TokenStream::from(TokenTree::Literal(lit))),
@@ -660,10 +549,6 @@ impl Parser {
     fn peek_ident_eq(&self, name: &str) -> bool {
         matches!(self.peek(), Some(TokenTree::Ident(i)) if *i == name)
     }
-
-    // -------------------------------------------------------------------
-    // Statement-level parsing
-    // -------------------------------------------------------------------
 
     fn parse_items(&mut self) -> Result<Vec<DslItem>> {
         let mut items = Vec::new();
@@ -689,12 +574,10 @@ impl Parser {
                     "OperationRegion" => self.parse_op_region(),
                     "Field" => self.parse_field(),
                     "CreateDwordField" => self.parse_create_dword_field(),
-                    // Legacy ASL 1.0 function-call forms
                     "Store" => self.parse_store(),
                     "ShiftLeft" => self.parse_shift_left(),
                     "Subtract" => self.parse_subtract(),
                     "Add" => self.parse_add(),
-                    // New ASL 2.0 control flow
                     "If" => self.parse_if(),
                     "While" => self.parse_while(),
                     "Break" => self.parse_break(),
@@ -703,19 +586,12 @@ impl Parser {
                     "Stall" => self.parse_stall_stmt(),
                     "Increment" => self.parse_increment_call(),
                     "Decrement" => self.parse_decrement_call(),
-                    // Synchronization and thermal containers
                     "Mutex" => self.parse_mutex(),
                     "Acquire" => self.parse_acquire(),
                     "Release" => self.parse_release(),
                     "ThermalZone" => self.parse_thermal_zone(),
                     "PowerResource" => self.parse_power_resource(),
                     _ => {
-                        // Could be an assignment, increment/decrement, or
-                        // ASL method invocation:
-                        //   IDENT = expr;
-                        //   LocalN = expr;
-                        //   IDENT++;
-                        //   METHOD(arg0, arg1);
                         if self.is_assign_or_postfix() {
                             self.parse_assign_or_postfix()
                         } else if self.is_method_call() {
@@ -729,8 +605,6 @@ impl Parser {
                     }
                 }
             }
-            // #{expr} -- bare interpolation at statement level, or an
-            // interpolated method target: #{path_expr}(arg0, ...);
             TokenTree::Punct(p) if p.as_char() == '#' => {
                 if self.is_method_call() {
                     self.parse_method_call()
@@ -745,16 +619,12 @@ impl Parser {
         }
     }
 
-    /// Look ahead to determine if the current identifier starts an
-    /// assignment (`IDENT = expr;`) or postfix (`IDENT++`, `IDENT--`).
     fn is_assign_or_postfix(&self) -> bool {
         if let Some(TokenTree::Ident(ident)) = self.peek() {
             let name = ident.to_string();
-            // Must not be a known keyword (those are handled above)
             if is_statement_keyword(&name) {
                 return false;
             }
-            // Look at the token after the identifier
             if let Some(next) = self.peek_at(1) {
                 match next {
                     // `IDENT /= expr` -- in-place AML Divide.
@@ -803,13 +673,10 @@ impl Parser {
         }
     }
 
-    /// Parse an assignment or postfix increment/decrement.
     fn parse_assign_or_postfix(&mut self) -> Result<DslItem> {
         let span = self.span();
-        // Parse the target as an expression atom (just the identifier/Local/Arg)
         let mut target = self.parse_expr_atom()?;
 
-        // `IDENT[expr]` postfix -- an index store target
         if let Some(TokenTree::Group(g)) = self.peek()
             && g.delimiter() == Delimiter::Bracket
         {
@@ -817,11 +684,9 @@ impl Parser {
             target = DslExpr::Index(Box::new(target), Box::new(index));
         }
 
-        // Check what follows
         match self.peek() {
-            // `IDENT /= expr` -- in-place AML Divide
             Some(TokenTree::Punct(p)) if p.as_char() == '/' => {
-                self.advance(); // consume '/'
+                self.advance();
                 self.expect_punct('=')?;
                 let value = self.parse_expr(0)?;
                 self.expect_punct(';')?;
@@ -872,8 +737,6 @@ impl Parser {
         }
     }
 
-    /// Look ahead for an ASL method invocation statement:
-    /// `METHOD(arg0, ...)` or `#{path_expr}(arg0, ...)`.
     fn is_method_call(&self) -> bool {
         match self.peek() {
             Some(TokenTree::Ident(ident)) => {
@@ -897,7 +760,6 @@ impl Parser {
         }
     }
 
-    /// Parse an ASL method invocation statement.
     fn parse_method_call(&mut self) -> Result<DslItem> {
         let span = self.span();
         let name = match self.advance() {
@@ -928,10 +790,6 @@ impl Parser {
         self.expect_punct(';')?;
         Ok(DslItem::MethodCall { name, args, span })
     }
-
-    // -------------------------------------------------------------------
-    // Block statements (Scope, Device, Method, etc.)
-    // -------------------------------------------------------------------
 
     fn parse_scope(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("Scope")?;
@@ -1038,8 +896,6 @@ impl Parser {
     fn parse_return(&mut self) -> Result<DslItem> {
         self.expect_ident("Return")?;
         let value = self.parse_args(|p| {
-            // Try to determine if the value inside is an expression (has operators,
-            // Local/Arg refs) or a legacy DslValue.
             if p.looks_like_expr() {
                 p.parse_expr(0).map(DslReturnValue::Expr)
             } else {
@@ -1088,17 +944,11 @@ impl Parser {
         false
     }
 
-    // -------------------------------------------------------------------
-    // Control flow
-    // -------------------------------------------------------------------
-
     fn parse_if(&mut self) -> Result<DslItem> {
         self.expect_ident("If")?;
         self.parse_if_chain()
     }
 
-    /// Parse `(condition) { body } [Else ...]` -- the `If` keyword must
-    /// already be consumed.
     fn parse_if_chain(&mut self) -> Result<DslItem> {
         let condition = self.parse_args(|p| p.parse_expr(0))?;
 
@@ -1106,17 +956,14 @@ impl Parser {
         let mut body_parser = Parser::new(body_tokens);
         let body = body_parser.parse_items()?;
 
-        // Check for Else / ElseIf
         let else_body = if self.peek_ident_eq("Else") || self.peek_ident_eq("ElseIf") {
             let was_else_if = self.peek_ident_eq("ElseIf");
-            self.advance(); // consume "Else" / "ElseIf"
-            // `ElseIf (...) { ... }`: the chain continues with a nested If.
-            // Plain `Else { ... }`: a statement list.
+            self.advance();
             if was_else_if {
                 let nested_if = self.parse_if_chain()?;
                 Some(vec![nested_if])
             } else if self.peek_ident_eq("If") {
-                self.advance(); // consume "If"
+                self.advance();
                 let nested_if = self.parse_if_chain()?;
                 Some(vec![nested_if])
             } else {
@@ -1285,10 +1132,6 @@ impl Parser {
             span,
         })
     }
-
-    // -------------------------------------------------------------------
-    // ASL 1.0 operation parsers accepted by the DSL.
-    // -------------------------------------------------------------------
 
     fn parse_op_region(&mut self) -> Result<DslItem> {
         let span = self.expect_ident("OperationRegion")?;
@@ -1513,10 +1356,6 @@ impl Parser {
         let (expr, _) = self.expect_group(Delimiter::Brace)?;
         Ok(DslValue::Operand(parse_operand_tokens(expr)?))
     }
-
-    // -------------------------------------------------------------------
-    // Value parsing (for Name values, legacy function args, etc.)
-    // -------------------------------------------------------------------
 
     fn parse_value(&mut self) -> Result<DslValue> {
         match self.peek() {
@@ -1899,11 +1738,6 @@ impl Parser {
         }
     }
 
-    // ===================================================================
-    // Expression parser (Pratt / precedence climbing)
-    // ===================================================================
-
-    /// Parse an expression with minimum precedence `min_prec`.
     fn parse_expr(&mut self, min_prec: u8) -> Result<DslExpr> {
         let mut lhs = self.parse_expr_atom()?;
         while let Some((op, prec)) = self.peek_binop() {
@@ -1911,47 +1745,40 @@ impl Parser {
                 break;
             }
             self.consume_binop(op);
-            // Left-associative: use prec + 1 for the right side
             let rhs = self.parse_expr(prec + 1)?;
             lhs = DslExpr::Binary(op, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
     }
 
-    /// Parse an expression atom (leaf or prefix unary).
     fn parse_expr_atom(&mut self) -> Result<DslExpr> {
         let tt = self
             .peek()
             .ok_or_else(|| Error::new(self.span(), "expected expression"))?;
 
         match tt {
-            // Parenthesized sub-expression
             TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis => {
                 self.parse_args(|p| p.parse_expr(0))
             }
 
-            // Unary `!` (logical NOT)
             TokenTree::Punct(p) if p.as_char() == '!' => {
-                // Make sure it's not `!=`
                 if p.spacing() == Spacing::Joint
                     && let Some(TokenTree::Punct(p2)) = self.peek_at(1)
                     && p2.as_char() == '='
                 {
                     return Err(Error::new(p.span(), "unexpected `!=` in atom position"));
                 }
-                self.advance(); // consume '!'
+                self.advance();
                 let inner = self.parse_expr_atom()?;
                 Ok(DslExpr::LNot(Box::new(inner)))
             }
 
-            // Unary `~` (bitwise NOT)
             TokenTree::Punct(p) if p.as_char() == '~' => {
-                self.advance(); // consume '~'
+                self.advance();
                 let inner = self.parse_expr_atom()?;
                 Ok(DslExpr::BitNot(Box::new(inner)))
             }
 
-            // Interpolation `#{expr}`, or a call of an interpolated path.
             TokenTree::Punct(p) if p.as_char() == '#' => {
                 self.advance();
                 let (expr, _) = self.expect_group(Delimiter::Brace)?;
@@ -1962,7 +1789,6 @@ impl Parser {
                 Ok(DslExpr::Operand(parse_operand_tokens(expr)?))
             }
 
-            // Integer literal
             TokenTree::Literal(_) => {
                 let lit = self.advance().unwrap();
                 let s = lit.to_string();
@@ -1974,7 +1800,6 @@ impl Parser {
                 }
             }
 
-            // Parent-prefixed ACPI path.
             TokenTree::Punct(p) if p.as_char() == '^' => {
                 let mut path = String::new();
                 while matches!(self.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '^') {
@@ -2000,17 +1825,14 @@ impl Parser {
                 Ok(DslExpr::Path(path))
             }
 
-            // Identifier: Local, Arg, Zero/One/Ones, function, or ACPI path
             TokenTree::Ident(ident) => {
                 let name = ident.to_string();
 
-                // Local0..Local7
                 if let Some(n) = parse_local(&name) {
                     self.advance();
                     return Ok(DslExpr::Local(n));
                 }
 
-                // Arg0..Arg6
                 if let Some(n) = parse_arg(&name) {
                     self.advance();
                     return Ok(DslExpr::Arg(n));
@@ -2117,8 +1939,6 @@ impl Parser {
         }
     }
 
-    /// Peek at the current position to see if there's a binary operator.
-    /// Returns `(BinaryOp, precedence)` or None.
     fn peek_binop(&self) -> Option<(BinaryOp, u8)> {
         let tt = self.peek()?;
         match tt {
@@ -2126,7 +1946,6 @@ impl Parser {
                 let ch = p.as_char();
                 let joint = p.spacing() == Spacing::Joint;
 
-                // Check two-character operators first
                 if joint && let Some(TokenTree::Punct(p2)) = self.peek_at(1) {
                     let ch2 = p2.as_char();
                     match (ch, ch2) {
@@ -2142,8 +1961,6 @@ impl Parser {
                     }
                 }
 
-                // Single-character operators (only if not joint, or if joint
-                // didn't match a two-char op above)
                 match ch {
                     '|' if !joint => Some((BinaryOp::Or, 3)),
                     '^' => Some((BinaryOp::Xor, 4)),
@@ -2162,10 +1979,8 @@ impl Parser {
         }
     }
 
-    /// Consume the tokens that make up the binary operator.
     fn consume_binop(&mut self, op: BinaryOp) {
         match op {
-            // Two-token operators
             BinaryOp::LOr
             | BinaryOp::LAnd
             | BinaryOp::Equal
@@ -2177,7 +1992,6 @@ impl Parser {
                 self.advance();
                 self.advance();
             }
-            // Single-token operators
             _ => {
                 self.advance();
             }
@@ -2281,8 +2095,6 @@ pub(crate) fn parse_operand_tokens(tokens: TokenStream) -> Result<Operand> {
     })
 }
 
-/// Parse a usize from a literal string, handling decimal, hex (0x..),
-/// octal (0o..), and binary (0b..) prefixes.
 fn parse_usize_literal(s: &str) -> core::result::Result<usize, core::num::ParseIntError> {
     if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         usize::from_str_radix(hex, 16)

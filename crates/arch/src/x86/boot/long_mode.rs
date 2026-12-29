@@ -184,9 +184,6 @@ core::arch::global_asm!(
     ".byte 0xea",        // ljmpl opcode
     ".long _start64bit", // 32-bit offset
     ".word 0x18",        // 64-bit code segment selector
-    // =====================================================================
-    // 64-bit long mode entry
-    // =====================================================================
     ".code64",
     ".global _start64bit",
     "_start64bit:",
@@ -232,13 +229,8 @@ core::arch::global_asm!(
     "3:",
     "hlt",
     "jmp 3b",
-    // =====================================================================
-    // IDT setup — builds a 256-entry IDT pointing to _exc_stub.
-    //
-    // In its own section (matching protected_mode.rs) so a body linked
-    // above 4 GiB can call `_setup_idt` without dragging in the 32-bit
-    // `_after_page_tables` sequence and its 32-bit `_start64bit` relocation.
-    // =====================================================================
+    // Separate section so a body linked above 4 GiB can call `_setup_idt`
+    // without pulling in `_after_page_tables`'s 32-bit `_start64bit` relocation.
     ".section .text.asm._setup_idt, \"ax\"",
     ".code64",
     ".global _setup_idt",
@@ -306,20 +298,7 @@ core::arch::global_asm!(
     "_idt_desc:",
     ".word 256 * 16 - 1",
     ".quad _idt_table",
-    // =====================================================================
-    // Exception stubs — normalize x86 exception frames and call Rust.
-    //
-    // For same-privilege exceptions in long mode, the CPU pushes:
-    //   no error code: RIP, CS, RFLAGS
-    //   error code:    ERR, RIP, CS, RFLAGS
-    // The vector-specific stubs normalize both forms to:
-    //   [rsp+0]  vector
-    //   [rsp+8]  error_code (0 for no-error-code vectors)
-    //   [rsp+16] RIP
-    //   [rsp+24] CS
-    //   [rsp+32] RFLAGS
-    // and common code passes an approximate interrupted RSP as rsp+40.
-    // =====================================================================
+    // Normalized frame: [rsp+0]=vector, [rsp+8]=err, [rsp+16]=RIP, [rsp+24]=CS, [rsp+32]=RFLAGS.
     ".align 16",
     "_exc_common:",
     // POST 0xe0: CPU exception reached the IDT stub.
@@ -400,21 +379,8 @@ core::arch::global_asm!(
     options(att_syntax),
 );
 
-// ---------------------------------------------------------------------------
-// RAM-stage entry (64-bit only — no 16-bit/32-bit transition)
-// ---------------------------------------------------------------------------
-
-// Entry point for the x86_64 ramstage, entered from postcar after CAR
-// teardown with caching already enabled. This entry only sets up its own
-// stack, zeroes BSS, copies .data initializers (harmless no-op when
-// src == dst), sets up the IDT, then calls `fstart_main(0)`.
-//
-// It must NOT tear down CAR: post-`INVD` execution belongs to fresh
-// programs only, and postcar already performed the noreturn transition.
-//
-// In its own `.text.entry.ram` section: the ramstage linker script keeps it
-// first in the binary (= the load address postcar jumps to); other stages
-// drop it unless they jump here (AMD PSP reset images).
+// x86_64 ramstage entry (post-CAR, caching already on). Kept first in
+// `.text.entry.ram` (= load address); does not tear down CAR.
 #[cfg(target_os = "none")]
 core::arch::global_asm!(
     ".section .text.entry.ram, \"ax\"",
@@ -459,37 +425,9 @@ core::arch::global_asm!(
     options(att_syntax),
 );
 
-// ---------------------------------------------------------------------------
-// Postcar entry (64-bit; Cut-B CAR teardown + jump)
-// ---------------------------------------------------------------------------
-
-// Entry point for the x86_64 postcar stage, entered via direct jump from the
-// bootblock while Cache-as-RAM is still live, running on the inherited CAR
-// stack. Cut-B shape (coreboot `exit_car.S` + change 95145):
-//
-//  1. `call _car_teardown` — CR0.CD=1, MTRRs off, Atom NEM cleared.
-//     The return address is popped into a register before CAR is disabled;
-//     no CAR-backed stack access occurs after that point.
-//  2. Program variable MTRRs from the UC-DRAM stash at `POSTCAR_STASH_ADDR`
-//     (written pre-transition by the bootblock, `INVD`-proof), enable MTRRs.
-//  3. Clear CR0.CD/NW, `INVD`, switch to the fresh DRAM stack (`_stack_top`
-//     is an immediate — never a stale memory read).
-//  4. Zero BSS / copy .data / set up IDT as a fresh program, then call
-//     `fstart_main(0)`, which dispatches to the postcar loader that FFS-loads
-//     and decompresses the ramstage cached.
-//
-// The pre-transition half is pure asm (~30 instructions); everything
-// substantive (FFS, LZ4, console) runs post-transition as a fresh program
-// naming only its own image/stack/ROM/hardware.
-//
-// The linker script selects this entry (`ENTRY(_start_postcar)`) for the
-// stage named "postcar" and keeps `.text.entry.postcar` first, so the flat
-// image starts here, at the address the bootblock jumps to; the other
-// entries' sections are unreferenced there and dropped.
-//
-// These are compile-time strings rather than a callable helper: the first
-// checkpoint runs on the inherited CAR stack, so a call would violate the
-// transition's no-CAR-stack rule.
+// x86_64 postcar entry (entered on inherited CAR stack): tears down CAR,
+// programs variable MTRRs from `POSTCAR_STASH_ADDR`, enables caching + INVD,
+// switches to DRAM stack, clears BSS, sets up IDT, and calls `fstart_main(0)`.
 #[cfg(target_os = "none")]
 core::arch::global_asm!(
     ".section .text.entry.postcar, \"ax\"",

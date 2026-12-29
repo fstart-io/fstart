@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Picasso interrupt routing, matching the native NBIO bridge table.
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, prt};
 use crate::picasso::Picasso;
 use alloc::vec::Vec;
@@ -42,17 +41,12 @@ pub const ACPI: SocAcpi = SocAcpi {
     // Without ACPI resume there is no S3. No S1 either, as on coreboot's
     // Picasso: nothing is known to resume from it.
     sleep_states: &[(0, 0), (4, 4), (5, S5_SLEEP_TYPE)],
-    // One die: no SLIT.
     socket_distance: 10,
 };
 
-/// The names of the FCH's I2C controllers in `\_SB`, by their number.
 const I2C_NAMES: [&str; fstart_driver_amd::fch::sandstone::I2C.len()] =
     ["I2C0", "I2C1", "I2C2", "I2C3", "I2C4"];
 
-/// The FCH GPIO controller, the console UART and the board's I2C
-/// controllers with the devices behind them, for `\_SB`, on the FCH IRQs
-/// `routes` gives them.
 pub fn devices(
     console_uart: u8,
     buses: &super::I2cBuses,

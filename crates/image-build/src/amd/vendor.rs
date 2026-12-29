@@ -1,19 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A flash image with a vendor image's PSP firmware kept byte for byte:
-//! every extent the PSP and the firmware it loads read
-//! ([`Flash::visit`]): the EFS, every directory, image slot header and
-//! file, the NV stores the PSP and ABL write among them. That is the
-//! vendor's; the rest of the flash is erased, then holds the stage and the
-//! FFS. Only the BIOS directories change: every `0x62` names the stage at
-//! its flash offset (flash-relative, uncompressed), every `0x61` the
-//! APOB's DRAM destination, their checksums recomputed. ISH, PSP
-//! directories and the signed blobs are untouched. The entries of a BIOS
-//! directory that isn't table-relative have no address mode of their own:
-//! those of AM4 images stay the vendor's, and the stage takes the slot of
-//! the vendor's reset image.
-//!
-//! Phoenix images are made this way: no packer writes its image slot
-//! headers, and the PSP firmware a machine came with is the one to keep.
+//! Vendor-preserved AMD flash image composer (keeps PSP extents byte-for-byte, patches BIOS `0x62`/`0x61`).
 use super::FlashRegion;
 use core::ops::Range;
 use fstart_amdfw_format::{

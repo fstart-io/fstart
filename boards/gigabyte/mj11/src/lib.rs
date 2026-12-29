@@ -14,7 +14,6 @@ mod dxio;
 mod gpio;
 mod i2c;
 mod riser;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 mod variant;

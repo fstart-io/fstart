@@ -1,14 +1,6 @@
-//! CPU-package policy for the legacy, discrete-northbridge Intel flows.
-//!
-//! These systems can pair one chipset with different CPU packages. Newer
-//! integrated platforms keep their CPU selection in their platform binding.
-//! Package profiles choose microcode coverage and CAR geometry; the existing
-//! model driver still rejects CPUIDs it cannot initialize.
-
 #[cfg(feature = "bundle")]
 pub use fstart_arch::x86::cpu::intel::penryn::PowerPolicy as CpuPowerPolicy;
 
-/// Host-clean CPU-package policy, with model operations available in firmware.
 pub trait LegacyCpu: 'static {
     const CAR_BASE: u64;
     const CAR_SIZE: u64;

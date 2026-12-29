@@ -1,5 +1,3 @@
-//! Sparse cold-boot DRAM integrity probes. These are not a full memory test.
-
 use fstart_core::services::ServiceError;
 
 const MIB: u32 = 1 << 20;
@@ -198,7 +196,6 @@ mod tests {
 
     struct FakeMemory {
         values: [u32; PROBES],
-        // Address lines alias the last probe to the first.
         alias: bool,
         fail_read: bool,
         reads: usize,

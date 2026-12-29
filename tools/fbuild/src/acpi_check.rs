@@ -517,8 +517,6 @@ fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<resources::Summary, S
         .chain(aml.iter().map(String::as_str))
         .collect();
 
-    // 1. Disassemble every AML table (DSDT + any SSDTs/PSDTs), passing all
-    //    other namespace tables via `-e` for cross-table symbol resolution.
     for file in &namespace {
         let stem = file.strip_suffix(".aml").unwrap_or(file);
         let mut args = Vec::new();
@@ -539,8 +537,6 @@ fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<resources::Summary, S
         )?;
     }
 
-    // 2. Recompile every disassembled AML table with `-we` (warnings as errors)
-    //    so ASL syntax, scopes, and resource descriptors are checked cleanly.
     for file in &namespace {
         let stem = file.strip_suffix(".aml").unwrap_or(file);
         let dsl = format!("{stem}.dsl");
@@ -562,8 +558,6 @@ fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<resources::Summary, S
         }
     }
 
-    // 3. Disassemble every fixed/data table (FADT, MADT, MCFG, DMAR, IVRS, ...)
-    //    and inspect the decoded `.dsl` for ACPICA decoder errors.
     for file in &data {
         let stem = file.strip_suffix(".aml").unwrap_or(file);
         run_tool(
@@ -576,10 +570,6 @@ fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<resources::Summary, S
         check_decoded_data_table(&dir.join(format!("{stem}.dsl")))?;
     }
 
-    // 4. Load the AML namespace along with the real FADT and data tables in
-    //    acpiexec (skipping hardware _INI/_STA and allocator diagnostics), then
-    //    verify the namespace loaded completely and every disassembled External
-    //    resolves against it.
     let mut args = vec!["-l", "-di", "-dt", "-b", "namespace"];
     args.extend(namespace.iter().copied());
     args.extend(acpiexec_data.iter().map(String::as_str));
@@ -618,7 +608,6 @@ fn validate(dir: &Path, baseline: &AcpiBaseline) -> Result<resources::Summary, S
         }
     }
 
-    // 5. Hold every `_CRS` against the others and the platform's resources.
     let tables: Vec<&str> = namespace
         .iter()
         .copied()
@@ -873,7 +862,6 @@ mod tests {
 
     pub(super) fn assemble_with_dsdt_and_extra(dsdt: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
         let mut bytes = assemble(BASE, &sample_fadt(), &[], &[], extra);
-        // Append the compiled DSDT at the end (16-byte aligned) and repoint FADT.
         let tables = image(&bytes).tables().unwrap();
         let fadt_off = tables[1].as_ptr() as usize - bytes.as_ptr() as usize;
         let fadt_len = Le::read_u32(&bytes[fadt_off + 4..fadt_off + 8]) as usize;
@@ -947,7 +935,6 @@ mod tests {
 
     #[test]
     fn rejects_facs_and_dsdt_inside_xsdt() {
-        // Place a checksummed FACS-signature table in XSDT.
         let mut bogus_facs = vec![0u8; 64];
         bogus_facs[..4].copy_from_slice(b"FACS");
         Le::write_u32(&mut bogus_facs[4..8], 64);
@@ -965,7 +952,6 @@ mod tests {
         let err = image(&bytes).tables().unwrap_err();
         assert!(err.contains("FACS must not appear in XSDT"), "{err}");
 
-        // Place a checksummed DSDT-signature table in XSDT.
         let mut bogus_dsdt = vec![0u8; SDT_HEADER];
         bogus_dsdt[..4].copy_from_slice(b"DSDT");
         Le::write_u32(&mut bogus_dsdt[4..8], SDT_HEADER as u32);
@@ -991,7 +977,6 @@ mod tests {
         let fadt_off = tables[1].as_ptr() as usize - bytes.as_ptr() as usize;
         let fadt_len = Le::read_u32(&bytes[fadt_off + 4..fadt_off + 8]) as usize;
 
-        // Zero both FACS pointers on non-HW-reduced FADT -> rejected.
         let fadt = &mut bytes[fadt_off..fadt_off + fadt_len];
         Le::write_u32(&mut fadt[36..40], 0);
         Le::write_u64(&mut fadt[132..140], 0);
@@ -999,7 +984,6 @@ mod tests {
         let err = image(&bytes).tables().unwrap_err();
         assert!(err.contains("missing FIRMWARE_CTRL"), "{err}");
 
-        // Set HW_REDUCED_ACPI -> zero FACS is permitted.
         let fadt = &mut bytes[fadt_off..fadt_off + fadt_len];
         let flags = Le::read_u32(&fadt[112..116]) | FADT_HW_REDUCED_ACPI;
         Le::write_u32(&mut fadt[112..116], flags);
@@ -1019,7 +1003,6 @@ mod tests {
         let fadt = tables[1].as_ptr() as usize - bytes.as_ptr() as usize;
         let fadt_len = Le::read_u32(&bytes[fadt + 4..fadt + 8]) as usize;
 
-        // Point DSDT at the XSDT address -> rejected as duplicate address.
         {
             let mut dup = bytes.clone();
             let table = &mut dup[fadt..fadt + fadt_len];
@@ -1135,7 +1118,6 @@ DefinitionBlock ("", "DSDT", 2, "FSTART", "FSTARTFW", 1) {
     fn validates_dsdt_ssdt_cross_reference_and_rejects_unresolved_external() {
         let scratch = tempfile::tempdir().unwrap();
 
-        // 1. Valid DSDT + SSDT where SSDT calls \_SB.FOO.VAL() defined in DSDT.
         let dsdt_ok = compile_asl(
             scratch.path(),
             "dsdt_ok",
@@ -1173,7 +1155,6 @@ DefinitionBlock ("", "SSDT", 2, "FSTART", "TEST", 1) {
         };
         validate(valid_dir.path(), &valid).expect("valid DSDT+SSDT must pass");
 
-        // 2. DSDT calling missing \_SB.NOPE() -> must fail as unresolved External.
         let dsdt_bad = compile_asl(
             scratch.path(),
             "dsdt_bad",

@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the vendor firmware of the Tacoma FCH does at ReadyToBoot, for the
-//! flow's late hooks: the USB controllers' wake events ([`usb_wake`]) and
-//! the USB NBIF straps ([`usb_straps`]).
 use super::usb::{Error, Policy, STRAP_HC0, STRAP_HC1, STRAP_HC3, STRAP_HC4};
 use crate::fch::smi;
 use crate::smn::{SmnAccess, SmnReg};
@@ -20,8 +17,6 @@ pub const XHCI_USB3_WAKE_GPE: u8 = 0x19;
 /// PCIe tunnel bridges (SCI sources 61 and 62).
 pub const XHCI_USB4_WAKE_GPE: u8 = 0x1a;
 
-/// The SCI sources [`usb_wake`] maps, each with its GPE: the USB4 ports'
-/// only if `usb4`.
 fn wake_sources(usb4: bool) -> impl Iterator<Item = (u8, u8)> {
     [(56, XHCI_USB3_WAKE_GPE), (57, XHCI_USB3_WAKE_GPE)]
         .into_iter()
@@ -32,8 +27,6 @@ fn wake_sources(usb4: bool) -> impl Iterator<Item = (u8, u8)> {
         )
 }
 
-/// The bits of the GPEs of [`wake_sources`], set, in a register with a bit
-/// per GPE.
 fn wake_gpes<R: RegisterLongName>(usb4: bool) -> FieldValue<u32, R> {
     wake_sources(usb4).fold(FieldValue::<u32, R>::none(), |gpes, (_, gpe)| {
         gpes + Field::<u32, R>::new(1, gpe.into()).val(1)

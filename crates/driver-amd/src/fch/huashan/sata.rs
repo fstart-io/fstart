@@ -82,7 +82,6 @@ const EM_TM: u32 = 1 << 8;
 /// bits 23:16 port disable).
 pub(super) const UNLOCK: u32 = 1;
 
-/// One controller's policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Controller {
     pub enabled: bool,
@@ -95,7 +94,6 @@ pub struct Controller {
     pub sgpio: Option<&'static [Pad]>,
 }
 
-/// The attached-port policy of an enabled controller, shared by Huashan layouts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ports {
     /// External/hot-plug ports (ESP), retained at handoff.
@@ -150,7 +148,6 @@ pub const SGPIO1_PADS: &[Pad] = &[
     sgpio_pad(262, 1, true),
 ];
 
-/// SATA policy of one socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataPolicy {
     pub controllers: [Controller; CONTROLLERS],
@@ -224,7 +221,6 @@ pub fn reset<H: FchHw>(hw: &H, version: Huashan, policy: &SataPolicy) {
     }
 }
 
-/// Put controller `c` in reset and power its PHY down.
 pub fn disable<H: FchHw>(hw: &H, version: Huashan, c: usize) {
     let smn = hw.smn_window();
     let clear = if version == Huashan::Gn {
@@ -237,7 +233,6 @@ pub fn disable<H: FchHw>(hw: &H, version: Huashan, c: usize) {
     update::<u32, _>(&smn, PHY_GATE[c], 0, 7);
 }
 
-/// Register differences in the common AHCI environment program.
 pub(super) struct EnvProgram {
     pub port_clear_masks: [u32; 8],
     pub control_clear_masks: [u32; 4],
@@ -264,7 +259,6 @@ impl EnvProgram {
     }
 }
 
-/// Program the ESP (external port) masks.
 fn esp<W: Window>(smn: &W, program: &EnvProgram, c: usize, ports: u8) {
     let a = abar(c);
     let esp = u32::from(ports);
@@ -350,7 +344,6 @@ pub(super) fn env_controller(
     update::<u32, _>(&smn, a + reg::LOCK, 0xFF_0000, 0x2001);
     update::<u32, _>(&smn, a + reg::MISC_804, 0, 0x40_0000);
     esp(&smn, program, c, ports.esp_ports);
-    // Clear SError and pending interrupts of all eight ports.
     (0..8).for_each(|n| {
         let p = a + reg::port(n);
         smn.write32(p + reg::PX_SERR, 0xFFFF_FFFF);
@@ -369,7 +362,6 @@ pub(super) fn env_controller(
         update::<u32, _>(&smn, a + reg::DEVSLP, 0x310, 0);
         (0..8).for_each(|n| update::<u32, _>(&smn, a + reg::PORT_MAP + 0x20 * n, 0x700, n << 8));
     }
-    // AHCI class code and device ID straps, then lock.
     smn.write32(strap + 0x34, 0x0001_0601);
     update::<u32, _>(&smn, strap, 0x86FE, 0x7901);
     if let Some((address, value)) = ssid {
@@ -467,7 +459,6 @@ mod tests {
     #[test]
     fn env_and_late_rome_controller2() {
         let hw = fch();
-        // Ports 0 and 3 of controller 2 have a device.
         [0, 3].into_iter().for_each(|n| {
             hw.pci
                 .0

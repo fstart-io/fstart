@@ -1,17 +1,4 @@
-//! GPIO Connection Descriptors for ACPI Resource Templates.
-//!
-//! Implements [`GpioInt`] (GPIO interrupt connection) and [`GpioIo`]
-//! (GPIO I/O connection) as [`Aml`] types for use inside
-//! `ResourceTemplate`.
-//!
-//! These are essential for SoC platforms where GPIO controllers
-//! expose pins to the OS via ACPI `_CRS` resources.
-//!
-//! # ACPI specification reference
-//!
-//! Section 6.4.3.8.1 -- GPIO Connection Descriptor (Type 0x8C).
-//!
-//! [`Aml`]: acpi_tables::Aml
+//! ACPI 6.5 §6.4.3.8.1 GPIO Connection Descriptors (Type 0x8C): [`GpioInt`] and [`GpioIo`].
 
 use acpi_tables::{Aml, AmlSink};
 use tock_registers::{fields::FieldValue, register_bitfields};

@@ -1,6 +1,3 @@
-//! The client I/O die's PSP lifecycle and command data. The C2P transport,
-//! polling and retained buffer ownership are shared with the other variants.
-
 use fstart_core::services::Timer;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -8,10 +5,8 @@ use super::boot::{self, sent};
 use super::command::{P2C_BUFFER_SIZE, PspCapsQuery, QueryCaps, SmmInfo};
 use super::{C2pTransport, Command, Mailbox, PspError, Session, Storage, Variant};
 
-/// One boot's client C2P session, with the buffer retained until reset.
 pub struct Psp<T>(Session<T>);
 
-/// Capability words the client PEIM reads on cold boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
     pub psp: u32,
@@ -45,7 +40,6 @@ impl<T: C2pTransport> Psp<T> {
         sent(self.0.send_optional(timer, EndOfPeiConfig::REQUEST))
     }
 
-    /// Give the PSP the prepared IVRS before publishing it.
     pub fn send_ivrs(
         &mut self,
         timer: &impl Timer,

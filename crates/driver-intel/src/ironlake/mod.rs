@@ -1,10 +1,4 @@
 //! Intel Ironlake: the uncore of Arrandale/Clarkdale CPUs (integrated
-//! memory controller, IGD and DMI), paired with a 5 Series PCH.
-//!
-//! A port of coreboot `northbridge/intel/ironlake`. The host bridge at
-//! 00:00.0 keeps the GMCH-style BARs and memory map registers; the
-//! QuickPath uncore functions on the top ECAM bus own PCIEXBAR, PAM, SMRAM
-//! and the DRAM rules.
 
 mod acpi;
 mod igd;
@@ -32,7 +26,6 @@ pub const DEFAULT_ECAM_BUSES: u16 = 256;
 const DESIRED_CORES: u16 = 0x80;
 
 register_bitfields![u32,
-    /// DEVEN.
     pub DEVEN [
         HOST OFFSET(0) NUMBITS(1) [],
         PEG10 OFFSET(1) NUMBITS(1) [],
@@ -78,7 +71,6 @@ pci_type0_config! {
     }
 }
 
-/// The MCHBAR window (32 KiB on Ironlake).
 #[derive(Clone, Copy)]
 pub(crate) struct MchBar(fstart_core::mmio::MmioWindow);
 
@@ -98,7 +90,6 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// The DMIBAR window (4 KiB).
 #[derive(Clone, Copy)]
 pub(crate) struct DmiBar(fstart_core::mmio::MmioWindow);
 
@@ -118,7 +109,6 @@ impl core::ops::Deref for DmiBar {
     }
 }
 
-/// The EPBAR window (4 KiB).
 #[derive(Clone, Copy)]
 pub(crate) struct EpBar(fstart_core::mmio::MmioWindow);
 
@@ -219,10 +209,8 @@ impl Default for IntelIronlakeConfig {
 /// The raminit working set lives in CAR, like coreboot's `timings_car`.
 static mut RAM_STATE: raminit::RamState = raminit::RamState::new();
 
-/// Ironlake northbridge driver.
 pub struct IntelIronlake {
     config: &'static IntelIronlakeConfig,
-    /// The user options over the board config.
     options: crate::igd::options::Options,
     dram_ready: bool,
     boot_path: crate::BootPath,
@@ -301,7 +289,6 @@ impl IntelIronlake {
         ecam::init(self.config.ecam_base as usize);
     }
 
-    /// coreboot `ironlake_setup_bars()`.
     fn setup_bars(&self) {
         let hb = self.hostbridge();
         hb.epbar_lo.set(self.config.epbar as u32 | 1);
@@ -381,7 +368,6 @@ impl IntelIronlake {
 /// The stolen-memory sizes of the GGC GMS selectors 0 to 8, in MiB.
 const GMS_MB: [u16; 9] = [32, 48, 64, 128, 256, 96, 160, 224, 352];
 
-/// The user's stolen-memory sizes, in MiB.
 const UMA_SIZES: &[fstart_options::Choice] = &[
     fstart_options::Choice::new(32, "32 MiB"),
     fstart_options::Choice::new(48, "48 MiB"),
@@ -394,7 +380,6 @@ const UMA_SIZES: &[fstart_options::Choice] = &[
     fstart_options::Choice::new(352, "352 MiB"),
 ];
 
-/// The GMS selector of `mb` of stolen memory.
 const fn gms_of_mb(mb: u16) -> Option<u8> {
     let mut selector = 0;
     while selector < GMS_MB.len() {
@@ -407,7 +392,6 @@ const fn gms_of_mb(mb: u16) -> Option<u8> {
 }
 
 impl IntelIronlakeConfig {
-    /// The board's values of the user options.
     pub const fn options(&self) -> crate::igd::options::Options {
         crate::igd::options::Options::new(
             self.igd_enabled,
@@ -417,7 +401,6 @@ impl IntelIronlakeConfig {
 }
 
 impl IntelIronlake {
-    /// The GMS selector of the user's stolen memory.
     fn gms(&self) -> u8 {
         gms_of_mb(self.options.uma_mb).unwrap_or(self.config.gfx_uma_size)
     }

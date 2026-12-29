@@ -1,10 +1,4 @@
-//! Lenovo PMH7 deep-sleep hub (IO base 0x15e0).
-//!
-//! Ported from coreboot `ec/lenovo/pmh7`. The hub exposes an indexed
-//! register file: address low/high at base+0x0c/0x0d, data at base+0x0e.
-//! It gates the display backlight, dock-event SMI source, touchpad and
-//! trackpoint power, ultrabay power, and (on boards that have one) the
-//! discrete GPU.
+//! Lenovo PMH7 deep-sleep hub (IO base 0x15e0, indexed at +0x0c/+0x0d/+0x0e).
 
 use fstart_core::pio::{inb, outb};
 use fstart_log::{Hex, info};
@@ -27,7 +21,6 @@ register_bitfields![u8,
     UltrabayPower [POWER_OFF OFFSET(0) NUMBITS(1) []]
 ];
 
-/// Bind each field namespace to its indexed PMH7 register.
 trait Pmh7Register: RegisterLongName {
     const INDEX: u8;
 }
@@ -52,21 +45,18 @@ const PMH7_DATA: u16 = 0x0e;
 const REG_ID: u8 = 0xc2;
 const REG_REV: u8 = 0xc3;
 
-/// coreboot `ec_lenovo_pmh7_config`: the devicetree switches.
 #[derive(Debug, Clone, Copy)]
 pub struct Pmh7Config {
     pub backlight_enable: bool,
     pub dock_event_enable: bool,
 }
 
-/// An initialized PMH7 hub handle.
 #[derive(Debug, Clone, Copy)]
 pub struct Pmh7 {
     base: u16,
 }
 
 impl Pmh7 {
-    /// Create a hub handle for the given IO base (`0x15e0` on ThinkPads).
     #[must_use]
     pub const fn new(base: u16) -> Self {
         Self { base }
@@ -105,8 +95,6 @@ impl Pmh7 {
         Some((id, self.read_register(REG_REV)))
     }
 
-    /// coreboot `enable_dev()`: the board's switches, then the pointing
-    /// devices from the user's `options`.
     pub fn enable(&self, config: &Pmh7Config, options: &crate::options::Options) {
         self.backlight_enable(config.backlight_enable);
         self.dock_event_enable(config.dock_event_enable);

@@ -1,7 +1,3 @@
-//! Blocks every sunxi SoC's two stages share: the SRAM bootblock loads the
-//! DRAM stage from the BROM's boot medium, the DRAM stage boots the payload
-//! from the same medium.
-
 use fstart_core::description::Range;
 use fstart_core::handoff::StageHandoff;
 #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
@@ -10,7 +6,6 @@ use fstart_core::services::{BlockDevice, ServiceError};
 use fstart_driver_uart::ns16550::{Ns16550, Ns16550Config};
 use fstart_log::StaticConsole;
 
-/// Bring the UART up and make it the log console.
 // Inlined into the board's `main` so its constant console config folds:
 // the SRAM budget has no room for a runtime 64-bit baud divisor.
 #[inline(always)]
@@ -23,8 +18,6 @@ pub(crate) fn console(
     Ok(slot.install(console))
 }
 
-/// Load the DRAM stage from `media` into trained `dram` and leave the
-/// handoff at `handoff_addr`. Returns the DRAM stage's entry point.
 #[inline(always)]
 pub(crate) fn load_dram_stage(
     media: &impl BlockDevice,
@@ -41,9 +34,6 @@ pub(crate) fn load_dram_stage(
     Ok(entry)
 }
 
-/// Load the DRAM stage from `media` into trained `dram`, leave the handoff
-/// at `handoff_addr` and jump to it. The AArch64 bootblock turns its MMU off
-/// between [`load_dram_stage`] and [`jump_to_dram_stage`] instead.
 #[cfg(not(target_arch = "aarch64"))]
 #[inline(always)]
 pub(crate) fn enter_dram_stage(
@@ -57,7 +47,6 @@ pub(crate) fn enter_dram_stage(
     jump_to_dram_stage(entry, handoff_addr)
 }
 
-/// Jump to the DRAM stage [`load_dram_stage`] loaded, passing the handoff.
 #[inline(always)]
 pub(crate) fn jump_to_dram_stage(entry: u64, handoff_addr: u64) -> ! {
     #[cfg(target_arch = "arm")]
@@ -68,7 +57,6 @@ pub(crate) fn jump_to_dram_stage(entry: u64, handoff_addr: u64) -> ! {
     fstart_arch::riscv64::jump_to_with_handoff(entry, handoff_addr as usize)
 }
 
-/// The bootblock's handoff at `addr`, which must be where the board put it.
 pub(crate) fn handoff(addr: usize, expected: u64) -> StageHandoff {
     if addr != expected as usize {
         fstart_arch::halt();
@@ -81,7 +69,6 @@ pub(crate) fn handoff(addr: usize, expected: u64) -> StageHandoff {
     }
 }
 
-/// The boot medium the BROM booted from.
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub enum BootMedia<M, S> {
     Mmc(M),
@@ -90,7 +77,6 @@ pub enum BootMedia<M, S> {
 
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 impl<M, S> BootMedia<M, S> {
-    /// Returns `true` when the BROM booted from SD/MMC rather than SPI NOR.
     pub(crate) fn is_mmc(&self) -> bool {
         matches!(self, Self::Mmc(_))
     }
@@ -127,7 +113,6 @@ impl<M: BlockDevice, S: BlockDevice> BlockDevice for BootMedia<M, S> {
     }
 }
 
-/// The DRAM stage's devices, handed to the payload launcher.
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub struct DramStage<M, S = M> {
     console: &'static Ns16550,
@@ -163,7 +148,6 @@ pub struct DramStage<M, S = M> {
 
 #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 impl<M: BlockDevice + 'static, S: BlockDevice> DramStage<M, S> {
-    /// Re-open the boot medium and locate the image the bootblock booted.
     pub(crate) fn new(
         soc: &str,
         console: &'static Ns16550,
@@ -195,34 +179,28 @@ impl<M: BlockDevice + 'static, S: BlockDevice> DramStage<M, S> {
         }
     }
 
-    /// Hand the stage's EL3 identity map to the payload.
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn with_mmu(mut self, mmu: crate::mmu::El3Mmu) -> Self {
         self.mmu = Some(mmu);
         self
     }
 
-    /// Expose `media` itself as a UEFI block device (when booted from SD/MMC).
     pub(crate) fn media_is_uefi_disk(mut self, enabled: bool) -> Self {
         self.media_is_uefi_disk = enabled;
         self
     }
 
-    /// Attach an additional SD/MMC block device for UEFI (e.g. when booted from SPI NOR).
     pub(crate) fn with_extra_sd(mut self, sd: Option<S>) -> Self {
         self.extra_sd = sd;
         self
     }
 
-    /// Permit loading runtime firmware (e.g. TF-A BL31) into an SRAM window.
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn with_firmware_window(mut self, base: u64, size: u64) -> Self {
         self.firmware_window = Some(fstart_stage::boot::MemoryWindow { start: base, size });
         self
     }
 
-    /// Boot the build's payload: Linux/UEFI gets `bootargs` in a device tree
-    /// prepared at `fdt_addr`.
     pub(crate) fn boot(self, handoff_addr: u64, bootargs: &'static str, fdt_addr: u64) -> ! {
         #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
         if crate::boot::install_mainstage_policy(
@@ -289,8 +267,6 @@ impl<M: BlockDevice + 'static, S: BlockDevice> DramStage<M, S> {
     }
 }
 
-/// Linux from the mounted FFS: load the kernel (and BL31 on AArch64) and the
-/// device tree, then jump.
 #[cfg(all(
     feature = "payload-linux",
     any(target_arch = "arm", target_arch = "aarch64")
@@ -330,9 +306,6 @@ fn boot_linux(
     }
 }
 
-/// AArch64 UEFI (CrabEFI) from the mounted FFS: load BL31 and the Linux FDT
-/// from FFS, initialize EL3 via BL31, and enter CrabEFI with the FDT installed
-/// in UEFI configuration tables and the SD card exposed as an EFI block device.
 #[cfg(all(feature = "payload-uefi", target_arch = "aarch64"))]
 fn boot_uefi(
     handoff: fstart_payload::Handoff<'_>,

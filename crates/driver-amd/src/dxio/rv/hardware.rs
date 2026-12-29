@@ -58,7 +58,6 @@ pub struct Options {
     pub acp_enabled: bool,
 }
 
-/// Raw vendor records of the pre-training sequence.
 fn nbif_vendor(graphics: bool) -> impl Iterator<Item = Reg> {
     let acs = core::iter::once(rmw(0x1013_1200, 0x1c, 0x1c))
         .chain((8..=10).map(|function| rmw(0x1013_4008 + function * 0x200, 0x13_0000, 0x13_0000)));

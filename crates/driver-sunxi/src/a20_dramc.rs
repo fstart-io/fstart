@@ -1,15 +1,4 @@
-//! Allwinner A20 (sun7i) DRAM controller driver.
-//!
-//! Performs full DDR3 DRAM initialization: PLL5 setup, controller
-//! configuration, DLL training, impedance calibration, DQS gate
-//! training, size auto-detection, and host-port configuration.
-//!
-//! Ported from u-boot `arch/arm/mach-sunxi/dram_sun4i.c` (sun7i paths).
-//! Only single-rank DDR3 is supported (covers all A20 boards).
-//!
-//! DRAM controller register block: `0x01C0_1000`
-//! CCU (for PLL5/MBUS/gates): `0x01C2_0000`
-//! DRAM physical base: `0x4000_0000`
+//! Allwinner A20 (sun7i) single-rank DDR3 DRAM controller driver (U-Boot `dram_sun4i.c`).
 
 use core::cell::Cell;
 
@@ -25,10 +14,6 @@ use crate::a20_ccu::{A20_CCU_BASE, A20_DRAMC_BASE};
 use crate::ccu_regs::{MBUS_CLK, PLL5_CFG, SunxiA20CcuRegs};
 
 use fstart_arch::udelay;
-
-// ===================================================================
-// DRAMC register bitfields
-// ===================================================================
 
 register_bitfields! [u32,
     /// Controller Configuration Register.
@@ -121,10 +106,6 @@ register_bitfields! [u32,
     ]
 ];
 
-// ===================================================================
-// DRAMC register block
-// ===================================================================
-
 register_structs! {
     /// Allwinner A20 DRAM controller register block at `0x01C0_1000`.
     SunxiDramcRegs {
@@ -184,14 +165,9 @@ register_structs! {
     }
 }
 
-// ===================================================================
-// Constants
-// ===================================================================
-
-/// DRAM physical base address on A20.
 const DRAM_BASE: usize = 0x4000_0000;
 
-/// Maximum testable DRAM size (A20 has A0-A15 lines → up to 2 GB).
+/// Maximum testable DRAM size (A20 has A0-A15 lines -> up to 2 GB).
 const DRAM_MAX_SIZE: usize = 0x8000_0000;
 
 /// IOCR ODT enable mask (bits [31:30] and [1:0]).
@@ -201,45 +177,28 @@ const DRAM_MAX_SIZE: usize = 0x8000_0000;
 )]
 const IOCR_ODT_EN: u32 = (3 << 30) | (3 << 0);
 
-/// AHB gate bit: SDRAM controller.
 const AHB_GATE_SDRAM: u32 = 1 << 14;
-/// AHB gate bit: DLL controller.
 const AHB_GATE_DLL: u32 = 1 << 15;
-/// AHB gate bit: GPS module.
 const AHB_GATE_GPS: u32 = 1 << 26;
 
-/// GPS clock control: reset bit.
 const GPS_CTRL_RESET: u32 = 1 << 0;
-/// GPS clock control: gate bit.
 const GPS_CTRL_GATE: u32 = 1 << 1;
 
-/// MBUS clock source: PLL6.
 const MBUS_CLK_SRC_PLL6: u32 = 1;
-/// MBUS clock source: PLL5P.
 const MBUS_CLK_SRC_PLL5: u32 = 2;
 
 /// tRFC values in nanoseconds by density index (256Mb .. 8Gb).
 const TRFC_DDR3: [u16; 6] = [90, 90, 110, 160, 300, 350];
 
-/// Host port configuration values for sun7i (A20).
-///
-/// From u-boot `dram_sun4i.c`, sun7i variant.
+/// Host port configuration values for sun7i (A20) from U-Boot `dram_sun4i.c`.
 const HPCR_SUN7I: [u32; 32] = [
     0x0301, 0x0301, 0x0301, 0x0301, 0x0301, 0x0301, 0x0301, 0x0301, 0, 0, 0, 0, 0, 0, 0, 0, 0x1031,
     0x1031, 0x0735, 0x1035, 0x1035, 0x0731, 0x1031, 0x0735, 0x1035, 0x1031, 0x0731, 0x1035, 0x0001,
     0x1031, 0, 0x1031,
 ];
 
-/// Maximum iterations for register polling (generous timeout).
 const POLL_TIMEOUT: u32 = 1_000_000;
 
-// ===================================================================
-// Configuration
-// ===================================================================
-
-/// Board-owned A20 DDR3 timing and calibration policy.
-///
-/// Fixed A20 MMIO addresses are intentionally not configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct A20DramcConfig {
     pub clock: u32,
@@ -259,11 +218,6 @@ pub struct A20DramcConfig {
     pub active_windowing: bool,
 }
 
-// ===================================================================
-// Driver struct
-// ===================================================================
-
-/// A20 DRAM controller.
 pub struct A20Dramc {
     regs: &'static SunxiDramcRegs,
     ccu: &'static SunxiA20CcuRegs,
@@ -279,7 +233,6 @@ unsafe impl Send for A20Dramc {}
 unsafe impl Sync for A20Dramc {}
 
 impl A20Dramc {
-    /// Construct without touching hardware.
     #[must_use]
     pub fn new_from_config(config: &'static A20DramcConfig) -> Self {
         Self {
@@ -293,7 +246,6 @@ impl A20Dramc {
         }
     }
 
-    /// Run full DDR3 training and return the detected DRAM size in bytes.
     fn train(&mut self) -> Result<u64, ServiceError> {
         fstart_log::info!("DRAM: starting init");
         self.io_width.set(16);
@@ -334,77 +286,41 @@ impl MemoryInit for A20Dramc {
     }
 }
 
-// ===================================================================
-// Main init helper — corresponds to u-boot's dramc_init_helper()
-// ===================================================================
-
 impl A20Dramc {
-    /// Core DRAM init sequence. Returns detected RAM size in bytes, or 0 on failure.
-    ///
-    /// This is called potentially multiple times during auto-detection
-    /// (with different density/bus_width settings).
+    /// Returns detected RAM size in bytes, or 0 on failure.
     fn dramc_init_helper(&self) -> u64 {
-        // Only single-rank DDR3 is supported.
-        // (All known A20 boards use DDR3 rank-1.)
-
-        // Step 1: Setup DRAM PLL (PLL5), MBUS clock, AHB gates
         self.mctl_setup_dram_clock();
-
-        // Step 2: Disable pad power save (clear self-refresh state)
         self.mctl_disable_power_save();
-
-        // Step 3: Set drive strength
         self.mctl_set_drive();
-
-        // Step 4: Disable DRAM clock output
         self.dramc_clock_output_en(false);
-
-        // Step 5: Disable ITM
         self.mctl_itm_disable();
-
-        // Step 6: Enable master DLL (DLL0)
         self.mctl_enable_dll0(self.config.tpr3);
 
-        // Step 7: Configure DCR — density, bus width, IO width, rank, mode
         let density_enc = self.density_to_encoding(self.density.get());
         self.regs.dcr.write(
             DCR::TYPE::Ddr3
                 + DCR::IO_WIDTH.val(self.io_width.get() / 8)
                 + DCR::CHIP_DENSITY.val(density_enc)
                 + DCR::BUS_WIDTH.val(self.bus_width.get() / 8 - 1)
-                + DCR::RANK_SEL.val(0) // rank_num - 1 = 0
+                + DCR::RANK_SEL.val(0)
                 + DCR::CMD_RANK_ALL::SET
                 + DCR::MODE::Interleave,
         );
 
-        // Step 8: Enable DRAM clock output
         self.dramc_clock_output_en(true);
-
-        // Step 9: Impedance calibration
         self.mctl_set_impedance();
-
-        // Step 10: Set CKE delay to maximum
         self.mctl_set_cke_delay();
-
-        // Step 11: DDR3 reset sequence
         self.mctl_ddr3_reset();
         udelay(1);
 
-        // Wait for any pending init to complete
         self.await_ccr_clear(CCR::INIT);
-
-        // Step 12: Enable per-lane DLLs
         self.mctl_enable_dllx(self.config.tpr3);
-
-        // Step 13: Set auto-refresh timing
         self.dramc_set_autorefresh_cycle(density_enc);
 
-        // Step 14: Write timing parameters
         self.regs.tpr0.set(self.config.tpr0);
         self.regs.tpr1.set(self.config.tpr1);
         self.regs.tpr2.set(self.config.tpr2);
 
-        // Step 15: Configure mode register (MR0)
         self.regs.mr.write(
             MR::BURST_LENGTH.val(0)
                 + MR::POWER_DOWN::SET // sun7i: active power-down
@@ -412,64 +328,43 @@ impl A20Dramc {
                 + MR::WRITE_RECOVERY.val(self.ddr3_write_recovery()),
         );
 
-        // Step 16: Write extended mode registers
         self.regs.emr.set(self.config.emr1);
         self.regs.emr2.set(self.config.emr2);
         self.regs.emr3.set(self.config.emr3);
 
-        // Step 17: Disable drift compensation, set passive DQS window mode
         self.regs
             .ccr
             .modify(CCR::DQS_DRIFT_COMP::CLEAR + CCR::DQS_GATE::SET);
 
-        // Step 18: sun7i — optional 1T command rate
+        // sun7i: optional 1T command rate.
         if self.config.tpr4 & 0x1 != 0 {
             self.regs.ccr.modify(CCR::COMMAND_RATE_1T::SET);
         }
 
-        // Step 19: Trigger DDR3 initialization
         self.mctl_ddr3_initialize();
-
-        // Step 20: Enable ITM, run data training
         self.mctl_itm_enable();
 
         if !self.dramc_scan_readpipe() {
             return 0;
         }
 
-        // Step 21: Optional DQS gating delay override
         if self.config.dqs_gating_delay != 0 {
             self.mctl_set_dqs_gating_delay(0, self.config.dqs_gating_delay);
         }
 
-        // Step 22: Set DQS gating window type
         if self.config.active_windowing {
             self.regs.ccr.modify(CCR::DQS_GATE::CLEAR);
         } else {
             self.regs.ccr.modify(CCR::DQS_GATE::SET);
         }
 
-        // Step 23: ITM reset
         self.mctl_itm_reset();
-
-        // Step 24: Configure all host ports
         self.mctl_configure_hostport();
-
-        // Step 25: Detect actual RAM size
         self.get_ram_size()
     }
 }
 
-// ===================================================================
-// Hardware sub-routines
-// ===================================================================
-
 impl A20Dramc {
-    // ---------------------------------------------------------------
-    // Polling helpers
-    // ---------------------------------------------------------------
-
-    /// Spin until the given CCR bits are clear (or timeout).
     fn await_ccr_clear(&self, field: tock_registers::fields::Field<u32, CCR::Register>) {
         for _ in 0..POLL_TIMEOUT {
             if self.regs.ccr.read(field) == 0 {
@@ -479,7 +374,6 @@ impl A20Dramc {
         }
     }
 
-    /// Spin until ZQSR ZDONE is set (or timeout).
     fn await_zqsr_done(&self) {
         for _ in 0..POLL_TIMEOUT {
             if self.regs.zqsr.is_set(ZQSR::ZDONE) {
@@ -489,11 +383,6 @@ impl A20Dramc {
         }
     }
 
-    // ---------------------------------------------------------------
-    // DLLCR array access
-    // ---------------------------------------------------------------
-
-    /// Get a reference to DLLCR register by index (0-4).
     fn dllcr(&self, i: usize) -> &MmioReadWrite<u32, DLLCR::Register> {
         match i {
             0 => &self.regs.dllcr0,
@@ -501,15 +390,10 @@ impl A20Dramc {
             2 => &self.regs.dllcr2,
             3 => &self.regs.dllcr3,
             4 => &self.regs.dllcr4,
-            _ => &self.regs.dllcr0, // unreachable in practice
+            _ => &self.regs.dllcr0,
         }
     }
 
-    // ---------------------------------------------------------------
-    // HPCR array access
-    // ---------------------------------------------------------------
-
-    /// Write a Host Port Configuration Register by index (0-31).
     fn write_hpcr(&self, index: usize, value: u32) {
         // SAFETY: HPCR[0..31] at offset 0x250 within the DRAMC register block.
         let base = self.regs as *const SunxiDramcRegs as usize;
@@ -518,17 +402,9 @@ impl A20Dramc {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Clock setup — PLL5, MBUS, AHB gates
-    // ---------------------------------------------------------------
-
-    /// Program PLL5 (DRAM PLL), MBUS clock, and open SDRAM/DLL AHB gates.
-    ///
-    /// Ported from u-boot `mctl_setup_dram_clock()` (sun7i path).
     fn mctl_setup_dram_clock(&self) {
         let clk = self.config.clock;
 
-        // Determine PLL5 M, K, N for the requested DRAM clock frequency.
         let (m_x, k_x, n_x) = if (540..552).contains(&clk) {
             (2u32, 3u32, 15u32)
         } else if (512..528).contains(&clk) {
@@ -540,12 +416,10 @@ impl A20Dramc {
         } else if (396..408).contains(&clk) {
             (2, 3, 11)
         } else {
-            // Generic: any frequency that is a multiple of 24
             (2, 2, clk / 24)
         };
 
-        // Program PLL5: read-modify-write to preserve LDO/BIAS/BW defaults.
-        // U-Boot: readl → mask M/K/N/P → set new values → writel.
+        // Read-modify-write preserves LDO/BIAS/BW defaults.
         self.ccu.pll5_cfg.modify(
             PLL5_CFG::M.val(m_x - 1)
                 + PLL5_CFG::K.val(k_x - 1)
@@ -556,10 +430,9 @@ impl A20Dramc {
         );
         udelay(5500);
 
-        // Enable DDR clock output from PLL5
         self.ccu.pll5_cfg.modify(PLL5_CFG::DDR_CLK::SET);
 
-        // sun7i: reset GPS module (required for DRAM)
+        // sun7i: reset GPS module (required for DRAM).
         let gps = self.ccu.gps_clk_cfg.get();
         self.ccu
             .gps_clk_cfg
@@ -569,17 +442,15 @@ impl A20Dramc {
         udelay(1);
         self.ccu.ahb_gate0.set(ahb & !AHB_GATE_GPS);
 
-        // Setup MBUS clock
         let mbus_clk = if self.config.mbus_clock == 0 {
             300
         } else {
             self.config.mbus_clock
         };
 
-        // Compute PLL5P and PLL6×2 frequencies for MBUS source selection
         let pll5p_clk = self.get_pll5p_freq() / 1_000_000;
         let pll6_clk = self.get_pll6_freq() / 1_000_000;
-        let pll6x_clk = pll6_clk * 2; // sun7i uses PLL6×2
+        let pll6x_clk = pll6_clk * 2; // sun7i uses PLL6x2
 
         let pll6x_div = pll6x_clk.div_ceil(mbus_clk);
         let pll5p_div = pll5p_clk.div_ceil(mbus_clk);
@@ -588,24 +459,22 @@ impl A20Dramc {
         let pll5p_rate = pll5p_clk.checked_div(pll5p_div).unwrap_or(0);
 
         if pll6x_div <= 16 && pll6x_rate > pll5p_rate {
-            // Use PLL6 as MBUS source
             self.ccu.mbus_clk_cfg.write(
                 MBUS_CLK::GATE::SET
                     + MBUS_CLK::CLK_SRC.val(MBUS_CLK_SRC_PLL6)
-                    + MBUS_CLK::N.val(0) // N=1 (2^0)
+                    + MBUS_CLK::N.val(0)
                     + MBUS_CLK::M.val(pll6x_div - 1),
             );
         } else {
-            // Use PLL5P as MBUS source
             self.ccu.mbus_clk_cfg.write(
                 MBUS_CLK::GATE::SET
                     + MBUS_CLK::CLK_SRC.val(MBUS_CLK_SRC_PLL5)
-                    + MBUS_CLK::N.val(0) // N=1 (2^0)
+                    + MBUS_CLK::N.val(0)
                     + MBUS_CLK::M.val(pll5p_div - 1),
             );
         }
 
-        // Open DRAMC and DLL AHB clock gates (close first, then reopen)
+        // Cycle DRAMC and DLL AHB gates closed then open.
         let ahb = self.ccu.ahb_gate0.get();
         self.ccu
             .ahb_gate0
@@ -615,38 +484,26 @@ impl A20Dramc {
         udelay(22);
     }
 
-    /// Read PLL5P frequency in Hz.
     fn get_pll5p_freq(&self) -> u32 {
         self.ccu.pll5p_freq()
     }
 
-    /// Read PLL6 frequency in Hz (PLL6 output / 2).
     fn get_pll6_freq(&self) -> u32 {
         self.ccu.pll6_freq()
     }
-
-    // ---------------------------------------------------------------
-    // Power save / drive strength
-    // ---------------------------------------------------------------
 
     /// Clear self-refresh state. Sun7i requires magic value 0x1651_0000.
     fn mctl_disable_power_save(&self) {
         self.regs.ppwrsctl.set(0x1651_0000);
     }
 
-    /// Configure DRAM I/O drive strength (sun7i variant).
     fn mctl_set_drive(&self) {
         let mcr = self.regs.mcr.get();
-        // sun7i: clear MODE_NORM[1:0] and bits [29:28], set MODE_EN[14:13] and bits [11:2]
+        // sun7i: clear MODE_NORM[1:0] and bits [29:28], set MODE_EN[14:13] and bits [11:2].
         let mcr = (mcr & !(0x3 | (0x3 << 28))) | ((0x3 << 13) | 0xffc);
         self.regs.mcr.set(mcr);
     }
 
-    // ---------------------------------------------------------------
-    // DRAM clock output control
-    // ---------------------------------------------------------------
-
-    /// Enable or disable DRAM clock output (sun7i: MCR DCLK_OUT bit).
     fn dramc_clock_output_en(&self, on: bool) {
         if on {
             self.regs.mcr.modify(MCR::DCLK_OUT::SET);
@@ -655,21 +512,14 @@ impl A20Dramc {
         }
     }
 
-    // ---------------------------------------------------------------
-    // ITM (Impedance Trimming Module) control
-    // ---------------------------------------------------------------
-
-    /// Disable ITM: clear INIT, set ITM_OFF.
     fn mctl_itm_disable(&self) {
         self.regs.ccr.modify(CCR::INIT::CLEAR + CCR::ITM_OFF::SET);
     }
 
-    /// Enable ITM: clear ITM_OFF.
     fn mctl_itm_enable(&self) {
         self.regs.ccr.modify(CCR::ITM_OFF::CLEAR);
     }
 
-    /// Reset ITM: disable, short delay, enable, short delay.
     fn mctl_itm_reset(&self) {
         self.mctl_itm_disable();
         udelay(1);
@@ -677,13 +527,8 @@ impl A20Dramc {
         udelay(1);
     }
 
-    // ---------------------------------------------------------------
-    // DLL enable sequences
-    // ---------------------------------------------------------------
-
-    /// Get the number of DDR byte lanes (2 for 16-bit, 4 for 32-bit bus).
     fn mctl_get_number_of_lanes(&self) -> u32 {
-        // DCR BUS_WIDTH field: value 3 = 32-bit, value 1 = 16-bit
+        // DCR BUS_WIDTH: 3 = 32-bit (4 lanes), 1 = 16-bit (2 lanes).
         if self.regs.dcr.read(DCR::BUS_WIDTH) == 3 {
             4
         } else {
@@ -691,50 +536,41 @@ impl A20Dramc {
         }
     }
 
-    /// Enable master DLL (DLLCR[0]).
-    ///
     /// Phase bits in DLLCR[0] are at [11:6] (6 bits from tpr3[21:16]).
     fn mctl_enable_dll0(&self, phase: u32) {
         let dll = self.dllcr(0);
-        // Set phase bits [11:6]
         let val = dll.get();
         dll.set((val & !(0x3f << 6)) | (((phase >> 16) & 0x3f) << 6));
 
-        // Set DISABLE, clear NRESET
+        // Disable & assert NRESET -> deassert DISABLE -> release NRESET.
         let val = dll.get();
         dll.set((val & !(1 << 30)) | (1 << 31));
         udelay(2);
 
-        // Clear both NRESET and DISABLE
         let val = dll.get();
         dll.set(val & !((1 << 30) | (1 << 31)));
         udelay(22);
 
-        // Set NRESET, clear DISABLE
         let val = dll.get();
         dll.set((val & !(1 << 31)) | (1 << 30));
         udelay(22);
     }
 
-    /// Enable per-lane DLLs (DLLCR[1..N]).
-    ///
-    /// Phase bits in DLLCR[1-4] are at [17:14] (4 bits per lane from tpr3).
+    /// Phase bits in DLLCR[1..4] are at [17:14] (4 bits per lane from tpr3).
     fn mctl_enable_dllx(&self, phase: u32) {
         let n_lanes = self.mctl_get_number_of_lanes();
         let mut ph = phase;
 
-        // Step 1: Set phase and DISABLE, clear NRESET for each lane
         for i in 1..=n_lanes {
             let dll = self.dllcr(i as usize);
             let val = dll.get();
             let val = (val & !(0xf << 14)) | ((ph & 0xf) << 14);
-            let val = (val & !(1 << 30)) | (1 << 31); // clear NRESET, set DISABLE
+            let val = (val & !(1 << 30)) | (1 << 31);
             dll.set(val);
             ph >>= 4;
         }
         udelay(2);
 
-        // Step 2: Clear both NRESET and DISABLE
         for i in 1..=n_lanes {
             let dll = self.dllcr(i as usize);
             let val = dll.get();
@@ -742,7 +578,6 @@ impl A20Dramc {
         }
         udelay(22);
 
-        // Step 3: Set NRESET, clear DISABLE
         for i in 1..=n_lanes {
             let dll = self.dllcr(i as usize);
             let val = dll.get();
@@ -751,104 +586,66 @@ impl A20Dramc {
         udelay(22);
     }
 
-    // ---------------------------------------------------------------
-    // Impedance calibration
-    // ---------------------------------------------------------------
-
-    /// ZQ impedance calibration (sun7i path).
     fn mctl_set_impedance(&self) {
         let zprog = self.config.zq & 0xFF;
         let zdata = (self.config.zq >> 8) & 0xF_FFFF;
 
-        // sun7i: skip initial ZDONE wait (not needed)
-
-        // ZQ calibration is only useful with ODT enabled
         if !self.config.odt_en {
             return;
         }
 
-        // sun7i magic: required to avoid deadlock when enabling ODT in IOCR
+        // sun7i magic: required to avoid deadlock when enabling ODT in IOCR.
         self.regs.zqcr1.set((1 << 24) | (1 << 1));
 
-        // Clear any pending calibration
         self.regs.zqcr0.modify(ZQCR0::ZCAL::CLEAR);
 
         if zdata != 0 {
-            // Use user-supplied impedance data directly
             self.regs
                 .zqcr0
                 .write(ZQCR0::ZDEN::SET + ZQCR0::IMP_DIV.val(0));
-            // Write raw zdata into the lower bits
             let val = self.regs.zqcr0.get() | zdata;
             self.regs.zqcr0.set(val);
         } else {
-            // Perform calibration using external resistor
             self.regs
                 .zqcr0
                 .write(ZQCR0::ZCAL::SET + ZQCR0::IMP_DIV.val(zprog));
             self.await_zqsr_done();
         }
 
-        // Clear calibration trigger
         self.regs.zqcr0.modify(ZQCR0::ZCAL::CLEAR);
-
-        // Enable ODT in I/O configuration
         self.regs.iocr.set(IOCR_ODT_EN);
     }
 
-    // ---------------------------------------------------------------
-    // CKE delay / DDR3 reset
-    // ---------------------------------------------------------------
-
-    /// Set CKE delay to maximum (0x1ffff) as per Allwinner boot0.
+    /// Set CKE delay to maximum (0x1ffff) per Allwinner boot0.
     fn mctl_set_cke_delay(&self) {
         let val = self.regs.idcr.get();
         self.regs.idcr.set(val | 0x1_ffff);
     }
 
-    /// DDR3 reset sequence (sun7i: assert low, wait 200µs, de-assert high, wait 500µs).
     fn mctl_ddr3_reset(&self) {
-        // sun7i (non-Rev-A): clear RESET first, then set
         self.regs.mcr.modify(MCR::RESET::CLEAR);
         udelay(200);
         self.regs.mcr.modify(MCR::RESET::SET);
-        // DDR3 spec: wait 500µs after RESET de-assert before CKE goes high.
-        // The IDCR register provides an automatic delay, but we add an
-        // explicit one for safety (matching u-boot's approach).
+        // DDR3 spec: wait 500 us after RESET de-assert before CKE goes high.
         udelay(500);
     }
 
-    // ---------------------------------------------------------------
-    // DRAM initialization trigger
-    // ---------------------------------------------------------------
-
-    /// Trigger DRAM controller initialization (sends mode registers to DRAM).
     fn mctl_ddr3_initialize(&self) {
         self.regs.ccr.modify(CCR::INIT::SET);
         self.await_ccr_clear(CCR::INIT);
     }
 
-    // ---------------------------------------------------------------
-    // Auto-refresh
-    // ---------------------------------------------------------------
-
-    /// Set auto-refresh cycle based on clock and density.
     fn dramc_set_autorefresh_cycle(&self, density: u32) {
         let clk = self.config.clock;
         let density_idx = density.min(5) as usize;
         let trfc = (TRFC_DDR3[density_idx] as u32 * clk).div_ceil(1000);
-        let trefi = (7987 * clk) >> 10; // <= 7.8µs
-        // DRR: tRFC in [7:0], tREFI in [23:8]
+        let trefi = (7987 * clk) >> 10; // <= 7.8 us
+        // DRR: tRFC in [7:0], tREFI in [23:8].
         self.regs.drr.set((trefi << 8) | (trfc & 0xFF));
     }
 
-    // ---------------------------------------------------------------
-    // Write recovery calculation
-    // ---------------------------------------------------------------
-
-    /// Calculate MR0 write recovery field from clock speed (DDR3 spec).
     fn ddr3_write_recovery(&self) -> u32 {
-        let twr_ck = (15 * self.config.clock).div_ceil(1000); // tWR = 15ns for all DDR3
+        let twr_ck = (15 * self.config.clock).div_ceil(1000); // tWR = 15 ns (DDR3 spec)
         if twr_ck < 5 {
             1
         } else if twr_ck <= 8 {
@@ -860,34 +657,16 @@ impl A20Dramc {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Data training
-    // ---------------------------------------------------------------
-
-    /// Hardware DQS gate training. Returns true on success.
     fn dramc_scan_readpipe(&self) -> bool {
-        // Clear training error flags
         self.regs.csr.modify(CSR::DTERR::CLEAR + CSR::DTIERR::CLEAR);
-
-        // Trigger data training
         self.regs.ccr.modify(CCR::DATA_TRAINING::SET);
-
-        // Wait for training to complete
         self.await_ccr_clear(CCR::DATA_TRAINING);
 
-        // Check for errors
         let failed = self.regs.csr.is_set(CSR::DTERR) || self.regs.csr.is_set(CSR::DTIERR);
         !failed
     }
 
-    // ---------------------------------------------------------------
-    // DQS gating delay override
-    // ---------------------------------------------------------------
-
-    /// Set DQS gating delay for a given rank.
-    ///
-    /// Each byte in `delay` encodes the delay for one lane:
-    /// bits [7:2] = system latency, bits [1:0] = phase select.
+    /// Each byte in `delay` encodes one lane: bits [7:2] = system latency, bits [1:0] = phase select.
     fn mctl_set_dqs_gating_delay(&self, rank: u32, delay: u32) {
         let n_lanes = self.mctl_get_number_of_lanes();
         let (slr_reg, dgr_reg) = if rank == 0 {
@@ -908,22 +687,12 @@ impl A20Dramc {
         dgr_reg.set(dgr);
     }
 
-    // ---------------------------------------------------------------
-    // Host port configuration
-    // ---------------------------------------------------------------
-
-    /// Write all 32 host port configuration registers (sun7i values).
     fn mctl_configure_hostport(&self) {
         for (i, &val) in HPCR_SUN7I.iter().enumerate() {
             self.write_hpcr(i, val);
         }
     }
 
-    // ---------------------------------------------------------------
-    // Density encoding
-    // ---------------------------------------------------------------
-
-    /// Convert density in megabits to DCR encoding.
     fn density_to_encoding(&self, density_mb: u32) -> u32 {
         match density_mb {
             256 => 0,
@@ -936,29 +705,14 @@ impl A20Dramc {
         }
     }
 
-    // ---------------------------------------------------------------
-    // RAM size detection
-    // ---------------------------------------------------------------
-
-    /// Detect actual DRAM size by writing patterns at power-of-2 offsets.
-    ///
-    /// Faithful port of u-boot `common/memsize.c:get_ram_size()`.
-    ///
-    /// Algorithm: write `~cnt` at descending power-of-2 word offsets, then
-    /// write 0 at base. Read back ascending: the first mismatch reveals
-    /// address aliasing (wrapping) and thus the true size.
-    ///
-    /// The descending write order is critical: when DRAM is smaller than
-    /// `maxsize`, higher addresses alias to lower ones. Writing descending
-    /// ensures the aliased (high) address is written first, then the real
-    /// (low) address is written later with a different value. On read-back,
-    /// the aliased address returns the low address's value — a mismatch.
+    /// Detect DRAM size via U-Boot's `get_ram_size` algorithm: write `~cnt` at
+    /// descending power-of-2 word offsets (descending order is required so low
+    /// addresses overwrite aliased high writes), write 0 at base, then read
+    /// ascending until the first mismatch reveals the wrap boundary.
     fn get_ram_size(&self) -> u64 {
         let base = DRAM_BASE as *mut u32;
         let max_words = DRAM_MAX_SIZE / core::mem::size_of::<u32>();
 
-        // Phase 1: write ~cnt at descending power-of-2 word offsets.
-        // cnt goes: max_words/2, max_words/4, ..., 2, 1
         let mut cnt = max_words >> 1;
         while cnt > 0 {
             // SAFETY: testing DRAM addresses within the declared memory region.
@@ -969,18 +723,13 @@ impl A20Dramc {
             cnt >>= 1;
         }
 
-        // Phase 2: write 0 at base. This overwrites any aliased writes
-        // that landed at physical address `base`.
         unsafe { fstart_core::mmio::write32(base, 0u32) };
 
-        // Phase 3: verify base reads back as 0 (basic DRAM sanity check).
         let base_val = unsafe { fstart_core::mmio::read32(base) };
         if base_val != 0 {
             return 0;
         }
 
-        // Phase 4: read back ascending. First address where the value
-        // doesn't match ~cnt indicates address aliasing → true size.
         cnt = 1;
         while cnt < max_words {
             let read = unsafe { fstart_core::mmio::read32(base.add(cnt)) };

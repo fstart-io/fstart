@@ -1,9 +1,4 @@
-//! Allwinner TCON (Timing Controller / LCDC) driver.
-//!
-//! Shared across Allwinner sunxi SoCs (H3, H5, A64, H6, D1) for driving
-//! HDMI via the TCON1 (TV) timing generator channel.
-//!
-//! Reference: U-Boot `drivers/video/sunxi/lcdc.c`.
+//! Allwinner TCON (Timing Controller / LCDC) driver (U-Boot `lcdc.c`).
 
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{ReadWriteable, Writeable};
@@ -67,7 +62,6 @@ const fn xy_reg(x: u16, y: u16) -> u32 {
     (((x as u32) - 1) << 16) | ((y as u32) - 1)
 }
 
-/// Allwinner TCON timing controller handle.
 pub struct SunxiTcon {
     base: usize,
 }
@@ -82,7 +76,6 @@ impl SunxiTcon {
         unsafe { &*(self.base as *const SunxiTconRegs) }
     }
 
-    /// Reset TCON state, mask interrupts, and tristate external pins.
     pub fn init(&self) {
         let r = self.regs();
         r.ctrl.set(0);
@@ -92,7 +85,6 @@ impl SunxiTcon {
         r.tcon1_io_tristate.set(0xffff_ffff);
     }
 
-    /// Program the TCON1 (TV/HDMI) timing generator for a progressive mode.
     pub fn set_tcon1_mode(&self, t: &DisplayTiming) {
         let r = self.regs();
 
@@ -118,7 +110,6 @@ impl SunxiTcon {
         r.tcon1_timing_sync.set(xy_reg(t.hsync_len, t.vsync_len));
     }
 
-    /// Enable the TCON global timing generator.
     pub fn enable(&self) {
         self.regs().ctrl.modify(TCON_CTRL::TCON_EN::SET);
     }

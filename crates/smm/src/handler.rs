@@ -12,17 +12,12 @@ pub use crate::runtime::{SmmEntryParams, SmmRuntime};
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const DEBUGCON: u16 = 0x0402;
 
-/// Per-entry view handed to the concrete SMM handler.
 pub struct SmmContext<'a> {
     params: &'a mut SmmEntryParams,
-    /// The generation of this CPU's SMI, taken as it entered
-    /// ([`Self::first_owner`]).
     epoch: u32,
 }
 
 impl<'a> SmmContext<'a> {
-    /// Build a context from the raw entry-parameter pointer.
-    ///
     /// # Safety
     ///
     /// `params` must be null or the current CPU's loader-filled entry block.
@@ -58,20 +53,13 @@ impl<'a> SmmContext<'a> {
             && generation_of(rendezvous) == self.epoch
     }
 
-    /// Logical CPU index of the current entry.
     #[inline(always)]
     pub const fn cpu(&self) -> u32 {
         self.params.cpu
     }
 
-    /// For the rendezvous owner: the CPUs held for it, itself and the ones
-    /// parked for its generation (each acknowledged it once its local work,
-    /// `enter_cpu`, was done), and the CPUs whose SMBASE points at this
-    /// image. A CPU of a previous owner's on its way out to its RSM is not
-    /// parked for this one, and not counted. With all of them held, no CPU
-    /// runs the OS and none has local work left (EDK2's PiSmmCpuDxeSmm
-    /// waits for that as `SmmWaitForApArrival`). `None` for a CPU that is
-    /// not the owner.
+    /// Returns `(held_cpus, total_cpus)` for the rendezvous owner, or `None`
+    /// if this CPU is not the owner.
     #[inline(always)]
     pub fn cpus_held(&self) -> Option<(u32, u32)> {
         if self.params.runtime == 0 {
@@ -155,19 +143,16 @@ fn ingress(runtime: u64) -> u32 {
     }
 }
 
-/// The owner of a rendezvous value: its logical CPU index + 1, 0 if free.
 #[inline(always)]
 const fn owner_of(rendezvous: u64) -> u32 {
     rendezvous as u32
 }
 
-/// The generation of a rendezvous or parked value.
 #[inline(always)]
 const fn generation_of(value: u64) -> u32 {
     (value >> 32) as u32
 }
 
-/// The CPUs held for `generation`, its owner included.
 #[inline(always)]
 fn parked_for(parked: &core::sync::atomic::AtomicU64, generation: u32) -> u32 {
     let value = parked.load(Ordering::Acquire);
@@ -223,16 +208,6 @@ fn acknowledge(parked: &core::sync::atomic::AtomicU64, generation: u32) {
     }
 }
 
-/// Enter the permanent SMI rendezvous.
-///
-/// Exactly one CPU owns shared chipset dispatch, in a generation of its
-/// own. Every other CPU acknowledges that generation (it is parked for
-/// that owner, its local work done) and stays in SMM until that owner
-/// releases it, then returns through RSM. This matches coreboot's
-/// `smi_obtain_lock()` handling in `smm_module_handler.c`, with the
-/// owner's count of parked CPUs tied to its generation
-/// ([`SmmContext::cpus_held`]).
-///
 /// # Safety
 ///
 /// `ctx.params.runtime` must point to a live runtime block in locked SMRAM.
@@ -260,9 +235,6 @@ pub(crate) unsafe fn enter_rendezvous(ctx: &SmmContext<'_>) -> bool {
     }
 }
 
-/// Release the rendezvous taken by [`enter_rendezvous`]: its generation
-/// ends, and with it what its parked CPUs acknowledged.
-///
 /// # Safety
 ///
 /// The caller must own the current SMI's rendezvous, and
@@ -280,8 +252,6 @@ pub(crate) unsafe fn leave_rendezvous(ctx: &SmmContext<'_>) {
     }
 }
 
-/// Emit a minimal SMM debug trace for a CPU number.
-///
 /// # Safety
 ///
 /// The caller must run where `DEBUGCON` port I/O is permitted.
@@ -304,18 +274,11 @@ mod tests {
     use super::*;
 
     impl<'a> SmmContext<'a> {
-        /// A CPU entering now.
         fn at(params: &'a mut SmmEntryParams) -> Self {
             unsafe { Self::from_raw(params) }.unwrap()
         }
     }
 
-    /// A CPU's SMI is the generation it entered with: one that entered
-    /// before the first owner claimed it, or while that owner held it,
-    /// owns a later generation once it is released, and is not the first
-    /// owner (a source that came between the owners, which it dispatches,
-    /// does not make it one). A CPU that enters after the release, with
-    /// every other CPU gone, is the next SMI's.
     #[test]
     fn only_the_first_owner_of_an_smi_is_its_first() {
         let mut runtime = SmmRuntime::new(0, 0, 3, 0x400, 0, 0);
@@ -373,10 +336,6 @@ mod tests {
         assert_eq!(ctx.cpus_held(), None, "not the owner any more");
     }
 
-    /// The owner counts the CPUs parked for its generation, not the ones of
-    /// the previous owner that are still on their way out: B, parked for
-    /// A's first SMI, is released but has not reached its RSM when A takes
-    /// the next SMI. B is not held for that one until it acknowledges it.
     #[test]
     fn a_previous_generations_waiter_is_not_held_for_the_next_owner() {
         let mut runtime = SmmRuntime::new(0, 0, 2, 0x400, 0, 0);
@@ -408,8 +367,6 @@ mod tests {
         unsafe { leave_rendezvous(&a) };
     }
 
-    /// The OS can make one CPU take SMIs alone until the generations wrap
-    /// around to one that other CPUs were parked for.
     #[test]
     fn a_count_does_not_outlive_its_generation() {
         let mut runtime = SmmRuntime::new(0, 0, 2, 0x400, 0, 0);
@@ -432,8 +389,6 @@ mod tests {
         }
     }
 
-    /// Generations wrap: an acknowledgement of the generation before the
-    /// wrap is older than the one after it.
     #[test]
     fn generations_wrap() {
         let parked = core::sync::atomic::AtomicU64::new(u64::from(u32::MAX) << 32 | 3);

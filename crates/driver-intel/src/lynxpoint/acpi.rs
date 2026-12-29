@@ -1,8 +1,4 @@
 //! Lynx Point ACPI platform configuration and DSDT AML generation.
-//!
-//! Describes LP's four GPE0 banks and assigned Serial IO BARs, `LDRC` legacy
-//! I/O windows (`PMBASE` + LPT-H `GPIOBASE`), `D28IR`-swizzled PCIe root port
-//! `_PRT` tables, and full per-controller EHCI RMH port counts.
 
 use super::{IrqRoute, LynxPoint, LynxPointConfig, rcba_window, regs::dev};
 use crate::IntelSouthbridgeDriver;

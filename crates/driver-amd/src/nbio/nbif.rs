@@ -1,10 +1,4 @@
-//! NBIF: the internal "bus interface" bridges that expose the NBIO's
-//! integrated functions (PTDMA, PSP/CCP, SATA, USB, HDA, NTB), their
-//! straps, bus numbers and the HW-init lock (NBIO_SMU §3.4, §3.5).
-//!
-//! Each NBIO has three NBIFs. On Rome/Milan NBIF `k` of quadrant `n` is the
-//! SMN aperture `0x101 + 4k + n` (`<< 20`); on Naples NBIF `k` of every die
-//! is `0x101 + k`.
+//! NBIF internal bridges (straps, bus numbers, self-reset, HW-init lock; NBIO_SMU §3.4–3.5).
 
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::interfaces::{ReadWriteable, Readable};
@@ -14,7 +8,6 @@ use super::{Nbio, NbioPolicy};
 use crate::cpu::Silicon;
 use crate::smn::SmnAddr;
 
-/// NBIFs per NBIO.
 pub const NBIFS: u8 = 3;
 
 /// `NBIF_FUNC_STRAP0` of device 0..2, function 0..7 (stride 0x1000/0x200).
@@ -83,7 +76,6 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         }
     }
 
-    /// Whether NBIF `k` exposes `dev`.`func` (FUNC_STRAP0 EXIST).
     pub fn nbif_function_exists(&self, k: u8, dev: u8, func: u8) -> bool {
         self.reg_at::<FUNC_STRAP0::Register>(self.nbif(k) + func_strap0(dev, func))
             .is_set(FUNC_STRAP0::EXIST)

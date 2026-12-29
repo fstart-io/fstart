@@ -1,7 +1,3 @@
-//! Stage code shared by the SoCs whose ARM core executes SPI flash in
-//! place: the console, the boot timestamps, the CE0 read setting, the
-//! memory test, loading the main stage and the whole main stage.
-
 use crate::layout::{
     FIRMWARE_WINDOW_SIZE, FLASH_ALIAS, FLASH_CALIBRATION, FLASH_CALIBRATION_SIZE, Layout,
     PAYLOAD_COMPRESSION, TIMESTAMPS_SIZE,
@@ -23,17 +19,13 @@ use fstart_timestamp::{Counter, id};
 /// SCU00 protection key.
 pub(crate) const SCU_UNLOCK_KEY: u32 = 0x1688_A8A8;
 
-/// DRAM covered per memtest progress line.
 const MEMTEST_STEP: usize = 64 << 20;
 
-/// The SoC a stage runs on: its log name and address map.
 pub(crate) struct Soc {
     pub name: &'static str,
     pub layout: &'static Layout,
 }
 
-/// Install the board's UART as the console, and the flash log next to it
-/// in a `--debug flash-console` build.
 pub(crate) fn start_console(slot: &'static StaticConsole<Ns16550>, console: Ns16550Config) {
     let Ok(mut uart) = Ns16550::new(console) else {
         fstart_arch::halt()
@@ -67,7 +59,6 @@ static TIMESTAMP_COUNTER: Counter = Counter {
     },
 };
 
-/// Start timer 4 and an empty timestamp table at the end of SRAM.
 pub(crate) fn start_timestamps(soc: &Soc) {
     pac::TIMER
         .RELOAD(TIMESTAMP_TIMER)
@@ -89,7 +80,6 @@ pub(crate) fn start_timestamps(soc: &Soc) {
     fstart_timestamp::add(id::BOOTBLOCK_START);
 }
 
-/// The 4 KiB of CE0 the fast read calibrates on, in its decode window.
 pub(crate) const fn flash_calibration_area() -> (u32, u32) {
     (
         (FLASH_ALIAS + FLASH_CALIBRATION) as u32,
@@ -97,7 +87,6 @@ pub(crate) const fn flash_calibration_area() -> (u32, u32) {
     )
 }
 
-/// Log the CE0 read setting the fast read calibration chose.
 pub(crate) fn log_flash_read(read: Result<fmc::Ce0Read, fmc::Error>) {
     match read {
         Ok(read) => fstart_log::info!(
@@ -117,8 +106,6 @@ pub(crate) fn log_flash_read(read: Result<fmc::Ce0Read, fmc::Error>) {
     }
 }
 
-/// Own-address test over the usable DRAM, one progress line per 64 MiB of
-/// each whole-range phase.
 pub(crate) fn memtest(soc: &Soc, bytes: u32) {
     let progress = |p: Progress| {
         fstart_log::info!(
@@ -155,8 +142,6 @@ pub(crate) fn memtest(soc: &Soc, bytes: u32) {
     }
 }
 
-/// Load the main stage into the first `usable` bytes of DRAM, write its
-/// handoff and enter it.
 pub(crate) fn enter_main_stage(soc: &Soc, usable: u64) -> ! {
     let l = soc.layout;
     if l.dram_base + usable < l.main_stage_base + l.main_stage_size {
@@ -176,8 +161,6 @@ pub(crate) fn enter_main_stage(soc: &Soc, usable: u64) -> ! {
     fstart_arch::armv5te::jump_to_with_handoff(entry, l.handoff_addr as usize)
 }
 
-/// Authenticate the FFS root through CE0's window and load the main stage
-/// it describes into `usable` bytes of DRAM; returns its entry.
 fn load_main(l: &Layout, usable: u64) -> Result<u64, &'static str> {
     // SAFETY: CE0's decode window maps the boot flash, readable for the
     // whole boot.
@@ -223,8 +206,6 @@ fn load_main(l: &Layout, usable: u64) -> Result<u64, &'static str> {
     Ok(main.entry())
 }
 
-/// The DRAM main stage: take over the bootblock's locator and DRAM size,
-/// mount and verify the FFS, then boot the build's payload.
 pub(crate) fn main_stage(
     soc: &Soc,
     slot: &'static StaticConsole<Ns16550>,

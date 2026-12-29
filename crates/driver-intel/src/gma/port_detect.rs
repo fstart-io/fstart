@@ -1,5 +1,3 @@
-//! Connector presence and hotplug setup for GMCH, split PCH and DDI displays.
-
 use tock_registers::interfaces::{Readable, Writeable};
 
 use super::ddi::DdiPort;
@@ -19,25 +17,18 @@ const SDVOC_HOTPLUG_INT_EN: u32 = HP_EN::SDVOC_HOTPLUG_INT_EN::SET.value;
 const CRT_HOTPLUG_INT_EN: u32 = HP_EN::CRT_HOTPLUG_INT_EN::SET.value;
 const CRT_HOTPLUG_ACTIVATION_PERIOD_64: u32 = HP_EN::CRT_HOTPLUG_ACTIVATION_PERIOD_64::SET.value;
 
-/// GMCH PORT_HOTPLUG_EN register offset.
 pub(crate) const PORT_HOTPLUG_EN: usize = 0x61110;
 
-/// Ports one detection pass can accept (all split-PCH ports).
 const MAX_PORTS: usize = 10;
 
-/// Result of one port-detect pass (libgfxinit `Config.Valid_Port`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PortDetectState {
-    /// Ports accepted by platform policy and live detect bits.
     pub valid_ports: [Option<Port>; MAX_PORTS],
-    /// Number of entries in `valid_ports`.
     pub valid_len: usize,
-    /// Value programmed to PORT_HOTPLUG_EN.
     pub hotplug_enable: u32,
 }
 
 impl PortDetectState {
-    /// Return true if the pass accepted `port` as a possible connector.
     pub const fn is_valid(self, port: Port) -> bool {
         let mut index = 0usize;
         while index < self.valid_len {
@@ -51,7 +42,6 @@ impl PortDetectState {
         false
     }
 
-    /// An empty pass that accepts no port.
     pub(crate) const fn empty() -> Self {
         Self {
             valid_ports: [None; MAX_PORTS],
@@ -60,7 +50,6 @@ impl PortDetectState {
         }
     }
 
-    /// Accept `port`.
     pub(crate) const fn push(mut self, port: Port) -> Self {
         if self.valid_len < self.valid_ports.len() {
             self.valid_ports[self.valid_len] = Some(port);
@@ -73,7 +62,6 @@ impl PortDetectState {
 const DDI_BUF_CTL_A: usize = 0x64000;
 const SFUSE_STRAP: usize = 0xc2014;
 
-/// Read connector presence without acknowledging any hotplug pulses.
 pub(crate) fn detect(mmio: &Mmio, cpu: Cpu) -> Option<PortDetectState> {
     match super::caps_for(cpu).generation {
         Generation::I945 | Generation::G45 => Some(legacy_gmch_detected(mmio, cpu)),
@@ -226,8 +214,6 @@ pub(crate) fn ddi_hotplug(
     Ok(value & long != 0)
 }
 
-/// Compute the libgfxinit-style valid-port and hotplug-enable state from GMCH
-/// port-control register snapshots.
 pub(crate) const fn legacy_gmch_detect_state(
     cpu: Cpu,
     hdmib: u32,
@@ -291,14 +277,12 @@ pub(crate) const fn legacy_gmch_detect_state(
     state
 }
 
-/// Run legacy GMCH detection and program PORT_HOTPLUG_EN.
 pub(crate) fn initialize_legacy_gmch(mmio: &Mmio, cpu: Cpu) -> PortDetectState {
     let state = legacy_gmch_detected(mmio, cpu);
     hotplug_regs(mmio).enable.set(state.hotplug_enable);
     state
 }
 
-/// Legacy GMCH detection without touching the hotplug registers.
 pub(crate) fn legacy_gmch_detected(mmio: &Mmio, cpu: Cpu) -> PortDetectState {
     legacy_gmch_detect_state(
         cpu,
@@ -310,7 +294,6 @@ pub(crate) fn legacy_gmch_detected(mmio: &Mmio, cpu: Cpu) -> PortDetectState {
     )
 }
 
-/// Return and clear a pending libgfxinit-style hotplug status event.
 pub(crate) fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
     let mask = hotplug_status_mask(port)?;
     let regs = hotplug_regs(mmio);
@@ -323,7 +306,6 @@ pub(crate) fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> 
     Ok(detected)
 }
 
-/// Clear a pending hotplug status event for `port` if the port has one.
 pub(crate) fn clear_hotplug_detect(mmio: &Mmio, port: Port) -> Result<(), GmaError> {
     hotplug_detect(mmio, port).map(|_| ())
 }
@@ -396,7 +378,6 @@ mod tests {
 
     #[test]
     fn gm965_never_probes_digital_ports() {
-        // Even with every digital detect bit set, GM965 exposes only VGA/LVDS.
         let state = legacy_gmch_detect_state(
             Cpu::Gm965,
             PORT_DETECTED,

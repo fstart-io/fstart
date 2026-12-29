@@ -1,5 +1,3 @@
-//! Client PEI reset tasks.
-
 use fstart_core::services::Timer;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -27,7 +25,6 @@ pub(super) fn prelim(hw: &impl FchHw, emmc_off_drive: Option<u8>) {
     prelim_finish(hw, true);
 }
 
-/// Board policy of FchHuashanPei's client HW ACPI reset task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcpiPolicy {
     pub wide_io0: Option<u16>,
@@ -103,7 +100,6 @@ fn rtc_extension(acpi: &impl Window, io: &impl Window) {
     ctrl.set(ctrl.get() & !1);
 }
 
-/// The AOAC power state af44 requests for eSPI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EspiPower {
     Off,
@@ -163,7 +159,6 @@ pub enum LpcPolicy {
     },
 }
 
-/// Legacy I/O ports of the board's Super I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LpcPorts(u32);
 

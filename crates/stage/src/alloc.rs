@@ -1,18 +1,5 @@
-//! The stage's global allocator: a linked-list heap over the linker-owned
-//! arena, so a dropped buffer's memory is reused.
-//!
-//! The first allocation initializes the heap from `_FSTART_HEAP` and
-//! `_FSTART_HEAP_SIZE`. Section garbage collection drops the allocator and
-//! those symbol references when nothing the stage runs can allocate (for
-//! example, a postcar linking only the LZ4 decoder), so a heapless stage can
-//! still compile against the same allocator without a linker-reserved arena.
-//! Any reachable allocation still requires the linker script to provide the
-//! heap symbols.
-//!
-//! The spin lock must not be taken by an interrupt or exception handler that
-//! may have interrupted an allocation; panic and logging paths do not
-//! allocate. An x86 stage that allocates must run with caching enabled: the
-//! lock's locked RMW hangs with CR0.CD=1 on i945.
+//! Global allocator over `_FSTART_HEAP` / `_FSTART_HEAP_SIZE`.
+//! x86 stages that allocate must run with caching enabled (locked RMW hangs with CR0.CD=1 on i945).
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::{self, NonNull};
@@ -66,7 +53,6 @@ unsafe impl GlobalAlloc for StageHeap {
 #[global_allocator]
 static ALLOCATOR: StageHeap = StageHeap::empty();
 
-/// Whether anything was allocated yet. Until then the arena is unused RAM.
 #[cfg(target_os = "none")]
 pub fn started() -> bool {
     !ALLOCATOR.0.lock().bottom().is_null()

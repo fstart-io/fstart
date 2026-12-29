@@ -1,18 +1,4 @@
-//! Revision-guarded steps outside the tables (CCX_SP3 §3.4, §3.9, §3.10).
-//!
-//! Most errata workarounds the revision guides name a register for are table
-//! records (ZP 1021/1033/1049/1091/1095/1100, see the generated tables).
-//! What remains:
-//!
-//! - [`early`]: the donors' "BSP-early" step on the BSP and every AP before
-//!   the tables: TW_CFG\[49\] (CombineCr0Cd) and the per-revision MCA DE
-//!   mask / SSBD (ZP `0x11a8`, SSP `0x127c`, GN `0x1514`).
-//! - [`all_threads`]: the DXE all-thread step after MP init: P0 rewrite and
-//!   boost (in [`super::power`]), TW_CFG\[49\] on primary threads, Milan's
-//!   fixed controls (GN `0x1df0`, instruction-checked).
-//!
-//! ZP erratum 931 is in [`super::mca`]; ZP 1158 (D18F5x104\[8\]) is DF
-//! code; 1474 (CC6 off) is [`super::power::CstatePolicy::cc6`].
+//! Revision-guarded CCX errata outside the MSR tables (CCX_SP3 §3.4, §3.9, §3.10).
 
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess, SPEC_CTRL, SpecCtrl};
 use tock_registers::RegisterLongName;
@@ -94,7 +80,6 @@ impl Default for Zen3Controls {
     }
 }
 
-/// The DXE all-thread step's CCX part (P0 and boost: [`super::power`]).
 pub fn all_threads<M: MsrAccess + ?Sized>(
     cpu: &M,
     thread: &Thread,

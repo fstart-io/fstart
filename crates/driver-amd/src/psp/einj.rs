@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The PSP's own ACPI error-injection service (the RS and Brh PSPs, the
-//! register at [`MAILBOX_OFFSET`] or [`MAILBOX_OFFSET_BRH`]; SP3's Rome
-//! injects through SMM instead, [`super::ras`]).
-//!
-//! The PSP injects the errors an OS asks for itself: the EINJ table's
-//! actions read and write the PSP's command buffer ([`Buffer`], in the
-//! ABL's `ReservedRasEinj` APOB hole, [`crate::apob::rs::HOLE_RAS_EINJ`])
-//! and EXECUTE_OPERATION rings `MP0_C2PMSG_31` ([`Mailbox`]); no SMI. The
-//! x86 side asks the same register for the buffer's address, 16 bits at a
-//! time. AmdPlatformRasRsDxe `ApeiEinjInstall` and
-//! `AdjustInjectionInstEntries` (S4056 V241 Genoa
-//! `AmdPlatformRasRsDxe...pe.c:4340-4556`, S8040 V2.00 the same).
-//!
-//! The PSP opens the service only for RasEinj ENABLE ([`RasEinj`]) from
-//! SMM, with the SMM flag set: from normal mode it answers status 11h, and
-//! `MP0_C2PMSG_31` reads all-ones until then.
+//! RS/Brh PSP ACPI EINJ service (MP0_C2PMSG_31, RasEinj C2P 41h).
 
 use core::ops::Range;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
@@ -129,8 +114,6 @@ register_structs! {
 }
 
 impl Buffer {
-    /// The command buffer at `address`.
-    ///
     /// # Safety
     /// `address` is the PSP's EINJ command buffer (see [`Mailbox::buffer`]),
     /// identity mapped, and the caller is its only user until the OS runs.
@@ -233,7 +216,6 @@ pub enum Error {
     TriggerTable(usize),
 }
 
-/// The RAS mailbox, over any `RAS_MBOX` register (MMIO: [`Mailbox::mmio`]).
 pub struct Mailbox<R> {
     register: R,
 }
@@ -434,8 +416,6 @@ mod tests {
         }
     }
 
-    /// A PSP holding `address`: command n answers its 16-bit word n at once,
-    /// with `status` and the preserved bits kept.
     struct Psp {
         value: Cell<u32>,
         address: u64,
@@ -475,7 +455,6 @@ mod tests {
             mailbox.buffer(&Clock, &(0..0x1000)),
             Err(Error::Placement(0x60_4e90_0000))
         );
-        // In the hole, but not where a `Buffer` can be.
         let misaligned = Psp {
             value: Cell::new(0x3000_0000),
             address: 0x60_4e90_0002,
@@ -485,7 +464,6 @@ mod tests {
             Mailbox::new(&misaligned).buffer(&Clock, &hole),
             Err(Error::Placement(0x60_4e90_0002))
         );
-        // The end of the hole: its start is in it, the rest is not.
         let tail = Psp {
             address: hole.end - 4,
             ..misaligned

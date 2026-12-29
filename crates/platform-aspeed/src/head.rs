@@ -49,7 +49,6 @@ const START_CODE: [u32; 3] = [0x5453_412A, 0x7453_7748, 0x2370_6172];
 /// `TSA*`
 const END_CODE: u32 = 0x2A41_5354;
 
-/// Start code, the commands, end code.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StrapBlock<const N: usize> {
@@ -120,10 +119,9 @@ pub struct SpiHead<const N: usize> {
 
 #[cfg(target_arch = "arm")]
 unsafe extern "C" {
-    /// The arch entry.
     fn _start() -> !;
-    /// The arch's stackless loop for unhandled exceptions: they enter modes
-    /// whose banked stack pointers were never set up.
+    /// Stackless loop for unhandled exceptions: their banked stack pointers
+    /// were never set up.
     fn _exception_hang() -> !;
 }
 

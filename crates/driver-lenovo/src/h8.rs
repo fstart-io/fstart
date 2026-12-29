@@ -1,11 +1,4 @@
 //! Lenovo H8 embedded controller on board-supplied command/data ports.
-//!
-//! Runtime side is a faithful port of coreboot `ec/lenovo/h8`: event
-//! enable bits at EC RAM 0x10..0x1f, radio/USB/LED registers, and the
-//! hotkey/event configuration word. The ACPI side ports the complete DSDT
-//! surface coreboot ships for this EC (`ec.asl`, `battery.asl`, `thermal.asl`,
-//! `lid.asl`, `ac.asl`, `sleepbutton.asl`, `beep.asl`, `systemstatus.asl`,
-//! `thinkpad.asl`) using the [`fstart_acpi_macros::acpi_dsl!`] macro.
 
 use super::ec::{Ec, EcPorts, EcRegister};
 use embedded_hal::digital::{InputPin, PinState};
@@ -170,12 +163,6 @@ register_bitfields![u8,
     pub DOCK_LINK3 [CONNECT OFFSET(4) NUMBITS(1) []]
 ];
 
-// -----------------------------------------------------------------------
-// Register map (coreboot h8.h)
-// -----------------------------------------------------------------------
-
-// Like PMH7, the namespace owns the index: callers cannot independently
-// choose an address and a mismatched field value. The EC handshake stays in Ec.
 macro_rules! ec_registers {
     ($($register:ident => $index:literal),* $(,)?) => {
         $(impl EcRegister for $register::Register {
@@ -258,11 +245,6 @@ impl H8DockEvent {
 const EVENT_ENABLE_BASE: u8 = 0x10;
 const EVENT_ENABLE_REGISTERS: usize = 16;
 
-// -----------------------------------------------------------------------
-// Runtime driver
-// -----------------------------------------------------------------------
-
-/// H8 runtime operations over the caller-selected EC channel.
 #[derive(Debug, Clone, Copy)]
 pub struct H8 {
     channel: Ec,
@@ -273,12 +255,10 @@ impl H8 {
         Self { channel }
     }
 
-    /// Clear any stale EC output queue bytes.
     pub fn clear_out_queue(&self) {
         self.channel.clear_out_queue();
     }
 
-    /// Enable one EC event (1..=127) in the event mask registers.
     pub fn enable_event(&self, event: u8) -> bool {
         if event > 127 {
             return false;
@@ -287,7 +267,6 @@ impl H8 {
             .set_bit(EVENT_ENABLE_BASE + (event >> 3), event & 7)
     }
 
-    /// Disable one EC event.
     pub fn disable_event(&self, event: u8) -> bool {
         if event > 127 {
             return false;
@@ -296,7 +275,6 @@ impl H8 {
             .clear_bit(EVENT_ENABLE_BASE + (event >> 3), event & 7)
     }
 
-    /// Program all event-enable mask registers from board policy.
     pub fn program_event_masks(&self, masks: &[u8; EVENT_ENABLE_REGISTERS]) -> bool {
         // Every register is written, also after a failed write.
         let mut ok = true;
@@ -394,10 +372,6 @@ impl H8 {
         acknowledged
     }
 
-    /// coreboot `h8_enable()` for modern (MEC1653 / Skylake+) ThinkPads:
-    /// explicit CONFIG0..3, board beep masks (without legacy power-management
-    /// beep overrides), optional lid-logo LED, runtime keyboard-backlight
-    /// probing, Fn-lock LED, and F1-F12 primary mode.
     pub fn init_modern_thinkpad(
         &self,
         cfg: &H8Config,
@@ -522,8 +496,6 @@ impl H8 {
         }
     }
 
-    /// Select F1-F12 as primary function keys (vs. multimedia keys) in
-    /// `CONFIG9` bits 2-3 (coreboot `h8_f1_to_f12_as_primary`).
     pub fn f1_to_f12_as_primary(&self, primary: bool) -> bool {
         self.channel.modify_register(
             CONFIG9::F1_TO_F12_PRIMARY.val(primary.into())
@@ -531,8 +503,6 @@ impl H8 {
         )
     }
 
-    /// Query EC RAM 0x34 bit 6 for physical keyboard backlight support
-    /// (coreboot `h8_kb_backlight_supported`).
     pub fn keyboard_backlight_present(&self) -> bool {
         self.channel
             .read_register::<KB_BACKLIGHT_STATUS::Register>()
@@ -687,11 +657,6 @@ impl H8Illumination {
     }
 }
 
-// -----------------------------------------------------------------------
-// Board configuration
-// -----------------------------------------------------------------------
-
-/// Board-selected bases; the H8 driver owns the auxiliary register layout.
 #[derive(Debug, Clone, Copy)]
 pub struct H8Resources {
     pub os: EcPorts,
@@ -728,7 +693,6 @@ impl H8Resources {
         }
     }
 
-    /// Unwraps the PMH7 base port for boards that declare one.
     pub const fn pmh7(self) -> IoAddr<Io8> {
         IoAddr::new(
             self.pmh7_base
@@ -801,8 +765,6 @@ impl H8IdleFan {
     }
 }
 
-/// Board-declared H8 registers, capabilities and ACPI knobs (coreboot
-/// `chip.h` + Kconfig selections).
 #[derive(Debug, Clone, Copy)]
 pub struct H8Config {
     pub resources: H8Resources,
@@ -810,9 +772,7 @@ pub struct H8Config {
     /// window and thermal management to CONFIG0, and the board's lights
     /// ([`Self::illumination`]) to CONFIG1.
     pub config: [u8; 4],
-    /// devicetree `beepmask0`/`beepmask1`.
     pub beep_masks: [u8; 2],
-    /// devicetree `event0_enable`..`eventf_enable`.
     pub event_masks: [u8; EVENT_ENABLE_REGISTERS],
     /// `has_power_management_beeps`: the user's beeper options apply over
     /// [`Self::beep_masks`].
@@ -860,7 +820,6 @@ pub struct H8Config {
     /// Let the OS stop the fan of an idle machine. `None` leaves it running
     /// at the EC's lowest level once it was on.
     pub idle_fan: Option<H8IdleFan>,
-    /// What the EC's queries mean on this ThinkPad generation.
     pub queries: H8Queries,
     /// Hotkey hub EISAID ("IBM0068" on all models up to *61; "LEN0068" later).
     pub hkey_eisaid: &'static str,
@@ -876,7 +835,6 @@ pub struct H8Config {
 }
 
 impl H8Config {
-    /// Minimal capabilities; the board enables its attached devices explicitly.
     #[must_use]
     pub const fn new(
         resources: H8Resources,
@@ -929,7 +887,6 @@ impl H8Config {
         }
     }
 
-    /// The CONFIG1 illumination the board's lights select, if it has any.
     #[must_use]
     pub const fn illumination(&self) -> Option<H8Illumination> {
         match (self.has_thinklight, self.has_keyboard_backlight) {

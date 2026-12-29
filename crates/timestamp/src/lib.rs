@@ -1,21 +1,4 @@
-//! Boot timestamps, after coreboot's timestamp table.
-//!
-//! Stages record [`Id`] milestones as raw counter values (the TSC on x86)
-//! into one table that moves along with the boot: the bootblock starts it
-//! in CAR, moves it into the firmware store once DRAM is up, and later
-//! stages attach to the store entry. Counter values are converted to time
-//! only when the table is reported.
-//!
-//! Every record also carries the counter ticks spent writing the console
-//! so far, so each interval splits into console output and the rest:
-//! hardware initialisation and firmware logic. `fstart-log` accounts its
-//! console writes through [`add_console_time`].
-//!
-//! Targets without an architectural counter (the TSC) register a platform
-//! [`Counter`] in each stage.
-//!
-//! Without an attached table, or on targets without a supported counter,
-//! everything here is a cheap no-op.
+//! Boot timestamp table recording raw counter milestones and console time.
 
 #![no_std]
 
@@ -28,7 +11,6 @@ use portable_atomic::{AtomicPtr, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Id(pub u32);
 
-/// Known milestones. Each marks the start of what follows it.
 pub mod id {
     use super::Id;
 
@@ -83,7 +65,6 @@ pub mod id {
     pub const BOOT_DONE: Id = Id(1212);
 }
 
-/// Human-readable milestone name.
 pub fn name(id: Id) -> &'static str {
     match id {
         id::INITRAM_START => "raminit start",
@@ -136,7 +117,6 @@ pub fn name(id: Id) -> &'static str {
     }
 }
 
-/// Table header; records follow it.
 #[repr(C)]
 struct Header {
     /// Counter value at the reset vector; records are relative to it.
@@ -148,7 +128,6 @@ struct Header {
     reserved: u64,
 }
 
-/// One milestone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Record {
@@ -162,19 +141,15 @@ pub struct Record {
 
 const HEADER_SIZE: usize = size_of::<Header>();
 
-/// Bytes needed for a table of `capacity` records.
 pub const fn table_size(capacity: usize) -> usize {
     HEADER_SIZE + capacity * size_of::<Record>()
 }
 
 static TABLE: AtomicPtr<Header> = AtomicPtr::new(null_mut());
 
-/// A platform's free-running counter, for targets without an architectural
-/// one.
+/// Platform free-running counter for targets without an architectural counter.
 pub struct Counter {
-    /// Current value; counts up.
     pub read: fn() -> u64,
-    /// Ticks per second.
     pub hz: u64,
     /// Stop the counter, leaving its hardware as the payload expects.
     pub stop: fn(),
@@ -193,7 +168,6 @@ fn counter() -> Option<&'static Counter> {
     unsafe { COUNTER.load(Ordering::Relaxed).as_ref() }
 }
 
-/// Ticks per second of the registered platform counter.
 pub fn counter_hz() -> Option<u64> {
     counter().map(|c| c.hz)
 }
@@ -242,7 +216,6 @@ fn records() -> *mut Record {
     TABLE.load(Ordering::Relaxed).wrapping_add(1).cast()
 }
 
-/// The records of the attached table `table`.
 fn records_of(table: &Header) -> &'static [Record] {
     // SAFETY: `count` records follow the header (`init`, `attach`).
     unsafe { core::slice::from_raw_parts(records(), table.count.min(table.capacity) as usize) }
@@ -324,7 +297,6 @@ pub unsafe fn move_to(buffer: *mut u8, len: usize) -> bool {
     true
 }
 
-/// Record `id` now.
 #[inline]
 pub fn add(id: Id) {
     add_at(id, now());

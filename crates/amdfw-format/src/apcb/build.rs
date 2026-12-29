@@ -1,16 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Native `no_std`, allocation-free APCB v3 builder for the override
-//! (`0x60/0`, backup `0x68/8`) and event/PPR store (`0x60/1`, backup `0x68/9`)
-//! layers across SP3 (Rome/Milan), RS (Genoa/Siena), and Venice.
-//!
-//! These four APCB files have a uniform, minimal structure across every v3
-//! generation:
-//! - Override (`0x60/0` padded to 4 KiB; `0x68/8` exact size): 128-byte v3
-//!   header (`ECB2`..`BCBA`/`BCPA`), `DFG ` (`0x1703`) entry `0x00CC`, and
-//!   `TOKN` (`0x3000`) entries for all four [`TokenKind`]s (`inst=0, prio=0x10`
-//!   empty Low + `inst=1, prio=0x04` sorted Medium carrying override tokens).
-//! - Event/PPR store (`0x60/1` padded to 4 KiB; `0x68/9` exact size): 128-byte
-//!   v3 header + `MEMG` (`0x1704`) entry `0x005E` (`inst=0, prio=0x08`).
+//! Allocation-free APCB v3 builder for override (`0x60/0`, `0x68/8`) and event/PPR store (`0x60/1`, `0x68/9`).
 
 use super::{
     CHECKSUM, CXL_REGIONS, Error, SIGNATURE, VERSION_V3, fix_checksum, group,

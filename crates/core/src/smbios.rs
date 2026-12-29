@@ -1,6 +1,4 @@
 //! SMBIOS hardware description types shared across crates.
-//!
-//! The table generation lives in `fstart-acpi::smbios`.
 
 use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
@@ -156,18 +154,12 @@ pub enum ChassisType {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum CacheAssociativity {
-    /// Unknown associativity.
     #[default]
     Unknown,
-    /// Direct mapped.
     DirectMapped,
-    /// 2-way set-associative.
     Way2,
-    /// 4-way set-associative.
     Way4,
-    /// 8-way set-associative.
     Way8,
-    /// 16-way set-associative.
     Way16,
     Way12,
     Way20,
@@ -175,12 +167,10 @@ pub enum CacheAssociativity {
     Way32,
     Way48,
     Way64,
-    /// Fully associative.
     FullyAssociative,
 }
 
 impl CacheAssociativity {
-    /// Deterministic CPUID geometry to the SMBIOS enumeration.
     pub const fn from_ways(ways: u16, fully_associative: bool) -> Self {
         if fully_associative {
             return Self::FullyAssociative;
@@ -200,7 +190,7 @@ impl CacheAssociativity {
             _ => Self::Unknown,
         }
     }
-    /// Convert to the SMBIOS Type 7 associativity byte value.
+
     pub fn to_smbios_byte(self) -> u8 {
         match self {
             Self::Unknown => 0x02,

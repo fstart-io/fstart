@@ -6,34 +6,14 @@ use heapless::String as HString;
 
 use crate::const_vec::ConstVec;
 
-/// Complete memory map for a board.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize))]
 pub struct MemoryMap {
-    /// Named memory regions (ROM, RAM only — not per-device MMIO)
+    /// Named memory regions (ROM, RAM, Reserved; not per-device MMIO).
     pub regions: heapless::Vec<MemoryRegion, 16>,
-    /// Optional physical flash partition map.
-    ///
-    /// Descriptor-based systems can split SPI flash into descriptor, GbE, ME,
-    /// BIOS, and other regions. Host-side image assembly can describe and
-    /// optionally populate non-firmware regions.
     #[cfg_attr(feature = "host", serde(default))]
     pub flash_layout: Option<FlashLayout>,
-    /// Cache-as-RAM (CAR) region for pre-DRAM x86 stages.
-    ///
-    /// On x86 platforms, bootblock (and optionally romstage) runs
-    /// before DRAM is initialized. CAR uses the CPU's L1/L2 cache as
-    /// temporary writable RAM by programming MTRRs and entering
-    /// Non-Evict Mode (NEM) or a similar cache-locking mechanism.
-    ///
-    /// When this field is set, the linker **automatically** places
-    /// `.data`, `.bss`, and the stack of every XIP stage
-    /// (`runs_from: Rom` with `load_addr` in a ROM region) into this
-    /// CAR region instead of the first RAM region. RAM-loaded stages
-    /// (`runs_from: Ram`) are unaffected.
-    ///
-    /// `None` for boards that don't need CAR (ARM / RISC-V, where
-    /// DRAM is live at reset; QEMU virt; etc.).
+    /// Cache-as-RAM region for pre-DRAM x86 XIP stages.
     #[cfg_attr(feature = "host", serde(default))]
     pub car: Option<CarConfig>,
 }
@@ -147,23 +127,15 @@ impl MemoryMap {
     }
 }
 
-/// Error while deriving redundant memory-map facts from a flash layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryMapError {
-    /// A descriptor-based layout lacks a BIOS region entry.
     MissingBiosRegion,
-    /// A ROM memory region overlaps the derived firmware window without matching it.
     RomRegionOverlap {
-        /// Expected ROM base.
         expected_base: u64,
-        /// Expected ROM size.
         expected_size: u64,
-        /// Actual configured ROM base.
         actual_base: u64,
-        /// Actual configured ROM size.
         actual_size: u64,
     },
-    /// `memory.regions` has no room for the derived ROM region.
     RegionsFull,
 }
 
@@ -190,58 +162,32 @@ impl fmt::Display for MemoryMapError {
     }
 }
 
-/// Cache-as-RAM (CAR) configuration for pre-DRAM x86 stages.
-///
-/// Describes a region of cache-locked memory used as temporary writable
-/// storage before the DRAM controller is programmed. The firmware's
-/// bootblock enters this mode via MTRR programming + a CPU-specific
-/// which  is detected at runtime using cpuid
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "host", serde(deny_unknown_fields))]
 pub struct CarConfig {
-    /// Base physical address of the CAR region.
-    ///
-    /// Typically in the 0xFEF0_0000 range for Intel Atom-class parts,
-    /// or a cache-sized window below 4 GiB for other CPUs.
     pub base: u64,
-    /// Size of the CAR region in bytes.
-    ///
-    /// Must not exceed the cache size. For Intel Atom D4xx/D5xx
-    /// (Pineview), L2 cache is 512 KiB, so `size <= 0x8_0000`.
     pub size: u64,
 }
 
-/// A single memory region.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "host", serde(deny_unknown_fields))]
 pub struct MemoryRegion {
-    /// Region name (e.g., "rom", "ram", "mmio")
     pub name: HString<32>,
-    /// Base physical address
     pub base: u64,
-    /// Size in bytes
     pub size: u64,
-    /// What kind of memory this is
     pub kind: RegionKind,
 }
 
-/// Type of memory region.
-///
-/// Device MMIO ranges do not belong here — keep them in typed driver/platform config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum RegionKind {
-    /// Read-only memory (flash, ROM)
     Rom,
-    /// Read-write memory (DRAM, SRAM)
     Ram,
-    /// Reserved (firmware-owned, not passed to OS)
     Reserved,
 }
 
-/// Physical flash layout for platforms with non-BIOS firmware regions.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "host", derive(serde::Serialize))]
 #[expect(
@@ -249,17 +195,11 @@ pub enum RegionKind {
     reason = "board constants must be Copy and available before there is a heap"
 )]
 pub enum FlashLayout {
-    /// Intel Firmware Descriptor controlled SPI flash.
     IntelIfd(IntelIfdFlashLayout),
-    /// Contiguous x86 flash mapped immediately below the 4-GiB boundary.
     X86Legacy(X86LegacyFlashLayout),
 }
 
 impl FlashLayout {
-    /// Validate the layout's internal consistency.
-    ///
-    /// In a `const` context (e.g. building a board `static`) invariant
-    /// violations are compile errors.
     pub const fn validate(&self) {
         match self {
             FlashLayout::IntelIfd(layout) => layout.validate(),
@@ -268,23 +208,19 @@ impl FlashLayout {
     }
 }
 
-/// Contiguous x86 flash mapped immediately below the 4-GiB boundary.
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "host", serde(deny_unknown_fields))]
 pub struct X86LegacyFlashLayout {
-    /// Total flash size in bytes.
     pub size: u32,
 }
 
 impl X86LegacyFlashLayout {
-    /// Total flash size.
     #[must_use]
     pub const fn size(&self) -> u32 {
         self.size
     }
 
-    /// Physical base of the top-of-4-GiB legacy flash mapping.
     #[must_use]
     pub const fn base(&self) -> u64 {
         0x1_0000_0000u64 - self.size as u64

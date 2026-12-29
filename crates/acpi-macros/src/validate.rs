@@ -1,15 +1,10 @@
-//! Compile-time validation of ACPI names and method arguments.
-//!
-//! ACPI names must be 1-4 characters, `[A-Z0-9_]` only. Predefined
-//! names like `_HID`, `_CRS`, `_STA` are allowed. Method argument
-//! count must be 0-7.
+//! Compile-time validation of ACPI names (1-4 `[A-Z0-9_]`) and method argc (0-7).
 
 use proc_macro2::Span;
 use syn::{Error, Result};
 
 use crate::parse::{DslItem, NameOrInterp};
 
-/// Validate a list of DSL items.
 pub fn validate_items(items: &[DslItem]) -> Result<()> {
     for item in items {
         validate_item(item)?;
@@ -120,7 +115,6 @@ fn validate_item(item: &DslItem) -> Result<()> {
     Ok(())
 }
 
-/// Validate an ACPI path (e.g., `\\_SB_`, `\\_SB.PCI0`).
 fn validate_acpi_path(path: &str, span: Span) -> Result<()> {
     if path.is_empty() {
         return Err(Error::new(span, "ACPI path cannot be empty"));
@@ -158,7 +152,6 @@ fn validate_acpi_path(path: &str, span: Span) -> Result<()> {
     Ok(())
 }
 
-/// Validate a single ACPI NameSeg (1-4 chars, `[A-Z0-9_]`).
 fn validate_acpi_name(name: &str, span: Span) -> Result<()> {
     if name.is_empty() || name.len() > 4 {
         return Err(Error::new(

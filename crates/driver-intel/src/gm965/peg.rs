@@ -1,5 +1,3 @@
-//! Crestline PEG detection and link policy. ASPM remains OS-owned.
-
 use fstart_core::mmio::MmioReadWrite;
 use fstart_pci::{EcamDevice, PciType1Config};
 use tock_registers::{

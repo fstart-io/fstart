@@ -1,9 +1,4 @@
 //! Stage-local access to the linker-embedded build-layout descriptor.
-//!
-//! Only migrated stage linkers define these symbols. A caller using this API
-//! must link the descriptor emission from fbuild; a missing descriptor is a
-//! link error, never a fallback to board constants. `cargo check` does not need
-//! the symbols to resolve, keeping this API visible to editor analysis.
 
 use fstart_core::layout::{Error, HEADER_LEN, Layout, MAX_ENCODED_LEN};
 

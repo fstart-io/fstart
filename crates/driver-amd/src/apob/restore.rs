@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Memory context restore: the ABL skips DRAM training when the flash
-//! holds the APOB of a boot that trained the same memory (BIOS directory
-//! entry 0x63, the APOB NV). Neither the PSP nor the ABL writes that
-//! copy: x86 does, from the APOB in DRAM, and signs the boot off in CMOS
-//! ([`crate::fch::rtc::MemoryContext`]).
-//!
-//! Siena V2.00 AmdPspDxeV2Rs (`bceee1f2`, decompiler-only). Its notify
-//! `0x1cd4` reads 7/3's `+0x64` ("Memory Context Restore requested"). If
-//! set, and the ABL's event log has no fatal memory event (`0x134c`,
-//! [`super::event::Event::fails_memory`]), it compares the HMACs of the
-//! trained entries in DRAM and in flash (`0x11fc`), writes the DRAM APOB
-//! over the flash entry if one differs (`0x142c`: the header's size, from
-//! the start of the entry) and signs off (`0x67fc`); with such an event it
-//! discards the context (`0x684c`). Genoa's (S4056 V241, the same module)
-//! and Turin's (AmdPspDxeV2Brh `8fdb0b2d`, `0x1b3c` and the table at
-//! `0xa270`) are the same, table included.
+//! Memory context restore via APOB 7/3 and APOB NV (BIOS dir 0x63).
 use super::{Apob, ApobError, group};
 
 /// 7/3, the ABL's general configuration.
@@ -44,7 +29,6 @@ pub fn requested(apob: &Apob<'_>) -> Result<bool, ApobError> {
     Ok(apob.find(group::GENERAL, CONFIGURATION, 0)?.byte(RESTORE)? != 0)
 }
 
-/// The HMACs of the `(group, kind)` entries, in order.
 fn hmacs<'a>(
     apob: &Apob<'a>,
     group: u32,

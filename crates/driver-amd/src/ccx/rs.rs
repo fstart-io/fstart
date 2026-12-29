@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The RS cores: Genoa's Zen 4 and Siena's Zen 4c CCDs on the RS I/O die.
-//! Their revisions and logical IDs, the topology of their APIC IDs, their
-//! release through the SMN thread-enable registers and the per-thread init
-//! the CPU driver runs ([`thread_init`], the hook of
-//! [`super::mp::Fam17hCpu::ccx_sequence`]): the vendor reset table
-//! ([`super::tables::rs`], AGESA `CcxProgramTablesAtReset`), the microcode,
-//! TW_CFG.CombineCr0Cd, the C-states, the CPU watchdog and the
-//! write-combining speculation.
-//!
-//! The S8040's V0.02 AmdCcxZen4Pei and AmdSocSp5RsPei are the source;
-//! openSIL's Turin CCX code agrees where it overlaps.
+//! Genoa (Zen 4) and Siena (Zen 4c) revisions, AP release, and per-thread init (S8040 V0.02 AmdCcxZen4Pei / AmdSocSp5RsPei).
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
 use fstart_arch::x86::mp::CpuIdentity;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -41,8 +31,6 @@ pub enum Revision {
 }
 
 impl Revision {
-    /// The revision of `cpu`; `None` for another CPU, or a stepping no
-    /// vendor table was recovered for.
     pub fn of(cpu: CpuIdentity) -> Option<Self> {
         Some(match (cpu.family(), cpu.model(), cpu.signature & 0xf) {
             (0x19, 0x11, 0) => Self::RsB0,
@@ -55,7 +43,6 @@ impl Revision {
         })
     }
 
-    /// Zen 4c cores.
     pub const fn dense(self) -> bool {
         matches!(self, Self::RsdnA0 | Self::RsdnA1 | Self::RsdnA2)
     }
@@ -116,8 +103,6 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// From CPUID Fn8000_001E (ExtendedApicId), the shared topology
-    /// ([`super::Thread`]) and APIC_BAR.BSP.
     pub fn current(cpu: &(impl MsrAccess + ?Sized)) -> Self {
         use fstart_arch::x86::cpu::msr::{APIC_BASE, ApicBase};
         Self {
@@ -127,8 +112,6 @@ impl Thread {
         }
     }
 
-    /// The table engine's scope predicate. The RS table has records of the
-    /// thread, core and complex scopes only.
     pub const fn in_scope(&self, scope: Scope) -> bool {
         let (smt, single) = match scope {
             Scope::Thread => return true,
@@ -140,7 +123,6 @@ impl Thread {
         self.apic_id & if self.smt { smt } else { single } == 0
     }
 
-    /// The first thread of its core.
     pub const fn primary(&self) -> bool {
         self.in_scope(Scope::Core)
     }
@@ -196,11 +178,9 @@ register_bitfields![u64,
     ]
 ];
 
-/// [`super::msr::LS_CFG`] and [`super::msr::LS_CFG3`] with their fields.
 const LS_CFG: Msr<LsCfg::Register> = Msr::new(super::msr::LS_CFG.index());
 const LS_CFG3: Msr<LsCfg3::Register> = Msr::new(super::msr::LS_CFG3.index());
 
-/// The board's choices for every thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     /// CC6 in CSTATE_CONFIG (AGESA, openSIL CcxInitializeC6 and the
@@ -230,24 +210,13 @@ impl Default for Policy {
     }
 }
 
-/// What every thread runs, from what the BSP found.
 pub struct Threads {
     pub name: super::brand::Name,
     pub revision: Revision,
     pub policy: Policy,
-    /// The patch for the CPUs, if the FFS has one.
     pub microcode: Option<Patch<'static>>,
 }
 
-/// The per-thread init on the executing thread: the reset table, the
-/// microcode (the first thread of a core; the BSP leaves its address for
-/// the PSP's reload on resume, as AGESA does), TW_CFG.CombineCr0Cd (SMT
-/// siblings share CR0.CD: without it the OS disabling the cache one thread
-/// at a time runs a thread uncached next to a cached sibling, losing
-/// stores), the NBIO's PCIe errors masked in its machine-check banks
-/// ([`super::mca::NBIO_PCIE_SIDEBAND`]), CC6 and the C-state I/O base, the
-/// watchdog and the write-combining speculation. False if the microcode
-/// load failed.
 pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
     super::brand::write(cpu, &threads.name);
     let thread = Thread::current(cpu);
@@ -273,6 +242,8 @@ pub fn thread_init<M: MsrAccess + ?Sized>(threads: &Threads, cpu: &M) -> bool {
         ok = unsafe { patch.apply(cpu, patch.address(), CpuIdentity::current().signature, load) }
             .is_ok();
     }
+    // SMT siblings share CR0.CD: without CombineCr0Cd, disabling cache one
+    // thread at a time runs an uncached thread next to a cached sibling.
     cpu.reg(TW_CFG).modify(TwCfg::COMBINE_CR0_CD::SET);
     // The OS owns AER (the platform's `_OSC`): the NBIO's PCIe errors are
     // not machine checks as well.
@@ -393,8 +364,6 @@ mod tests {
             },
             microcode: None,
         };
-        // The host's CPUID decides the thread's scopes; run the table as a
-        // primary thread of a complex.
         crate::ccx::table::apply_scoped(
             &cpu,
             crate::ccx::tables::rs::RECORDS,
@@ -403,15 +372,11 @@ mod tests {
             PlatformFlags(0),
         );
         let regs = cpu.into_inner();
-        // The generic set, then the family-0x8000 clear, in vendor order.
         assert_eq!(regs.get(0xc001_0402), 0xf7);
         assert_eq!(regs.get(0xc001_1000) >> 24, 0x33);
-        // Core scope ran, complex scope did not.
         assert_eq!(regs.get(0xc001_1022), 0x8680_0000_0000_0000);
         assert!(!regs.written(0xc001_1093));
-        // The platform-guarded x2APIC enable is skipped.
         assert_eq!(regs.get(0x1b), 0xfee0_0900);
-        // Genoa-only records do not apply.
         assert!(!regs.written(0xc001_10de));
     }
 }

@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Zeppelin (EPYC Embedded 3000) on the noncar flow: the reset image's
-//! layout, the host plan and the tables of the SoC whose silicon init is
-//! `crate::zeppelin`.
 pub mod acpi;
 mod chip;
 mod init;
@@ -20,11 +17,6 @@ use fstart_driver_amd::fch::irq;
 #[cfg(feature = "host")]
 impl noncar::host::HostSoc for Zeppelin {
     const RELEASE_ONLY: bool = false;
-    /// The PSP firmware packed from the SoC's and the board's blob tables,
-    /// with the reset image at the top of the flash. The PSP inflates the
-    /// stage instead of copying the whole 3 MiB reset region, and reads
-    /// the flash with Fast Read at 33 MHz (the SoC table's EFS SPI
-    /// settings): about 1.4 s faster to x86 on the MJ11.
     const SOURCE: crate::host::packed::Source = crate::host::packed::Source {
         reset_offset: layout::RESET_FLASH_OFFSET,
         psp: fstart_image_build::amd::assembly::PspOptions {
@@ -41,8 +33,6 @@ impl noncar::DieSoc for Zeppelin {
     const BIOS_DIRECTORY: fstart_amdfw_format::efs::BiosDirectorySlot =
         fstart_amdfw_format::efs::BiosDirectorySlot::Family17hModel00;
     const SERVER: bool = true;
-    /// The FCH GPIO controller (AMDI0030) on the IRQ the board routes it
-    /// to, as the vendor DSDT has it: three banks.
     fn acpi_devices(
         config: &Config,
         _: &Up,
@@ -57,8 +47,6 @@ impl noncar::DieSoc for Zeppelin {
         Ok((Devices::new(), aml))
     }
 
-    /// SP4 and SP4r2 are BGA packages; 2 channels per die, RDIMMs and
-    /// LRDIMMs up to 64 GiB.
     const SMBIOS: crate::smbios::SocSmbios = crate::smbios::SocSmbios {
         socket_upgrade: 0x06,
         max_dimm_mib: 64 * 1024,
@@ -74,7 +62,6 @@ impl noncar::DieSoc for Zeppelin {
         Zeppelin::ioapic(&up.silicon, die)
     }
 
-    /// The dies of an SP4 as AmdFabricZpDxe reports them for SRAT.
     fn die_memory(
         dies: &[fstart_driver_amd::df::Die<Self, fstart_pci::ecam::GlobalEcam>],
     ) -> Option<noncar::DieMemory> {

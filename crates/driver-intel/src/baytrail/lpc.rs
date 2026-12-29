@@ -1,7 +1,3 @@
-//! The PCU's LPC bridge (00:1f.0): the base addresses of every fixed south
-//! cluster block, the legacy UART, and the blocks behind them: the Intel
-//! legacy block (PIRQ routing, SCI routing), RCBA and the SPI controller.
-
 use super::*;
 use fstart_core::mmio::MmioReadWrite;
 use fstart_pci::ecam::EcamDevice;
@@ -9,12 +5,10 @@ use fstart_pci::{ConfigRegionAccess, PciAddress};
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
-/// 00:1f.0.
 pub fn address() -> PciAddress {
     PciAddress::new(0, 0, dev::PCU, 0)
 }
 
-// LPC configuration registers.
 /// Revision ID (8 bits): the silicon stepping.
 pub const REVID: u16 = 0x08;
 /// ACPI I/O base (ABASE, 32 bits).
@@ -162,7 +156,6 @@ register_structs! {
     }
 }
 
-/// SPI opcode menu and vendor component lockdown, from the board.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpiLockdown {
     pub preop: u16,
@@ -191,8 +184,6 @@ pub fn rcba() -> &'static RcbaRegs {
     unsafe { &*(RCBA_BASE as *const RcbaRegs) }
 }
 
-/// Decode every fixed block (coreboot bootblock `program_base_addresses`).
-/// Runs through CF8/CFC or ECAM.
 pub fn program_bases<P: ConfigRegionAccess>(pci: &P) {
     let enable = BASE::ENABLE::SET.value;
     let bases = [
@@ -212,7 +203,6 @@ pub fn program_bases<P: ConfigRegionAccess>(pci: &P) {
     }
 }
 
-/// Enable the PCU's legacy COM1 at 0x3f8 and mux its pads.
 pub fn enable_com1<P: ConfigRegionAccess>(pci: &P) {
     // SAFETY: UART_CONT of the LPC bridge.
     unsafe { pci.write(address(), UART_CONT, UART::COM1_EN::SET.value) };
@@ -220,14 +210,12 @@ pub fn enable_com1<P: ConfigRegionAccess>(pci: &P) {
     gpio::Bank::Score.select_function(gpio::score_pad::UART_TXD, 1);
 }
 
-/// Halt the TCO watchdog.
 pub fn tco_disable() {
     use crate::southbridge::pmio_ich as pmio;
     let tco = pmc::pm().tco();
     tco.write16(pmio::TCO1_CNT, tco.read16(pmio::TCO1_CNT) | 1 << 11);
 }
 
-/// Cache and prefetch BIOS reads, allow BIOS writes from outside SMM.
 pub fn spi_init() {
     let spi = spi();
     spi.scs.modify(SCS::SMIWPEN::CLEAR);
@@ -235,8 +223,6 @@ pub fn spi_init() {
         .modify(BCR::SRC::CachePrefetch + BCR::WPD::SET + BCR::EISS::CLEAR);
 }
 
-/// Lock the BIOS control and boot block configuration, and the SPI opcode
-/// menu when the board supplies one (coreboot `finalize_chipset`).
 pub fn lock_spi(lockdown: Option<&SpiLockdown>) {
     let spi = spi();
     spi.bcr.modify(BCR::LE::SET);
@@ -252,17 +238,14 @@ pub fn lock_spi(lockdown: Option<&SpiLockdown>) {
     }
 }
 
-/// The COM1 enable latched in the LPC bridge.
 pub fn com1_enabled() -> bool {
     device().read32(UART_CONT) & UART::COM1_EN::SET.value != 0
 }
 
-/// Route SCI to IRQ 9.
 pub fn route_sci_irq9() {
     ilb().actl.modify(ACTL::SCIS::Irq9);
 }
 
-/// The ABASE the LPC bridge decodes.
 pub fn acpi_base() -> u16 {
     (device().read32(ABASE) & 0xfff8) as u16
 }

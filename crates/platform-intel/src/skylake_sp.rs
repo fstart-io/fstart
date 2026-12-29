@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Skylake-SP with a Lewisburg PCH, on Intel's FSP: FSP-T and FSP-M bring up
-//! memory in the bootblock, FSP-S the silicon in the ramstage.
 
 use crate::{
     IntelPlatform, IntelPlatformConfig,

@@ -1,6 +1,3 @@
-//! A DF config-space model for host tests: node registers, FICAA/FICAD
-//! instance registers, and the SMN model behind the host bridges.
-
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -61,7 +58,6 @@ impl DfModel {
             .then(|| a.device() - NODE0_DEVICE)
     }
 
-    /// The register FICAD currently addresses on `node`.
     fn indirect(&self, node: u8) -> Key {
         let f = self.ficaa(node);
         assert_eq!(f & 1, 1, "FICAD access without an instance FICAA");

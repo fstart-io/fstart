@@ -1,14 +1,3 @@
-//! Native Bay Trail DDR3 RAM init (coreboot `soc/intel/baytrail/romstage`
-//! native series), for one channel with one memory-down module or DIMM.
-//!
-//! The data rate follows the SPD and the memory-rate fuse the vendor MRC
-//! honors. On cold boot the flow runs SPD decode, D-unit timings, DDRIO PHY
-//! init (with the DDR3 reset), pre-JEDEC setup and JEDEC init, receive enable,
-//! write leveling, read and write training, final geometry/memory map/lock,
-//! and a short memory test before capturing a [`TrainingCache`]. On S3 resume
-//! [`sdram_resume`] replays the validated cache without resetting DRAM or
-//! running destructive memory tests, exiting self-refresh via `OP_DRAM_WAKE`.
-
 pub mod cache;
 pub mod cpgc;
 pub mod ddrio;
@@ -30,12 +19,9 @@ use tock_registers::interfaces::ReadWriteable;
 pub use cache::{CACHE_BYTES, TrainingCache};
 pub use mc::{MemoryMap, Stolen};
 
-/// Byte lanes of the 64-bit channel.
 pub const STROBES: usize = 8;
-/// Ranks the D-unit and DDRIO address per channel.
 pub const NUM_RANKS: u32 = 2;
 
-/// The D-unit's data-rate encodings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DdrFreq {
     Ddr800 = 0,
@@ -62,7 +48,6 @@ impl DdrFreq {
     }
 }
 
-/// The selected configuration and the trained delays.
 #[derive(Debug, Clone, Copy)]
 pub struct Params {
     pub dimm: Ddr3DimmInfo,
@@ -76,7 +61,6 @@ pub struct Params {
     pub rdq: [i32; STROBES],
 }
 
-/// What raminit leaves behind.
 #[derive(Debug, Clone, Copy)]
 pub struct Trained {
     pub map: MemoryMap,
@@ -148,8 +132,6 @@ impl Params {
     }
 }
 
-/// Address-as-data and walking-ones over 1 MiB in 4 KiB steps (coreboot
-/// `memtest_region`); the number of mismatches, up to 16.
 fn memtest_region(base: usize, size: usize) -> u32 {
     let mut errors = 0;
     let mut report = |addr: usize, wrote: u32, got: u32| {
@@ -195,8 +177,6 @@ fn memtest_region(base: usize, size: usize) -> u32 {
     errors
 }
 
-/// Train the channel from `spd` and carve the TXE UMA, graphics stolen
-/// memory and TSEG below BMBOUND.
 pub fn sdram_initialize<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     spd: &[u8],
@@ -222,7 +202,6 @@ pub fn sdram_initialize<P: ConfigRegionAccess>(
 
     fstart_timestamp::add(fstart_timestamp::id::RAMINIT_FINALIZE);
     let map = mc::finalize(iosf, &p, stolen, txe_mb, crate::baytrail::TSEG_MB)?;
-    // DRAM init done.
     pmc::regs().gen_pmcon1.modify(pmc::GEN_PMCON1::DISB::CLEAR);
     mc::lock(iosf);
 
@@ -257,8 +236,6 @@ pub(super) fn memory_info(p: &Params, spd: &[u8]) -> MemoryInfo {
     info
 }
 
-/// Replay a cached cold-boot training record and exit DDR3 self-refresh
-/// without resetting or overwriting retained OS memory.
 pub fn sdram_resume<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     spd: &[u8],
@@ -279,7 +256,6 @@ pub fn sdram_resume<P: ConfigRegionAccess>(
     ddrio::init_s3(iosf, &p)?;
     fstart_timestamp::add(fstart_timestamp::id::RAMINIT_FINALIZE);
     let map = mc::finalize_s3(iosf, &p, stolen, txe_mb, crate::baytrail::TSEG_MB)?;
-    // DRAM init done.
     pmc::regs().gen_pmcon1.modify(pmc::GEN_PMCON1::DISB::CLEAR);
     mc::lock(iosf);
 
@@ -292,8 +268,6 @@ pub fn sdram_resume<P: ConfigRegionAccess>(
     })
 }
 
-/// The MinnowBoard MAX 2 GiB SPD, as the vendor image ships it: the
-/// raminit unit tests decode it.
 #[cfg(test)]
 #[rustfmt::skip]
 pub(crate) static SPD_2GIB: [u8; 256] = [
@@ -319,7 +293,6 @@ pub(crate) static SPD_2GIB: [u8; 256] = [
 mod validation_tests {
     use super::*;
 
-    /// The MinnowBoard MAX SPD with one byte replaced.
     fn spd_with(byte: usize, value: u8) -> [u8; 256] {
         let mut spd = SPD_2GIB;
         spd[byte] = value;
@@ -328,7 +301,6 @@ mod validation_tests {
 
     #[test]
     fn a_module_slower_than_the_slowest_rate_is_refused() {
-        // tCKmin 30 MTB = 3.75 ns per clock, i.e. DDR3-533.
         let spd = spd_with(12, 30);
         assert_eq!(
             Params::new(&spd, DdrFreq::Ddr1333).err(),
@@ -338,7 +310,6 @@ mod validation_tests {
 
     #[test]
     fn a_cas_latency_the_dunit_cannot_encode_is_refused() {
-        // Only CL13: the D-unit holds CL-5 in three bits, so it cannot.
         let dimm = Ddr3DimmInfo {
             cas_latencies: 1 << 13,
             ..ddr3::decode_dimm(&SPD_2GIB).expect("MinnowBoard MAX SPD decodes")
@@ -348,8 +319,6 @@ mod validation_tests {
 
     #[test]
     fn geometry_the_dunit_cannot_encode_is_refused_before_programming() {
-        // x4 devices have no D-unit encoding, and a 16 Gbit part has no
-        // 2-bit density code.
         let board = ddr3::decode_dimm(&SPD_2GIB).expect("MinnowBoard MAX SPD decodes");
         let x4 = Ddr3DimmInfo {
             width: fstart_driver_spd::ChipWidth::X4,
@@ -371,8 +340,6 @@ mod validation_tests {
 
     #[test]
     fn a_fine_offset_that_crosses_the_rate_boundary_drops_a_speed_grade() {
-        // tCKmin 12 MTB = 1.5 ns, exactly DDR3-1333, and +8 ps of fine
-        // offset pushes the module past it.
         let mut spd = SPD_2GIB;
         spd[ddr3::SPD_TCK_MIN as usize] = 12;
         spd[ddr3::SPD_FTB as usize] = 0x11; // 1 ps per offset unit

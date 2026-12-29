@@ -1,5 +1,3 @@
-//! Execute the emitted brightness methods using ACPICA's simulated regions.
-//! This validates AML units/fallbacks, not physical panel or interrupt delivery.
 extern crate std;
 
 use super::{IntelGm965, IntelGm965Config};
@@ -18,7 +16,6 @@ fn brightness_requests_scale_mailbox_and_pwm_and_report_live_state() {
     aml.extend_from_slice(&acpi_dsl! {
         Scope("\\_SB_.PCI0.GFX0.LCD0") {
             Method("TST0", 0, Serialized) {
-                // Missing OpRegion must still allow legacy PWM control.
                 ASLS = 0u32;
                 BCLM = 1552u32;
                 BCLV = 1552u32;
@@ -31,24 +28,20 @@ fn brightness_requests_scale_mailbox_and_pwm_and_report_live_state() {
                 If (BCLV != 1552u32) { Return(4u32); }
                 _BCM(0u32);
                 If (BCLV != 0u32) { Return(5u32); }
-                // No mailbox support is another immediate fallback.
                 ASLS = 0x100000u32;
                 MBOX = 0u32;
                 _BCM(25u32);
                 If (BCLV != 388u32) { Return(6u32); }
-                // Driver not ready: publish the 0..255 request then fall back.
                 MBOX = 4u32;
                 ARDY = 0u32;
                 _BCM(50u32);
                 If (BCLP != 0x8000007fu32) { Return(7u32); }
                 If (BCLV != 776u32) { Return(8u32); }
-                // An unacknowledged interrupt takes the bounded timeout path.
                 ARDY = 1u32;
                 _BCM(75u32);
                 If (BCLP != 0x800000bfu32) { Return(9u32); }
                 If (ASLE != 1u32) { Return(10u32); }
                 If (BCLV != 1164u32) { Return(11u32); }
-                // Query reads hardware, rather than returning a stale cache.
                 BCLV = 388u32;
                 Local0 = _BQC();
                 If (Local0 != 25u32) { Return(12u32); }
@@ -56,14 +49,12 @@ fn brightness_requests_scale_mailbox_and_pwm_and_report_live_state() {
                 _BCM(200u32);
                 If (BCLP != 0x800000ffu32) { Return(13u32); }
                 If (BCLV != 1552u32) { Return(14u32); }
-                // No period: avoid division by zero and preserve hardware.
                 BCLM = 0u32;
                 BCLV = 77u32;
                 _BCM(40u32);
                 If (BCLV != 77u32) { Return(15u32); }
                 Local0 = _BQC();
                 If (Local0 != 40u32) { Return(16u32); }
-                // Hotkeys must saturate even for non-step cached levels.
                 _BCM(5u32);
                 DECB();
                 Local0 = _BQC();

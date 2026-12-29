@@ -230,12 +230,9 @@ register_bitfields![u32,
     ]
 ];
 
-/// Slots in the V11 table.
 pub const V11_SLOTS: usize = 96;
-/// Slots in the V9 table.
 pub const V9_SLOTS: usize = 64;
 
-/// The Rome/Milan SMU hotplug table.
 #[derive(Clone, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C)]
 pub struct HotplugTableV11 {

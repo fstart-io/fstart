@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The payload's page tables: the reset entry maps the first 512 GiB only.
 use fstart_core::services::{ServiceError, memory_detect::E820State};
 
-/// Identity map the memory map and assigned PCI BARs before the payload.
 pub fn map_ram(e820: &E820State, pci: &fstart_pci::PciEcam) -> Result<(), ServiceError> {
     let spans = e820
         .entries()

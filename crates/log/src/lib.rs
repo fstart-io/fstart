@@ -1,43 +1,4 @@
-//! Lightweight logging infrastructure for fstart firmware.
-//!
-//! Provides [`error!`], [`warn!`], [`info!`], [`debug!`], and [`trace!`]
-//! macros backed by [`ufmt`] for code-size-efficient formatted output in
-//! `no_std` environments.
-//!
-//! ## Setup
-//!
-//! Call [`init`] once after the console device is initialised:
-//!
-//! ```ignore
-//! // In a board-owned fixed-flow console step:
-//! uart0.console(&mut ctx).unwrap_or_else(|_| halt());
-//! // SAFETY: uart0 lives in fstart_main() which never returns.
-//! unsafe { fstart_log::init(&uart0) };
-//!
-//! fstart_log::info!("boot stage {} starting", stage_id);
-//! fstart_log::debug!("base={} size={}", fstart_log::Hex(base), size);
-//! ```
-//!
-//! Messages below the current [`max_level`] are discarded at runtime.
-//! The default level is [`Level::Info`].
-//!
-//! ## Build-time verbosity
-//!
-//! `FSTART_LOG_LEVEL` (`off`, `error`, `warn`, `info`, `debug` or `trace`,
-//! set through `cargo fbuild --log-level`) caps the verbosity at build time:
-//! messages above it are compiled out, strings included, and it becomes the
-//! default runtime level. Unset, everything is compiled in and the runtime
-//! default stays `info`.
-//!
-//! ## Hex formatting
-//!
-//! Use the [`Hex`] wrapper to format integers as `0x`-prefixed hexadecimal:
-//!
-//! ```ignore
-//! use fstart_log::{info, Hex};
-//! info!("addr={}", Hex(0x8000_0000));
-//! // Output: [INFO ] addr=0x80000000
-//! ```
+//! `ufmt`-backed firmware logger; build-time cap via `FSTART_LOG_LEVEL`.
 
 #![no_std]
 
@@ -60,27 +21,13 @@ pub use ufmt;
 
 use fstart_core::services::{Console, ServiceError};
 
-// ---------------------------------------------------------------------------
-// Level
-// ---------------------------------------------------------------------------
-
-/// Log severity level.
-///
-/// Levels are ordered from most severe ([`Error`](Level::Error)) to most
-/// verbose ([`Trace`](Level::Trace)). A message is emitted only when its
-/// level is `<=` the current [`max_level`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum Level {
-    /// Unrecoverable errors.
     Error = 0,
-    /// Conditions that may indicate a problem.
     Warn = 1,
-    /// Normal operational messages.
     Info = 2,
-    /// Verbose diagnostic output.
     Debug = 3,
-    /// Very fine-grained tracing.
     Trace = 4,
 }
 
@@ -99,26 +46,21 @@ impl Level {
 /// Build-time verbosity selected by `FSTART_LOG_LEVEL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verbosity {
-    /// No log output at all.
     Off,
-    /// Messages up to and including this level.
     Max(Level),
 }
 
-/// `FSTART_LOG_LEVEL` of this build, if it was set.
 pub const BUILD_VERBOSITY: Option<Verbosity> = match option_env!("FSTART_LOG_LEVEL") {
     None => None,
     Some(name) => Some(parse_verbosity(name)),
 };
 
-/// Levels below this `Level as u8` bound are compiled in.
 const BUILD_LIMIT: u8 = match BUILD_VERBOSITY {
     None => Level::Trace as u8 + 1,
     Some(Verbosity::Off) => 0,
     Some(Verbosity::Max(level)) => level as u8 + 1,
 };
 
-/// The verbosity `FSTART_LOG_LEVEL=name` selects.
 pub const fn parse_verbosity(name: &str) -> Verbosity {
     const fn is(name: &str, expected: &str) -> bool {
         let (a, b) = (name.as_bytes(), expected.as_bytes());
@@ -151,15 +93,10 @@ pub const fn parse_verbosity(name: &str) -> Verbosity {
     }
 }
 
-/// Whether messages at `level` are compiled into this build.
 #[doc(hidden)]
 pub const fn build_enabled(level: Level) -> bool {
     (level as u8) < BUILD_LIMIT
 }
-
-// ---------------------------------------------------------------------------
-// Global state
-// ---------------------------------------------------------------------------
 
 use core::cell::UnsafeCell;
 use portable_atomic::{AtomicBool, Ordering};
@@ -175,7 +112,6 @@ use portable_atomic::{AtomicBool, Ordering};
 /// deadlock; firmware SMI handlers use their own output path.
 static CONSOLE_LOCK: AtomicBool = AtomicBool::new(false);
 
-/// Releases [`CONSOLE_LOCK`] when the writer for one message is dropped.
 struct ConsoleLockGuard;
 
 impl ConsoleLockGuard {
@@ -237,11 +173,9 @@ static CONSOLE: SyncCell<Option<&'static dyn Console>> = SyncCell::new(None);
 static DEBUG: SyncCell<[Option<&'static dyn Console>; MAX_DEBUG_CONSOLES]> =
     SyncCell::new([None; MAX_DEBUG_CONSOLES]);
 
-/// Debug consoles a stage can add next to the board's console.
 #[cfg(feature = "debug-consoles")]
 pub const MAX_DEBUG_CONSOLES: usize = 2;
 
-/// The registered backends, the board's console first.
 #[cfg(feature = "debug-consoles")]
 #[inline]
 fn consoles() -> impl Iterator<Item = &'static dyn Console> {
@@ -314,7 +248,6 @@ impl Console for ConsoleMux {
     }
 }
 
-/// Current maximum log level; the build-time level when one was set.
 static MAX_LEVEL: SyncCell<Level> = SyncCell::new(start_level(BUILD_VERBOSITY));
 
 /// The level a build with `verbosity` starts at: the board's value of the
@@ -343,7 +276,6 @@ pub unsafe fn init(console: &dyn Console) {
     unsafe {
         let slot = &mut *CONSOLE.0.get();
         if slot.is_some() {
-            // Already initialised — silently ignore (guard against double init).
             return;
         }
         *slot = Some(core::mem::transmute::<&dyn Console, &'static dyn Console>(
@@ -352,15 +284,7 @@ pub unsafe fn init(console: &dyn Console) {
     }
 }
 
-/// Storage for a stage's console, owned by the stage's `main`.
-///
-/// The log backend keeps a `'static` reference, so the console must not live
-/// in a value that moves. A stage declares one of these as a `static` and
-/// hands it to the flow that brings the console up:
-///
-/// ```ignore
-/// static CONSOLE: fstart_log::StaticConsole<Ns16550> = fstart_log::StaticConsole::new();
-/// ```
+/// Static storage for a stage's console so its `'static` reference never moves.
 pub struct StaticConsole<C> {
     slot: SyncCell<Option<C>>,
     taken: AtomicBool,
@@ -414,7 +338,6 @@ impl<C: Console + 'static> StaticConsole<C> {
         console
     }
 
-    /// The installed console, if any.
     pub fn get(&'static self) -> Option<&'static C> {
         if !self.taken.load(Ordering::Acquire) {
             return None;
@@ -453,7 +376,6 @@ pub unsafe fn set_max_level(level: Level) {
     unsafe { *MAX_LEVEL.0.get() = level };
 }
 
-/// Return the current maximum log level.
 #[inline]
 pub fn max_level() -> Level {
     // SAFETY: MAX_LEVEL is only written during single-threaded init.
@@ -477,7 +399,6 @@ pub mod option {
         Choice::new(8, "Trace"),
     ];
 
-    /// The coreboot `debug_level` value of `level`.
     pub const fn value(level: Level) -> u32 {
         match level {
             Level::Error => 3,
@@ -488,7 +409,6 @@ pub mod option {
         }
     }
 
-    /// The level of a `debug_level` value of [`KNOBS`].
     pub const fn level(value: u32) -> Level {
         match value {
             0..=3 => Level::Error,
@@ -499,8 +419,6 @@ pub mod option {
         }
     }
 
-    /// The console log level knob, over the level a flow then sets with
-    /// [`super::set_max_level`].
     pub static KNOBS: [Knob<Level>; 1] = [Knob::new(
         Meta {
             key: "debug_level",
@@ -513,7 +431,6 @@ pub mod option {
         |l, v| *l = level(v),
     )];
 
-    /// Log a knob's outcome: an applied override or a rejected value.
     pub fn log(setting: &Setting) {
         let key = setting.meta.key;
         match setting.provenance {
@@ -539,7 +456,6 @@ pub mod option {
         }
     }
 
-    /// Log how many knobs were read from which backends.
     pub fn log_sources(count: usize, source: &dyn Source) {
         let mut names = [""; 3];
         let mut n = 0;
@@ -579,7 +495,6 @@ pub mod option {
         log_sources(knobs.len(), source);
     }
 
-    /// [`fstart_options::resolve_checked`] into `report`, logged.
     #[cfg(feature = "alloc")]
     pub fn resolve_into<C: Clone + 'static>(
         knobs: &'static [Knob<C>],
@@ -615,12 +530,6 @@ pub mod option {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Writer adapter
-// ---------------------------------------------------------------------------
-
-/// Run one console operation, accounting its time as console output in the
-/// boot timestamps (see `fstart-timestamp`).
 #[inline]
 fn timed<R>(write: impl FnOnce() -> R) -> R {
     let start = fstart_timestamp::now();
@@ -798,10 +707,6 @@ fn write_translated(c: &dyn Console, s: &str) -> Result<(), ()> {
     Ok(())
 }
 
-/// Return a [`ConsoleWriter`] for use with [`ufmt::uwrite!`] and log macros.
-///
-/// This is an implementation detail used by the log macros. Prefer using
-/// [`info!`], [`debug!`], etc. directly.
 #[doc(hidden)]
 #[inline]
 pub fn writer() -> ConsoleWriter {
@@ -827,25 +732,12 @@ pub fn panic_writer() -> ConsoleWriter {
     }
 }
 
-/// Return `true` if messages at `level` would be emitted.
 #[inline]
 pub fn log_enabled(level: Level) -> bool {
     build_enabled(level) && (level as u8) <= (max_level() as u8)
 }
 
-// ---------------------------------------------------------------------------
-// Hex wrapper
-// ---------------------------------------------------------------------------
-
-/// Wrapper for displaying a `u64` as `0x`-prefixed hexadecimal via ufmt.
-///
-/// Smaller integer types can be cast: `Hex(addr as u64)`.
-///
-/// ```ignore
-/// use fstart_log::{info, Hex};
-/// info!("base={}", Hex(0x8000_0000));
-/// // Output: [INFO ] base=0x80000000
-/// ```
+/// Formats a `u64` as `0x`-prefixed lowercase hex via `ufmt`.
 pub struct Hex(pub u64);
 
 impl ufmt::uDisplay for Hex {
@@ -902,14 +794,6 @@ impl<T: core::fmt::Debug + ?Sized> ufmt::uDebug for DebugValue<'_, T> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Hex dump
-// ---------------------------------------------------------------------------
-
-/// Write a single raw byte to the console, bypassing log formatting.
-///
-/// Used by [`hex_dump`] for efficient binary data output.
-/// Silently discarded if no console has been registered via [`init`].
 #[cfg(not(feature = "debug-consoles"))]
 #[inline]
 pub fn raw_write_byte(b: u8) {
@@ -921,7 +805,6 @@ pub fn raw_write_byte(b: u8) {
     }
 }
 
-/// Flush the registered console, if any.
 #[cfg(not(feature = "debug-consoles"))]
 #[inline]
 pub fn flush() {
@@ -932,7 +815,6 @@ pub fn flush() {
     }
 }
 
-/// Write a single raw byte to every console (see [`write_all`]).
 #[cfg(feature = "debug-consoles")]
 #[inline(never)]
 pub fn raw_write_byte(b: u8) {
@@ -942,7 +824,6 @@ pub fn raw_write_byte(b: u8) {
     }
 }
 
-/// Flush every console.
 #[cfg(feature = "debug-consoles")]
 #[inline(never)]
 pub fn flush() {
@@ -951,27 +832,16 @@ pub fn flush() {
     }
 }
 
-/// Dump a byte slice as hex to the console.
-///
-/// Output format (compatible with `xxd -r -p` for binary reconstruction):
-/// ```text
-/// ACPI_TABLE_DUMP_START 1234
-/// 44534454340100000247...
-/// ACPI_TABLE_DUMP_END
-/// ```
-///
-/// Each line contains up to 32 bytes (64 hex chars).  The start/end
-/// markers allow reliable extraction from noisy serial logs.
+/// Dump a byte slice as hex to the console (`xxd -r -p` compatible, 32 bytes/line,
+/// bracketed by `ACPI_TABLE_DUMP_START <len>` / `ACPI_TABLE_DUMP_END`).
 pub fn hex_dump(data: &[u8]) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
-    // Write start marker with size.
     {
         let mut w = writer();
         let _ = ufmt::uwriteln!(w, "ACPI_TABLE_DUMP_START {}", data.len() as u32);
     }
 
-    // Write hex lines — 32 bytes per line (64 hex chars).
     for chunk in data.chunks(32) {
         for &b in chunk {
             raw_write_byte(HEX[(b >> 4) as usize]);
@@ -982,16 +852,11 @@ pub fn hex_dump(data: &[u8]) {
         flush();
     }
 
-    // Write end marker.
     {
         let mut w = writer();
         let _ = ufmt::uwriteln!(w, "ACPI_TABLE_DUMP_END");
     }
 }
-
-// ---------------------------------------------------------------------------
-// Out-of-line record framing
-// ---------------------------------------------------------------------------
 
 /// Return `true` when `s` contains no `{` or `}` format directives, so a
 /// single-literal log call can bypass `ufmt` completely.
@@ -1008,7 +873,6 @@ pub const fn is_plain_literal(s: &str) -> bool {
     true
 }
 
-/// Check runtime level, acquire the console lock, and emit the `[LEVEL] ` tag.
 #[doc(hidden)]
 #[inline(never)]
 pub fn begin_record(level: Level) -> Option<ConsoleWriter> {
@@ -1020,7 +884,6 @@ pub fn begin_record(level: Level) -> Option<ConsoleWriter> {
     Some(w)
 }
 
-/// Terminate a log record with `\r\n`, flush the console, and release the lock.
 #[doc(hidden)]
 #[inline(never)]
 pub fn end_record(mut writer: ConsoleWriter) {
@@ -1029,7 +892,6 @@ pub fn end_record(mut writer: ConsoleWriter) {
     drop(writer);
 }
 
-/// Emit a complete unformatted log line in a single out-of-line call.
 #[doc(hidden)]
 #[inline(never)]
 pub fn log_str(level: Level, msg: &str) {
@@ -1038,10 +900,6 @@ pub fn log_str(level: Level, msg: &str) {
         end_record(w);
     }
 }
-
-// ---------------------------------------------------------------------------
-// Macros
-// ---------------------------------------------------------------------------
 
 #[doc(hidden)]
 #[macro_export]
@@ -1066,11 +924,6 @@ macro_rules! __emit_log {
     }};
 }
 
-/// Log at `ERROR` level.
-///
-/// ```ignore
-/// fstart_log::error!("failed to init device: {}", name);
-/// ```
 #[macro_export]
 macro_rules! error {
     ($($args:tt)*) => {
@@ -1078,11 +931,6 @@ macro_rules! error {
     };
 }
 
-/// Log at `WARN` level.
-///
-/// ```ignore
-/// fstart_log::warn!("region overlap detected");
-/// ```
 #[macro_export]
 macro_rules! warn {
     ($($args:tt)*) => {
@@ -1090,11 +938,6 @@ macro_rules! warn {
     };
 }
 
-/// Log at `INFO` level.
-///
-/// ```ignore
-/// fstart_log::info!("boot stage {} complete", stage_id);
-/// ```
 #[macro_export]
 macro_rules! info {
     ($($args:tt)*) => {
@@ -1102,11 +945,6 @@ macro_rules! info {
     };
 }
 
-/// Log at `DEBUG` level.
-///
-/// ```ignore
-/// fstart_log::debug!("mem base={} size={}", fstart_log::Hex(base), size);
-/// ```
 #[macro_export]
 macro_rules! debug {
     ($($args:tt)*) => {
@@ -1114,11 +952,6 @@ macro_rules! debug {
     };
 }
 
-/// Log at `TRACE` level.
-///
-/// ```ignore
-/// fstart_log::trace!("entering function");
-/// ```
 #[macro_export]
 macro_rules! trace {
     ($($args:tt)*) => {

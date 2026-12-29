@@ -1,6 +1,3 @@
-//! Power management controller: the PMC MMIO block (PBASE) and the ACPI
-//! I/O block (ABASE).
-
 use super::{ACPI_BASE, PMC_BASE};
 use crate::southbridge::pmio_ich::PmIo;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
@@ -148,14 +145,12 @@ register_structs! {
     }
 }
 
-/// The PMC MMIO registers.
 pub fn regs() -> &'static PmcRegs {
     // SAFETY: the south cluster programs PBASE before anything reads it
     // and the block is never remapped.
     unsafe { &*(PMC_BASE as *const PmcRegs) }
 }
 
-// ACPI I/O offsets that differ from the ICH layout.
 pub const GPE0_STS: u16 = 0x20;
 pub const GPE0_EN: u16 = 0x28;
 /// GPIO SMI enables (15:0) and status (31:16).
@@ -166,7 +161,6 @@ pub const UPRWC_WR_EN: u16 = 1 << 1;
 pub const GPE_CTRL: u16 = 0x40;
 pub const PM2A_CNT_BLK: u16 = 0x50;
 
-// GPE0 bits.
 pub const PME_B0_EN: u32 = 1 << 13;
 pub const BATLOW_EN: u32 = 1 << 10;
 pub const PCI_EXP_EN: u32 = 1 << 9;
@@ -176,21 +170,17 @@ pub const PCIE_WAKE1_EN: u32 = 1 << 6;
 pub const PCIE_WAKE0_EN: u32 = 1 << 3;
 pub const SWGPE_EN: u32 = 1 << 2;
 pub const HOT_PLUG_EN: u32 = 1 << 1;
-/// Suspend well GPIO `n` (0..7) as a GPE.
 pub const fn sus_gpio_gpe(n: u32) -> u32 {
     1 << (16 + n)
 }
-/// Core well GPIO `n` (0..7) as a GPE.
 pub const fn core_gpio_gpe(n: u32) -> u32 {
     1 << (24 + n)
 }
 
-/// The ACPI I/O block at [`ACPI_BASE`]: PM1, SMI and TCO as on ICH.
 pub const fn pm() -> PmIo {
     PmIo::new(ACPI_BASE)
 }
 
-/// Power state latched at boot, as coreboot's `chipset_power_state`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PowerState {
     pub pm1_sts: u16,
@@ -223,12 +213,10 @@ impl PowerState {
         }
     }
 
-    /// The RTC well lost power.
     pub fn rtc_failed(&self) -> bool {
         self.gen_pmcon1 & GEN_PMCON1::RPS::SET.value != 0
     }
 
-    /// Power was lost: the previous state counts as S5.
     pub fn power_failed(&self) -> bool {
         self.gen_pmcon1 & (GEN_PMCON1::PWR_FLR::SET.value | GEN_PMCON1::SUS_PWR_FLR::SET.value) != 0
     }

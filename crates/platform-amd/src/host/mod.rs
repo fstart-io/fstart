@@ -1,21 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The host build plan of every AMD board: fbuild's plan runner hands a
-//! board's [`Host`] data and the JSON [`BuildSelection`] to [`resolve_board`],
-//! which answers with the [`BuildPlan`].
-//!
-//! One stage, the BIOS reset image the PSP copies, runs from the reset
-//! vector to the payload; it is linked for the SoC's [`Layout`] through the
-//! shared AMD reset entry. A second unit, `smm`, builds the board crate's
-//! library with its SMM handler (bound by the board's `smm_bin!`) into a
-//! position-independent SMM image with one entry stub per CPU the board
-//! allows; the stage embeds it through `FSTART_SMM_IMAGE` and its build
-//! script checks that it fits TSEG. The payload and its manifest go into
-//! the FFS in the layout's window.
-//!
-//! What the flash image is made of is the SoC's image kind ([`Image`]):
-//! a 16 MiB half with the PSP firmware of each SoC ([`packed`]), or a vendor
-//! image's PSP firmware kept as it is ([`vendor`]). The halves share a stage,
-//! unless they place their reset images apart.
 extern crate std;
 
 pub mod packed;
@@ -43,43 +26,23 @@ use std::collections::BTreeMap;
 use std::string::String;
 use std::{format, vec, vec::Vec};
 
-/// The firmware unit (and FFS file) name of the stage, which the PSP
-/// copies to DRAM as the BIOS reset image.
 pub const STAGE_UNIT: &str = "stage";
-/// Platform feature that bundles the stage runtime.
 pub const STAGE_FEATURE: &str = "bundle";
-/// The SMM image unit; packed into FFS as `smm.bin`.
 pub const SMM_UNIT: &str = "smm";
-/// Platform features of the SMM unit: the handler and its binding macro
-/// with the SMM panic handler.
 pub const SMM_FEATURES: [&str; 2] = ["smm", "bundle-smm"];
-/// Per-thread SMM stack: the linked handler's deepest static call path
-/// (it has no indirect calls) needs about 1 KiB; 128 threads take 1 MiB of
-/// the 8 MiB TSEG.
+/// Per-thread SMM stack: deepest static call path is ~1 KiB; 128 threads = 1 MiB.
 pub const SMM_STACK_SIZE: u32 = 0x2000;
 
-/// What a board's host build is made of.
 pub struct Host {
-    /// Shown in errors.
     pub name: &'static str,
-    /// Logical CPU ceiling of the board (all sockets): sizes the AP stacks
-    /// and the SMM image.
     pub max_cpus: u16,
     pub tseg_size: u64,
-    /// Debug builds don't fit the image.
     pub release_only: bool,
-    /// The graphical UEFI payload drives the board's I2C input devices
-    /// (touchpads, keyboards of a laptop).
     pub i2c_input: bool,
     pub image: Image,
-    /// Where the boot reads the stored option values, if the SoC has a
-    /// settings store; without one the board's values always boot and the
-    /// build lists no options.
     pub option_store: Option<fstart_image_build::options::OptionStore>,
 }
 
-/// The v3 synthesis layout of `soc` (Rome, Milan, Genoa, Siena); `None` for
-/// v2 SoCs (Picasso, Zeppelin, Naples).
 pub(super) const fn v3_layout(
     soc: crate::board::SocId,
 ) -> Option<fstart_amdfw_format::apcb::build::V3Layout> {
@@ -99,8 +62,6 @@ pub(super) const fn v3_layout(
     }
 }
 
-/// Build a board's Rust-declared APCB overlay for `soc` (`Board::apcb_tokens`,
-/// `Board::apcb_v2_gpio`, and `Board::apcb_v2_params`).
 pub(super) fn board_apcb_overlay<B: Board>(
     soc: crate::board::SocId,
     vendor_apcb: bool,
@@ -132,16 +93,12 @@ pub(super) fn board_apcb_overlay<B: Board>(
     }
 }
 
-/// What the flash image is made of.
 pub enum Image {
-    /// A 16 MiB half with the PSP firmware of each SoC, lower half first.
     Packed(Vec<packed::Half>),
-    /// A vendor image's PSP firmware, kept byte for byte.
     Vendor(vendor::Image),
 }
 
 impl Host {
-    /// The layout the FFS is built for: that of the flash's first half.
     pub fn layout(&self) -> &Layout {
         match &self.image {
             Image::Packed(halves) => &halves[0].layout,
@@ -149,7 +106,6 @@ impl Host {
         }
     }
 
-    /// The stage units, each with the layout it is linked for.
     fn stages(&self) -> Vec<(&str, &Layout)> {
         let mut stages = match &self.image {
             Image::Packed(halves) => (halves.iter())
@@ -162,7 +118,6 @@ impl Host {
     }
 }
 
-/// The payload a build selects, of those the AMD boards take.
 pub(super) fn select_payload(
     selection: &BuildSelection,
     linux: &X86LinuxOptions,
@@ -172,8 +127,6 @@ pub(super) fn select_payload(
     X86Payload::select(selection, linux, "AMD", &supported)
 }
 
-/// The platform feature the stage unit needs for `payload`: the graphical
-/// boot manager links the I2C input devices only where a board has them.
 pub(super) fn payload_feature(payload: X86Payload, i2c_input: bool) -> Option<&'static str> {
     match payload {
         X86Payload::UefiUi if !i2c_input => Some("payload-uefi-ui-core"),
@@ -181,9 +134,6 @@ pub(super) fn payload_feature(payload: X86Payload, i2c_input: bool) -> Option<&'
     }
 }
 
-/// The SMM image unit: the board library with its handler, linked position
-/// independent (the installer copies it to the top of TSEG) with one entry
-/// stub per CPU the board allows.
 fn smm_unit(max_cpus: u16) -> CompilationUnit {
     // PIE, not static: the handler takes the address of its SMRAM statics
     // (P2C/C2P pages) and the drivers use jump tables, which static code
@@ -209,7 +159,6 @@ fn smm_unit(max_cpus: u16) -> CompilationUnit {
     .into()
 }
 
-/// A reset image with the board's SMM unit and optional payload.
 fn stage_unit(
     host: &Host,
     (name, layout): (&str, &Layout),
@@ -223,7 +172,6 @@ fn stage_unit(
     Ok(stage)
 }
 
-/// Link the shared AMD reset entry and the board's stage in DRAM below 4 GiB.
 fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> {
     let mut stage = CompilationUnit::from(StageUnit {
         name: name.into(),
@@ -247,9 +195,6 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
     Ok(stage)
 }
 
-/// The FFS of the payload in the layout's window. An `external` stage is
-/// only in the PSP's reset image; otherwise the FFS holds a copy of it as
-/// well, which RO starts from a slot.
 fn ffs(
     host: &Host,
     window: Region,
@@ -313,8 +258,6 @@ fn ffs(
     }
 }
 
-/// The build plan of the board `host` describes, with the build's
-/// `options`.
 fn resolve(
     host: &Host,
     selection: &BuildSelection,
@@ -332,8 +275,6 @@ fn resolve(
     let payload = select_payload(selection, &options.x86_linux)?;
     let config = payload.config(&options.x86_linux, crate::compression::PAYLOAD)?;
     let window = host.layout().ffs;
-    // The kernel is the one file a caller supplies (`--kernel`); the
-    // assembler enforces what actually fits next to the other files.
     let inputs = match window {
         Some(window) if payload == X86Payload::Linux => vec![InputFile {
             name: "kernel".into(),
@@ -373,8 +314,6 @@ fn resolve(
     Ok(plan)
 }
 
-/// The host data of board `B`: its SoC's image, or a server board's flash with
-/// a half per SoC it lists.
 pub fn host<B: Board>() -> Result<Host, String> {
     use crate::board::SocId;
     Ok(match B::SOCS {
@@ -391,7 +330,6 @@ pub fn host<B: Board>() -> Result<Host, String> {
     })
 }
 
-/// The build plan of board `B` with the build's `options`.
 pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
@@ -419,9 +357,6 @@ pub fn resolve_board<B: Board>(
     Ok(plan)
 }
 
-/// The options a build of `B` at `log_level` offers, kept in the host's
-/// settings store: the console level it starts at, then the board's sets
-/// ([`Board::OPTION_SETS`]), in the order the boot resolves them.
 pub fn options<B: Board>(
     host: &Host,
     log_level: Option<&str>,
@@ -438,8 +373,6 @@ pub fn options<B: Board>(
     })
 }
 
-/// Every board's plan generator, which fbuild's plan runner calls: the
-/// board's SoCs pick the image kind ([`host`]).
 pub struct Plan<B>(core::marker::PhantomData<B>);
 
 impl<B: Board> HostPlan<B> for Plan<B> {
@@ -460,7 +393,6 @@ impl<B: Board> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
     }
 }
 
-/// `path` as a microcode path of the FFS's microcode table.
 fn bounded<const N: usize>(path: &str) -> Result<heapless::String<N>, String> {
     path.try_into()
         .map_err(|_| format!("microcode path {path} is too long"))

@@ -9,7 +9,6 @@ use fstart_core::services::NoConsole;
 use fstart_log::StaticConsole;
 use fstart_platform_intel::bootblock::Bootblock;
 
-// The platform installs the debug consoles selected by `fbuild --debug`.
 static CONSOLE: StaticConsole<NoConsole> = StaticConsole::new();
 
 fstart_platform_intel::entry!(main, reset_vector);

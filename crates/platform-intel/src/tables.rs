@@ -1,11 +1,3 @@
-//! Shared Intel/x86 ACPI and SMBIOS table handoff helpers.
-//!
-//! Direct helpers over `fstart-acpi`/`fstart-acpi::smbios`: firmware-store
-//! entries, table assembly, RSDP EBDA install, and the acpixtract
-//! hex dump. Chipset flows call these in `emit_tables`; drivers and the
-//! mainboard contribute fragments through the shared `AcpiDevice`
-//! abstraction. There is no capability layer in between.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -221,12 +213,6 @@ fn print_acpi_tables_acpixtract(data: &[u8]) {
     fstart_log::info!("Done printing ACPI tables in ACPICA compatible format");
 }
 
-/// Prepare ACPI tables in a firmware-store entry.
-///
-/// Assembles the collected DSDT AML and extra tables via [`fstart_acpi::platform::assemble_into`]
-/// into a page-aligned [`fstart_store::tag::ACPI`] entry trimmed to the
-/// assembled size, installs a legacy RSDP copy in the EBDA, and hex-dumps
-/// the tables. Publish the resulting addresses only after assembly succeeds.
 pub fn prepare_acpi(
     store: &mut fstart_store::Store,
     platform: &fstart_acpi::platform::PlatformConfig,
@@ -279,7 +265,6 @@ pub fn prepare_acpi(
         fstart_log::Hex(acpi_addr),
     );
 
-    // Dump the ACPI tables in coreboot's ACPICA/acpixtract-compatible format.
     // SAFETY: acpi_addr points to the buffer we just wrote, acpi_len bytes are
     // valid and the buffer persists (e820-reserved or leaked).
     let acpi_data = unsafe { core::slice::from_raw_parts(acpi_addr as *const u8, acpi_len) };
@@ -432,19 +417,6 @@ fn add_memory(
     }
 }
 
-/// Generate and write SMBIOS tables from a static descriptor plus runtime facts.
-///
-/// Writes into a [`fstart_store::tag::SMBIOS`] entry trimmed to the
-/// assembled size, emits all SMBIOS structures, and logs the result.
-///
-/// Handles:
-/// - Type 0 (BIOS), Type 1 (System), Type 3 (Chassis), Type 2 (Baseboard)
-/// - Type 4 (Processor) with runtime Type 7 (Cache) detection
-/// - Type 9 (System Slots) for board-declared expansion slots
-/// - Type 11 (OEM Strings) when the board provides one
-/// - Type 16/17/19 from raminit's inventory, else Type 16 from e820 alone
-/// - Type 41 (Onboard Devices) for root-bus PCI functions
-/// - Type 32 (System Boot) and Type 127 (End of Table)
 pub fn prepare_smbios(
     store: &mut fstart_store::Store,
     e820: &fstart_core::services::memory_detect::E820State,

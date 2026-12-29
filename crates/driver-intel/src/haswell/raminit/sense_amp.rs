@@ -1,5 +1,3 @@
-//! Sense amplifier calibration: select lane Vref, then center each DQ's
-//! four-bit offset at the last-one/first-zero crossover.
 use super::{
     change_margin::{Margin, Param, RegFile, Target, download, set_rx},
     configure_mc::{DdrioReg, TrainingState, write_rx_offset_vdq, write_rx_offset_vdq_bcast},

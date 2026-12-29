@@ -1,20 +1,4 @@
-//! Rome (SSP) and Milan (GN) NBIO: four quadrants per IOD, shared IP and
-//! almost the same tables (NBIO_SMU §3.2–§3.5, §4).
-//!
-//! PEI order (`AmdNbioBaseInit` SSP `ffdf2242`, GN `ffd1e869`), all
-//! sockets:
-//! 1. [`sb_location`] on every NBIO;
-//! 2. [`socket_table`] on the first NBIO of each socket;
-//! 3. per NBIO [`base_init`] (NBIO table, IOAPIC features, bus number, NBIF
-//!    bus numbers; Milan NBIF extras and the SDPMUX table), then
-//!    [`Nbio::set_smu_bar`] with a 1 MiB non-PCI MMIO block of that NBIO;
-//! 4. IOMMU PEI: Milan places the IOMMU BAR
-//!    ([`super::iommu::Capability::place`], 512 KiB below 4 GiB), then per
-//!    NBIO [`iommu_init`];
-//! 5. memory-info PPI: [`Nbio::set_tom`] on every NBIO;
-//! 6. PCI enumeration: IOAPIC BAR + ID (and Rome's IOMMU BAR); after it,
-//!    [`Nbio::nbif_hw_init_lock`] and
-//!    [`super::iommu::Capability::enable`].
+//! Rome (SSP) and Milan (GN) NBIO init (four quadrants per IOD; NBIO_SMU §3.2–3.5).
 
 #[rustfmt::skip]
 pub mod tables;
@@ -67,7 +51,6 @@ pub fn sb_location<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>) {
     use tock_registers::interfaces::{Readable, Writeable};
     let sb = nbio.reg(SB_LOCATION);
     if nbio.fch {
-        // Fused off: nothing to copy.
         if nbio.fuses().allows(nbio.at(SB_LOCATION.address())) {
             let value = sb.get();
             nbio.reg(iommu::l1_sb_location(iommu::L1_SSP[3])).set(value);

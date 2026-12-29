@@ -9,7 +9,6 @@ use std::vec::Vec;
 
 const PM: u32 = ACPI_MMIO + 0x300;
 const SD_POWER: u32 = ACPI_MMIO + 0x1e40 + 25 * 2;
-/// Vilboz: the console on UART 0, I2C 2 and 3.
 fn routes() -> Routes {
     Routes::new([0], [2, 3]).unwrap()
 }
@@ -34,7 +33,6 @@ fn world() -> World {
     ] {
         world.set_indexed(port, index, value);
     }
-    // ACPI status is W1C, not ordinary RAM.
     world.set(Space::Io, 0x401, 1, 0x45);
     world.0.borrow_mut().w1c.insert((Space::Io, 0x401));
     world
@@ -80,14 +78,12 @@ fn legacy_preserves_control_bits_and_uses_indexed_byte_w1c_irq_transactions() {
         (0x9a, 16),
         (0xc3, 5),
         (0xe2, 7),
-        // I2C 0-5: 2 and 3 on IRQ 10 and 11, as coreboot's Zork.
         (0xf0, 0x1f),
         (0xf1, 0x1f),
         (0xf2, 10),
         (0xf3, 11),
         (0xf6, 0x1f),
         (0xf7, 0x1f),
-        // UART 0-3: the console on COM1's IRQ 4.
         (0xf4, 4),
         (0xf5, 0x1f),
         (0xf8, 0x1f),
@@ -130,7 +126,6 @@ fn every_enabled_controller_gets_an_irq_of_its_own() {
     assert_eq!(routes.irq(irq::UART[1]), None);
     assert_eq!(routes.irq(irq::GPIO), Some(7));
     assert_eq!(routes.irq(irq::SCI), Some(crate::fch::SCI_IRQ));
-    // Two UARTs and five I2C controllers: the shared inputs run out.
     let all = Routes::new([0, 1], 0..5).unwrap();
     let mut irqs: Vec<u8> = (0..2)
         .map(|n| all.irq(irq::UART[n]).unwrap())

@@ -615,7 +615,6 @@ pub struct PortSetup<'a, 'e, P, R> {
 }
 
 impl<'a, 'e, P: ConfigRegionAccess + Clone, R: PcieReset> PortSetup<'a, 'e, P, R> {
-    /// The handle is the single AM4 root port's NBIO.
     pub fn new(nbio: &'a Nbio<P>, board: &'a [Engine<'e>], reset: R) -> Self {
         Self {
             nbio,
@@ -627,7 +626,6 @@ impl<'a, 'e, P: ConfigRegionAccess + Clone, R: PcieReset> PortSetup<'a, 'e, P, R
         }
     }
 
-    /// Train the single AM4 DXIO unit, then perform the PEI handoff.
     pub async fn train<M: SmuMessages + ?Sized, T: Timer + ?Sized>(
         mut self,
         unit: &mut Unit<'_, M>,

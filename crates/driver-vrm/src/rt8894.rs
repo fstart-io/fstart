@@ -50,7 +50,6 @@ const LOCK: u8 = 0x53;
 const UNLOCKED: u8 = 0x5a;
 const LOCKED: u8 = 0xff;
 
-/// The registers of a rail.
 struct Rail {
     manual: u8,
     load_line: u8,
@@ -152,7 +151,6 @@ impl Chip<'_> {
         locked
     }
 
-    /// The old and the new value of `register`.
     fn exchange(
         &mut self,
         register: u8,
@@ -203,7 +201,6 @@ mod tests {
             assert_eq!(chip.registers[&register], after, "{register:#x}");
         }
         assert_eq!(chip.registers[&LOCK], LOCKED);
-        // Already set up: the lock is all that is written.
         chip.writes.clear();
         set_defaults(&mut chip, 0x20).unwrap();
         assert!(chip.writes.iter().all(|&(register, _)| register == LOCK));
@@ -211,7 +208,6 @@ mod tests {
 
     #[test]
     fn a_failure_ends_the_setup_locked() {
-        // 0Ah can't be read.
         let mut chip = Chip::new(0x20, &[(0x0b, 0x03), (0x50, 0)]);
         assert_eq!(set_defaults(&mut chip, 0x20), Err(ServiceError::IoError));
         assert_eq!(chip.registers[&0x0b], 0);
@@ -219,9 +215,6 @@ mod tests {
         assert_eq!(chip.registers[&LOCK], LOCKED);
     }
 
-    /// The chip stops answering at an unlock, which it may have taken, or at
-    /// a lock: a bus error, not an absent chip, and no register is written
-    /// after it.
     #[test]
     fn a_chip_that_stops_answering_is_a_bus_error() {
         for (value, before, first) in [(UNLOCKED, 0, None), (LOCKED, 1, Some((0x0b, 0x28)))] {

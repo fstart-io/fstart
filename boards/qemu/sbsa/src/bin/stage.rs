@@ -1,6 +1,3 @@
-//! The single QEMU stage. QEMU boards have no board work: the platform's
-//! flow is the whole `main`.
-
 #![no_std]
 #![no_main]
 

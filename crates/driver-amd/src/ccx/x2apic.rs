@@ -1,18 +1,9 @@
-//! APIC mode policy (CCX_SP3 §3.6).
-//!
-//! xAPIC physical destinations reach 255 APICs (ID 0xff is the broadcast),
-//! so more than 254 threads need x2APIC. Only a 2P 64-core Rome or Milan
-//! reaches 256. The mode reaches the hardware through the MSR tables: the
-//! x2APIC records set APIC_BAR.x2ApicEn on every thread, the xAPIC records
-//! hide CPUID x2APIC (C001_1004\[53\]); see [`super::table::PlatformFlags`].
-//! Decide before the BSP runs its table and before any AP is released.
+//! APIC mode policy (CCX_SP3 §3.6): xAPIC (<=254 threads; 0xff is broadcast) vs x2APIC.
 
 use crate::cpu::Silicon;
 
-/// Most threads xAPIC can address individually.
 pub const XAPIC_MAX_THREADS: usize = 254;
 
-/// The APIC mode the tables are run with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApicMode {
     /// Milan's "compatibility": neither x2APIC table record applies; the
@@ -34,7 +25,6 @@ pub enum ApicModePolicy {
     Auto,
 }
 
-/// The resolved mode and whether xAPIC forces a downcore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApicDecision {
     pub mode: ApicMode,
@@ -43,7 +33,6 @@ pub struct ApicDecision {
     pub downcore_to_7: bool,
 }
 
-/// Resolve the APIC mode for `threads` enabled threads in the system.
 pub const fn decide(generation: Silicon, policy: ApicModePolicy, threads: usize) -> ApicDecision {
     let many = threads > XAPIC_MAX_THREADS;
     const fn mode(mode: ApicMode) -> ApicDecision {

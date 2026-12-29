@@ -1,19 +1,3 @@
-//! IOSF sideband: Bay Trail's message network to the SoC units.
-//!
-//! Three registers in the config space of 00:00.0 reach every unit: the
-//! control register MCR (opcode, port, register bits 7:0, byte enables),
-//! the data register MDR and the extension MCRX (register bits 31:8). A
-//! read writes MCRX then MCR and reads MDR; a write loads MDR first, then
-//! MCRX and MCR, which starts the transaction.
-//!
-//! Every unit has its own port and read opcode (the write opcode is the
-//! read opcode with bit 0 set). [`IosfReg`] names a register of a port with
-//! its tock bitfields, and [`Iosf::reg`] turns it into a tock register:
-//!
-//! ```ignore
-//! iosf.reg(bunit::BMISC).modify(bunit::BMISC::DUAL_CHAN.val(0));
-//! ```
-
 use core::marker::PhantomData;
 use fstart_pci::{ConfigRegionAccess, PciAddress};
 use tock_registers::RegisterLongName;
@@ -26,10 +10,8 @@ pub const MDR: u16 = 0xd4;
 /// MCRX: register bits 31:8.
 pub const MCRX: u16 = 0xd8;
 
-/// All four byte enables.
 pub const BYTE_EN_ALL: u8 = 0xf;
 
-/// An IOSF unit: its port and read opcode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IosfPort {
     pub port: u8,
@@ -45,7 +27,6 @@ impl IosfPort {
         self.read_opcode | 1
     }
 
-    /// Register `reg` of this unit with the bitfields `R`.
     pub const fn reg<R: RegisterLongName>(self, reg: u32) -> IosfReg<R> {
         IosfReg {
             port: self,
@@ -115,7 +96,6 @@ pub const SAI_IA_UNTRUSTED: u32 = 1 << 0;
 pub const SAI_IA_SMM: u32 = 1 << 2;
 pub const SAI_IA_BOOT: u32 = 1 << 4;
 
-/// Register `reg` of an IOSF unit, with the bitfields `R`.
 pub struct IosfReg<R: RegisterLongName = ()> {
     port: IosfPort,
     reg: u32,
@@ -134,8 +114,6 @@ impl<R: RegisterLongName> IosfReg<R> {
     pub const fn address(self) -> u32 {
         self.reg
     }
-    /// The same register `bytes` further on: an instance of a replicated
-    /// block (a DDRIO module, a rank copy).
     pub const fn offset(self, bytes: u32) -> Self {
         Self {
             port: self.port,
@@ -156,7 +134,6 @@ pub struct Iosf<P> {
     _not_sync: PhantomData<*const ()>,
 }
 
-/// 00:00.0, the transaction router.
 fn soc() -> PciAddress {
     PciAddress::new(0, 0, 0, 0)
 }
@@ -177,7 +154,6 @@ impl<P: ConfigRegionAccess> Iosf<P> {
         }
     }
 
-    /// `reg` as a tock register.
     pub fn reg<R: RegisterLongName>(&self, reg: IosfReg<R>) -> IosfRegister<'_, P, R> {
         IosfRegister {
             iosf: self,
@@ -187,8 +163,6 @@ impl<P: ConfigRegionAccess> Iosf<P> {
         }
     }
 
-    /// Read the dword `reg` of `port`, for vendor tables and
-    /// address-computed registers.
     pub fn read(&self, port: IosfPort, reg: u32) -> u32 {
         // SAFETY: the constructor's contract.
         unsafe {
@@ -206,18 +180,14 @@ impl<P: ConfigRegionAccess> Iosf<P> {
         self.write_bytes(port, reg, value, BYTE_EN_ALL);
     }
 
-    /// Write with explicit byte enables.
     pub fn write_bytes(&self, port: IosfPort, reg: u32, value: u32, byte_enable: u8) {
         self.send(port.write_opcode(), port.port, reg, value, byte_enable);
     }
 
-    /// `reg = (reg & !clear) | set`.
     pub fn modify(&self, port: IosfPort, reg: u32, clear: u32, set: u32) {
         self.write(port, reg, (self.read(port, reg) & !clear) | set);
     }
 
-    /// Send a message with an opcode of its own (the D-unit JEDEC command
-    /// and wake messages).
     pub fn message(&self, port: IosfPort, opcode: u8, data: u32) {
         self.send(opcode, port.port, 0, data, BYTE_EN_ALL);
     }
@@ -233,7 +203,6 @@ impl<P: ConfigRegionAccess> Iosf<P> {
     }
 }
 
-/// An IOSF register as a tock register.
 pub struct IosfRegister<'a, P, R: RegisterLongName> {
     iosf: &'a Iosf<P>,
     port: IosfPort,

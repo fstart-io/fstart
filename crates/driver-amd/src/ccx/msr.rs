@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Family 17h MSRs, and the memory/configuration MSRs every Zen generation
-//! programs the same way. The AMD64 ones (SYSCFG, TOP_MEM, ...) and the MSR
-//! access itself are `fstart_arch::x86::cpu`'s.
+//! Family 17h+ CCX MSR definitions and common memory/ECAM helpers.
 use crate::table;
 use fstart_arch::x86::cpu::{
     amd::msr::{MMIO_CFG_BASE, MmioCfgBase, SYSCFG, Syscfg, TOP_MEM, TOP_MEM2, TopMem, TopMem2},
@@ -139,14 +137,10 @@ pub const fn mca_ctl_mask(bank: u32) -> Msr {
     Msr::new(0xc001_0400 + bank)
 }
 
-/// One record of a vendor MSR table ([`crate::table`]); the meaning of
-/// most of the bits isn't known. `C` is its condition, if any.
 pub type MsrUpdate<C = ()> = table::Record<Msr, u64, C>;
-/// `msr = (msr & !clear) | set`
 pub const fn update(msr: u32, clear: u64, set: u64) -> MsrUpdate {
     table::rmw(Msr::new(msr), clear, set)
 }
-/// Apply a vendor MSR table in order.
 pub fn apply(cpu: &impl MsrAccess, records: impl IntoIterator<Item = MsrUpdate>) {
     table::apply(records, |msr| cpu.reg(msr));
 }
@@ -154,7 +148,6 @@ pub fn apply(cpu: &impl MsrAccess, records: impl IntoIterator<Item = MsrUpdate>)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryBoundary;
 
-/// Decode the PSP-established memory ceiling without narrowing high RAM to u32.
 pub fn memory_limits(cpu: &impl MsrAccess) -> Result<(u64, Option<u64>), MemoryBoundary> {
     let low = cpu.reg(TOP_MEM).read(TopMem::ADDRESS) << TopMem::ADDRESS.shift;
     if low == 0 || low >= 1 << 32 {

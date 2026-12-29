@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Picasso LPC/SPI/SMBus pre-console mechanisms.
-//! This is not a flash transaction driver or a complete FCH boot flow.
 use crate::fch::{
     FchHw,
     early::lpc_present,

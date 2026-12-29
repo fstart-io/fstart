@@ -1,25 +1,4 @@
-//! Polled EHCI Appendix C debug console (coreboot `drivers/usb/ehci_debug.c`).
-//! No DMA, allocator or USB schedule.
-//!
-//! Requires a high-speed USB debug gadget with the debug descriptor (not an
-//! ordinary USB serial adapter) directly on the controller's debug port. The
-//! platform enables ECAM; the console puts BAR0 at `Config::bar` until the
-//! PCI allocator places it: the platform wraps allocation in
-//! [`EhciDebug::suspend`] and [`EhciDebug::relocate`] (coreboot
-//! `usbdebug_disable` and `usbdebug_re_enable`), so the OS finds an ordinary
-//! BAR in the root bridge's windows.
-//!
-//! The first stage resets the controller, resets the debug port and
-//! enumerates the gadget at address 127. Later stages find the debug port
-//! still claimed and running and only re-attach: they read the endpoints
-//! back from the gadget and resynchronize the data toggles with
-//! `CLEAR_FEATURE(ENDPOINT_HALT)`, instead of a port reset that would cost
-//! every stage a quarter second. coreboot carries the same state through
-//! CAR and CBMEM.
-//!
-//! Output is sent in 8-byte packets, the debug port's maximum, and flushed
-//! by [`Console::flush`] (coreboot `usb_tx_byte`/`usb_tx_flush`). A missing or
-//! broken gadget leaves the console offline; it never stops the boot.
+//! Polled EHCI Appendix C USB debug console (no DMA or USB schedule).
 
 #![no_std]
 
@@ -134,14 +113,12 @@ const SETUP: u8 = 0x2d;
 const ACK: u8 = 0xd2;
 const NAK: u8 = 0x5a;
 const NYET: u8 = 0x96;
-/// The debug device's address (USB_DEBUG_DEVNUM).
 const DEVICE: u8 = 127;
 const BAR_SIZE: u64 = 0x1000;
 const CAP_ID_PM: u8 = 0x01;
 const CAP_ID_DEBUG_PORT: u8 = 0x0a;
 const EHCI_CLASS: u32 = 0x0c0320;
 
-/// USB standard requests and features.
 const GET_DESCRIPTOR: u8 = 6;
 const SET_ADDRESS: u8 = 5;
 const SET_FEATURE: u8 = 3;
@@ -154,25 +131,16 @@ const TO_DEVICE: u8 = 0x00;
 const FROM_DEVICE: u8 = 0x80;
 const TO_ENDPOINT: u8 = 0x02;
 
-/// coreboot `DBGP_MICROFRAME_RETRIES`: bus errors retried per transaction.
 const HOST_RETRIES: usize = 10;
-/// NAK/NYET retries of a control stage (coreboot `pipe->timeout = 1000`).
 const CONTROL_RETRIES: usize = 1000;
-/// Controller and debug port bring-ups before giving up (coreboot
-/// `playtimes`).
 const BRING_UP_ATTEMPTS: usize = 3;
-/// Debug port connect-and-reset tries per bring-up (coreboot
-/// `ehci_wait_for_port`).
 const PORT_WAIT_ATTEMPTS: usize = 3;
-/// NAK/NYET retries of a console packet while the host drains them
-/// (coreboot's console pipe timeout).
 const BULK_RETRIES: usize = 1000;
-/// NAK/NYET retries once a packet was dropped: a host that stopped reading
-/// must not stretch every following packet to the full budget.
+/// Reduced retry budget once a packet is dropped so a stalled host does not
+/// stretch every subsequent packet to `BULK_RETRIES`.
 const BULK_RETRIES_STALLED: usize = 8;
 
-/// Fixed console wiring. ECAM is already enabled by the chipset. Its address
-/// is needed again in postcar, whose ECAM accessor starts with fresh BSS.
+/// Fixed console wiring. ECAM must already be enabled by the chipset.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub ecam_base: usize,
@@ -183,7 +151,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// The EHCI function.
     pub fn address(self) -> PciAddress {
         PciAddress::new(0, self.bus, self.device, self.function)
     }
@@ -199,7 +166,6 @@ struct SetupPacket {
     length: U16<LE>,
 }
 
-/// The controller's register blocks in BAR0.
 struct Controller {
     caps: &'static Caps,
     op: &'static Operational,
@@ -254,9 +220,8 @@ impl State {
         unsafe { &*(self.debug as *const DebugPort) }
     }
 
-    /// One transaction (coreboot `dbgp_wait_until_done`). `Ok(None)` when
-    /// the device kept NAKing; an error for a stalled or failed transfer.
-    /// The DATA toggle advances only on ACK (OUT) or the expected DATA (IN).
+    /// `Ok(None)` when the device kept NAKing; toggle advances only on ACK (OUT)
+    /// or the expected DATA (IN).
     fn packet(
         &self,
         device: u8,
@@ -357,7 +322,6 @@ impl State {
         Ok(None)
     }
 
-    /// A control transfer on endpoint 0 (coreboot `dbgp_control_msg`).
     fn control(
         &self,
         device: u8,
@@ -409,8 +373,6 @@ impl State {
         Ok(length)
     }
 
-    /// Full gadget bring-up after a port reset (coreboot
-    /// `probe_for_debug_descriptor`).
     fn enumerate(&mut self) -> Result<(), ServiceError> {
         let (input, output) = debug_endpoints(|device, ty, request, value, data| {
             self.control(device, ty, request, value, 0, data)
@@ -486,8 +448,6 @@ impl State {
         Ok(())
     }
 
-    /// Send the buffered output as one packet. A packet the host does not
-    /// take is dropped, like coreboot's.
     fn send(&mut self) -> Result<(), ServiceError> {
         let length = core::mem::take(&mut self.tx_len);
         if length == 0 {
@@ -568,7 +528,6 @@ struct UsbDebugDescriptor {
     debug_out_endpoint: u8,
 }
 
-/// The debug descriptor's IN and OUT endpoint numbers.
 fn parse_debug_descriptor(desc: &[u8]) -> Result<(u8, u8), ServiceError> {
     let parsed =
         UsbDebugDescriptor::read_from_bytes(desc).map_err(|_| ServiceError::NotSupported)?;
@@ -610,7 +569,6 @@ fn unpack(words: [u32; 2], bytes: &mut [u8]) {
 
 pub struct EhciDebug {
     config: Config,
-    /// Serializes all shared state and MMIO transactions.
     state: SpinMutex<State>,
 }
 
@@ -631,10 +589,8 @@ impl EhciDebug {
         f(&mut state)
     }
 
-    /// Stop touching the controller while PCI enumeration sizes and moves
-    /// BAR0 (coreboot `usbdebug_disable`). Output is dropped until
-    /// [`Self::relocate`]. Fails only when the console is in use, which
-    /// leaves it live: the caller must then not move the BAR.
+    /// Pause controller access while PCI enumeration moves BAR0; output is
+    /// dropped until [`Self::relocate`].
     pub fn suspend(&self) -> Result<(), ServiceError> {
         self.with_state(|s| {
             if s.online {
@@ -645,10 +601,8 @@ impl EhciDebug {
         })
     }
 
-    /// Resume on the BAR0 the PCI allocator assigned (coreboot
-    /// `usbdebug_re_enable`). Moving the BAR resets nothing: the gadget, its
-    /// address and the data toggles are as they were. Without a memory BAR
-    /// the console goes offline and the error says why.
+    /// Resume on the BAR0 assigned by PCI enumeration without resetting the
+    /// gadget or its data toggles.
     pub fn relocate(&self) -> Result<(), ServiceError> {
         self.with_state(|s| {
             s.paused = false;
@@ -658,7 +612,6 @@ impl EhciDebug {
             let moved = self.function().and_then(|(dev, offset)| {
                 // SAFETY: the EHCI function's standard type 0 header in ECAM.
                 let header = unsafe { dev.regs::<PciType0Config>() };
-                // A 32-bit memory BAR, as EHCI's is.
                 let bar = header.bar[0].get();
                 if bar & 0x7 != 0 || bar & !0xf == 0 {
                     return Err(ServiceError::NoDevice);
@@ -675,8 +628,6 @@ impl EhciDebug {
         })
     }
 
-    /// The EHCI function (coreboot `ehci_debug_hw_enable`) and the offset of
-    /// its debug port in BAR0.
     fn function(&self) -> Result<(ecam::EcamDevice, usize), ServiceError> {
         if ecam::base() == 0 {
             ecam::init(self.config.ecam_base);
@@ -703,7 +654,6 @@ impl EhciDebug {
         Ok((dev, offset))
     }
 
-    /// BAR0 decodes at the configured address.
     fn decoding(&self, dev: ecam::EcamDevice) -> bool {
         // SAFETY: the EHCI function's standard type 0 header in ECAM.
         let header = unsafe { dev.regs::<PciType0Config>() };
@@ -713,7 +663,6 @@ impl EhciDebug {
             )
     }
 
-    /// Program BAR0 and bring the function to D0, decoding and mastering.
     fn enable(&self, dev: ecam::EcamDevice) {
         if let Some(pm) = dev.find_capability(CAP_ID_PM) {
             let mut control =
@@ -730,7 +679,6 @@ impl EhciDebug {
             .modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
     }
 
-    /// The register blocks of the decoding BAR0, checked for a sane layout.
     fn controller(&self, offset: usize) -> Result<Controller, ServiceError> {
         let base = self.config.bar as usize;
         // SAFETY: BAR0 decodes the platform-reserved debug window.
@@ -767,8 +715,6 @@ impl EhciDebug {
                 .matches_all(Control::OWNER::SET + Control::ENABLED::SET + Control::IN_USE::SET)
     }
 
-    /// Reset the controller and the debug port and enumerate the gadget
-    /// (coreboot `usbdebug_init_`).
     fn bring_up(&mut self, controller: &Controller) -> Result<(), ServiceError> {
         let mut result = Err(ServiceError::NoDevice);
         for _ in 0..BRING_UP_ATTEMPTS {
@@ -776,8 +722,7 @@ impl EhciDebug {
             if result.is_ok() {
                 break;
             }
-            // coreboot: things didn't work, so remove the claim and retry
-            // from the controller reset.
+            // Release the claim before retrying from the controller reset.
             self.state.get_mut().regs().control.modify(
                 Control::OWNER::CLEAR
                     + Control::ENABLED::CLEAR
@@ -796,7 +741,6 @@ impl EhciDebug {
         wait(|| op.status.is_set(Status::HALTED), 100)?;
         op.command.modify(Command::RESET::SET);
         wait(|| !op.command.is_set(Command::RESET), 100)?;
-        // Claim the debug port, but do not enable it yet.
         s.regs()
             .control
             .modify(Control::OWNER::SET + Control::ENABLED::CLEAR + Control::IN_USE::CLEAR);
@@ -876,7 +820,6 @@ impl EhciDebug {
     }
 }
 
-/// Offset of the debug port registers in the capability's BAR.
 fn debug_port_offset(cap: LocalRegisterCopy<u32, DebugCapability::Register>) -> usize {
     cap.read(DebugCapability::OFFSET) as usize & !3
 }
@@ -914,7 +857,6 @@ impl ConsoleDevice for EhciDebug {
         if self.initialize().is_err() {
             let s = self.state.get_mut();
             if s.debug != 0 {
-                // Give the debug port back.
                 s.regs().control.set(0);
             }
             s.online = false;

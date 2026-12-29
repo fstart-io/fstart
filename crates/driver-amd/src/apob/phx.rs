@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix die's (Phoenix, Phoenix2, Hawk Point) 3/3 record: the CCD
-//! logical-to-physical map of one CCD (`MAX_CCDS_PER_DIE = 1`), one complex,
-//! eight cores.
-//! The AP release addresses a thread by its logical complex and core
-//! ([`crate::ccx::phx::launch_order`]).
+//! Phoenix APOB 3/3 topology (1 CCD, 1 CCX, 8 cores).
 use super::{Apob, ApobError, topology};
 
 pub type CoreMap = topology::CoreMap<1, 1, 8>;

@@ -72,16 +72,12 @@ pub(crate) const IMAGE_BASE_OFFSET: usize =
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// FSP-T, cache-as-RAM.
     TempRam,
-    /// FSP-M, memory.
     Memory,
-    /// FSP-S, silicon.
     Silicon,
 }
 
 impl Kind {
-    /// The name of the component's file in the firmware image.
     #[must_use]
     pub const fn file_name(self) -> &'static str {
         match self {
@@ -120,7 +116,6 @@ pub enum ImageError {
     },
 }
 
-/// One FSP component whose header has been checked against its bytes.
 #[derive(Clone, Copy)]
 pub struct Component<'a> {
     bytes: &'a [u8],
@@ -129,7 +124,6 @@ pub struct Component<'a> {
 }
 
 impl<'a> Component<'a> {
-    /// The component at the start of `bytes`, which may be longer.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ImageError> {
         let (header, _) = bytes
             .get(HEADER_OFFSET..)
@@ -189,7 +183,6 @@ impl<'a> Component<'a> {
         self.bytes
     }
 
-    /// The address the component must be at to run.
     #[must_use]
     pub fn base(&self) -> u32 {
         self.header.image_base.get()
@@ -224,8 +217,6 @@ impl<'a> Component<'a> {
 }
 
 impl Component<'_> {
-    /// The address of the component's main function: `TempRamInit`,
-    /// `FspMemoryInit` or `FspSiliconInit`.
     pub fn entry_point(&self) -> Result<u32, ImageError> {
         self.address(match self.kind {
             Kind::TempRam => self.header.temp_ram_init,
@@ -234,7 +225,6 @@ impl Component<'_> {
         })
     }
 
-    /// The address of FSP-S's `NotifyPhase`.
     pub fn notify_phase(&self) -> Result<u32, ImageError> {
         if self.kind != Kind::Silicon {
             return Err(ImageError::NoEntry);
@@ -256,7 +246,6 @@ impl Component<'_> {
     }
 }
 
-/// The components of a combined FSP image, with their offsets in it.
 pub fn components(image: &[u8]) -> impl Iterator<Item = (usize, Component<'_>)> {
     let mut offset = 0;
     core::iter::from_fn(move || {

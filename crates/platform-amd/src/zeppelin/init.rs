@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Zeppelin silicon init as the steps of [`Init`], on the native
-//! register transports. The steps end where the vendor board PEIMs run:
-//! after [`Init::init_fch`] the FCH is up for a board's SMBus/I2C devices
-//! (VRs, redrivers), after [`Init::train_dxio`] the links are trained (PHY
-//! presets, the BMC).
 use super::{
     Config, DxioConfig, MAX_DIES, Zeppelin,
     silicon::{self, Identity, SmuPages, SmuPolicy, State, Trained},
@@ -24,14 +19,11 @@ use fstart_driver_amd::{
 };
 use fstart_pci::{PciAddress, PciEcam};
 
-/// After the DF and the FCH reset init.
 pub struct FchUp {
     bridges: silicon::Bridges,
     nonpci: [u32; MAX_DIES],
 }
 
-/// The silicon after MP, with die 0's PSP mailbox once it took the SMM
-/// info.
 pub struct Up {
     pub silicon: State,
     bsp_apic: u8,
@@ -39,7 +31,6 @@ pub struct Up {
 }
 
 impl Zeppelin {
-    /// The NBIO IOAPIC of `die`.
     pub fn ioapic(state: &State, die: u8) -> u32 {
         state.ioapics.get(usize::from(die)).copied().unwrap_or(0)
     }
@@ -51,8 +42,6 @@ impl Init for Zeppelin {
     type Config = Config;
     type Identity = Identity;
     type Hw = Hw<Self>;
-    /// The DXIO engines, in place of the configuration's: a board may
-    /// only know them once its I2C devices answer.
     type Lanes<'a> = &'a DxioConfig;
     type Runtime = ();
     type FchUp = FchUp;
@@ -104,7 +93,6 @@ impl Init for Zeppelin {
         psp::Variant::Zp
     }
 
-    /// The DF MMIO/IO map and init, then the FCH reset init.
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<FchUp, &'static str> {
         let (bridges, nonpci) = silicon::pre_mp_reset(
             &ctx.hw.dies,
@@ -117,8 +105,6 @@ impl Init for Zeppelin {
         Ok(FchUp { bridges, nonpci })
     }
 
-    /// NBIO and the BSP, the DRAM map, the IOAPIC and IOMMU BARs, then DXIO
-    /// link training of the board's engines `lanes`.
     async fn train_dxio<'a, 'b>(
         ctx: &'a Ctx<'a, Self>,
         FchUp { bridges, nonpci }: FchUp,
@@ -145,10 +131,7 @@ impl Init for Zeppelin {
         .await
     }
 
-    /// USB, the SMU, the late DF, the NBIO and FCH environment.
     fn init_chipset(ctx: &Ctx<'_, Self>, trained: Trained, (): ()) -> Result<State, &'static str> {
-        /// DRAM the SMU uses with DMA: firmware BSS in the reserved early
-        /// region.
         static mut SMU_PAGES: SmuPages = SmuPages([[0; 4096]; 2 * MAX_DIES]);
         static mut SMU_POLICY: SmuPolicy = SmuPolicy([0; 0x80]);
         // SAFETY: reserved firmware BSS below 4 GiB, handed out once here.
@@ -210,14 +193,11 @@ impl Init for Zeppelin {
         })
     }
 
-    /// PCI: the interrupt router first.
     fn before_enumeration(ctx: &Ctx<'_, Self>, _: &mut Up) -> Result<(), &'static str> {
         post(&ctx.hw.fch, 0x42);
         silicon::route_interrupts(&ctx.hw.fch, ctx.config)
     }
 
-    /// Each die's root complex from the DF plan the silicon init
-    /// programmed.
     fn fabric<'a>(ctx: &Ctx<'_, Self>, up: &'a Up) -> Fabric<'a> {
         Fabric {
             segment: Self::pci_segment(ctx.hw),
@@ -230,7 +210,6 @@ impl Init for Zeppelin {
         crate::noncar::display_port::<Self>(ctx.config, pci)
     }
 
-    /// On every die, to the IOMS of `root`'s die.
     fn route_legacy_vga(ctx: &Ctx<'_, Self>, _: &Up, root: &RootBridgePlan) {
         fstart_driver_amd::df::zp::route_vga(&ctx.hw.dies, root.fabric_id);
     }
@@ -244,8 +223,6 @@ impl Init for Zeppelin {
         Ok(())
     }
 
-    /// The IOAPICs, then the vendor firmware's ReadyToBoot, up to the
-    /// board's own work.
     fn ready_to_boot(ctx: &Ctx<'_, Self>, up: &mut Up, pci: &PciEcam) -> Result<(), &'static str> {
         ctx.hw
             .init_ioapics(up.bsp_apic, |die| Self::ioapic(&up.silicon, die));
@@ -256,7 +233,6 @@ impl Init for Zeppelin {
         Ok(())
     }
 
-    /// The end of the vendor ReadyToBoot, after the board's work.
     fn end_of_post(ctx: &Ctx<'_, Self>, _: &mut Up) {
         silicon::end_of_post(&ctx.hw.dies);
     }
@@ -292,8 +268,6 @@ impl DieInit for Zeppelin {
         Ok(())
     }
 
-    /// The PSP gets the SMM info now, LockDFReg after the last DF write and
-    /// BootDone right before the payload.
     fn smm_installed(
         ctx: &Ctx<'_, Self>,
         up: &mut Up,

@@ -1,6 +1,3 @@
-//! GM45 post-training power setup, coreboot gm45/pm.c `init_pm(..., 0)`.
-//! Frequency-scaling tables are deliberately not invoked by this romstage path.
-
 use super::IntelGm45;
 use super::raminit::MemClock;
 use super::regs::{
@@ -116,7 +113,6 @@ impl IntelGm45 {
             .modify(PmB00::BIT0::CLEAR + PmB00::BIT7::SET);
         mch.reg(MchBar::PM_FSB1)
             .modify(if fsb == FsbClock::Mhz1067 {
-                // Everything but bit 1.
                 PmFsb1::F0::CLEAR + PmFsb1::F2::CLEAR + PmFsb1::BIT6::CLEAR + PmFsb1::BIT7::CLEAR
             } else {
                 PmFsb1::BIT6::SET

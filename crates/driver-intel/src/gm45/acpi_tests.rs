@@ -1,4 +1,3 @@
-//! Exercise the combined GM45/ICH9/ThinkPad namespace with ACPICA.
 extern crate std;
 
 use super::{IntelGm45, IntelGm45Config};
@@ -12,7 +11,6 @@ use fstart_driver_lenovo::{
 };
 use std::{fs, process::Command};
 
-/// The GM45/ICH9 namespace, from the drivers' names as the platform derives it.
 struct Gm45Ich9;
 
 impl fstart_acpi::PcNamespace for Gm45Ich9 {
@@ -71,8 +69,6 @@ fn x200_sleep_and_passive_cooling_namespace_resolves() {
     });
     let sb = IntelIch9::new_from_config(&SB).unwrap();
     let mut aml = nb.dsdt_aml(&NB);
-    // PCI0's `_CRS` and `PDRC`, as the platform adds them from the root
-    // bridge.
     let root = crate::IntelNorthbridgeDriver::pci_root(&nb).unwrap();
     aml.extend(crate::namespace::pci_root_resources::<IntelGm45>(&[root]).unwrap());
     aml.extend(crate::namespace::SouthbridgeAcpi::dsdt_aml(
@@ -112,7 +108,6 @@ fn x200_sleep_and_passive_cooling_namespace_resolves() {
                 "execute \\C000._UID;execute \\C001._UID;",
                 "execute \\C000._PSS;execute \\C000._PCT;execute \\C000._CST;",
                 "execute \\PNOT;execute \\_SB.PCI0._CRS;execute \\_SB.PDRC._CRS;",
-                // PCIe _OSC UUID, revision 1, three dwords of control requests.
                 "execute \\_SB.PCI0._OSC (5B 4D DB 33 F7 1F 1C 40 96 57 74 41 C0 3D D7 66) ",
                 "1 3 (00 00 00 00 1F 00 00 00 1D 00 00 00);",
                 "execute \\_SB.PCI0.LPCB.PS2K._CRS;execute \\_SB.PCI0.GFX0.LCD0._BCL;",
@@ -145,7 +140,6 @@ fn x200_sleep_and_passive_cooling_namespace_resolves() {
         "{text}"
     );
     assert!(text.contains("C000") && text.contains("C001"), "{text}");
-    // PWRS is 0 (battery) before the AC device runs: the C6 MWAIT hint.
     assert!(text.contains("01 02 01 50 00"), "battery _CST: {text}");
     assert!(
         text.contains("[Integer] = 0000000080010410"),

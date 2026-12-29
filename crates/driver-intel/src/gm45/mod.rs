@@ -1,8 +1,3 @@
-//! Intel GM45 (Cantiga) northbridge.
-//!
-//! This module implements early host-bridge decode and cold-boot DDR3 initialization.
-//! Sparse destructive probes gate RAM availability; they are not exhaustive qualification.
-
 mod igd;
 mod pm;
 mod post_dram;
@@ -29,7 +24,6 @@ use regs::{
     Stepping, TpmAccess, remap,
 };
 
-/// Graphics functions requested by board policy (not a board identity).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gm45GraphicsPolicy {
     Integrated,
@@ -59,8 +53,6 @@ impl Gm45GraphicsPolicy {
     }
 }
 
-/// Typed, immutable chipset configuration. A board may override graphics
-/// selection at runtime after probing its GPIO/EC using `set_graphics_policy`.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelGm45Config {
     pub mchbar: u64,
@@ -70,18 +62,13 @@ pub struct IntelGm45Config {
     /// 64, 128 or 256 buses.
     pub ecam_buses: u16,
     pub pmbase: u16,
-    /// Default graphics policy; the board selects the actual runtime policy.
     pub graphics: Gm45GraphicsPolicy,
     /// SPD slot order: channel 0 slot 0/1, channel 1 slot 0/1. The board's
     /// wiring; `new()` wires none.
     pub spd_addresses: [u8; 4],
-    /// ICH RCBA, reserved with the host bridge's MMIO (coreboot gm45.asl).
     pub rcba: u64,
-    /// Board-requested Super-LFM; enabled only on capable CPUs.
     pub slfm: bool,
-    /// Board IGD policy: panel sequencing, backlight and display bring-up.
     pub igd: Gm45IgdConfig,
-    /// Board `_CST` tables (coreboot mainboard `cstates.c`).
     pub cstates: crate::cpu::Core2Cstates,
     /// ME functions 03.0-03.3 the board disables (bit n hides 03.n).
     pub disabled_me_functions: u8,
@@ -114,14 +101,10 @@ impl Default for IntelGm45Config {
     }
 }
 
-/// DRAM lifecycle state for this stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DramState {
-    /// DRAM has not been trained or verified in this stage.
     Unavailable,
-    /// Bootblock trained DRAM locally and holds its validated stepping.
     Trained(Stepping),
-    /// Later stage recovered already-trained DRAM from hardware registers.
     Recovered,
 }
 
@@ -138,22 +121,17 @@ impl DramState {
     }
 }
 
-/// GM45 driver: early decode and (once trained) memory-map readback.
 pub struct IntelGm45 {
     config: &'static IntelGm45Config,
-    /// The user options over the board config.
     options: crate::igd::options::Options,
     graphics: Gm45GraphicsPolicy,
-    /// Where PCI MMIO starts below 4 GiB, once memory is detected.
     low_dram_end: Option<u64>,
     bootstrap_windows: Option<[(u32, u32); 2]>,
     dram: DramState,
     boot_path: crate::BootPath,
     igd_bars: Option<crate::igd::IgdBars>,
-    /// Backlight PWM frequency of the panel table entry, if matched.
     panel_pwm_hz: Option<NonZeroU16>,
     display: crate::igd::IgdDisplay,
-    /// Installed DIMMs from the last successful raminit, for SMBIOS.
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
 
@@ -163,7 +141,6 @@ impl IntelGm45 {
     /// with the host ACPI baseline MADT so processor objects and LAPICs match.
     pub const HOST_CPUS: usize = 2;
 
-    /// Populate runtime display and DRAM flags for host-side ACPI checks.
     pub fn set_host_acpi_baseline(
         &mut self,
         igd_bars: Option<crate::igd::IgdBars>,
@@ -266,7 +243,6 @@ impl IntelGm45 {
         u64::from(self.hostbridge().touud.get()) << 20
     }
 
-    /// The GMS field of `mb` MiB of graphics stolen memory.
     pub(crate) const fn gms_of_mb(mb: u16) -> Option<u16> {
         let mut gms = 1;
         while gms < GMS_UMA_MIB.len() {
@@ -382,8 +358,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
     fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError> {
         use fstart_pci::PciRole::Own;
         let config = self.config;
-        // Above 4 GiB from TOUUD to the CPU's physical address limit
-        // (coreboot A4GB/A4GS).
         #[cfg(target_os = "none")]
         let touud = self
             .dram
@@ -394,15 +368,12 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         #[cfg(not(target_os = "none"))]
         let touud = 1u64 << 32;
         let above_4g = Some((touud.max(1 << 32), 1 << phys_address_bits()));
-        // What the chipset decodes itself, on top of what every host
-        // bridge forwards.
         let chipset = [
             Own.mmio(config.ecam_base, u64::from(config.ecam_buses) << 20),
             Own.mmio(config.rcba, 0x4000),
             Own.mmio(config.mchbar, 0x4000),
             Own.mmio(config.dmibar, 0x1000),
             Own.mmio(config.epbar, 0x1000),
-            // TXT, and the chipset's reserved block above the TPM.
             Own.mmio(0xfed2_0000, 0x2_0000),
             Own.mmio(0xfed4_5000, 0x4_b000),
         ];
@@ -476,7 +447,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.setup_early_decode();
-        // Leave ME and other host functions intact.
         let hb = self.hostbridge();
         let gfx_mask =
             Deven::PEG::SET.value | Deven::IGD::SET.value | Deven::IGD_SECONDARY::SET.value;
@@ -505,7 +475,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // probes. Recover decode from hardware, never retrain or test live RAM.
         self.memory_map()?;
         self.dram = DramState::Recovered;
-        // Coreboot gma_func0_init() runs at device init, after allocation.
         self.igd_func0_init();
         Ok(())
     }
@@ -527,13 +496,11 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         &mut self,
         opregion: crate::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
-        // The OpRegion embeds the VBT out of verified boot media.
         self.igd_publish_and_modeset(opregion);
         Ok(())
     }
     fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.enable_ecam();
-        // Coreboot gma_func0_init() on resume: everything but the modeset.
         self.igd_func0_init();
         self.igd_restore_opregion(opregion);
         Ok(())
@@ -545,7 +512,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.prepare_reset_geometry();
     }
     fn supports_s3_replay(&self) -> bool {
-        // Implemented after coreboot's resume raminit; not hardware-validated.
         true
     }
     fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
@@ -759,7 +725,6 @@ impl MemoryDetector for IntelGm45 {
     }
 }
 
-/// CPUID physical address width; 36 bits (Penryn) on hosts.
 fn phys_address_bits() -> u32 {
     #[cfg(target_os = "none")]
     {
@@ -803,9 +768,6 @@ mod acpi_impl {
 
     impl AcpiDevice for IntelGm45 {
         type Config = IntelGm45Config;
-        /// Coreboot `gm45.asl`/`hostbridge.asl` plus the `_OSC` from
-        /// `i82801ix/acpi/ich9.asl`: the host bridge's producer windows, the
-        /// chipset-reserved MMIO, and the IGD node.
         fn dsdt_aml(&self, config: &Self::Config) -> Vec<u8> {
             let mut aml: Vec<u8> = acpi_dsl! {
                 Device(#{const name Self::ACPI_PCI_ROOT_NAME}) {
@@ -817,7 +779,6 @@ mod acpi_impl {
                     Device("MCHC") { Name("_ADR", 0u32); }
                     Method("_OSC", 4, NotSerialized) {
                         If (Arg0 == ToUUID("33DB4D5B-1FF7-401C-9657-7441C03DD766")) {
-                            // Let the OS control every PCIe feature.
                             Return(Arg3);
                         }
                         CreateDwordField(Arg3, 0u32, "CDW1");
@@ -853,8 +814,6 @@ mod acpi_impl {
             aml
         }
 
-        /// MCFG for the PCIEXBAR window and coreboot `gm45/acpi.c`'s DMAR, matching
-        /// the remapping bases `post_dram_iommu()` programmed.
         fn extra_tables(&self, config: &Self::Config) -> Vec<Vec<u8>> {
             let mut mcfg = fstart_acpi::mcfg::MCFG::new(
                 fstart_acpi::OEM_ID,
@@ -927,7 +886,6 @@ mod tests {
     #[test]
     fn gm45_ram_fits_penryn_mtrrs() {
         use fstart_arch::x86::mtrr::{Capabilities, Plan};
-        // Penryn: 7 variable MTRRs, 36 physical address bits.
         let caps = Capabilities {
             variable_count: 7,
             physical_bits: 36,
@@ -975,7 +933,6 @@ mod tests {
     }
     #[test]
     fn gm45_reserved_top_tracks_gms_ggms_and_tseg() {
-        // 32 MiB UMA + 2 MiB GTT + 8 MiB TSEG.
         assert_eq!(
             IntelGm45::reserved_memory((5 << 4) | (3 << 8), 5),
             Some(42 << 20)
@@ -987,7 +944,6 @@ mod tests {
     #[test]
     fn gm45_map_boundaries_fail_closed() {
         let mib = 1 << 20;
-        // 128 MiB TOM, 128 MiB TOLUD, 2 MiB TSEG: usable DRAM ends at 126 MiB.
         assert_eq!(
             IntelGm45::checked_memory_map(128 * mib as u64, 128 * mib, 128 * mib as u64, 2, 3),
             Ok((126 * mib, 128 * mib, 128 * mib as u64))
@@ -1031,8 +987,6 @@ mod tests {
         use crate::IntelNorthbridgeDriver;
         static CONFIG: IntelGm45Config = IntelGm45Config::new();
         let mut driver = IntelGm45::new_from_config(&CONFIG).unwrap();
-        // Training touches live chipset registers; this host-side test may
-        // only exercise pre-training APIs which must not touch stale RAM.
         assert!(matches!(
             driver.total_ram_bytes(),
             Err(ServiceError::NotInitialized)
@@ -1043,7 +997,6 @@ mod tests {
             Err(ServiceError::NotInitialized)
         ));
         assert_eq!(driver.boot_path, crate::BootPath::Normal);
-        // Without the linked bootstrap windows, training refuses to start.
         struct NoBus;
         impl SmBus for NoBus {
             fn read_byte(&mut self, _: u8, _: u8) -> Result<u8, ServiceError> {

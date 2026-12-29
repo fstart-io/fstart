@@ -1,14 +1,7 @@
 //! QuickPath (uncore ↔ PCH/DMI and memory controller clock crossing)
-//! initialization: coreboot `northbridge/intel/ironlake/quickpath.c`.
-//!
-//! The clock-crossing registers hold ratios of the FSB, DDR and fixed
-//! clocks; the arithmetic keeps coreboot's C integer conversions (`u8`
-//! truncation, signed `char` casts) because the register images depend
-//! on them.
 
 use super::*;
 
-/// coreboot `struct stru1`.
 #[derive(Default, Clone, Copy)]
 struct Ratios {
     freqs_reversed: u8,
@@ -47,7 +40,6 @@ fn as_char(value: i32) -> i32 {
     i32::from(value as i8)
 }
 
-/// coreboot `compute_frequence_ratios()`.
 fn compute_frequency_ratios(
     freq1: u16,
     freq2: u16,
@@ -121,7 +113,6 @@ fn compute_frequency_ratios(
 }
 
 impl Raminit<'_> {
-    /// coreboot `compute_274265()`.
     fn compute_274265(&mut self) {
         let halfcycle = self.info.halfcycle_ps() as i32;
         let fsbcycle = self.info.fsbcycle_ps() as i32;
@@ -200,7 +191,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `program_274265()`.
     fn program_274265(&self, training: &RamTraining) {
         for channel in 0..NUM_CHANNELS {
             let base = (channel as u32) << 10;
@@ -219,7 +209,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `set_2d5x_reg()`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the cycle counts of one QuickPath register write"
@@ -265,7 +254,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `set_6d_reg()`.
     fn set_6d_reg(&self, reg: u32, freq1: u16, freq2: u16, cycles: [i32; 4]) {
         let ratios2 = compute_frequency_ratios(freq1, freq2, cycles[0], cycles[1], false, true);
         let ratios1 = compute_frequency_ratios(freq1, freq2, cycles[2], cycles[3], false, true);
@@ -278,7 +266,6 @@ impl Raminit<'_> {
         );
     }
 
-    /// coreboot `set_2dx8_reg()`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the cycle counts of one QuickPath register write"
@@ -339,7 +326,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `set_2dxx_series()`.
     fn set_2dxx_series(&self, s3resume: bool) {
         let fsb = self.info.fsb_frequency;
         let f11 = self.info.frequency_11() as u16;
@@ -403,7 +389,6 @@ impl Raminit<'_> {
             .write32(0x2db8, ((u32::from(fsb) - 1) << 16) | 0x77);
     }
 
-    /// coreboot `quickpath_configure_pll_ratio()`.
     fn quickpath_configure_pll_ratio(&self, x2ca8: u8) -> u16 {
         const QPI_PLL_STATUS: u16 = 0x50;
         const QPI_PLL_RATIO: u16 = 0x54;
@@ -437,7 +422,6 @@ impl Raminit<'_> {
         ratio
     }
 
-    /// coreboot `early_quickpath_init()`.
     pub(super) fn early_quickpath_init(&mut self, x2ca8: u8) {
         const QPI_QPILCL: u16 = 0x48;
         const QPI_DEF_RMT_VN_CREDITS: u16 = 0x58;
@@ -568,7 +552,6 @@ impl Raminit<'_> {
         mch.write32(0x18ac, 0x22222);
     }
 
-    /// coreboot `late_quickpath_init()`.
     pub(super) fn late_quickpath_init(&mut self, s3resume: bool) {
         let deven = northbridge().read16(DEVEN);
         match self.info.cached_training.filter(|_| s3resume) {

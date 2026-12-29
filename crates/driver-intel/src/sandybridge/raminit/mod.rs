@@ -1,16 +1,4 @@
 //! Sandy Bridge / Ivy Bridge native DDR3 initialization.
-//!
-//! A port of coreboot `northbridge/intel/sandybridge/raminit.c`,
-//! `raminit_native.c`, `raminit_common.c`, `raminit_iosav.c` and
-//! `raminit_tables.c`: SPD discovery (including XMP), frequency and CAS
-//! selection through the PCU, controller timing, JEDEC reset and MRS, the
-//! complete training sequence (receive enable, read MPR, JEDEC write
-//! leveling, write flyby, command rate/phase, aggressive read and write),
-//! the memory map, ECC scrubbing and the final power-management registers.
-//!
-//! Training results are captured in [`TrainingRecord`]; a later boot whose
-//! modules and CPU are unchanged replays it (coreboot's fast boot, and the
-//! only way to bring DRAM out of self-refresh on S3 resume).
 // Index-based loops follow coreboot's per-channel/per-lane C structure.
 #![expect(
     clippy::needless_range_loop,
@@ -68,7 +56,6 @@ pub mod tck {
     pub const MHZ400: u32 = 640;
 }
 
-/// `NS2MHZ_DIV256`.
 const NS2MHZ_DIV256: u32 = 1000 << 8;
 
 /// CPU generation and stepping facts raminit depends on.
@@ -87,7 +74,6 @@ impl CpuId {
     }
 }
 
-/// Inputs from the board and the chipset.
 #[derive(Debug, Clone, Copy)]
 pub struct RaminitConfig {
     /// SPD SMBus addresses: channel 0 slot 0/1, channel 1 slot 0/1.
@@ -109,7 +95,6 @@ pub struct RaminitConfig {
     pub enable_ecc: bool,
 }
 
-/// Memory-controller reference clock.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RefClk {
     Mhz100,
@@ -148,7 +133,6 @@ pub enum InitOutcome {
     Trained,
 }
 
-/// Which initialization path [`Raminit::try_init`] runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InitPhase {
     ColdTrain,
@@ -166,7 +150,6 @@ impl InitPhase {
     }
 }
 
-/// Failure from one [`Raminit::try_init`] attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttemptError {
     /// Training or memory test failed on this channel (eligible for fallback).
@@ -268,7 +251,6 @@ pub struct DimmFacts {
     pub dll_off_mode: bool,
 }
 
-/// Per-channel state grouped into one structure instead of parallel arrays.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ChannelState {
     pub spd_crc: [u16; NUM_SLOTS],
@@ -296,7 +278,6 @@ impl ChannelState {
     }
 }
 
-/// The controller state coreboot calls `ramctr_timing`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Ctrl {
     pub cpu: u32,
@@ -398,7 +379,6 @@ pub fn spd_crcs(spds: &Spds) -> [[u16; NUM_SLOTS]; NUM_CHANNELS] {
     core::array::from_fn(|ch| core::array::from_fn(|slot| ddr3::unique_crc(&spds[2 * ch + slot])))
 }
 
-/// The SNB/IVB memory controller during and after training.
 pub struct Raminit {
     mch: &'static Mchbar,
     hb: &'static HostBridgeConfig,
@@ -421,7 +401,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `reinit_ctrl`.
     fn reinit(&mut self, cpu: u32) {
         let capid = self.hb.capid0_a.extract();
         self.c = Ctrl {
@@ -550,7 +529,6 @@ impl Raminit {
         Ok(())
     }
 
-    /// coreboot `dram_find_common_params`.
     fn find_common_params(&mut self) -> Result<(), ServiceError> {
         let c = &mut self.c;
         c.cas_supported = (1 << (MAX_CAS - MIN_CAS + 1)) - 1;
@@ -582,7 +560,6 @@ impl Raminit {
         Ok(())
     }
 
-    /// coreboot `get_mem_min_tck`.
     fn mem_min_tck(&self) -> u32 {
         let max = self.config.max_mem_clock_mhz;
         if max != 0 {
@@ -645,7 +622,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `get_FRQ`.
     fn frq(&self) -> Result<u32, ServiceError> {
         let c = &self.c;
         let frq = 256_000 / (c.t_ck * c.base_freq.mhz());
@@ -804,7 +780,6 @@ impl Raminit {
         Ok(())
     }
 
-    /// coreboot `dram_dimm_mapping`.
     fn dimm_mapping(&mut self) {
         for channel in &mut self.c.channels {
             let [d0, d1] = channel.dimms;
@@ -830,7 +805,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `dram_dimm_set_mapping`.
     fn dimm_set_mapping(&self, mode: MappingMode) {
         let ecc = match (self.c.ecc_enabled, mode) {
             (false, _) => 0,
@@ -845,7 +819,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `dram_zones`.
     fn zones(&self, mode: MappingMode) {
         let size = |ch: usize| {
             let mb = self.c.channels[ch].size_mb;
@@ -942,7 +915,6 @@ impl Raminit {
         );
     }
 
-    /// coreboot `toggle_io_reset`.
     fn toggle_io_reset(&self) {
         let reg = self.mch.mc_init_state_g.get();
         self.mch
@@ -955,7 +927,6 @@ impl Raminit {
         fstart_arch::udelay(1);
     }
 
-    /// coreboot `dram_xover`.
     fn xover(&self) {
         for (ch, channel) in self.c.channels.iter().enumerate() {
             self.mch.clk[ch].pi_code.set(xover_clk(channel.rankmap));
@@ -963,7 +934,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `dram_odt_stretch`.
     fn odt_stretch(&self, ch: usize) {
         let mut stretch = self.c.channels[ch].ref_card_offset;
         let cpu = self.c.cpu();
@@ -992,7 +962,6 @@ impl Raminit {
         .value
     }
 
-    /// coreboot `dram_timing_regs`.
     fn timing_regs(&self) {
         let c = &self.c;
         let dbp = TC_DBP::T_RCD.val(c.t_rcd)
@@ -1031,7 +1000,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `program_timings`.
     fn program_timings(&self, ch: usize) {
         let c = &self.c;
         let channel = &c.channels[ch];
@@ -1121,7 +1089,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `get_COMP2`.
     fn comp2(&self) -> u32 {
         let ivy = self.c.cpu().is_ivy();
         let pick = |ivb, snb| if ivy { ivb } else { snb };
@@ -1135,7 +1102,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `get_COMP1`.
     fn comp1(&self, ch: usize) -> u32 {
         let orig = self.mch.comp[ch].ofst1.extract();
         let cpu = self.c.cpu();
@@ -1167,7 +1133,6 @@ impl Raminit {
         .value
     }
 
-    /// coreboot `dram_ioregs`.
     fn ioregs(&self) {
         for (ch, channel) in self.c.channels.iter().enumerate() {
             self.mch.clk[ch].ranks_used.set(u32::from(channel.rankmap));
@@ -1216,7 +1181,6 @@ impl Raminit {
         self.io.wait(ch);
     }
 
-    /// coreboot `dram_jedecreset`.
     fn jedec_reset(&self) {
         self.wait_rcomp();
         self.wait_iosav_idle();
@@ -1253,7 +1217,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `write_mrreg`.
     fn write_mrreg(&self, ch: usize, rank: usize, reg: u32, val: u32) {
         self.io.wait(ch);
         let (bank, val) = if self.c.channels[ch].rank_mirror[rank] {
@@ -1278,7 +1241,6 @@ impl Raminit {
             .run_once_and_wait();
     }
 
-    /// coreboot `get_power_down_mode`.
     fn power_down_mode(&self, ch: usize) -> PowerDownMode {
         let c = &self.c;
         if c.t_xp > 8 {
@@ -1377,7 +1339,6 @@ impl Raminit {
         shadow.set(reg);
     }
 
-    /// coreboot `dram_mrscommands`.
     fn mrs_commands(&self) {
         for ch in self.c.populated_channels() {
             for rank in self.c.populated_ranks(ch) {
@@ -1434,7 +1395,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `set_wmm_behavior`.
     fn wmm_behavior(&self) {
         let cpu = self.c.cpu();
         let snb_d = cpu.is_sandy() && matches!(cpu.stepping(), 5 | 6);
@@ -1443,7 +1403,6 @@ impl Raminit {
             .set(if snb_d { 0x141d_1519 } else { 0x551d_1519 });
     }
 
-    /// coreboot `prepare_training`.
     fn prepare_training(&self) {
         for ch in self.c.populated_channels() {
             self.mch.mc[ch].tc_rap.modify(TC_RAP::DIS_3ST::SET);
@@ -1454,7 +1413,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `set_read_write_timings`.
     fn read_write_timings(&self) {
         let c = &self.c;
         let rwdrdd_inc = if c.t_ck <= tck::MHZ1066 { 4 } else { 2 };
@@ -1488,7 +1446,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `set_normal_operation`.
     pub fn normal_operation(&self) {
         for ch in self.c.populated_channels() {
             self.mch.mc[ch]
@@ -1498,7 +1455,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `set_scrambling_seed`.
     pub fn scrambling_seed(&self) {
         const SEEDS: [[u32; 3]; NUM_CHANNELS] = [
             [0x0000_9a36, 0xbafc_fdcf, 0x46d1_ab68],
@@ -1513,7 +1469,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `final_registers`.
     pub fn final_registers(&self) {
         let c = &self.c;
         let mch = self.mch;
@@ -1677,7 +1632,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `try_init_dram_ddr3`.
     fn try_init(&mut self, phase: InitPhase) -> Result<(), AttemptError> {
         let replay = phase.is_replay();
         fstart_log::info!(
@@ -1806,7 +1760,6 @@ impl Raminit {
         self.zones(MappingMode::Final);
     }
 
-    /// coreboot `report_memory_config`.
     pub fn report(&self) {
         let refclk = if self.mch.mc_bios_req.is_set(MC_BIOS_REQ::REF_100MHZ) {
             100

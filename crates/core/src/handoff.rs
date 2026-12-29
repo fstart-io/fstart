@@ -1,52 +1,23 @@
-//! Inter-stage handoff data.
-//!
-//! When a multi-stage firmware boots (e.g., bootblock → main), the
-//! outgoing stage writes a [`StageHandoff`] to a reserved DRAM buffer and
-//! passes its address to the next stage, which reads it back for the
-//! runtime-discovered parameters (DRAM size, the image's location).
-//!
-//! Both stages come from one build, so the record is a fixed little-endian
-//! layout; the magic and version reject a buffer from anything else.
+//! Inter-stage handoff record (`FSTH` v3).
 
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::ffs::locator::LocatorBlock;
 
-/// Magic number for StageHandoff validation.
-///
-/// ASCII "FSTH" (fstart handoff). If the incoming stage reads a buffer
-/// whose first 4 bytes don't match this, there is no valid handoff
-/// (e.g., first stage loaded by BROM, or jump from non-fstart code).
+/// ASCII `"FSTH"`.
 pub const HANDOFF_MAGIC: u32 = 0x4653_5448;
-
-/// Layout version. Increment when the record changes; the incoming stage
-/// rejects any other.
 pub const HANDOFF_VERSION: u32 = 3;
-
-/// Size of the reserved handoff buffer: the record plus headroom for
-/// future fields without moving the reservation.
 pub const HANDOFF_MAX_SIZE: usize = 256;
 
-/// Inter-stage handoff data.
-///
-/// Carries runtime-discovered parameters from one stage to the next.
-/// Device init state is determined by the fixed platform flow and stage
-/// build metadata, so it is NOT included here — only truly dynamic data
-/// belongs in the handoff.
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C)]
 pub struct StageHandoff {
-    /// [`HANDOFF_MAGIC`].
     magic: U32<LE>,
-    /// [`HANDOFF_VERSION`].
     version: U32<LE>,
-    /// DRAM size in bytes, discovered by DRAM training; 0 when the previous
-    /// stage did not determine it.
+    /// Discovered DRAM size in bytes (0 if unknown).
     pub dram_size: U64<LE>,
-    /// Location-only image metadata from the predecessor. Consumers must check
-    /// it against platform/device bounds before any read; it carries no trust
-    /// policy and cannot expand writable RAM or media authority.
+    /// Location-only metadata; carries no trust policy.
     pub locator: LocatorBlock,
 }
 

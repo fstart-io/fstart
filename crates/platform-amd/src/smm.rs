@@ -1,32 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! SMM for every SoC: the configuration the installer writes into SMRAM,
-//! the FCH as the owner of the SMI sources ([`Smi`]), and the handler on
-//! the driver's SMI dispatcher (`fch::smi::dispatch`) and sleep path
-//! (`fch::sx`).
-//!
-//! A SoC with SMM work of its own adds it as its part of the configuration
-//! and a handler around the same dispatcher (SP3: the PSP's SMM info and
-//! mailbox, EINJ, RAS, Rome's CF9 trap and Milan's FCH lock, in
-//! [`crate::sp3::smm`]; RS: the PSP's SMM info, mailbox and EINJ, in
-//! [`crate::rs::smm`]); Picasso and Zeppelin have none ([`handle`]). What
-//! the PSP needs of SMM is the same for every SoC that registers with it
-//! (`psp`). The board binds the handler in its `smm.rs` with
-//! [`smm_bin!`], and adds its own sources there ([`handle_with`]).
 
 use fstart_driver_amd::fch::smi;
 pub use fstart_driver_ipmi::SleepNotify;
 
-/// fstart-private software SMI numbers besides the FCH ones
-/// (`fch::smi::sw`).
 pub mod sw {
     /// Register the handler's PSP buffers with the PSP (SmmInfo, C2P 0x02).
     pub const PSP_SMM_INFO: u8 = 0xD0;
 }
 
-/// How a handler reports a PSP command to normal mode, in a word of the
-/// firmware's reserved DRAM that only the handler writes: 0 when the PSP
-/// took it, its 16-bit C2P status if it refused it, or a transport error
-/// above that range. Normal mode sets [`status::NOT_SENT`] before the SMI.
 pub mod status {
     use fstart_driver_amd::psp::PspError;
 
@@ -36,7 +17,6 @@ pub mod status {
     const RECOVERY: u32 = 0x3_0000;
     const UNAVAILABLE: u32 = 0x4_0000;
 
-    /// The report status of `result`.
     pub const fn of(result: Result<(), PspError>) -> u32 {
         match result {
             Ok(()) => 0,
@@ -48,14 +28,9 @@ pub mod status {
         }
     }
 
-    /// How long normal mode waits for the handler's report after the SW
-    /// SMI: the handler's PSP commands wait at most 20 ms each.
+    /// Bounded wait for SMM handler report (handler PSP commands wait <= 20 ms each).
     pub const WAIT_US: u64 = 1_000_000;
 
-    /// The status `read` returns once it is no longer [`NOT_SENT`], or
-    /// [`NOT_SENT`] after [`WAIT_US`] by `timer`: the SW SMI is taken at
-    /// the OUT on every part fstart knows, but a report is read only once
-    /// it is there, and never waited for without end.
     pub fn wait(timer: &impl fstart_core::services::Timer, read: impl Fn() -> u32) -> u32 {
         let start = timer.timestamp_us();
         loop {
@@ -67,11 +42,6 @@ pub mod status {
         }
     }
 
-    /// The handler's answers on RS: SmmInfo's status, then, if the board
-    /// publishes EINJ (`einj`) and the PSP took SmmInfo, RasEinj ENABLE's,
-    /// each as [`wait`] returned it. Neither is read again: a report that
-    /// comes after its deadline stays [`NOT_SENT`], which halts the boot
-    /// (SmmInfo) or leaves EINJ out.
     pub fn answers(
         timer: &impl fstart_core::services::Timer,
         einj: bool,
@@ -83,10 +53,6 @@ pub mod status {
         (smm_info, einj)
     }
 
-    /// SmmInfo as the handler reported it on [`super::sw::PSP_SMM_INFO`],
-    /// read back by normal mode before anything that needs it: the PSP's
-    /// DF lock breaks device DMA without it, and BootDone must not leave
-    /// the DF unlocked. An error unless the PSP took it.
     pub fn smm_info(soc: &str, status: u32) -> Result<(), &'static str> {
         match status {
             0 => {
@@ -118,8 +84,6 @@ pub mod status {
         use super::*;
         use fstart_driver_amd::psp::mailbox::Wait;
 
-        /// No handler answered, the PSP refused, it timed out: each halts
-        /// the boot before the DF lock; only the PSP's 0 lets it go on.
         #[test]
         fn only_a_registration_the_psp_took_goes_on() {
             assert_eq!(smm_info("test", NOT_SENT), Err("PSP SmmInfo"));
@@ -139,9 +103,6 @@ pub mod status {
             assert_eq!(smm_info("test", of(Ok(()))), Ok(()));
         }
 
-        /// The report is read once the handler wrote it, however late
-        /// within the deadline; never written, the wait ends at the
-        /// deadline with NOT_SENT, which halts the boot.
         #[test]
         fn the_report_is_waited_for_within_a_deadline() {
             use core::cell::Cell;
@@ -160,10 +121,6 @@ pub mod status {
             assert_eq!(smm_info("test", NOT_SENT), Err("PSP SmmInfo"));
         }
 
-        /// A success that comes after the deadline does not count: the
-        /// status is the one the wait returned. RasEinj ENABLE is waited
-        /// for only with EINJ and SmmInfo taken, and its late success
-        /// leaves EINJ out the same way.
         #[test]
         fn a_report_after_its_deadline_stays_not_sent() {
             use fstart_core::services::{ManualTimer, Timer};
@@ -199,25 +156,15 @@ pub mod status {
     }
 }
 
-/// What the normal-mode installer writes into SMRAM for the handler: the
-/// FCH's SMI setup, the ECAM the handler reaches config space through, the
-/// BMC's sleep-state notification and the SoC's own part `S`.
-///
-/// The SMM entry borrows this immutable block in locked SMRAM rather than
-/// copying it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SmmConfig<S = ()> {
     pub fch: smi::Config,
-    /// ECAM base for the handler's config accesses (SMN on bus 0).
     pub ecam_base: u64,
-    /// Sleep-state notification to the BMC, if the board has one.
     pub bmc: Option<SleepNotify>,
     pub soc: S,
 }
 
-/// The FCH side of SMM installation, for every SoC: SMIs off while TSEG
-/// moves, then the FCH's sources and the SoC's own (`sources`).
 #[cfg(feature = "bundle")]
 pub struct Smi<'a, H, S> {
     pub fch: &'a H,
@@ -284,28 +231,20 @@ mod handler {
     /// that never comes (wait-for-SIPI) makes it give up each time.
     pub const HOLD_US: u64 = 2000;
 
-    /// What [`hold_cpus`] saw last.
     #[derive(Debug, Clone, Copy)]
     pub struct Hold {
-        /// The CPUs parked for the owner, itself included.
         pub inside: u32,
-        /// The CPUs whose SMBASE points at this image; 0 for a CPU that
-        /// does not own the rendezvous.
         pub total: u32,
         pub waited_us: u64,
     }
 
     impl Hold {
-        /// Every CPU is parked for the owner.
         #[inline(always)]
         pub fn all(&self) -> bool {
             self.total != 0 && self.inside >= self.total
         }
     }
 
-    /// For the rendezvous owner: wait, at most [`HOLD_US`], until every CPU
-    /// has done its local work and is parked for it. `cpus` is the
-    /// handler's `SmmContext::cpus_held`.
     #[inline(always)]
     pub fn hold_cpus(
         timer: &impl fstart_core::services::Timer,
@@ -326,13 +265,10 @@ mod handler {
         }
     }
 
-    /// SMU message timing in SMM: each wait bounded by 1 s.
     const SMU_TIMEOUT_US: u32 = 1_000_000;
 
-    /// Config space in SMM: the global ECAM window (`ecam::init` with the
-    /// installer's base on every SMI) without `GlobalEcam`'s panic on an
-    /// unmapped register, which the SMM image builder rejects. Such an
-    /// access reads all ones and drops the write, like a master abort.
+    /// ECAM access without `GlobalEcam`'s panic on unmapped registers (the SMM
+    /// image builder rejects panic formatting); unmapped reads return `u32::MAX`.
     #[derive(Debug, Clone, Copy, Default)]
     pub struct Ecam;
 
@@ -348,13 +284,8 @@ mod handler {
         }
     }
 
-    /// FCH 0 in SMM, over [`Ecam`].
     pub type SmmFch = Fch<Mmio, Mmio, Ports, Ecam, Tsc>;
 
-    /// The handler's view of the machine on the rendezvous owner: config
-    /// space through the installer's ECAM, FCH 0 and the SMU of die 0 or
-    /// socket 0 ([`Version`]). The interrupted code may be in the middle of
-    /// an SMN access on bus 0: its index is saved around `f`.
     pub fn with<S, R>(
         config: &SmmConfig<S>,
         f: impl FnOnce(&SmmFch, Option<&Smu<Ecam, Tsc>>) -> R,
@@ -365,9 +296,7 @@ mod handler {
         })
     }
 
-    /// [`with`] without the SMU, for a handler that does not take the
-    /// sleep path: config space through the ECAM at `ecam_base` and FCH 0,
-    /// the SMN index of bus 0 saved around `f`.
+    /// Saves and restores bus 0's SMN index (`D0F0xB8`) around `f`.
     #[inline(always)]
     pub fn with_fch<R>(ecam_base: u64, f: impl FnOnce(&SmmFch) -> R) -> R {
         fstart_pci::ecam::init(ecam_base as usize);
@@ -401,8 +330,6 @@ mod handler {
         f(&fch)
     }
 
-    /// The SMU of die 0 or socket 0 through bus 0, for the sleep entry;
-    /// Sandstone sends it nothing.
     fn smu(version: Version, timer: Tsc) -> Option<Smu<Ecam, Tsc>> {
         let (regs, limit) = match version {
             Version::Sandstone => return None,
@@ -423,8 +350,6 @@ mod handler {
         Some(Smu::new(smn, regs, timer, limit).with_timeout_us(SMU_TIMEOUT_US))
     }
 
-    /// The FCH's own SMI work: ACPI mode, the BMC's sleep notification,
-    /// power button and sleep; the board's `sources` besides.
     struct Fch0<'a, S, F> {
         fch: &'a SmmFch,
         smu: Option<&'a Smu<Ecam, Tsc>>,
@@ -460,9 +385,6 @@ mod handler {
         }
     }
 
-    /// The SMI handler of a SoC without SMM work of its own (Picasso,
-    /// Zeppelin) on a board with SMI sources of its own: `sources` gets
-    /// every SMI's sources before the power button and sleep.
     pub fn handle_with(
         _ctx: &mut SmmContext<'_>,
         config: &SmmConfig,
@@ -485,13 +407,10 @@ mod handler {
         });
     }
 
-    /// The SMI handler of a SoC without SMM work of its own on a board
-    /// without SMI sources of its own.
     pub fn handle(ctx: &mut SmmContext<'_>, config: &SmmConfig) {
         handle_with(ctx, config, |_, _| {});
     }
 
-    /// [`Fch0`], and the PSP's requests of SMM.
     struct WithPsp<'a, F, I> {
         fch0: Fch0<'a, PspLink, F>,
         variant: Variant,
@@ -528,8 +447,6 @@ mod handler {
         }
     }
 
-    /// [`handle_with`] for a SoC whose handler registers with its PSP, of
-    /// `variant`: `info` makes the SoC's SmmInfo of the shared one.
     #[inline(always)]
     pub(crate) fn handle_with_psp(
         config: &SmmConfig<PspLink>,

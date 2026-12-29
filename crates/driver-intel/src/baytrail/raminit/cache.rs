@@ -1,10 +1,3 @@
-//! Training cache record for Bay Trail native DDR3 S3 resume.
-//!
-//! Captures the trained per-strobe delays (`rcvn`, `wdqs`, `wdq`, `rdq`) and
-//! the exact geometry/memory-map contract so S3 self-refresh exit replays only
-//! verified parameters matching the live SPD, fused frequency, stolen memory,
-//! and TXE UMA reservation.
-
 use super::delay::HALF_CLK;
 use super::{MemoryMap, Params, STROBES, Stolen};
 use fstart_core::services::ServiceError;
@@ -20,7 +13,6 @@ const MAX_LINEAR_DELAY: i32 = 15 * HALF_CLK + (HALF_CLK - 1);
 /// Read DQS PI is a 6-bit code (`0..64`).
 const MAX_RDQS_PI: i32 = 63;
 
-/// Fixed-size binary payload persisted in the platform's MRC cache partition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C)]
 pub struct TrainingCache {
@@ -47,7 +39,6 @@ pub struct TrainingCache {
     rdq: [I32; STROBES],
 }
 
-/// Serialized size of [`TrainingCache`] in bytes.
 pub const CACHE_BYTES: usize = core::mem::size_of::<TrainingCache>();
 
 fn spd_sha256(spd: &[u8]) -> [u8; 32] {
@@ -73,7 +64,6 @@ fn decode_strobes(values: [I32; STROBES], max: i32) -> Result<[i32; STROBES], Se
 }
 
 impl TrainingCache {
-    /// Capture trained delays and memory map from a cold boot.
     pub fn capture(spd: &[u8], p: &Params, stolen: Stolen, map: &MemoryMap) -> Self {
         Self {
             magic: MAGIC,
@@ -100,13 +90,10 @@ impl TrainingCache {
         }
     }
 
-    /// Raw wire representation for capture into the platform MRC cache.
     pub fn as_bytes(&self) -> &[u8] {
         <Self as IntoBytes>::as_bytes(self)
     }
 
-    /// Validate `bytes` against the live SPD, derived timings, and expected
-    /// memory map, populating `p`'s trained delays on success.
     pub fn decode(
         bytes: &[u8],
         spd: &[u8],
@@ -191,7 +178,6 @@ mod tests {
         assert_eq!(restored.wdq, p.wdq);
         assert_eq!(restored.rdq, p.rdq);
 
-        // Truncated slice rejected.
         assert!(
             TrainingCache::decode(
                 &bytes[..CACHE_BYTES - 1],
@@ -203,23 +189,19 @@ mod tests {
             .is_err()
         );
 
-        // Bad magic rejected.
         let mut bad_magic = bytes.to_vec();
         bad_magic[0] ^= 0xff;
         assert!(TrainingCache::decode(&bad_magic, &SPD_2GIB, stolen, &map, &mut restored).is_err());
 
-        // Different SPD rejected.
         let mut other_spd = SPD_2GIB;
         other_spd[255] ^= 1;
         assert!(TrainingCache::decode(bytes, &other_spd, stolen, &map, &mut restored).is_err());
 
-        // Different TXE / memory map rejected.
         let other_map = mc::compute_memory_map(p.dimm.size_mb(), stolen, 0, 8);
         assert!(
             TrainingCache::decode(bytes, &SPD_2GIB, stolen, &other_map, &mut restored).is_err()
         );
 
-        // Out-of-range RDQS PI rejected.
         let mut bad_delay = captured;
         bad_delay.rdq[0] = I32::new(64);
         assert!(

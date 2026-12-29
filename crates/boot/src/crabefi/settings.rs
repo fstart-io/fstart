@@ -1,16 +1,4 @@
-//! Firmware settings through CrabEFI: the variable store as the option
-//! storage, and CrabEFI's CFR menu.
-//!
-//! The settings live where CrabEFI keeps its EFI variables: an EDK2
-//! variable store in a reserved flash region. Each option is a variable
-//! under coreboot's CFR GUID named by its [`fstart_options::Meta::key`],
-//! holding a little-endian `u32`, as coreboot's `get_uint_option()` and
-//! CrabEFI's CFR menu store them. The boot reads them through
-//! `fstart_options::varstore` from the memory-mapped region; CrabEFI's menu
-//! writes them through [`FlashStorage`] and the runtime image.
-//!
-//! A platform without a flash store may keep the options in CMOS instead
-//! ([`fstart_options::cmos`]): the menu then reads and writes them there.
+//! Firmware settings via CrabEFI's CFR menu and variable store or CMOS.
 
 use alloc::vec::Vec;
 
@@ -18,17 +6,11 @@ use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_options::Source;
 use fstart_options::cmos::{Cmos, Ram};
 
-/// What CrabEFI gets to persist variables and show the settings.
 pub struct FirmwareSettings {
-    /// The CFR record of the options ([`fstart_options::cfr::encode`]).
     pub cfr: Vec<u8>,
-    /// The options the board keeps in CMOS.
     pub cmos: Option<Cmos<&'static (dyn Ram + Sync)>>,
 }
 
-/// A [`FlashRegion`] as CrabEFI's variable storage. The region's erase
-/// block size and whether it may be written are the platform's: CrabEFI
-/// formats an erased region and never erases outside it.
 pub struct FlashStorage<F: FlashRegion + Send> {
     region: F,
     size: u32,
@@ -84,7 +66,6 @@ impl<F: FlashRegion + Send> crabefi::StorageBackend for FlashStorage<F> {
     }
 }
 
-/// CrabEFI's firmware-settings entry: the CFR menu over the stored record.
 pub(crate) struct SettingsHooks;
 
 impl crabefi::PlatformHooks for SettingsHooks {
@@ -101,7 +82,6 @@ impl crabefi::PlatformHooks for SettingsHooks {
     }
 }
 
-/// The menu's view of options kept in CMOS.
 struct CmosStore(Cmos<&'static (dyn Ram + Sync)>);
 
 impl crabefi::cfr::OptionStore for CmosStore {
@@ -150,8 +130,6 @@ impl crabefi::cfr::OptionStore for CmosStore {
     }
 }
 
-/// Parse and keep `cfr` for the menu, and its CMOS store. Called once,
-/// before CrabEFI starts.
 pub(crate) fn install(settings: &mut FirmwareSettings) -> bool {
     let Some(cfr) = crabefi::cfr::parse_cfr(&settings.cfr) else {
         return false;

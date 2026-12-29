@@ -1,15 +1,8 @@
-//! Primary plane setup helpers for Intel GMA display initialization.
-//!
-//! This mirrors the split in libgfxinit's `Setup_Hires_Plane`: older GMCH
-//! platforms use DSPADDR/DSPPOS/DSPSIZE, while i965+ style platforms use
-//! DSPSURF plus optional linear/tile offsets.
-
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::SurfaceConfig;
 use crate::gma::regs::{DSPCNTR, DSPTILEOFF, PLANE_SIZE};
 use crate::gma::types::{Pipe, Plane};
 
-/// Hardware programming model for a legacy primary plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaneAddressModel {
     /// Pre-i965/Pineview-style base address register (`DSPADDR`).
@@ -18,21 +11,15 @@ pub(crate) enum PlaneAddressModel {
     Surface,
 }
 
-/// Resolved primary plane configuration for one pipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlaneConfig {
-    /// Primary plane selected for the pipe.
     pub plane: Plane,
-    /// Pipe fed by the plane.
     pub pipe: Pipe,
-    /// Address programming model.
     pub address_model: PlaneAddressModel,
-    /// Framebuffer surface.
     pub surface: SurfaceConfig,
 }
 
 impl PlaneConfig {
-    /// Build a primary plane configuration.
     pub const fn new(
         plane: Plane,
         pipe: Pipe,
@@ -47,7 +34,6 @@ impl PlaneConfig {
         }
     }
 
-    /// Return the scanline stride in bytes.
     pub fn stride_bytes(self) -> Result<u32, GmaError> {
         self.surface.stride_bytes()
     }
@@ -59,7 +45,6 @@ impl PlaneConfig {
         Ok(self.surface.plane_surface_offset() | self.linear_offset_bytes()?)
     }
 
-    /// Return DSPLINOFF for a linear surface.
     pub fn linear_offset_bytes(self) -> Result<u32, GmaError> {
         self.surface
             .start_y
@@ -69,13 +54,11 @@ impl PlaneConfig {
             .ok_or(GmaError::GttSetupFailed)
     }
 
-    /// Return DSPTILEOFF for tiled or non-linear offset programming.
     pub const fn tile_offset(self) -> u32 {
         DSPTILEOFF::START_Y.val(self.surface.start_y).value
             | DSPTILEOFF::START_X.val(self.surface.start_x).value
     }
 
-    /// Return legacy DSPCNTR tiling bits.
     pub const fn legacy_tiling_bits(self) -> u32 {
         match self.surface.tiling {
             crate::gma::framebuffer::TilingMode::Linear => 0,
@@ -85,7 +68,6 @@ impl PlaneConfig {
         }
     }
 
-    /// Encode libgfxinit-style width/height `value - 1` size fields.
     pub fn encoded_size(self) -> Result<u32, GmaError> {
         let width = u16::try_from(self.surface.width).map_err(|_| GmaError::ModeUnavailable)?;
         let height = u16::try_from(self.surface.height).map_err(|_| GmaError::ModeUnavailable)?;
@@ -93,13 +75,11 @@ impl PlaneConfig {
     }
 }
 
-/// Encode a plane size register value.
 pub(crate) const fn encode_size(width: u16, height: u16) -> u32 {
     PLANE_SIZE::HEIGHT_MINUS_ONE.val((height as u32) - 1).value
         | PLANE_SIZE::WIDTH_MINUS_ONE.val((width as u32) - 1).value
 }
 
-/// Return the primary plane normally paired with a pipe on legacy GMCH.
 pub(crate) const fn primary_for_pipe(pipe: Pipe) -> Plane {
     match pipe {
         Pipe::A => Plane::PrimaryA,
@@ -134,7 +114,6 @@ mod tests {
             PlaneAddressModel::Address,
             surface,
         );
-        // Aperture offset keeps its 4 KiB alignment, linear start is added in.
         assert_eq!(
             plane.aperture_linear_address().unwrap(),
             0x4000 | ((3 * 64 + 2) * 4)

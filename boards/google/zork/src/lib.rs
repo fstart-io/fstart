@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Vilboz, Vilboz14 and Vilboz360 share Dalboz wiring and a single native flow.
 //! SKU differences come from EC CBI FW_CONFIG, not independent Rust board copies.
-//!
-//! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector to
-//! the payload. This library holds the board's facts and the mainboard work
-//! that `main` calls.
 #![no_std]
 extern crate alloc;
 #[cfg(test)]
@@ -12,7 +8,6 @@ mod acpi_tests;
 pub mod dalboz;
 pub mod ec;
 pub mod policy;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 pub mod vilboz;

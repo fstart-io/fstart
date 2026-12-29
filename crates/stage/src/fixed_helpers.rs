@@ -9,7 +9,6 @@ use fstart_core::services::boot::BootLinuxParams;
 use fstart_core::services::memory_detect::E820Entry;
 use fstart_core::services::{Measurement, ServiceError};
 
-/// Load one file of the mounted image by type into its packaged load address.
 fn load_file(file_type: FileType, measurement: &Measurement<'_>) -> Result<u64, ServiceError> {
     #[cfg(feature = "ffs")]
     {
@@ -25,8 +24,6 @@ fn load_file(file_type: FileType, measurement: &Measurement<'_>) -> Result<u64, 
     }
 }
 
-/// A payload being loaded from the mounted FFS: the entries of the files
-/// loaded and verified so far, zero before that, and the current device tree.
 pub struct PayloadBoot {
     firmware_addr: u64,
     kernel_addr: u64,
@@ -34,7 +31,6 @@ pub struct PayloadBoot {
 }
 
 impl PayloadBoot {
-    /// Nothing loaded yet, with an initial device tree or 0.
     #[must_use]
     pub const fn new(fdt_addr: u64) -> Self {
         Self {
@@ -44,14 +40,11 @@ impl PayloadBoot {
         }
     }
 
-    /// Current device tree address to pass to the payload.
     #[must_use]
     pub const fn fdt_addr(&self) -> u64 {
         self.fdt_addr
     }
 
-    /// Patch/copy the device tree for the payload when the FDT backend is
-    /// enabled.
     pub fn prepare_fdt(
         &mut self,
         dst_fdt_addr: u64,
@@ -128,18 +121,15 @@ impl PayloadBoot {
         }
     }
 
-    /// Load firmware, such as OpenSBI or BL31, from FFS.
     pub fn load_firmware(&mut self) -> Result<(), ServiceError> {
         self.firmware_addr = load_file(FileType::Firmware, &Measurement::NONE)?;
         Ok(())
     }
 
-    /// Load a Linux kernel payload from FFS.
     pub fn load_kernel(&mut self) -> Result<(), ServiceError> {
         self.load_kernel_measured(&Measurement::NONE)
     }
 
-    /// [`Self::load_kernel`], measuring the kernel as `measurement`.
     pub fn load_kernel_measured(
         &mut self,
         measurement: &Measurement<'_>,
@@ -148,22 +138,19 @@ impl PayloadBoot {
         Ok(())
     }
 
-    /// Load an override FDT from FFS and make it the current one. The loader
-    /// puts it in the registered FDT workspace, not at its packaged address;
-    /// `fdt_addr` is where the caller expects that workspace.
+    /// Loads an override FDT into the registered FDT workspace; `fdt_addr` is
+    /// verified against the actual workspace address.
     pub fn load_fdt(&mut self, fdt_addr: u64) -> Result<(), ServiceError> {
         let actual = load_file(FileType::Fdt, &Measurement::NONE)?;
         self.fdt_addr = checked_entry(actual, fdt_addr)?;
         Ok(())
     }
 
-    /// Load firmware, such as OpenSBI or BL31, and then the Linux kernel.
     pub fn load_firmware_and_kernel(&mut self) -> Result<(), ServiceError> {
         self.load_firmware()?;
         self.load_kernel()
     }
 
-    /// Return the address the kernel payload was loaded and verified at.
     #[must_use]
     pub const fn kernel_addr(&self) -> u64 {
         self.kernel_addr

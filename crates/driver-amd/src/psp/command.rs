@@ -8,7 +8,6 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::Variant;
 
-/// Buffer header.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
@@ -20,19 +19,13 @@ pub struct Header {
     pub status: u32,
 }
 
-/// A C2P request body: the bytes after the header.
 pub trait Command: Copy + FromBytes + IntoBytes + Immutable {
-    /// C2P command id.
     const ID: u8;
-    /// AGESA's name for it.
     const NAME: &'static str;
 
-    /// Whether a donor of `generation` sends this command; the mailbox
-    /// refuses the others.
     fn supported(generation: Variant) -> bool;
 }
 
-/// A command buffer as the PSP reads it.
 #[derive(Debug, Clone, Copy)]
 #[repr(C, align(32))]
 pub struct C2pBuffer<C> {

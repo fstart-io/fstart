@@ -1,5 +1,3 @@
-//! GM45/ICH9 chipset policy for the shared fixed Intel flow.
-
 use fstart_core::ConstVec;
 pub use fstart_driver_intel::cpu::{CState, Core2Cstates};
 pub use fstart_driver_intel::gm45::{
@@ -28,8 +26,6 @@ pub const ICH9_SPIBAR: u64 = ICH9_RCBA + 0x3800;
 pub const ICH9_PMBASE: u16 = ich9::ich9::DEFAULT_PMBASE;
 pub const ICH9_SMBUS_BASE: u16 = ich9::ich9::DEFAULT_SMBUS_BASE;
 
-/// Builder of a board's GM45/ICH9 policy: the board sets its wiring and
-/// attached devices, [`Self::build`] checks them.
 #[derive(Debug, Clone, Copy)]
 pub struct Gm45Ich9Config(Gm45Ich9Platform);
 
@@ -368,13 +364,11 @@ const fn validate_io_traps(traps: &ConstVec<IoTrapConfig, 4>) {
     }
 }
 
-/// Built config stored as a board static for the fixed Intel flow.
 #[derive(Debug, Clone, Copy)]
 pub struct Gm45Ich9Platform {
     pub northbridge: IntelGm45Config,
     pub southbridge: IntelIch9Config,
     pub max_cpus: u16,
-    /// What the board attaches to PCIe root port `n` (00:1c.n).
     pub pcie_attached: [Option<&'static fstart_core::smbios::Attached<'static>>; 6],
     pub pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
 }
@@ -385,10 +379,8 @@ impl Default for Gm45Ich9Config {
     }
 }
 
-/// Cantiga chipset pairing; CPU-package policy is independent of the MCH.
 pub struct Gm45Ich9<C = crate::legacy_cpu::Bga956>(core::marker::PhantomData<C>);
 
-/// The GM45/ICH9 devices boards attach to, from the names the drivers give them.
 impl<C> fstart_acpi::PcNamespace for Gm45Ich9<C> {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         fstart_driver_intel::gm45::IntelGm45,

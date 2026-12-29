@@ -1,7 +1,6 @@
 //! Return to the BROM's FEL USB loader: the entry hook saves the BROM's
 //! state before the stage sets up its stack.
 
-/// BROM state retained so a Sunxi stage can return to FEL.
 #[repr(C)]
 pub struct FelStash {
     pub sp: u32,

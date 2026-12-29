@@ -96,25 +96,16 @@ impl From<&RawResource> for Resource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hob<'a> {
     Resource(Resource),
-    /// Data whose layout the GUID names.
-    Extension {
-        guid: Guid,
-        data: &'a [u8],
-    },
-    /// A block of another type.
+    Extension { guid: Guid, data: &'a [u8] },
     Other(u16),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListError {
-    /// The list does not start with a hand-off block, or that block's end is
-    /// not after it.
     NoHandoff,
-    /// A block is truncated, or the end marker is missing.
     Malformed,
 }
 
-/// A list of blocks, checked from its first block to its end marker.
 #[derive(Debug, Clone, Copy)]
 pub struct HobList<'a>(&'a [u8]);
 
@@ -217,7 +208,6 @@ impl<'a> HobList<'a> {
         })
     }
 
-    /// The range `owner` describes.
     #[must_use]
     pub fn resource(&self, owner: Guid) -> Option<Resource> {
         self.iter().find_map(|hob| match hob {
@@ -226,7 +216,6 @@ impl<'a> HobList<'a> {
         })
     }
 
-    /// The data of the first extension block named `name`.
     #[must_use]
     pub fn extension(&self, name: Guid) -> Option<&'a [u8]> {
         self.iter().find_map(|hob| match hob {
@@ -236,7 +225,6 @@ impl<'a> HobList<'a> {
     }
 }
 
-/// The first block's type and body, and the bytes after it.
 fn split(bytes: &[u8]) -> Option<(u16, &[u8], &[u8])> {
     let (header, _) = Header::ref_from_prefix(bytes).ok()?;
     let length = usize::from(header.length.get());

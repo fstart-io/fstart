@@ -1,11 +1,7 @@
-//! Host-bridge DRAM decode (`memory_map.c`). All quantities here are MiB;
-//! only the register programming step converts to physical addresses.
-
 use super::{Error, MchBar};
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
 
-/// Size of the GDXCBAR MMIO aperture (4 KiB, coreboot `GDXC_BASE_SIZE`).
 pub const GDXCBAR_SIZE: u32 = 0x1000;
 
 /// `GGC` (`0x50`) bit 1 (`IVD`): disable IGD VGA I/O and memory decode.

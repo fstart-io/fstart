@@ -1,7 +1,4 @@
 //! ICH9-and-later SPI controller register block (RCBA + 0x3800 on ICH9 and
-//! the 5- to 8-series PCHs): the software-sequencing opcode menu, the vendor
-//! component capabilities and the lockdown (coreboot
-//! `southbridge/intel/common/spi.c`). Flash access itself is [`super::spi`].
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -30,7 +27,6 @@ register_bitfields![u32,
 ];
 
 register_structs! {
-    /// The SPI controller registers.
     pub SpiRegs {
         (0x00 => pub bfpr: MmioReadOnly<u32>),
         (0x04 => pub hsfs: MmioReadWrite<u16, HSFS::Register>),

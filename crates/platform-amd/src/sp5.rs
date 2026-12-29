@@ -1,24 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Where a board has the reset image and the APOB of a SoC, if not where the
-//! SoC's own layout does: the board's vendor's APCBs and PSP directories
-//! decide it. A flash whose halves place them apart has a stage per half.
 use crate::{
     board::SocId,
     layout::{Layout, Region},
 };
 
-/// End of the firmware's DRAM, and of the reset image.
 const END: u64 = 0x7600_0000;
 
-/// The addresses of `soc`'s flash half
-/// ([`crate::board::Board::PLACEMENTS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placement {
     pub soc: SocId,
-    /// Where the PSP writes the APOB (BIOS directory entry 0x61): up to the
-    /// reset image.
+    /// APOB region (BIOS directory entry `0x61`), up to the reset image.
     pub apob: u64,
-    /// Where the PSP copies the reset image (BIOS directory entry 0x62).
+    /// Reset image (BIOS directory entry `0x62`).
     pub reset: u64,
 }
 
@@ -27,14 +20,10 @@ impl Placement {
         Region::new(self.apob, self.reset - self.apob)
     }
 
-    /// The PSP writes the APOB between the stage's stack and the reset image.
     pub const fn check(&self) -> bool {
         self.layout().stack.end() <= self.apob && self.apob < self.reset
     }
 
-    /// The firmware's DRAM below 2 GiB with the reset image at its end, and
-    /// the FFS up to the largest reset image, so that both halves of a flash
-    /// have it at the same place.
     pub const fn layout(&self) -> Layout {
         const EARLY: u64 = 0x7500_0000;
         Layout {

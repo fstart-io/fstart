@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The processor name string: 47 bytes the BIOS reads from the SMU and
-//! writes to C001_0030–C001_0035 on every thread, where CPUID Fn8000_0002–4
-//! read them back (the vendor CCX code of Zeppelin, Naples, Rome and Milan).
+//! Processor name string (MSRs C001_0030–C001_0035, CPUID Fn8000_0002–4).
 use super::msr::NAME_STRING;
 use crate::smu::{ARGUMENT_COUNT, SmuMessages};
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use tock_registers::interfaces::Writeable;
 
-/// The vendor string when the SMU has none.
 pub const FALLBACK: &[u8] = b"AMD Unprogrammed Engineering Sample";
 
 /// The 48-byte, NUL-terminated name.
@@ -35,18 +32,15 @@ pub async fn read_async<M: SmuMessages + ?Sized>(smu: &M, get_name: u32) -> Name
     name
 }
 
-/// [`read_async`] for a caller with nothing to overlap.
 pub fn read<M: SmuMessages + ?Sized>(smu: &M, get_name: u32) -> Name {
     fstart_core::task::block_on(read_async(smu, get_name))
 }
 
-/// The name up to its NUL, for logs.
 pub fn as_str(name: &Name) -> &str {
     let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
     core::str::from_utf8(&name[..length]).unwrap_or("?")
 }
 
-/// Write the name MSRs of the executing thread.
 pub fn write<M: MsrAccess + ?Sized>(cpu: &M, name: &Name) {
     name.as_chunks::<8>()
         .0

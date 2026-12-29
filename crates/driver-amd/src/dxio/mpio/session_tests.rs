@@ -340,7 +340,6 @@ fn complete_wire_sequence_and_snapshots_without_claiming_hardware_training() {
     let session = block_on(session.train(&timer)).unwrap();
     assert_eq!(session.asks()[0].training_state(), 6);
     block_on(session.update(&[Some(2), None], &timer)).unwrap();
-    // The logical bridge in the ASK sent back.
     // SAFETY: the session is gone and the model is synchronous.
     assert_eq!(unsafe { ptr.add(0x16).read() } & 31, 2);
 }

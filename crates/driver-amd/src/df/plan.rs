@@ -1,33 +1,4 @@
-//! The DF resource planner: MMIO below/above 4 GiB, I/O and bus ranges per
-//! root bridge, as a pure function of the memory map and the topology.
-//!
-//! The algorithm is AGESA's *equal split* (SOC_DF §3.4.1 for DF3 and the
-//! AGESA ZP split of SP4r2 SOC_DISPATCH §4), with two board overrides the
-//! vendor firmware applies through its request table: PCI bus counts and I/O
-//! sizes per root bridge (S8030: 4 × 64 buses, I/O 0x4000/0x4000/0x4000/
-//! 0x3000, SOC_DF §3.4). AMI's request-path combination search (§3.4.2) is
-//! deliberately not reproduced.
-//!
-//! The DF3 numbers are pinned against `df3_plan()` of the
-//! SP3 analysis's SOC_DF plan (tests below).
-//!
-//! # Zeppelin and Naples
-//!
-//! [`Policy::df2`] is the AGESA ZP split (AmdFabricZp, the Zeppelin
-//! vendor firmware; SP4r2 `df_plan`) run over all dies of both sockets:
-//! die 0 of socket 0 primary, 8 MiB Non-PCI per die below 4 GiB, above-4G
-//! limit 0x7FD_0000_0000, last above window to 2^48. The SP3 Naples
-//! donor does not run that code: AMI's CrbPei writes an early map
-//! (0xED00_0000–0xFFFF_FFFF to die 0, 16 MiB per other die below it) and
-//! AMI's PciRootBridge rewrites one below-4G pair per die after its GCD
-//! allocation, with the primary limit fixed at 0xFED0 (0xFEC0 on A0/B0/B1)
-//! and an allocator whose die-0 pool is `[0xFE00_0000, +0xB0_0000)` and
-//! whose other dies split `[TOM, 0xF000_0000)` (SOC_DF §3.2). Above 4 GiB
-//! AMI splits top-down from 2 TiB in equal shares skipping the
-//! 0xFD_0000_0000 hole, into F0x280–2F8, and I/O into F0xC0/C4 + 8k; DF2
-//! has 16 MMIO rules (ROOTBRIDGE_2P §1). The planner instead gives every
-//! die a proportional share up front, like AGESA ZP; the windows differ from
-//! the donor's but route every root bridge.
+//! Data Fabric resource planner: equal split for MMIO, I/O, and buses (SOC_DF §3.4.1, SP4r2 SOC_DISPATCH §4).
 
 use heapless::Vec;
 
@@ -46,12 +17,10 @@ const COMPAT_BOTTOM: u64 = 0xFEC0_0000;
 const HT_HOLE: u64 = 0xFD_0000_0000;
 /// I/O space the DF routes (25 bits).
 const IO_SPACE: u64 = 0x200_0000;
-/// Usable x86 port space.
 const IO_PORTS: u64 = 0x1_0000;
 /// Legacy ports kept on the primary root bridge.
 const IO_LEGACY: u64 = 0x1000;
 
-/// A physical address or port range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
     pub base: u64,
@@ -67,7 +36,6 @@ impl Window {
     }
 }
 
-/// How the above-4G MMIO limit is derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AboveLimit {
     /// `2^PA − reserve` (DF3: 12 GiB below the top of the address space).
@@ -174,7 +142,6 @@ impl Policy {
     }
 }
 
-/// Planner inputs.
 #[derive(Debug, Clone, Copy)]
 pub struct Input<'a> {
     /// Top of DRAM below 4 GiB (MSR C001_001A).
@@ -190,11 +157,9 @@ pub struct Input<'a> {
     /// ([`Topology::root_bridges`](super::topology::Topology)): the above-4G
     /// split walks this order.
     pub root_bridges: &'a [RootBridge],
-    /// MmioAddress rule pairs of the DF version.
     pub mmio_pairs: u8,
 }
 
-/// The pools a consumer allocates from inside one MMIO window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pools {
     pub prefetch: Window,
@@ -203,14 +168,12 @@ pub struct Pools {
     pub non_pci: Window,
 }
 
-/// What one root bridge gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RootBridgePlan {
     pub socket: u8,
     pub index: u8,
     pub fabric_id: u16,
     pub primary: bool,
-    /// PCI segment of [`Self::bus`].
     pub segment: u16,
     pub bus: BusRange,
     /// The routed below-4G window (the primary's includes the 0xC0_0000
@@ -230,7 +193,6 @@ pub struct RootBridgePlan {
     pub io_pool: Option<Window>,
 }
 
-/// One MmioAddress rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MmioRoute {
     pub pair: u8,
@@ -238,7 +200,6 @@ pub struct MmioRoute {
     pub fabric_id: u16,
 }
 
-/// One X86IO rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoRoute {
     pub pair: u8,
@@ -246,20 +207,15 @@ pub struct IoRoute {
     pub fabric_id: u16,
 }
 
-/// A plan for up to `RB` root bridges, `MMIO` MmioAddress rules and `IO`
-/// X86IO rules: the defaults are the DF2/DF3/DF4 bounds; a fabric with more
-/// (DFv4.5: 16 root bridges, 32 MMIO and 16 I/O pairs) plans with
-/// [`plan_for`].
+/// Defaults are the DF2/DF3/DF4 bounds; larger fabrics (DFv4.5: 16 roots,
+/// 32 MMIO, 16 I/O) plan with [`plan_for`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan<const RB: usize = MAX_ROOT_BRIDGES, const MMIO: usize = 16, const IO: usize = 8> {
-    /// Sorted by pair.
     pub mmio: Vec<MmioRoute, MMIO>,
     pub io: Vec<IoRoute, IO>,
-    /// Physical order (as the input).
     pub root_bridges: Vec<RootBridgePlan, RB>,
     pub above_ecam_too_small: bool,
     pub below_ecam_too_small: bool,
-    /// Root bridges placed above the ECAM.
     pub above_ecam: u8,
 }
 
@@ -269,20 +225,15 @@ pub enum PlanError {
     NoPrimary,
     /// Both regions are too small for a fair share (AGESA asserts).
     NoMmioBelow4G,
-    /// More MMIO rules than the DF has.
     OutOfPairs,
-    /// I/O requests exceed the port space.
     IoOverflow,
-    /// Bus requests exceed 256 buses.
     BusOverflow,
-    /// More root bridges than the plan holds.
     TooManyRootBridges,
     /// The policy ends the primary's window ([`Policy::compat_bottom`])
     /// below the top of the region the DF routes above the ECAM.
     CompatBottom,
 }
 
-/// Physical slot of each root bridge: `socket · per_socket + rank by index`.
 fn slots<const N: usize>(rbs: &[RootBridge]) -> (u8, Vec<u8, N>) {
     let per_socket = (0..=1u8)
         .map(|s| rbs.iter().filter(|r| r.socket == s).count())
@@ -301,7 +252,6 @@ fn slots<const N: usize>(rbs: &[RootBridge]) -> (u8, Vec<u8, N>) {
     (per_socket, slot)
 }
 
-/// Logical order: indices of `rbs` by ascending (global) bus base.
 fn logical<const N: usize>(rbs: &[RootBridge]) -> Vec<usize, N> {
     let mut v: Vec<usize, N> = (0..rbs.len()).collect();
     v.sort_unstable_by_key(|&i| {
@@ -384,15 +334,10 @@ pub fn plan_buses(
     Ok(Some(ranges))
 }
 
-/// Plan MMIO and I/O for `input.root_bridges` (with their final buses).
 pub fn plan(input: &Input, policy: &Policy) -> Result<Plan, PlanError> {
     plan_for(input, policy)
 }
 
-/// [`plan`] for a fabric with up to `RB` root bridges, `MMIO` MmioAddress
-/// and `IO` X86IO rules. The algorithm is the same; only the bounds differ.
-/// The per-root-bridge overrides of `policy` ([`Policy::bus_counts`],
-/// [`Policy::io_sizes`]) hold [`MAX_ROOT_BRIDGES`] entries.
 pub fn plan_for<const RB: usize, const MMIO: usize, const IO: usize>(
     input: &Input,
     policy: &Policy,
@@ -436,7 +381,6 @@ pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
     let above = MMIO_TOP.saturating_sub(cfg_end);
     let below = cfg_base.saturating_sub(input.tom);
     let mut total = above + below;
-    // An aperture above 4 GiB leaves one contiguous low MMIO span.
     let (mut above_small, mut below_small) = (above == 0, below == 0);
     if n > 1 {
         above_small |= above < (below / n) * 8 / 10;
@@ -524,7 +468,6 @@ pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
     }
 
     let free = |s: &u8| !slot.contains(s);
-    // A second below window needs a pair no root bridge takes.
     let second = (n < u64::from(max_slots)
         && ((above_small && above > 0) || (!above_small && below > 0 && (below_small || n == 1))))
         .then(|| (0..max_slots).find(free))
@@ -541,7 +484,6 @@ pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
         push(2 * s, w, rbs[p].fabric_id)?;
     }
 
-    // Above 4 GiB.
     let mut limit = match policy.above_limit {
         AboveLimit::BelowTop(r) => (1u64 << input.phys_addr_bits).saturating_sub(r),
         AboveLimit::Fixed(l) => l,
@@ -583,7 +525,6 @@ pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
     if limit > base4 {
         let per_rb = ((limit - base4) / n) & ALIGN_16M;
         let mut cur = base4;
-        // Physical order: the input order.
         for i in 0..rbs.len() {
             let last = i == rbs.len() - 1;
             let share = if last { limit - cur } else { per_rb };
@@ -599,8 +540,6 @@ pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
         }
     }
 
-    // Spare window: the first free below pair (not the second window's),
-    // else the first above pair a root bridge left unused.
     if let Some(spare) = policy.spare {
         let hit = (0..max_slots).find_map(|s| match slot.iter().position(|&x| x == s) {
             None if second.map(|(ss, _)| ss) != Some(s) => Some(2 * s),
@@ -613,7 +552,6 @@ pub fn plan_for_io<const RB: usize, const MMIO: usize, const IO: usize>(
     }
     mmio.sort_unstable_by_key(|r| r.pair);
 
-    // I/O, logical order.
     let order: Vec<usize, RB> = logical(rbs);
     let mut io_w: [Option<Window>; RB] = [None; RB];
     match io_sizes.or(policy.io_sizes.as_ref().map(|s| s.as_slice())) {
@@ -744,8 +682,6 @@ mod tests {
 
     const ECAM: (u64, u64) = (0xE000_0000, 256 * MIB);
 
-    /// `sockets` × `per` root bridges, IOMS order = bus order, primary at
-    /// physical index `primary`.
     fn rbs(sockets: u8, per: u8, primary: u8) -> std::vec::Vec<RootBridge> {
         let n = u16::from(sockets * per);
         (0..sockets)
@@ -778,7 +714,6 @@ mod tests {
         }
     }
 
-    /// `(pair, base, end)` of every MMIO route.
     fn mmio(plan: &Plan) -> std::vec::Vec<(u8, u64, u64, u16)> {
         plan.mmio
             .iter()
@@ -859,7 +794,6 @@ mod tests {
             primary.second_below,
             Some(Window::new(0xF000_0000, 0xEC0_0000))
         );
-        // 16 MiB Non-PCI at the top, 4/5 of the rest prefetchable.
         assert_eq!(
             primary.below_pools.non_pci,
             Window::new(0xDF00_0000, 16 * MIB)
@@ -869,7 +803,6 @@ mod tests {
             Window::new(0xC800_0000, 0x1200_0000)
         );
         assert_eq!(primary.io_pool, Some(Window::new(0x1000, 0x3000)));
-        // Above: Non-PCI at the 256 MiB aligned base.
         let above = primary.above_pools.unwrap();
         assert_eq!(above.non_pci, Window::new(0x63D_0000_0000, 0x2020_0000));
     }
@@ -995,7 +928,6 @@ mod tests {
 
     #[test]
     fn milan_fused_ioms_slots_stay_unique() {
-        // Three IOMS: the second window and the spare take distinct free pairs.
         let r = rbs(1, 3, 2);
         let plan = plan(&input(0x8000_0000, 0x10_8000_0000, &r), &Policy::df3()).unwrap();
         let pairs: std::vec::Vec<u8> = plan.mmio.iter().map(|m| m.pair).collect();
@@ -1138,7 +1070,6 @@ mod tests {
             ]
         );
         assert_eq!(io(&plan), [(0, 0, 0x8000), (1, 0x8000, 0x200_0000)]);
-        // 8 MiB Non-PCI, no Non-PCI above 4 GiB.
         assert_eq!(plan.root_bridges[1].below_pools.non_pci.size, 8 * MIB);
         assert_eq!(plan.root_bridges[1].above_pools.unwrap().non_pci.size, 0);
     }

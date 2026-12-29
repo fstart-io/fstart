@@ -1,57 +1,4 @@
-//! x86 Multi-Processor initialization and scoped work dispatch.
-//!
-//! This crate brings up Application Processors (APs) on x86 via the
-//! standard INIT + SIPI protocol, runs a configurable flight plan for
-//! CPU and SMM initialization, then provides a scoped work dispatch
-//! API modelled after [`std::thread::scope`].
-//!
-//! # Architecture
-//!
-//! ```text
-//!                         ┌──────────────┐
-//!                         │  mp_init()   │
-//!                         └──────┬───────┘
-//!                                │
-//!            ┌───────────────────┼───────────────────┐
-//!            │                   │                   │
-//!     pre_mp_init()       copy SIPI trampoline     mirror MTRRs
-//!            │                   │                   │
-//!            └───────────────────┼───────────────────┘
-//!                                │
-//!                        send INIT + SIPI
-//!                                │
-//!                    ┌───────────┴────────────┐
-//!                    │  Flight plan (barriered │
-//!                    │  steps for BSP + APs)   │
-//!                    └───────────┬────────────┘
-//!                                │
-//!                         APs → mailbox spin
-//!                                │
-//!                    ┌───────────┴────────────┐
-//!                    │     MpHandle           │
-//!                    │  ├── scope()           │
-//!                    │  │   ├── broadcast()   │
-//!                    │  │   ├── scatter()     │
-//!                    │  │   └── run_on()      │
-//!                    │  └── park_aps()        │
-//!                    └────────────────────────┘
-//! ```
-//!
-//! # Scoped closures
-//!
-//! The [`MpHandle::scope`] method provides structured concurrency:
-//! closures dispatched within a scope can safely borrow from the
-//! caller's stack frame, because the scope waits for all APs to
-//! complete before returning.  No `alloc`, no `Box`, no `dyn` —
-//! closures are type-erased via monomorphized trampolines at zero cost.
-//!
-//! ```ignore
-//! let timing = compute_timing(&spd);
-//! mp.scope(|s| {
-//!     s.broadcast(&|| program_msrs(&timing));  // borrows &timing
-//! });
-//! // timing still valid, all CPUs configured
-//! ```
+//! x86 Multi-Processor bring-up (INIT/SIPI or platform launcher) and scoped work dispatch.
 
 #![cfg_attr(
     not(any(feature = "alloc", test)),
@@ -79,32 +26,21 @@ mod sipi_blob {
     pub const AP_COUNTER_OFFSET: usize = 0;
 }
 
-// ---------------------------------------------------------------------------
-// Traits
-// ---------------------------------------------------------------------------
-
-/// x86 CPU vendor identified by CPUID leaf 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CpuVendor {
-    /// GenuineIntel.
     Intel,
-    /// AuthenticAMD.
     Amd,
-    /// Any other vendor string.
     Other,
 }
 
-/// CPU identity used to select a model driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuIdentity {
-    /// CPUID vendor.
     pub vendor: CpuVendor,
     /// CPUID.1:EAX family/model/stepping signature.
     pub signature: u32,
 }
 
 impl CpuIdentity {
-    /// Identify the currently running x86 CPU.
     pub fn current() -> Self {
         let (_, ebx, ecx, edx) = crate::x86::cpuid(0);
         let vendor = if ebx == 0x756e_6547 && edx == 0x4965_6e69 && ecx == 0x6c65_746e {
@@ -118,35 +54,26 @@ impl CpuIdentity {
         Self { vendor, signature }
     }
 
-    /// CPUID family value with extended family folded in.
     pub const fn family(self) -> u32 {
         ((self.signature >> 8) & 0x0f) + ((self.signature >> 20) & 0xff)
     }
 
-    /// CPUID model value with extended model folded in.
     pub const fn model(self) -> u32 {
         ((self.signature >> 4) & 0x0f) + ((self.signature >> 12) & 0xf0)
     }
 }
 
-/// One CPUID match entry for a CPU model driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CpuIdMatch {
-    /// Required vendor.
     pub vendor: CpuVendor,
-    /// Signature value after applying [`Self::mask`].
     pub signature: u32,
-    /// Signature bits that must match.
     pub mask: u32,
 }
 
 impl CpuIdMatch {
-    /// Match all signature bits.
     pub const EXACT_MASK: u32 = 0xffff_ffff;
-    /// Ignore stepping bits.
     pub const ALL_STEPPINGS_MASK: u32 = 0xffff_fff0;
 
-    /// Return true if this entry matches `identity`.
     pub fn matches(self, identity: CpuIdentity) -> bool {
         self.vendor == identity.vendor
             && (identity.signature & self.mask) == (self.signature & self.mask)
@@ -333,63 +260,36 @@ impl CpuDriver for GenericX86CpuDriver {
     fn init_cpu(&self) {}
 }
 
-// ---------------------------------------------------------------------------
-// Configuration
-// ---------------------------------------------------------------------------
-
-/// CPU-only MP initialization configuration. Chipset SMM installation is
-/// ordinary post-MP platform code using the returned [`MpHandle`].
 pub struct MpConfig<'a> {
     pub cpu_drivers: &'a [&'a dyn CpuDriver],
-    /// System-wide number of online CPUs, including the BSP. The platform
-    /// supplies discovery, like coreboot's `mp_ops.get_cpu_count`.
+    /// System-wide online CPUs including BSP.
     pub num_cpus: u16,
-    /// Capacity of the platform's per-CPU storage and embedded SMM image.
     pub max_cpus: u16,
 }
 
-/// Errors from MP initialization.
 #[derive(Debug)]
 pub enum MpError {
-    /// A system CPU count or capacity must include at least the BSP.
     NoCpus,
-    /// The requested total CPU capacity exceeds the static MP limit.
     TooManyCpus { requested: u16, supported: u16 },
-    /// Hardware reports or starts more CPUs than the configured storage can hold.
     HardwareCpuCountExceedsCapacity { reported: u32, capacity: u32 },
-    /// No APs responded to INIT+SIPI within the timeout.
     NoApsResponded,
-    /// Fewer APs than expected checked in.
     PartialBringup { expected: u16, actual: u16 },
-    /// The complete BSP cacheability solution could not be installed/mirrored.
     CacheabilitySetupFailed,
-    /// The platform's AP release (instead of INIT/SIPI) failed.
     PlatformLaunchFailed(u32),
-    /// SIPI trampoline placement failed.
     TrampolinePlacementFailed,
-    /// No CPU driver matched one or more CPUs.
     UnsupportedCpu,
-    /// A platform prerequisite (e.g. SMM relocation) failed before CPU init.
     PlatformSetupFailed,
 }
 
-// ---------------------------------------------------------------------------
-// Mailbox — per-AP communication slot
-// ---------------------------------------------------------------------------
-
-/// Mailbox states.
 const MB_IDLE: usize = 0;
 
-/// Per-AP mailbox for work dispatch.  Cache-line aligned to prevent
-/// false sharing between adjacent mailboxes on different CPUs.
+/// Cache-line aligned per-AP mailbox to prevent false sharing.
 #[repr(C, align(64))]
 struct ApMailbox {
-    /// 0 = idle.  Non-zero = trampoline function pointer ("go" signal).
+    /// 0 = idle; non-zero = trampoline fn pointer.
     func: AtomicUsize,
-    /// Raw data pointer (argument to trampoline).
     data: AtomicUsize,
-    /// Hardware LAPIC ID recorded by this AP; its mailbox slot determines
-    /// the 1-based firmware CPU index.
+    /// Hardware LAPIC ID recorded by this AP; slot index determines 1-based CPU index.
     cpu_index: AtomicUsize,
 }
 
@@ -494,15 +394,7 @@ static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(1);
 static BSP_APIC_ID: AtomicUsize = AtomicUsize::new(0);
 static BSP_X2APIC: AtomicBool = AtomicBool::new(false);
 
-// ---------------------------------------------------------------------------
-// Flight plan (internal)
-// ---------------------------------------------------------------------------
-
-/// One step of the flight plan (coreboot's `mp_flight_record`).
-///
-/// Every step is barriered: APs announce their arrival and wait, the BSP
-/// waits for all of them, runs [`bsp`](Self::bsp), then releases the barrier
-/// and the APs run [`ap`](Self::ap). Sides without work keep the defaults.
+/// One barriered step of the MP flight plan.
 trait FlightStep: Sync {
     fn bsp(&self) {}
     fn ap(&self) {}
@@ -545,15 +437,7 @@ static STEP_SYNC: [StepSync; MAX_FLIGHT_STEPS] = [const {
     }
 }; MAX_FLIGHT_STEPS];
 
-// ---------------------------------------------------------------------------
-// Trampoline types used by the flight plan
-// ---------------------------------------------------------------------------
-
-/// The configuration of the running [`mp_init`], published for the
-/// monomorphic `fn()` flight-plan callbacks that APs execute.
-///
-/// Set before any AP starts and cleared before `mp_init` returns, so the
-/// borrowed CPU drivers outlive every access through it.
+/// Published for monomorphic `fn()` flight-plan callbacks; cleared before `mp_init` returns.
 static MP_CONFIG: AtomicPtr<MpConfig<'static>> = AtomicPtr::new(core::ptr::null_mut());
 static CPU_INIT_ERRORS: AtomicUsize = AtomicUsize::new(0);
 static DEFER_MODEL_INIT: AtomicBool = AtomicBool::new(false);
@@ -690,22 +574,12 @@ pub fn current_cpu_index() -> u32 {
     id
 }
 
-// ---------------------------------------------------------------------------
-// AP entry point (called from SIPI trampoline)
-// ---------------------------------------------------------------------------
-
-/// The BSP's IDTR, loaded by every AP.
 #[cfg(target_arch = "x86_64")]
 static mut BSP_IDTR: [u16; 5] = [0; 5];
 
-/// C-callable AP entry point.  The SIPI trampoline jumps here after
-/// entering 64-bit long mode with a valid stack.
-///
-/// `index` is the 0-based AP ordinal (first AP to check in = 0, etc.).
-///
 /// # Safety
 ///
-/// Called from assembly with a valid stack and identity-mapped page tables.
+/// Called from SIPI trampoline assembly with a valid stack and identity-mapped page tables.
 #[unsafe(no_mangle)]
 pub extern "C" fn fstart_ap_entry(index: u32) -> ! {
     // Share the BSP's exception handlers: a faulting AP reports instead of
@@ -755,11 +629,6 @@ pub extern "C" fn fstart_ap_entry(index: u32) -> ! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// mp_init — the main entry point
-// ---------------------------------------------------------------------------
-
-/// Return the number of logical CPUs brought online by the most recent MP init.
 pub fn online_cpus() -> u16 {
     ONLINE_CPUS.load(Ordering::Acquire) as u16
 }
@@ -1123,26 +992,12 @@ fn fly(
     Ok(final_count)
 }
 
-// ---------------------------------------------------------------------------
-// SIPI trampoline installation
-// ---------------------------------------------------------------------------
-
-/// Physical page number for the SIPI vector (0x8000 = page 8).
-///
-/// This stays below conventional memory and avoids both the real-mode IVT/BDA
-/// and the default SMRAM area at 0x30000.  Q35 boards use 0x1000 upward for
-/// early page tables, so do not place the SIPI trampoline at page 1.
+/// SIPI vector page (`0x8000`): avoids IVT/BDA (< `0x500`), early page tables
+/// (`0x1000`+), and default SMRAM (`0x30000`).
 const SIPI_VECTOR_PAGE: u32 = 0x08;
-/// Physical address of the SIPI trampoline.
 const SIPI_VECTOR_ADDR: usize = (SIPI_VECTOR_PAGE as usize) << 12;
-/// Physical page where APs start: platforms that release APs themselves route
-/// them here and keep it reserved.
 pub const AP_BOOTSTRAP_ADDRESS: u64 = SIPI_VECTOR_ADDR as u64;
 
-/// Install the SIPI trampoline at the vector address.
-///
-/// Copies the trampoline code to `SIPI_VECTOR_ADDR` and patches the
-/// parameter block (GDT, stack, CR3, AP entry point, etc.).
 fn sipi_claimed_ap_count() -> u32 {
     // SAFETY: the trampoline page remains reserved and mapped throughout MP
     // bring-up. APs update this aligned field atomically before either taking a
@@ -1331,48 +1186,21 @@ fn read_cr3() -> u64 {
     unsafe { crate::x86::controlregs::cr3() }
 }
 
-// ---------------------------------------------------------------------------
-// MpHandle — post-init work dispatch
-// ---------------------------------------------------------------------------
-
-/// Handle to the initialized MP subsystem.
-///
-/// Returned by [`mp_init`].  Provides scoped work dispatch to parked
-/// APs and parking/shutdown operations.
-///
-/// The handle is `!Send` because it should only be used from the BSP.
+/// `!Send` BSP-only handle to the initialized MP subsystem.
 pub struct MpHandle {
     num_aps: u16,
     _not_send: PhantomData<*mut ()>,
 }
 
 impl MpHandle {
-    /// Number of application processors (excluding BSP).
     pub fn num_aps(&self) -> u16 {
         self.num_aps
     }
 
-    /// Total CPU count (BSP + APs).
     pub fn num_cpus(&self) -> u16 {
         self.num_aps + 1
     }
 
-    /// Structured concurrent execution across all CPUs.
-    ///
-    /// The closure `f` receives a [`Scope`] through which work can be
-    /// dispatched to APs.  All dispatched work completes before `scope`
-    /// returns — closures passed to the scope can safely borrow from
-    /// the caller's stack frame.
-    ///
-    /// This is the firmware equivalent of [`std::thread::scope`].
-    ///
-    /// ```ignore
-    /// let timing = compute_timing(&spd);
-    /// mp.scope(|s| {
-    ///     s.broadcast(&|| program_msrs(&timing));
-    /// });
-    /// // timing still valid
-    /// ```
     pub fn scope<'env, F, R>(&self, f: F) -> R
     where
         F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R,
@@ -1486,20 +1314,6 @@ fn wait_for_aps_parked(num_aps: usize) -> bool {
     false
 }
 
-// ---------------------------------------------------------------------------
-// Scope — scoped work dispatch
-// ---------------------------------------------------------------------------
-
-/// A scope for dispatching work to APs.
-///
-/// Created by [`MpHandle::scope`].  Work closures can borrow anything
-/// that lives at least as long as the `scope()` call — i.e. the
-/// caller's local variables.  The scope enforces that all APs finish
-/// before each dispatch method returns.
-///
-/// The two lifetime parameters mirror [`std::thread::Scope`]:
-/// - `'scope`: the scope itself (cannot be stored beyond `scope()`)
-/// - `'env`: things borrowed by work closures (outlives `'scope`)
 pub struct Scope<'scope, 'env: 'scope> {
     handle: &'scope MpHandle,
     _scope: PhantomData<&'scope ()>,
@@ -1507,12 +1321,7 @@ pub struct Scope<'scope, 'env: 'scope> {
 }
 
 impl<'scope, 'env> Scope<'scope, 'env> {
-    /// Run the same closure on all APs.  BSP waits for all to complete.
-    ///
-    /// The closure runs independently on each AP.  It can borrow from
-    /// the enclosing scope.  For CPU-indexed work, use [`scatter`](Self::scatter).
-    ///
-    /// `f` is `&F` (shared reference) because multiple APs call it.
+    /// Run `f` on all APs (not BSP) and wait for completion.
     pub fn broadcast<F>(&self, f: &F)
     where
         F: Fn() + Send + Sync + 'env,
@@ -1523,38 +1332,15 @@ impl<'scope, 'env> Scope<'scope, 'env> {
         self.dispatch_all(trampoline_void::<F>, f as *const F as usize);
     }
 
-    /// Run a closure on all CPUs (BSP + APs) with the CPU index.
-    ///
-    /// Each CPU receives its logical index: 0 = BSP, 1..N = APs.
-    /// Use for data-parallel work with per-CPU result slots.
-    ///
-    /// **Ordering**: APs execute and complete *before* the BSP runs
-    /// `f(0)`. This is intentional — it guarantees the BSP can safely
-    /// read AP results without data races (e.g., collecting per-CPU
-    /// microcode versions or cache topology into a shared array).
-    ///
-    /// ```ignore
-    /// let results = [AtomicU32::new(0); MAX_CPUS];
-    /// mp.scope(|s| {
-    ///     s.scatter(&|cpu: u32| {
-    ///         results[cpu as usize].store(compute(cpu), Ordering::Release);
-    ///     });
-    /// });
-    /// ```
+    /// Run `f(cpu)` on all APs (1..=N) first, wait for them, then run `f(0)` on BSP.
     pub fn scatter<F>(&self, f: &F)
     where
         F: Fn(u32) + Send + Sync + 'env,
     {
-        // Dispatch to APs.
         if self.handle.num_aps > 0 {
             self.dispatch_all(trampoline_indexed::<F>, f as *const F as usize);
         }
-
-        // BSP runs with index 0.
         f(0);
-
-        // Wait for APs (dispatch_all already waited, but if we added
-        // the BSP call after dispatch, we need to re-check).
         self.wait_all();
     }
 
@@ -1621,11 +1407,6 @@ impl<'scope, 'env> Scope<'scope, 'env> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Trampolines — monomorphized closure-to-fn-ptr adapters
-// ---------------------------------------------------------------------------
-
-/// Trampoline for `Fn()` closures (ignores cpu index).
 fn trampoline_void<F: Fn()>(data: *const (), _cpu: u32) {
     // SAFETY: `data` points to a valid `F` on the BSP's stack.
     // The scope guarantees `F` outlives this call.
@@ -1633,17 +1414,12 @@ fn trampoline_void<F: Fn()>(data: *const (), _cpu: u32) {
     f();
 }
 
-/// Trampoline for `Fn(u32)` closures (passes cpu index).
 fn trampoline_indexed<F: Fn(u32)>(data: *const (), cpu: u32) {
     // SAFETY: `data` points to a valid `F` on the BSP's stack.
     // The scope guarantees `F` outlives this call.
     let f = unsafe { &*(data as *const F) };
     f(cpu);
 }
-
-// ---------------------------------------------------------------------------
-// Delay helper
-// ---------------------------------------------------------------------------
 
 #[cfg(any(feature = "alloc", test))]
 fn validate_cpu_capacity(max_cpus: u16) -> Result<(), MpError> {

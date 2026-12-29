@@ -136,7 +136,6 @@ fn compressed_input_window_cannot_wrap_the_address_space() {
     descriptor.load_addr = u64::MAX - descriptor.loaded_size;
     assert!(descriptor.validate(u64::MAX).is_ok());
     assert_eq!(bootstrap_footprint(&descriptor), Err(LoadError::Bounds));
-    // One byte lower in the address space still wraps the input end.
     descriptor.load_addr = u64::MAX - descriptor.loaded_size - descriptor.stored_size + 1;
     assert_eq!(bootstrap_footprint(&descriptor), Err(LoadError::Bounds));
     descriptor.load_addr -= 1;
@@ -382,7 +381,6 @@ fn unverified_bytes_never_reach_the_decoder() {
     );
 }
 
-/// Records the digest of every measurement.
 struct Log {
     count: AtomicUsize,
     last: core::sync::atomic::AtomicU64,

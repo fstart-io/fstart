@@ -31,7 +31,6 @@ pub enum Error {
 pub struct Policy {
     routing: [u64; 2],
     psp_base: u64,
-    /// MMCONFIG base and bus count, as the BSP has it.
     ecam: (u64, u16),
 }
 impl Policy {
@@ -117,7 +116,6 @@ mod tests {
         msr::testing::{MsrModel, MsrSpace},
     };
 
-    /// Plain registers that check the MCA capability is read before any write.
     struct Cpu(MsrSpace);
     impl MsrModel for Cpu {
         fn read(&mut self, index: u32) -> u64 {
@@ -204,6 +202,6 @@ mod tests {
         let cpu = cpu();
         let policy = Policy::capture(&cpu, 0xfd100000, (0xf800_0000, 64)).unwrap();
         policy.initialize(&cpu, true, thread(true)).unwrap();
-        assert!(!writes(&cpu).iter().any(|(index, _)| *index == 0xc0010074)); // BSP reset was early
+        assert!(!writes(&cpu).iter().any(|(index, _)| *index == 0xc0010074));
     }
 }

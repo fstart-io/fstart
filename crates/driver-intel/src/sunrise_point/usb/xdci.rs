@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native skylake/xdci.c host-only shutdown, before canonical PCI probing.
-//! SHA256 f75934601cd76ea75ede280cdf258c2f3adb191f2446d123bee75d355aaa7f7b.
 use super::{
     DeviceMode, Error, Prepared,
     registers::{Command, Registers, Status},

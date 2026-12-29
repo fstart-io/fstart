@@ -56,7 +56,6 @@ impl SifiveUartConfig {
     }
 }
 
-/// Polled SiFive UART.
 pub struct SifiveUart {
     config: &'static SifiveUartConfig,
 }
@@ -65,7 +64,6 @@ unsafe impl Send for SifiveUart {}
 unsafe impl Sync for SifiveUart {}
 
 impl SifiveUart {
-    /// Construct without touching the UART.
     pub fn new(config: &'static SifiveUartConfig) -> Result<Self, DeviceError> {
         Ok(Self { config })
     }
@@ -89,7 +87,6 @@ impl SifiveUart {
         }
     }
 
-    /// Enable the polled 8-bit UART.
     pub fn init(&mut self) -> Result<(), DeviceError> {
         self.write(REG_DIV, self.config.divisor);
         self.write(REG_TXCTRL, (TXCTRL::TXEN::SET + TXCTRL::TXCNT.val(1)).value);

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A host model of the FCH register spaces for tests: little-endian bytes
-//! per space, the I/O index/data pairs, write-one-to-clear registers, and
-//! a log of every access. [`Fch`] is the [`FchHw`] of a model whose
-//! spaces log in one order, so a test sees the accesses of all windows
-//! as the hardware would.
+//! Host register-space model of the FCH for tests.
 extern crate std;
 use super::{FchHw, acpimmio};
 use crate::window::Window;
@@ -15,7 +11,6 @@ use std::{
     vec::Vec,
 };
 
-/// The register spaces of an FCH model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Space {
     /// Physical MMIO below 4 GiB: the ACPI MMIO, SPI, A-Link-to-AHB.
@@ -127,7 +122,6 @@ impl<'a, S: Spaces, T: Timer> FchHw for Fch<'a, S, T> {
     }
 }
 
-/// The I/O index/data pairs: (index port, data port).
 const PAIRS: [(u16, u16); 4] = [(0xc00, 0xc01), (0x70, 0x71), (0xcd6, 0xcd7), (0xcd8, 0xcdc)];
 fn pair(space: Space, address: u32) -> Option<(u16, bool)> {
     if space != Space::Io {
@@ -191,7 +185,6 @@ impl World {
             .indexed
             .insert((index_port, index), value);
     }
-    /// The writes, in order.
     pub fn writes(&self) -> Vec<(Space, u32, u8, u32)> {
         self.0
             .borrow()
@@ -219,7 +212,6 @@ impl World {
     }
 }
 impl World {
-    /// The model's FCH.
     pub fn fch(&self) -> Fch<'_, Self, ManualTimer> {
         Fch::new(self, ManualTimer::new())
     }

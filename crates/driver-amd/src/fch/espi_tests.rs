@@ -245,10 +245,8 @@ fn malformed_ranges_preflight_and_command_error_stops_connection() {
     );
 }
 
-/// The controller's last window is usable and the one after it is not.
 #[test]
 fn ranges_from_a_later_window_end_with_the_controllers() {
-    // 257 ports: a whole window and the smallest one.
     let later = Config {
         first_io_window: 3,
         keyboard: false,
@@ -258,9 +256,7 @@ fn ranges_from_a_later_window_end_with_the_controllers() {
         }],
         ..config()
     };
-    // A controller with four windows has none after its fourth.
     assert_eq!(windows(&later, Generation::Sandstone), Err(Error::Window));
-    // The last two of sixteen take the range; the last alone does not.
     let last = Config {
         first_io_window: 14,
         ..later
@@ -270,7 +266,6 @@ fn ranges_from_a_later_window_end_with_the_controllers() {
         ..later
     };
     assert_eq!(windows(&beyond, Generation::Tacoma), Err(Error::Window));
-    // A first window the controller does not have, also without ranges.
     let none = Config {
         first_io_window: 4,
         io: &[],

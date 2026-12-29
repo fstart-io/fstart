@@ -77,7 +77,6 @@ const DEFERRED: u64 = (1 << 32) | (1 << 34) | (1 << 37);
 const fn deferred(bank: u32) -> MsrUpdate {
     update(mca_config(bank).index(), 1 << 33, DEFERRED)
 }
-/// The reset MSR table of the vendor CCX code, every thread.
 pub const RESET: &[MsrUpdate] = &[
     update(0x0000001b, 0, 1 << 11),
     update(0xc0010015, 0, 1 << 27),
@@ -119,7 +118,6 @@ pub fn bsp_init(cpu: &impl MsrAccess) {
     cpu.reg(SYSCFG).modify(Syscfg::SMEE::CLEAR);
 }
 
-/// The Picasso parameters of the Family 17h CCX init.
 pub const CCX: Ccx = Ccx {
     mca: Mca {
         // MISC1 of banks 15 and 16.
@@ -142,7 +140,6 @@ pub const CCX: Ccx = Ccx {
     ],
 };
 
-/// Picasso clears the DPM weights.
 pub const CAC_WEIGHTS: CacWeights = [0; CAC_WEIGHT_COUNT];
 
 pub fn mca_init(cpu: &impl MsrAccess, thread: Thread) -> Result<(), Error> {
@@ -150,7 +147,6 @@ pub fn mca_init(cpu: &impl MsrAccess, thread: Thread) -> Result<(), Error> {
         .map_err(|ccx::Error::McaBanks(banks)| Error::McaBanks(banks))
 }
 
-/// Decode the PSP-established memory ceiling without narrowing high RAM to u32.
 pub fn memory_limits(cpu: &impl MsrAccess) -> Result<(u64, Option<u64>), Error> {
     msr::memory_limits(cpu).map_err(|_| Error::MemoryBoundary)
 }

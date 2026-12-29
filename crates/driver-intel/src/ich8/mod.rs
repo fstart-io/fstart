@@ -1,8 +1,4 @@
 //! Intel ICH8 / ICH8-M southbridge driver.
-//!
-//! The pre-console path opens the southbridge LPC/GPIO decode a board needs
-//! for its console. Board devices behind LPC (SuperIOs, docks, ECs) are the
-//! board's, configured from its `main`.
 
 use crate::southbridge::gpio_ich::IchGpio;
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
@@ -25,14 +21,12 @@ pub use crate::southbridge::hda::{
     PinGeoLoc, PinLoc,
 };
 
-/// ICH8/ICH8-M PCI config and RCBA constants.
 // The boards and the platform name them `ich8::ich8::*`.
 #[expect(
     clippy::module_inception,
     reason = "ich8::ich8 is the public path of the southbridge type"
 )]
 pub mod ich8 {
-    // The functions whose ACPI node this chipset emits.
     use fstart_pci::devfn;
     pub const LAN: u8 = devfn(LAN_DEV, LAN_FUNC);
     pub const HDA: u8 = devfn(HDA_DEV, HDA_FUNC);
@@ -218,7 +212,6 @@ mod spi_tests;
 const GPE0_STS_ICH8: u16 = 0x20;
 const GPE0_EN_ICH8: u16 = 0x28;
 
-/// SATA configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct SataConfig {
     pub mode: SataMode,
@@ -237,7 +230,6 @@ pub use crate::southbridge::lpc::{IOTR_HI, IOTR_LO, IoTrapAccess, IoTrapConfig};
 
 pub use crate::southbridge::options::SataMode;
 
-/// USB controller configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct UsbConfig {
     pub ehci: [bool; 2],
@@ -249,10 +241,8 @@ pub use crate::southbridge::lpc::{
     LpcSerialDecode,
 };
 
-/// ICH8 southbridge configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelIch8Config {
-    /// Root Complex Base Address register value.
     pub rcba: u64,
     /// RCBA interrupt router programming, and the `_PRT` it implies.
     ///
@@ -262,13 +252,11 @@ pub struct IntelIch8Config {
     pub pirq: crate::southbridge::pirq::PirqRouting,
     /// Northbridge DMIBAR base address, used as the RCBA upstream RCRB target.
     pub dmibar: u64,
-    /// PIRQ routing (A..H) for PIC mode.
     pub pirq_routing: [u8; 8],
     /// GPE0 enable bits (ICH8 low dword at PMBASE+0x28).
     pub gpe0_en: u32,
     /// GPI event destinations for GPIO0..15.
     pub gpi_routing: [GpiRoute; 16],
-    /// Alternate GPI SMI enable bits.
     pub alt_gp_smi_en: u16,
     /// Enable C4-on-C3 in GEN_PMCON_1 for mobile board power policy.
     pub c4_on_c3: bool,
@@ -276,27 +264,16 @@ pub struct IntelIch8Config {
     pub c5_enable: bool,
     /// Enable C6 exit timing when C5/C6 PMSYNC support is active.
     pub c6_enable: bool,
-    /// LPC fixed and generic I/O decode policy.
     pub lpc_decode: LpcDecodeConfig,
-    /// Optional HD Audio verb table.
     pub hda: Option<HdaConfig>,
-    /// Optional PATA/IDE controller configuration.
     pub ide: Option<IdeConfig>,
-    /// SATA configuration.
     pub sata: Option<SataConfig>,
-    /// USB configuration.
     pub usb: Option<UsbConfig>,
-    /// PCIe root ports 1..6 enabled.
     pub pcie_ports: [bool; 6],
-    /// PCIe root ports implemented as slots.
     pub pcie_slots: [bool; 6],
-    /// PCIe slot power limits for ports 1..6.
     pub pcie_power_limits: [PciePowerLimit; 6],
-    /// I/O trap registers to program.
     pub io_traps: ConstVec<IoTrapConfig, 4>,
-    /// SMBus I/O base.
     pub smbus_base: u16,
-    /// GPIO pad configuration.
     pub gpio: GpioConfig,
     /// C3 latency in microseconds.
     pub c3_latency: u16,
@@ -377,7 +354,6 @@ const fn empty_io_trap() -> IoTrapConfig {
     }
 }
 
-/// Sparse RCBA accessor.
 #[derive(Clone, Copy)]
 struct Rcba {
     base: usize,
@@ -401,10 +377,8 @@ impl Rcba {
     }
 }
 
-/// Intel ICH8 southbridge driver.
 pub struct IntelIch8 {
     config: &'static IntelIch8Config,
-    /// The user options over the board config.
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
     pm: PmIo,
@@ -419,7 +393,6 @@ unsafe impl Send for IntelIch8 {}
 unsafe impl Sync for IntelIch8 {}
 
 impl IntelIch8 {
-    /// The board's SATA config in the user's mode.
     fn sata(&self) -> Option<SataConfig> {
         self.config.sata.map(|sata| SataConfig {
             mode: self.options.sata_mode.unwrap_or(sata.mode),
@@ -502,7 +475,6 @@ impl IntelIch8 {
     }
 
     fn reset_watchdog_and_cmos(&self) {
-        // Disable PCI interrupts.
         self.lpc_regs()
             .command
             .modify(PCI_COMMAND_BITS::INT_DISABLE::SET);
@@ -1242,9 +1214,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
     /// Raminit-era southbridge init: SMBus, PIRQ routes, function disable,
     /// early chipset settings and HPET. DMI follows DRAM initialization.
     fn early_init(&mut self) -> Result<(), ServiceError> {
-        // Bootblock-level SPI, fixed BAR, CMOS/watchdog, LPC decode, and GPIO
-        // setup was already done by pre_console_init(). Avoid replaying those
-        // writes here; early_init is the raminit-era southbridge path.
         self.enable_smbus();
         self.write_pirq_routes();
         self.clear_disabled_device_commands();
@@ -1307,8 +1276,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.poll_vc1()
     }
 
-    /// DRAM-backed ramstage device init: PCIe/PCI bridge, USB, IDE/HDA/SATA,
-    /// LPC ramstage setup, interrupt routing, and I/O traps.
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.early_chipset_settings();
         self.pcie_init();
@@ -1333,7 +1300,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         Ok(())
     }
 
-    /// Lock down write-once southbridge state before payload handoff.
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
@@ -1357,9 +1323,5 @@ impl IntelIch8 {
         unsafe { ich::verify_flash_layout(self.spibar_base(), "intel-ich8", expected) }
     }
 }
-
-// ---------------------------------------------------------------------------
-// ACPI device implementation — ICH8-M southbridge devices
-// ---------------------------------------------------------------------------
 
 mod acpi;

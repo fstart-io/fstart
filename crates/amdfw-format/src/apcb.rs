@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The APCB v2 and v3 container (BIOS directory entries `0x60`/`0x68`) and the
-//! records fstart inspects and edits:
-//! - v2 (Picasso, Zeppelin): GPIO board-ID and SPD slot tables ([`v2`]);
-//! - v3 (Rome, Milan, Genoa, Siena, Venice): ABL token entries ([`token`],
-//!   names in [`names`]) and the DF group's CXL region descriptors (`0xCC`).
-//!
-//! An APCB is a header (`APCB`, its header size, version `0x20` for v2 or
-//! `0x30` for v3, total size, unique instance, byte checksum over `apcb_size`),
-//! groups (`PSPG`, `DFG `, `MEMG`, `TOKN`, ...) and typed entries with a
-//! 16-byte header.
-//!
-//! An APCB v3 the PSP signs carries an HMAC in the `0x100` bytes after its
-//! `apcb_size` ([`HMAC_SIZE`]); the vendors' APCB library treats a tail of one
-//! repeated byte as "no HMAC" and falls back to the byte checksum. Sealing an
-//! edit ([`commit`]) bumps `unique_instance`, recomputes the checksum, and
-//! erases any v3 HMAC tail so no stale HMAC remains.
+//! APCB v2 and v3 container parser/editor (BIOS directory entries `0x60`/`0x68`).
 
 pub mod build;
 pub mod names;
@@ -26,7 +11,6 @@ use core::ops::Range;
 use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-/// The header's signature.
 pub const SIGNATURE: [u8; 4] = *b"APCB";
 /// The APCB v2 container version (Picasso, Zeppelin, Naples).
 pub const VERSION_V2: u16 = 0x20;
@@ -40,14 +24,12 @@ pub const UNIQUE_INSTANCE: usize = 0x0c;
 /// Bytes of the HMAC after `apcb_size` on APCB v3 (`ApcbCalcCheckSumExtended`).
 pub const HMAC_SIZE: usize = 0x100;
 
-/// Container version of an APCB binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Version {
     V2,
     V3,
 }
 
-/// Group IDs.
 pub mod group {
     pub const PSP: u16 = 0x1701;
     pub const CCX: u16 = 0x1702;

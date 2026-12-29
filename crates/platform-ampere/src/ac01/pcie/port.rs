@@ -253,7 +253,6 @@ pub enum Error {
     PipeClockUnstable,
 }
 
-/// A root port that has lanes.
 #[derive(Clone, Copy)]
 pub struct Port {
     pub wrapper: MmioWindow,
@@ -261,7 +260,6 @@ pub struct Port {
     /// The function a card in the slot shows up as while the port's
     /// secondary bus is its own device number.
     pub endpoint: EcamDevice<DwordReads>,
-    /// PCI device ID the port gets.
     pub device_id: u16,
     pub width: LinkWidth,
     pub max_speed: LinkSpeed,
@@ -315,7 +313,6 @@ impl Port {
         self.config.dev() - 1
     }
 
-    /// Set the controller up and start training its link.
     pub fn start(&self, timer: &dyn Timer) -> Result<(), Error> {
         let wrapper = self.wrapper;
         if !wrapper.reg(RESET).is_set(RESET_CTRL::ASSERT) {
@@ -631,7 +628,6 @@ impl Port {
         })
     }
 
-    /// Run `f` while the port's read-only configuration registers take writes.
     fn with_read_only_writable<T>(&self, f: impl FnOnce(&EcamDevice<DwordReads>) -> T) -> T {
         modify(
             &self.config,

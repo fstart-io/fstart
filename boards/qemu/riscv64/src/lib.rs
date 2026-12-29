@@ -4,7 +4,6 @@
 
 pub mod config;
 
-/// QEMU virt board marker.
 pub struct Board;
 
 pub use config::*;

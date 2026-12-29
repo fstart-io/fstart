@@ -1,8 +1,3 @@
-//! The PCI allocator of an Intel board, before it scans.
-//!
-//! The ramstage allocates from it and `fbuild check-acpi` compares the
-//! tables with it, so both see the same free ranges.
-
 use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 use fstart_pci::{PciEcam, PciEcamError, PciFixedBar};
 

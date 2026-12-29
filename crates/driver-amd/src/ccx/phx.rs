@@ -1,16 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Zen 4 cores of the Phoenix die (Phoenix, Phoenix2, Hawk Point):
-//! which silicon the CPUID signature names, the AP release through the SMU's
-//! thread-enable register and the per-thread init the CPU driver runs
-//! ([`thread_init`], the hook of [`super::mp::Fam17hCpu::new`]).
-//!
-//! The init runs on every thread: the reset table
-//! ([`super::tables::phx`]), the prefetchers, the miscellaneous MSRs, the
-//! SoC's choices ([`Policy`]: AVIC, write-combining speculation, SVM, the
-//! CPU watchdog, CC6 and the C-state I/O base), MCA, the CAC weights, the
-//! name string. The steps that set MSRs every thread must agree on run on
-//! each of them and leave the same values: a core's MSRs are written from
-//! both of its threads.
+//! Zen 4 Phoenix / Hawk Point CPUID identity, AP release, and per-thread init.
 use fstart_arch::x86::{
     cpu::msr::{Msr, MsrAccess},
     mp::{CpuIdentity, CpuVendor},
@@ -48,8 +37,6 @@ pub struct Identity {
     pub silicon: Silicon,
 }
 impl Identity {
-    /// The silicon of CPUID(1).EAX `signature`, `None` outside Family 19h
-    /// Models 70h-7Fh or for a base model that is none of the die's.
     pub const fn from_cpuid(signature: u32) -> Option<Self> {
         let cpu = CpuIdentity {
             vendor: CpuVendor::Amd,
@@ -77,7 +64,6 @@ impl Identity {
         }
     }
 
-    /// The logical IDs the reset table is guarded by.
     pub const fn logical_id(&self) -> LogicalId {
         let (revision, core) = match self.silicon {
             Silicon::PhoenixA0 => (logical::PHX_A0, logical::ZEN4_A0),
@@ -140,7 +126,6 @@ impl Package {
             _ => return None,
         })
     }
-    /// The executing CPU's.
     pub fn current() -> Option<Self> {
         Self::from_cpuid(fstart_arch::x86::cpuid(0x8000_0001).1)
     }
@@ -152,27 +137,21 @@ impl Package {
 const THREAD_ENABLE: SmnReg<ThreadEnable::Register> =
     SmnReg::new(crate::smu::THREAD_ENABLE.address());
 
-/// Every AP of `map` (the APOB's, [`crate::apob::phx::core_map`]) in
-/// release order: logical complex, core, thread.
 pub fn launch_order<const N: usize>(
     map: &crate::apob::phx::CoreMap,
 ) -> Result<heapless::Vec<Launch, N>, LaunchError> {
     thread_launch::order(map, 8)
 }
 
-/// Release one AP.
 pub fn release(smn: &impl SmnAccess, ap: Launch) -> bool {
     ap.ccd == 0 && thread_launch::release(smn, THREAD_ENABLE, ap.bit)
 }
 
-/// The SoC's choices for every thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
-    /// CC6 in CSTATE_CONFIG.
     pub cc6: bool,
     /// The I/O range the C-state requests use (`_CST`).
     pub cstate_io_base: u16,
-    /// The CPU watchdog setting; `None` disarms it.
     pub wdt: Option<Wdt>,
     /// The two write-combining speculation bits (LS_CFG3\[30\], \[33\]),
     /// `None` keeps the reset value.
@@ -192,15 +171,10 @@ pub struct Svm {
     pub lock: bool,
 }
 
-/// What every thread runs, from what the BSP found.
 pub struct Threads {
     pub logical_id: LogicalId,
-    /// The weights the SMU reports, loaded on the first thread of each
-    /// core ([`crate::smu::v13_0_4::read_cac_weights`]).
     pub cac_weights: Option<CacWeights>,
-    /// The name string the SMU reports, for CPUID.
     pub name: brand::Name,
-    /// MMIO_CFG_BASE: base and buses.
     pub ecam: (u64, u16),
     pub policy: Policy,
     /// CCP MMIO BAR (`0x13b1_02d8/dc` & `!0xf_ffff`) loaded into
@@ -253,8 +227,6 @@ tock_registers::register_bitfields![u64,
     ]
 ];
 
-/// [`msr::C001_10DD`], [`msr::LS_CFG`] and [`msr::LS_CFG3`] with their
-/// fields.
 const C001_10DD: Msr<C00110dd::Register> = Msr::new(msr::C001_10DD.index());
 const LS_CFG: Msr<LsCfg::Register> = Msr::new(msr::LS_CFG.index());
 const LS_CFG3: Msr<LsCfg3::Register> = Msr::new(msr::LS_CFG3.index());
@@ -340,7 +312,6 @@ mod tests {
             Identity::from_cpuid(0x00a7_0f80).map(|i| i.silicon),
             Some(Silicon::Phoenix2A0)
         );
-        // Picasso, Genoa.
         assert_eq!(Identity::from_cpuid(0x0081_0f81), None);
         assert_eq!(Identity::from_cpuid(0x00a1_0f11), None);
     }

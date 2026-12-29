@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Gen9 DisplayPort SST, HDMI TMDS and board-wired eDP scanout.
-//! Sequences follow libgfxinit's Skylake Power_And_Clocks, Connectors.DDI,
-//! Transcoder and Pipe_Setup.
 
 use crate::gma::ddi::{
     DpTrainingPattern, SKL_DPLL_CTRL2, SKL_DPLL_CTRL2_REG as route, SklDpll, SklDpllPlan,
@@ -34,7 +31,6 @@ mod converter;
 use tock_registers::interfaces::Writeable;
 use tock_registers::{Read, Write, register_bitfields, register_map};
 
-// Gen9 display MMIO offsets (all 32-bit).
 const PWR_WELL: usize = 0x45404;
 const FUSE_STATUS: usize = 0x42000;
 const LCPLL1: usize = 0x46010;

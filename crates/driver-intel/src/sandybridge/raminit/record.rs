@@ -1,6 +1,4 @@
 //! The persisted training (coreboot stores `ramctr_timing` in the MRC cache
-//! as `MRC_CACHE_VERSION` 6). fstart keeps only what the fast-boot path
-//! reads, compactly, so it fits the shared memory-cache journal.
 
 use super::{
     ChannelState, Ctrl, DimmFacts, LaneTimings, NUM_CHANNELS, NUM_LANES, NUM_SLOTRANKS, NUM_SLOTS,
@@ -219,7 +217,6 @@ impl TrainingRecord {
         Some(record)
     }
 
-    /// The controller state the record replays.
     pub fn restore(&self) -> Ctrl {
         let channels = core::array::from_fn(|ch| {
             let mut channel = ChannelState {

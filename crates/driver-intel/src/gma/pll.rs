@@ -1,5 +1,3 @@
-//! Legacy GMCH DPLL helpers, matching libgfxinit's G45 and i945 PLL models.
-
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{Readable, Writeable};
 
@@ -25,12 +23,9 @@ const DPLL_SSC: u32 = DPLL::REFCLK::Ssc.value;
 const FP_N_SHIFT: u32 = 16;
 const FP_M1_SHIFT: u32 = 8;
 
-/// Legacy GMCH DPLL selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LegacyPll {
-    /// DPLL A.
     A,
-    /// DPLL B.
     B,
 }
 
@@ -45,12 +40,9 @@ pub(crate) struct LegacyClock {
     refclk: RefClock,
 }
 
-/// Reference input of a legacy DPLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RefClock {
-    /// The 96 MHz display reference.
     Dref,
-    /// The spread-spectrum input at the given frequency.
     Ssc(u64),
 }
 
@@ -252,7 +244,6 @@ const fn is_pineview(cpu: Cpu) -> bool {
     matches!(cpu, Cpu::Pineview | Cpu::PineviewM)
 }
 
-/// True for CPUs whose display block is the Gen3/i945 generation.
 const fn is_i945_generation(cpu: Cpu) -> bool {
     matches!(
         cpu,
@@ -260,8 +251,6 @@ const fn is_i945_generation(cpu: Cpu) -> bool {
     )
 }
 
-/// Select the legacy PLL limits for a CPU and port, returning `None` for ports
-/// that use a different PLL model (DisplayPort).
 fn select_legacy_limits(cpu: Cpu, port: Port, target_hz: u64) -> Option<Limits> {
     match (cpu, port) {
         (_, Port::DpA | Port::DpB | Port::DpC | Port::DpD | Port::Edp) => None,
@@ -278,12 +267,10 @@ fn select_legacy_limits(cpu: Cpu, port: Port, target_hz: u64) -> Option<Limits> 
     }
 }
 
-/// Find the best legacy PLL tuple for a mode and port.
 pub(crate) fn find_legacy_clock(cpu: Cpu, port: Port, mode: Mode) -> Result<LegacyClock, GmaError> {
     find_legacy_clock_with_ref(cpu, port, mode, RefClock::for_port(port, None))
 }
 
-/// [`find_legacy_clock`] from an explicit reference clock.
 pub(crate) fn find_legacy_clock_with_ref(
     cpu: Cpu,
     port: Port,
@@ -435,7 +422,6 @@ fn calculate_clock(
     best.map(|(clock, _)| clock).ok_or(GmaError::PllNoSolution)
 }
 
-/// Program and enable a legacy GMCH DPLL.
 pub(crate) fn program_legacy_pll(
     mmio: &Mmio,
     cpu: Cpu,
@@ -522,35 +508,21 @@ fn encode_legacy_dpll(cpu: Cpu, port: Port, clock: LegacyClock) -> u32 {
     mode_bits | DPLL_VGA_MODE_DIS | pulse_phase | encoded_p2 | (encoded_p1 << p1_shift)
 }
 
-/// Data-only operation needed to update one legacy PLL register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PllRegisterOp {
-    /// Clear selected register bits.
-    ClearBits {
-        /// MMIO register offset.
-        register: usize,
-        /// Bits to clear.
-        mask: u32,
-    },
+    ClearBits { register: usize, mask: u32 },
 }
 
-/// Data-only libgfxinit-style release plan for one legacy GMCH DPLL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LegacyPllReleasePlan {
-    /// PLL being released.
     pub pll: LegacyPll,
-    /// DPLL control register.
     pub dpll_register: usize,
-    /// FP0 register paired with the PLL.
     pub fp0_register: usize,
-    /// FP1 register paired with the PLL.
     pub fp1_register: usize,
-    /// Ordered register operations for the release path.
     pub ops: [Option<PllRegisterOp>; 1],
 }
 
 impl LegacyPllReleasePlan {
-    /// Build the release plan used before reprogramming or after port off.
     pub const fn for_pll(pll: LegacyPll) -> Self {
         let (dpll_register, fp0_register, fp1_register) = pll_regs(pll);
         Self {
@@ -566,7 +538,6 @@ impl LegacyPllReleasePlan {
     }
 }
 
-/// Disable a legacy GMCH DPLL.
 pub(crate) fn disable_legacy_pll(mmio: &Mmio, pll: LegacyPll) {
     if let Some(op) = LegacyPllReleasePlan::for_pll(pll).ops[0] {
         apply_pll_register_op(mmio, op);
@@ -655,17 +626,13 @@ mod tests {
 
     #[test]
     fn selects_g45_dual_lvds_limits_at_libgfxinit_threshold() {
-        // Below the 95 MHz dual-channel threshold: single-channel limits.
         let single = select_legacy_limits(Cpu::G45, Port::Lvds, 94_999_999).unwrap();
         assert_eq!((single.p_min, single.p_max, single.p1_max), (28, 112, 8));
-        // At or above it: dual-channel limits.
         let dual = select_legacy_limits(Cpu::G45, Port::Lvds, LVDS_DUAL_THRESHOLD_HZ).unwrap();
         assert_eq!((dual.p_min, dual.p_max, dual.p1_max), (14, 56, 6));
         assert_eq!((dual.p2_fast, dual.p2_slow), (7, 7));
-        // GM965 keeps the i9xx limits regardless of dot clock.
         let gm965 = select_legacy_limits(Cpu::Gm965, Port::Lvds, 200_000_000).unwrap();
         assert_eq!((gm965.p_min, gm965.p_max), (7, 98));
-        // VGA still uses the analog limits.
         let vga = select_legacy_limits(Cpu::G45, Port::Vga, 65_000_000).unwrap();
         assert_eq!((vga.m1_min, vga.p_max), (18, 80));
     }
@@ -696,7 +663,6 @@ mod tests {
             encode_legacy_dpll(Cpu::I945GM, Port::Lvds, clock) & DPLL_SSC,
             DPLL_DREFCLK
         );
-        // No VBT keeps the libgfxinit default.
         assert_eq!(
             RefClock::for_port(Port::Lvds, None),
             RefClock::Ssc(96_000_000)

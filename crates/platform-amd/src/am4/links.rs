@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The NBIO and the links of the AM4 I/O die: one NBIO and one DXIO unit.
-//! The trained links are kept for the steps after enumeration.
 use super::Engines;
 use super::init::{Context, Die};
 use crate::iod::Variant;
@@ -28,26 +26,20 @@ use fstart_pci::{PciAddress, PciEcam};
 use tock_registers::interfaces::{Readable, Writeable};
 
 const SMU_BAR: u64 = 1 << 20;
-/// UMC channels of the die.
 const CHANNELS: u8 = 2;
 const IOAPIC_BAR: u64 = 0x1000;
 /// The state machine trains the links; the vendor waits without a bound.
 const DXIO_TIMEOUT_US: u32 = 30_000_000;
 
-/// A board's links beyond its engines.
 #[derive(Clone, Copy)]
 pub struct Links {
-    /// What the board does with its GPIOs at a DXIO reset request.
     pub resets: &'static [ResetAction],
-    /// `device << 16 | vendor` of the die's functions, and of its HD audio.
+    /// `device << 16 | vendor` for die functions and HD audio.
     pub subsystem: (u32, u32),
-    /// Cold-boot verbs keyed by the onboard codec vendor/device ID.
     pub hda_verbs: &'static [ssp::am4::VerbStream],
-    /// Each bridge's port.
     pub port: fn(PciAddress) -> PortPolicy,
 }
 
-/// The fabric's own init, with the memory channels the APOB lists.
 pub(super) fn fabric(ctx: &Context) {
     df::ssp::init(
         &ctx.df,
@@ -58,8 +50,6 @@ pub(super) fn fabric(ctx: &Context) {
     );
 }
 
-/// The NBIO's base init and its BARs, the PSP's among them; the NBIO and
-/// where its IOAPIC is.
 pub(super) fn nbio(
     ctx: &mut Context,
     hda_verbs: &[ssp::am4::VerbStream],
@@ -115,7 +105,6 @@ pub(super) fn nbio(
     Ok((nbio, ioapic))
 }
 
-/// Train the board's `engines`.
 pub(super) async fn train<V: Variant>(
     die: &mut Die,
     engines: &Engines,
@@ -183,7 +172,6 @@ pub(super) async fn train<V: Variant>(
     Ok(ports)
 }
 
-/// The IOMMU's BAR and settings; [`pci_done`] enables it.
 fn iommu(ctx: &mut Context, nbio: &Nbio<Pci>) -> Result<(), &'static str> {
     let base = ctx
         .non_pci
@@ -201,7 +189,6 @@ fn capability(ctx: &Context) -> iommu::Capability<fstart_driver_amd::window::Con
     unsafe { iommu::Capability::on_bus(ctx.pci, 0, 0) }
 }
 
-/// PCI is enumerated: the ports' power, clocks and errors, then the locks.
 pub(super) fn pci_done(die: &Die, ports: &TrainedPorts, links: &Links, pci: &PciEcam) {
     let Die { ctx, nbio, .. } = die;
     let (clocks, pcie) = ports.pcie_init(nbio, links.port);

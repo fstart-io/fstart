@@ -110,14 +110,12 @@ impl Descriptor {
             ..Self::pcie(start_lane, end_lane, 0, 0)
         }
     }
-    /// The port with `attached` on it.
     pub const fn attached(self, attached: &'static fstart_core::smbios::Attached<'static>) -> Self {
         Self {
             attached: Some(attached),
             ..self
         }
     }
-    /// The number of lanes.
     pub const fn width(&self) -> u8 {
         let (low, high) = self.lanes();
         high - low + 1

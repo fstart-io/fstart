@@ -1,5 +1,3 @@
-//! Concrete QEMU plans: what is common to the machines. The device tree and
-//! BL33 machines are in [`xip`], the x86 one in [`q35`].
 extern crate std;
 use crate::facts::{VirtBoardFacts, VirtMachine};
 use fstart_core::{MemoryRegion, RegionKind, hstr};
@@ -60,7 +58,6 @@ fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(ToString::to_string).collect()
 }
 
-/// Fixed heap and stack at the top of the writable reservation, stack last.
 fn stack_heap(writable: Span, stack_size: u64, heap_size: u64) -> Result<(Span, Span), String> {
     let stack = span(
         writable
@@ -259,7 +256,6 @@ mod tests {
                 },
             )
             .unwrap();
-            // Q35 now carries an `smm` producer unit ahead of the stage.
             let unit = plan.units.iter().find(|u| u.name == "stage").unwrap();
             let UnitOutput::Executable {
                 expectations,
@@ -287,8 +283,6 @@ mod tests {
             }
             assert!(plan.ffs_assembly().unwrap().payload.is_none());
             assert!(plan.inputs.is_empty());
-            // Stack and heap stay inside the writable reservation with the
-            // heap directly below the stack at its top.
             let writable = layout.region(Kind::Writable).unwrap();
             let stack = layout.region(Kind::Stack).unwrap();
             let heap = layout.region(Kind::Heap).unwrap();
@@ -363,14 +357,12 @@ mod tests {
     }
 
     #[test]
-    // The machines with the legacy Linux defaults are a list of one.
     #[expect(
         clippy::single_element_loop,
         reason = "the machines with the legacy Linux defaults are a list of one"
     )]
     fn new_machine_payload_selection_matches_legacy_contract() {
         use fstart_core::layout::{Layout, RegionKind as Kind};
-        // SBSA has no Linux payload; q35 rejects direct Linux like the legacy plan.
         for (machine, payload) in [(VirtMachine::Sbsa, "linux"), (VirtMachine::Q35, "linux")] {
             assert!(
                 resolve(
@@ -383,8 +375,6 @@ mod tests {
                 .is_err()
             );
         }
-        // q35 UEFI keeps the legacy empty payload config: no kernel, DTB or
-        // firmware files, only the OpenSBI firmware on the RISC-V machines.
         let uefi = resolve(
             VirtMachine::Q35,
             BuildSelection {
@@ -400,8 +390,6 @@ mod tests {
         assert!(payload.firmware.is_none());
         assert!(uefi.inputs.is_empty());
         for machine in [VirtMachine::SifiveU] {
-            // The legacy Linux defaults survive: kernel plus OpenSBI firmware
-            // at the historic DRAM addresses with the SIF0 bootargs.
             let linux = resolve(
                 machine,
                 BuildSelection {
@@ -432,7 +420,6 @@ mod tests {
             };
             let layout = Layout::parse(&expectations.descriptor.as_ref().unwrap().bytes).unwrap();
             assert_eq!(layout.region(Kind::DeviceTree).unwrap().base, 0x8f00_0000);
-            // UEFI keeps the OpenSBI firmware file like the legacy override.
             let uefi = resolve(
                 machine,
                 BuildSelection {

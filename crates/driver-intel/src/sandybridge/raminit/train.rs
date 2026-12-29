@@ -66,7 +66,6 @@ fn set_bit(seq: &mut [u32], off: usize, value: bool) {
     }
 }
 
-/// coreboot `get_longest_zero_run_bm`.
 fn longest_zero_run(seq: &[u32], sz: usize) -> ZeroRun {
     let (mut bl, mut bs, mut ls) = (0usize, 0usize, 0usize);
     for i in 0..2 * sz {
@@ -262,7 +261,6 @@ impl Raminit {
         t.io_latency -= min;
     }
 
-    /// coreboot `receive_enable_calibration`.
     pub(super) fn receive_enable_calibration(&mut self) -> TrainResult {
         for (ch, rank) in self.c.all_ranks() {
             self.io.wait(ch);
@@ -544,7 +542,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `jedec_write_leveling`.
     fn jedec_write_leveling(&mut self) -> TrainResult {
         self.disable_refresh_machine();
         for (ch, rank) in self.c.all_ranks() {
@@ -641,7 +638,6 @@ impl Raminit {
         self.mch.training_mod.set(0);
     }
 
-    /// coreboot `write_training`.
     pub(super) fn write_training(&mut self) -> TrainResult {
         // DEC_WRD is needed by the write flyby algorithm.
         for ch in self.c.populated_channels() {
@@ -856,7 +852,6 @@ impl Raminit {
         }
     }
 
-    /// coreboot `read_mpr_training`.
     pub(super) fn read_mpr_training(&mut self) -> TrainResult {
         let mut falling = [[[0i32; NUM_LANES]; NUM_SLOTRANKS]; NUM_CHANNELS];
         let mut rising = falling;
@@ -975,7 +970,6 @@ impl Raminit {
         Ok(edges)
     }
 
-    /// coreboot `aggressive_read_training`.
     pub(super) fn aggressive_read_training(&mut self) -> TrainResult {
         let mut falling = [[[0i32; NUM_LANES]; NUM_SLOTRANKS]; NUM_CHANNELS];
         let mut rising = falling;
@@ -1108,7 +1102,6 @@ impl Raminit {
         Ok(())
     }
 
-    /// coreboot `normalize_training`.
     pub(super) fn normalize_training(&mut self) {
         for (ch, rank) in self.c.all_ranks() {
             let lanes = self.c.lanes;
@@ -1217,7 +1210,6 @@ impl Raminit {
     }
 }
 
-/// coreboot `get_dqs_flyby_adjust`.
 fn dqs_flyby_adjust(val: u64) -> i32 {
     if val == u64::MAX {
         return 0;

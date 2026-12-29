@@ -1,22 +1,4 @@
-//! Secondary FCHs: Naples dies 1..7 and the Rome/Milan socket-1 FCH
-//! (FCH_SP3 §4).
-//!
-//! # Access
-//!
-//! Everything the donors do on a secondary FCH is ACPI-MMIO/PM or SMN
-//! except the A-Link (ABCFG) program, which needs the `CD8h/CDCh` I/O
-//! ports of that FCH. So:
-//!
-//! - ACPI-MMIO/PM through the FCH's SMN view ([`acpimmio::SMN_BASE`] on its
-//!   die/socket bus), or, as the donors do, an ALTMMIO relocation
-//!   ([`relocate`]) when byte-only registers (IOMUX) must be written;
-//! - the A-Link program and PMIO with the DF legacy I/O route pointed at the
-//!   FCH ([`with_legacy_io`], D18F0xC0/C4) for the duration only.
-//!
-//! The secondary's [`FchHw`] is built by the caller: `acpi` = its window,
-//! `io` = the host ports (routed while needed), `bus` = its root bus. Bus
-//! discovery is the DF's (`crate::df`): D(18+n)F0x84 on Naples, the IOMS3
-//! FICAA read (`D19F4x5C = 001B0085h`) on Rome/Milan (§4.2).
+//! Secondary FCHs: Naples dies 1..7 and Rome/Milan socket-1 FCH (FCH_SP3 §4).
 
 use crate::fch::acpimmio::PM_AB_REG_BAR;
 use fstart_pci::{ConfigRegionAccess, PciAddress};
@@ -72,7 +54,6 @@ pub fn relocate<I: Window>(io: &I, base: u32) {
     acpimmio::relocate(&PmIo(io), base);
 }
 
-/// Naples secondary die policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NaplesDie {
     /// Die 1..7 (socket 1 = 4..7).

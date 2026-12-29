@@ -1,11 +1,7 @@
-//! CPU PCI Express graphics root-port slot policy and R/WO capabilities.
-
 use fstart_pci::ecam::EcamDevice;
 
-/// Per-port policy for Haswell CPU PEG root ports (`00:01.0`..`00:01.2`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Peg {
-    /// True when the downstream device is soldered onboard (slot not implemented).
     pub onboard: bool,
     /// Physical slot number (`1..=8191`); `0` defaults to `port_index + 1`.
     pub physical_slot: u16,
@@ -16,7 +12,6 @@ pub struct Peg {
 }
 
 impl Peg {
-    /// Default 75 W numbered add-in slot policy.
     pub const DEFAULT: Self = Self {
         onboard: false,
         physical_slot: 0,
@@ -44,8 +39,6 @@ impl Peg {
     }
 }
 
-/// Apply slot capabilities, error clears, and link tuning to enabled PEG ports,
-/// hiding ports configured as `None` in `DEVEN` (`00:00.0 + 0x54`).
 pub(super) fn setup(ports: &[Option<Peg>; 3]) {
     let host = EcamDevice::new(0, 0, 0);
     for (n, policy) in ports.iter().enumerate() {

@@ -1,9 +1,4 @@
-//! `fbuild blobs`: fill a blob directory from a vendor flash image with
-//! the files the board's firmware tables name, at the paths `--blobs`
-//! builds read them from. The extraction belongs to the image format
-//! whose table namespace the board declares
-//! ([`fstart_image_build::donor`]); this module writes the files and
-//! their receipt.
+//! Extract vendor firmware blobs from a donor image (`fbuild blobs`).
 use crate::{board_manifest::BoardManifest, profile_source::ProfileSource};
 use sha2::{Digest, Sha256};
 use std::{

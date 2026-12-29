@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! GMKtec K11: a Ryzen 9 8945HS (Hawk Point, FP7) mini PC with an IT8613E
-//! Super I/O on eSPI. See `docs/amd-phoenix.md`.
-//!
-//! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
-//! through link training ([`pcie`]) to the payload.
+//! Super I/O on eSPI.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 mod audio;
 pub mod pcie;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 use fstart_driver_amd::fch::{

@@ -1,12 +1,3 @@
-//! ASPEED build plans.
-//!
-//! AST2400, AST1250 and AST2500: the bootblock executes SPI flash in place
-//! from the reset vector,
-//! with its data, stack and heap in the on-chip SRAM. Once DRAM is up it
-//! loads the main stage into DRAM, which boots the payload. The FFS is
-//! packed behind the bootblock inside the 16 MiB the boot-time 3-byte
-//! address mode reaches; the composite image is padded to the whole flash
-//! part.
 extern crate std;
 use crate::facts::{AspeedBoardFacts, AspeedEmulator, AspeedSoc, BoardFacts};
 use crate::layout::{FIRMWARE_WINDOW_SIZE, FLASH_BASE, FLASH_CONSOLE, FLASH_CONSOLE_SIZE, Layout};
@@ -260,8 +251,6 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     Ok(plan)
 }
 
-/// DRAM up to the end of the main stage: what every accepted DRAM
-/// configuration provides.
 fn main_dram(soc: &Layout) -> MemoryRegion {
     MemoryRegion {
         name: hstr("dram"),
@@ -271,8 +260,6 @@ fn main_dram(soc: &Layout) -> MemoryRegion {
     }
 }
 
-/// Link the main stage into its DRAM window, with the handoff page below
-/// it reserved.
 fn main_stage(
     name: &str,
     soc: &Layout,
@@ -306,10 +293,7 @@ fn main_stage(
     })
 }
 
-/// How `emulator` runs the image.
 fn run(emulator: AspeedEmulator, facts: &BoardFacts) -> Result<RunRecipe, String> {
-    // The machines execute the composite SPI image in place, with a flash
-    // part of the board's CE0 size as their FMC model.
     let machine = match emulator {
         AspeedEmulator::PalmettoBmc => "palmetto-bmc",
         AspeedEmulator::Ast2500Evb => "ast2500-evb",

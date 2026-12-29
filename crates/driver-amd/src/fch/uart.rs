@@ -46,7 +46,6 @@ register_bitfields![u8,
     SoftwareReset [UART OFFSET(0) NUMBITS(1) []]
 ];
 
-/// Power UART `n` and route its pads to the UART (CTS/RXD/RTS/TXD).
 pub fn enable<H: FchHw>(hw: &H, n: u8) {
     let (dev, first) = UART[usize::from(n)];
     (first..first + 4).for_each(|pin| gpio::configure(hw.acpi(), &Pad::mux(Pin(pin), 0)));
@@ -74,12 +73,10 @@ pub fn prepare_mmio<H: FchHw>(hw: &H, n: u8) {
     fstart_core::services::Timer::delay_us(hw.timer(), 100);
 }
 
-/// Set the legacy decode register (0 turns all legacy UART ranges off).
 pub fn set_legacy_decode<H: FchHw>(hw: &H, value: u16) {
     hw.mmio().reg::<u16, ()>(LEGACY_DECODE).set(value);
 }
 
-/// The af50 bits in the `FEDC_0000h` block.
 pub(crate) fn env<H: FchHw>(hw: &H) {
     update::<u8, _>(hw.mmio(), MISC_10, 0, 0x02);
     update::<u8, _>(hw.mmio(), MISC_30, 0, 0x02);

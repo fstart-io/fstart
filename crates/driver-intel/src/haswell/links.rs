@@ -1,9 +1,3 @@
-//! Haswell DMI, EPBAR, VCU mailbox, and ULT power-sharing link setup.
-//!
-//! PCH RCBA accesses go through `crate::southbridge::rcba_window(rcba_base)`
-//! using the base passed from board/platform configuration so this module has
-//! no compile-time coupling to any southbridge driver.
-
 use super::system_agent::{DMI, EP, dmi, ep, mch};
 use crate::southbridge::rcba_window;
 use fstart_core::services::ServiceError;
@@ -68,7 +62,6 @@ fn sharing_levels(p: u32, ext: u32) -> (u32, u32) {
     (fields(p), ((p >> 18) & 31) | (fields(ext) << 8))
 }
 
-/// ULT C9/C10 voltage, 24 MHz wake clock calibration, and PMSYNC power sharing.
 fn sharing_policy(
     mut issue: impl FnMut(u32, Option<u32>) -> Result<u32, ServiceError>,
 ) -> Option<(u32, u32)> {
@@ -182,7 +175,6 @@ pub(super) fn early_dmi(rcba_base: u32) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// Program EPBAR/DMIBAR/PEG internal link topology after DRAM init.
 pub(super) fn topology(lp: bool, rcba_base: u32) -> Result<(), ServiceError> {
     let e = ep();
     let d = dmi();

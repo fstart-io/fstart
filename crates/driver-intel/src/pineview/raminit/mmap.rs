@@ -1,16 +1,9 @@
 //! Memory map configuration: DRA/DRB, TOLUD/TOM/TOUUD/GBSM/BGSM/TSEG.
-//!
-//! Ported from coreboot `sdram_mmap()`, `sdram_dradrb()`,
-//! `sdram_mmap_regs()`.
 
 use super::SysInfo;
 use crate::pineview::regs::{MchBar, hostbridge, mchbar};
 use fstart_pci::ecam;
 
-/// Initial memory map setup before JEDEC init.
-///
-/// Ported from coreboot `sdram_mmap()`. Uses lookup tables indexed
-/// by dimm_config rather than computing from geometry.
 pub fn sdram_mmap(si: &SysInfo, mch: &MchBar) {
     let hb = ecam::EcamDevice::new(0, 0, 0);
     let cfg = si.dimm_config[0] as usize;
@@ -247,9 +240,6 @@ pub fn sdram_mmap(si: &SysInfo, mch: &MchBar) {
     fstart_log::info!("raminit: memory map configured (dimm_config={})", cfg);
 }
 
-/// Program DRA (DRAM Row Attributes) and DRB (DRAM Row Boundary).
-///
-/// Ported from coreboot `sdram_dradrb()`.
 pub fn sdram_dradrb(si: &mut SysInfo, mch: &MchBar) {
     // DRA lookup table: [banks][width][cols-9][rows-12] → dra encoding.
     static DRATAB: [[[[u8; 4]; 2]; 2]; 2] = [
@@ -301,7 +291,6 @@ pub fn sdram_dradrb(si: &mut SysInfo, mch: &MchBar) {
     }
     mch.write32(mchbar::C0DRA01, c0dra);
 
-    // Program CKE for populated ranks.
     let mut rank_bits: u8 = 0;
     for r in 0..super::RANKS_PER_CHANNEL {
         let dimm_idx = r / 2;
@@ -316,14 +305,12 @@ pub fn sdram_dradrb(si: &mut SysInfo, mch: &MchBar) {
     let v = mch.read8(mchbar::C0CKECTRL + 2);
     mch.write8(mchbar::C0CKECTRL + 2, (v & !0xF0) | (rank_bits << 4));
 
-    // Single-DIMM CKE optimization.
     let only_a = si.dimm_populated(0) && !si.dimm_populated(1);
     let only_b = !si.dimm_populated(0) && si.dimm_populated(1);
     if only_a || only_b {
         mch.setbits32(mchbar::C0CKECTRL, 1 << 0);
     }
 
-    // Program DRBs.
     let mut c0drb: u16 = 0;
     si.channel_capacity[0] = 0;
     for r in 0..super::RANKS_PER_CHANNEL {
@@ -357,9 +344,6 @@ pub fn sdram_dradrb(si: &mut SysInfo, mch: &MchBar) {
     );
 }
 
-/// Program memory-mapped registers: TOLUD, TOM, TOUUD, GBSM, BGSM, TSEG.
-///
-/// Full port from coreboot `sdram_mmap_regs()`.
 pub fn sdram_mmap_regs(si: &SysInfo, _mch: &MchBar) {
     let hb = ecam::EcamDevice::new(0, 0, 0);
     let ggc = hb.read16(hostbridge::GGC);
@@ -403,7 +387,6 @@ pub fn sdram_mmap_regs(si: &SysInfo, _mch: &MchBar) {
     hb.write32(hostbridge::BGSM, gttbase << 20);
     hb.write32(hostbridge::TSEG, tsegbase << 20);
 
-    // ESMRAMC: 1M TSEG + enable.
     let v = hb.read8(hostbridge::ESMRAMC);
     hb.write8(hostbridge::ESMRAMC, (v & !0x07) | (1 << 0));
 

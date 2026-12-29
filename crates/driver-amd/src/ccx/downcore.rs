@@ -1,21 +1,4 @@
-//! Downcore and SMT-off policy (CCX_SP3 §3.6, decompiler-only).
-//!
-//! Requests are written to SMU::PWR::SOFT_DOWNCORE / THREAD_CONFIGURATION
-//! of each die (Naples) or CCD (Rome/Milan) and committed with SMU message
-//! 1; they take effect after a warm reset, which the platform performs.
-//! Going back to the full topology needs a cold reset (Milan also sets CMOS
-//! 0x72/0x73 index 0x0d bit 1, "discard memory context"); that bookkeeping
-//! is the platform's.
-//!
-//! AGESA's validity rules are kept: a unit that already has fewer than 8
-//! cores is left alone ("already down cored"), as is a request equal to the
-//! current topology, and invalid modes are rejected (it logs event
-//! 0x8000102 and continues; here the caller gets the error).
-//!
-//! Milan's donor goes through SMU services (+0x8 downcore base, +0x3c SMT,
-//! +0xc/+0x14 1-CCD modes) that are not decoded; this uses the CCD
-//! SMU::PWR registers as on Rome (Oxide's public `ccd.h` lists them for
-//! Zen 3) and does not offer the 1-CCD modes.
+//! Downcore and SMT-off policy via SMU::PWR::SOFT_DOWNCORE / THREAD_CONFIGURATION (CCX_SP3 §3.6).
 
 use fstart_pci::ConfigRegionAccess;
 use heapless::Vec;
@@ -33,7 +16,6 @@ pub struct CoreMode {
     pub ccx1: u8,
 }
 
-/// Enabled CCDs per socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CcdMode {
     /// Desktop one-CCD mode (MTS PEI 0x09d9dbab, VMR PEI 0x09dac155).
@@ -56,7 +38,6 @@ impl CcdMode {
     }
 }
 
-/// The downcore/SMT request. Default: full topology, SMT on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DowncorePolicy {
     pub ccds: Option<CcdMode>,
@@ -76,11 +57,8 @@ impl Default for DowncorePolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DowncoreError {
-    /// The core mode does not exist for this generation or package.
     CoreMode(CoreMode),
-    /// The requested number of CCDs is unsupported on this package.
     CcdMode,
-    /// More than [`MAX_UNITS`] units.
     TooManyUnits,
     Smu(SmuError),
 }
@@ -129,7 +107,6 @@ pub struct Unit {
     pub die: u8,
     /// Physical CCD (Rome/Milan); 0 on Naples.
     pub ccd: u8,
-    /// Current THREAD_CONFIGURATION.
     pub thread_cfg: u32,
 }
 
@@ -155,7 +132,6 @@ pub struct Write {
 /// Most units: 2 sockets × 8 CCDs.
 pub const MAX_UNITS: usize = 16;
 
-/// The register writes for `policy`; empty if nothing changes.
 pub fn plan(
     generation: Silicon,
     policy: &DowncorePolicy,
@@ -213,7 +189,6 @@ pub fn plan(
     Ok(writes.collect())
 }
 
-/// Write `writes` (all on this SMN) and commit them with SMU message 1.
 pub fn commit<P, M>(smn: &Smn<P>, smu: &M, writes: &[Write]) -> Result<(), DowncoreError>
 where
     P: ConfigRegionAccess,
@@ -252,7 +227,6 @@ mod tests {
 
     #[test]
     fn plan_rules() {
-        // Milan CCDs 0 (8 cores, SMT), 2 (6 cores: already down cored).
         let units = [
             Unit {
                 socket: 0,
@@ -277,7 +251,6 @@ mod tests {
         assert_eq!((w[0].addr, w[0].set), (0x3008_1020, 0x80));
         assert_eq!((w[1].addr, w[1].set), (0x3008_101c, 0x200));
         assert_eq!(w[2].addr, 0x3008_101c + 2 * 0x0200_0000);
-        // Nothing to do by default or when the request is the topology.
         assert!(
             plan(Gn, &DowncorePolicy::default(), &units)
                 .unwrap()

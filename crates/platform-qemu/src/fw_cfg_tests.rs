@@ -1,5 +1,3 @@
-//! fw_cfg checks with a byte-stream transport.
-
 extern crate std;
 
 use super::*;

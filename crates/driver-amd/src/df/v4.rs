@@ -1,25 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! DF4, the Data Fabric of the RS I/O die (Genoa, Siena): one node per
-//! socket whose root bridges are its IOS (I/O stops), each with a fixed
-//! fabric ID. DF4 moved the routing registers and the indirect access pair
-//! (openSIL `SilFabricRegistersDfX.h`; Siena FabricRsPei and
-//! AmdSocSp5RsPei, instruction-checked):
-//!
-//! | | DF2/DF3 | DF4 |
-//! |---|---|---|
-//! | FICAA/FICAD | F4x5C/F4x98, register\[10:2\] | F4x8C/F4xB8, register\[10:1\] |
-//! | bus maps | F0xA0 | F0xC80 base, F0xC84 limit |
-//! | VGA | F0x80 | F0xC08 |
-//! | I/O | F0xC0/F0xC4 | F0xD00/F0xD04, base\[28:16\] |
-//! | MMIO | F0x200 | F0xD80 base, D84 limit, D88 control, D8C \[55:48\] |
-//! | DRAM | F0x110 | F7xE00 base, E04 limit, E08 control |
-//!
-//! The PSP leaves the bus maps; the x86 routes MMIO and I/O itself, with
-//! the planner of the earlier fabrics ([`super::plan`]) and [`program`].
-//! The Phoenix die's one node has the same layout with half the MMIO rules
-//! and no address extension ([`MmioRules`]). Its PSP leaves the bus maps
-//! and an I/O route, but no MMIO route: the x86 routes MMIO there too,
-//! with [`program_rules`].
+//! DF4 (Genoa, Siena, Phoenix) Data Fabric registers, routing, and DRAM map (openSIL `SilFabricRegistersDfX.h`).
 
 use core::marker::PhantomData;
 use fstart_pci::{ConfigRegionAccess, ConfigRegister};
@@ -169,7 +149,6 @@ pub const IOS_DISABLE: SmnReg<IosDisable::Register> = SmnReg::new(0x5d27c);
 
 /// The IOS with the FCH: the primary root bridge.
 pub const PRIMARY_IOS: u8 = 2;
-/// The IOS of one socket.
 pub const IOS_COUNT: u8 = 4;
 /// The fabric ID of IOS 0; IOS `n` is `+ n`, a socket's `+ socket << 8`.
 const IOS0_FABRIC_ID: u16 = 0x20;
@@ -203,7 +182,6 @@ impl<P: ConfigRegionAccess> Df<P> {
         self.config(reg.function(), reg.register())
     }
 
-    /// The register of fabric instance `instance`.
     pub fn instance<R: RegisterLongName>(&self, reg: DfReg<R>, instance: u8) -> Instance<'_, P, R> {
         Instance {
             df: self,
@@ -216,7 +194,6 @@ impl<P: ConfigRegionAccess> Df<P> {
     }
 }
 
-/// An instance's register: FICAA, then FICAD.
 pub struct Instance<'a, P, R: RegisterLongName> {
     df: &'a Df<P>,
     selector: tock_registers::fields::FieldValue<u32, Ficaa::Register>,
@@ -255,7 +232,6 @@ pub fn program<P: ConfigRegionAccess>(df: &Df<P>, mmio: &[MmioRoute], io: &[IoRo
     program_windows(df, RS_MMIO, mmio, io, false, IO_PAIRS);
 }
 
-/// [`program`] on a node with the MMIO rules `rules`.
 pub fn program_rules<P: ConfigRegionAccess>(
     df: &Df<P>,
     rules: MmioRules,
@@ -348,7 +324,6 @@ impl Ios {
     pub const fn fabric_id(self, socket: u8) -> u16 {
         (socket as u16) << 8 | (IOS0_FABRIC_ID + self.index as u16)
     }
-    /// The fabric instance of the IOS's IOMS.
     pub const fn instance(self) -> u8 {
         IOS0_INSTANCE + self.index
     }
@@ -357,7 +332,6 @@ impl Ios {
     }
 }
 
-/// Every IOS of a socket.
 pub const IOS: [Ios; IOS_COUNT as usize] = [
     Ios { index: 0 },
     Ios { index: 1 },
@@ -387,7 +361,6 @@ pub fn present_ios(disable: u32) -> Option<Vec<Ios, { IOS_COUNT as usize }>> {
     )
 }
 
-/// An enabled CfgAddressMap pair: its segment, buses and destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BusRoute {
     pub segment: u8,
@@ -413,7 +386,6 @@ pub enum Error {
 }
 
 impl BusRoute {
-    /// Decode a CfgAddressMap pair; `None` if it is unused (no enable).
     pub fn decode(base: u32, limit: u32) -> Result<Option<Self>, Error> {
         if base == u32::MAX || limit == u32::MAX {
             return Err(Error::Unavailable);
@@ -550,7 +522,6 @@ pub fn system_root_bridges(
     Ok(roots)
 }
 
-/// The bus maps of node `df`, in pair order.
 pub fn bus_routes<P: fstart_pci::ConfigRegionAccess>(
     df: &Df<P>,
 ) -> Result<Vec<BusRoute, { CONFIG_PAIRS as usize }>, Error> {
@@ -570,7 +541,6 @@ pub(super) fn bus_routes_with<P: ConfigRegionAccess, const N: usize>(
         let base = df.reg(CONFIG_BASE.at(pair, CONFIG_STRIDE)).get();
         let limit = df.reg(CONFIG_LIMIT.at(pair, CONFIG_STRIDE)).get();
         if let Some(route) = decode(base, limit)? {
-            // At most one entry per pair.
             let _ = routes.push(route);
         }
     }
@@ -629,11 +599,8 @@ mod tests {
     use super::*;
     use tock_registers::interfaces::Writeable;
 
-    /// (function, offset, instance).
     type Key = (u8, u16, Option<u8>);
 
-    /// The registers of node 0 by (function, offset), FICAA4/FICAD4
-    /// resolved to (function, offset, instance).
     #[derive(Default)]
     struct Node {
         ficaa: core::cell::Cell<u32>,
@@ -744,8 +711,6 @@ mod tests {
         let mut overlap = routes.clone();
         overlap[1].buses.base = 0x3f;
         assert_eq!(root_bridges(0, &ios, &overlap), Err(Error::DuplicateRoute));
-        // Another segment, even with buses that would not overlap: the
-        // root bridges have none, so it would be segment 0's.
         let mut segment = routes.clone();
         segment[1].segment = 1;
         assert_eq!(root_bridges(0, &ios, &segment), Err(Error::Segment));

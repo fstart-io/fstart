@@ -1,38 +1,13 @@
-//! IDT CK505 clock generator driver (SMBus-attached).
-//!
-//! The CK505 is a common clock source on Atom D4xx / D5xx / NM10
-//! reference boards. It is programmed over SMBus: a variable number
-//! of registers select reference and bus clock dividers,
-//! spread-spectrum options, and output enables.
-//!
-//! The part exposes its register file as one SMBus **block** at command 0: the
-//! wire transfer contains a count byte followed by registers. The SMBus host
-//! handles that count separately: entry 0 in the returned data and board table
-//! is register 0, not the count. Like coreboot, program the complete returned
-//! register block rather than issuing byte-data transactions.
-//!
-//! As in coreboot, successful programming means the block write completed.
-//! Register bytes may include read-only/status bits, so an exact readback echo
-//! is not required. SMBus transaction errors still propagate to the caller.
-
 use fstart_core::services::SmBus;
 use fstart_core::services::device::DeviceError;
 use heapless::Vec;
 
-/// Configuration for the CK505 clock generator.
-///
-/// `mask` and `regs` must have the same length — one entry per
-/// clock register. Typical clock generators have 5–21 registers;
-/// the `Vec<u8, 32>` capacity handles all known parts.
 #[derive(Debug, Clone)]
 pub struct I2cCk505Config {
-    /// Mask bytes — bit set = register position is written from `regs`.
     pub mask: Vec<u8, 32>,
-    /// Register values to apply (AND-masked by `mask`).
     pub regs: Vec<u8, 32>,
 }
 
-/// CK505 driver state.
 pub struct I2cCk505 {
     /// 7-bit SMBus slave address (supplied by the bus attachment).
     addr: u8,
@@ -44,7 +19,6 @@ unsafe impl Send for I2cCk505 {}
 unsafe impl Sync for I2cCk505 {}
 
 impl I2cCk505 {
-    /// Construct a CK505 at a fixed SMBus address.
     pub fn new_at_address(config: I2cCk505Config, addr: u8) -> Result<Self, DeviceError> {
         if config.mask.len() != config.regs.len() {
             return Err(DeviceError::MissingResource(
@@ -81,8 +55,6 @@ impl I2cCk505 {
             count as u32,
             configured as u32
         );
-        // The values decide the board's clock tree; log them so a wrong table
-        // is visible in the boot log rather than only in a blank screen.
         for (index, chunk) in block[..count].chunks(4).enumerate() {
             let mut word = 0u32;
             for (byte, value) in chunk.iter().enumerate() {
@@ -96,7 +68,6 @@ impl I2cCk505 {
             let mask = self.config.mask[idx];
             *register = (*register & !mask) | (self.config.regs[idx] & mask);
         }
-        // SMBus supplies the wire count; the slice contains only registers.
         bus.block_write(self.addr, BLOCK_CMD, &block[..count])
             .map_err(|_| DeviceError::BusError)?;
 
@@ -113,13 +84,11 @@ mod tests {
     use super::*;
     use fstart_core::services::ServiceError;
 
-    /// Block mock: register data at command 0, with a separate byte count.
     struct FakeBus {
         regs: [u8; 8],
         count: u8,
         reads: u32,
         writes: u32,
-        /// Register-zero bits that retain their old value despite the write.
         read_only: u8,
         fail_read: bool,
         fail_write: bool,

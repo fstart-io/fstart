@@ -1,8 +1,4 @@
 //! FU740 power-reset-clock-interrupt controller.
-//!
-//! The board supplies PLL divisors for its reference clock. The PRCI owns
-//! the programming sequence for core, DDR and peripheral clocks; a board with
-//! Ethernet resets its PHY, then enables the GEMGXL clock.
 
 use core::sync::atomic::{Ordering, compiler_fence};
 
@@ -99,7 +95,6 @@ pub struct PllConfig {
     pub cltx: PllSettings,
 }
 
-/// FU740 clock/reset driver.
 pub struct Fu740Prci {
     config: &'static Fu740PrciConfig,
 }
@@ -239,7 +234,6 @@ impl Fu740Prci {
     }
 }
 
-/// Static FU740 PRCI policy.
 #[derive(Debug, Clone, Copy)]
 pub struct Fu740PrciConfig {
     /// The PLL settings are explicitly selected for this reference, not scaled.

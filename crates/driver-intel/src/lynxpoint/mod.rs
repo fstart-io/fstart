@@ -1,7 +1,4 @@
 //! Intel 8/9 Series PCH-H and PCH-LP (Lynx Point and Wildcat Point).
-//!
-//! Pads, decode windows, USB port tables, and interrupt assignments are board
-//! inputs; no board names enter the driver.
 
 mod acpi;
 mod devices;
@@ -54,13 +51,11 @@ pub(crate) fn rcba_window() -> MmioWindow {
     unsafe { crate::southbridge::rcba_window(RCBA) }
 }
 
-/// Typed named RCBA registers.
 pub(crate) fn rcba_regs() -> &'static RcbaRegs {
     // SAFETY: RCBA is programmed and enabled at `RCBA` in `pre_console_init`.
     unsafe { &*(RCBA as *const RcbaRegs) }
 }
 
-/// Typed LPC bridge (`00:1f.0`) PCI configuration registers.
 pub(crate) fn lpc_regs() -> &'static LynxPointLpcConfig {
     // SAFETY: ECAM is bound by the northbridge before southbridge access.
     unsafe { lpc::device().regs::<LynxPointLpcConfig>() }
@@ -124,7 +119,6 @@ impl SerialIoMask {
     pub const UART1: u8 = 1 << 6;
     pub const SDIO: u8 = 1 << 7;
 
-    /// True if all controller bits in `bits` are set.
     #[must_use]
     pub const fn contains(self, bits: u8) -> bool {
         self.0 & bits == bits
@@ -279,7 +273,6 @@ impl LynxPointConfig {
     }
 }
 
-/// Southbridge silicon generation within the Lynx Point / Wildcat Point family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PchGen {
     LynxPoint,
@@ -430,7 +423,6 @@ pub(crate) fn apply_chipset_locks(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) {
     rcba.pmsync_config.modify(PMSYNC_CONFIG::LOCK::SET);
 }
 
-/// Verify that all PCH lockdown bits latched as expected.
 pub(crate) fn chipset_locks_held(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) -> bool {
     rcba.hsfs.is_set(HSFS::FLOCKDN)
         && rcba.lpc_final_lock.is_set(LPC_FINAL_LOCK::LOCK)

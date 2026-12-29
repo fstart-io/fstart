@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The two AM4 dies the platform knows: Matisse ([`Mts`]) and Vermeer
-//! ([`Vmr`]), one or two CCDs on the client I/O die.
 use crate::iod::{ReleaseOrder, Variant};
 use crate::soc::Soc;
 use core::marker::PhantomData;
@@ -11,7 +9,6 @@ use fstart_driver_amd::{
     fch, smu,
 };
 
-/// The threads of the socket's one package, up to two CCDs.
 fn release_order(maps: &[CoreMap]) -> Result<ReleaseOrder, ReleaseError> {
     match maps {
         [map] => release::am4_order(map),
@@ -19,10 +16,8 @@ fn release_order(maps: &[CoreMap]) -> Result<ReleaseOrder, ReleaseError> {
     }
 }
 
-/// An AM4 SoC with an I/O die: [`Matisse`], [`Vermeer`].
 pub struct Am4<V>(PhantomData<V>);
 
-/// Zen 2 cores (Ryzen 3000).
 pub enum Mts {}
 impl Variant for Mts {
     const NAME: &'static str = "matisse";
@@ -35,10 +30,8 @@ impl Variant for Mts {
         release_order(maps)
     }
 }
-/// Matisse.
 pub type Matisse = Am4<Mts>;
 
-/// Zen 3 cores (Ryzen 5000).
 pub enum Vmr {}
 impl Variant for Vmr {
     const NAME: &'static str = "vermeer";
@@ -51,14 +44,12 @@ impl Variant for Vmr {
         release_order(maps)
     }
 }
-/// Vermeer.
 pub type Vermeer = Am4<Vmr>;
 
 /// CPUID Fn8000_0001_EBX\[31:28\] of the socket.
 pub const PACKAGE_AM4: u8 = 2;
 
 impl<V: Variant> Soc for Am4<V> {
-    /// One I/O die, with one data fabric node.
     const MAX_DIES: usize = 1;
     const SMU: smu::Mailbox = smu::v11::MAILBOX;
     const GPIO_BANK: &'static fch::gpio::Bank = fch::taishan::GPIO_BANK;
@@ -74,7 +65,6 @@ impl<V: Variant> fstart_driver_amd::ccx::microcode::Family for Am4<V> {
     const MAX_PATCHES: usize = 4;
 }
 
-/// PCIe ECAM: 128 buses, as the vendor firmware.
 pub const ECAM: u64 = 0xf000_0000;
 pub const ECAM_BUSES: u16 = 128;
 /// The die's one NBIO is quadrant 3 of the I/O die family's SMN map.

@@ -1,15 +1,4 @@
 //! Shared IGD display bring-up for GMCH-generation Intel northbridges.
-//!
-//! This covers the parts of coreboot's `src/northbridge/intel/{i945,pineview,
-//! gm965}/gma.c` that are identical across the three chipsets: assembling the
-//! [`GmaResources`] the modeset expects, programming the hardware GTT
-//! page-table base, and handing the result to [`crate::gma`] for the actual
-//! modeset. Register values that differ per chipset (GTT base source,
-//! GTT size encoding, panel power sequence) stay in the individual drivers.
-//!
-//! The GTTMMADR BAR must already be programmed and enabled before any of this
-//! runs; `PGETBL_CTL` points the display engine at the page table, while the
-//! page-table entries themselves are written by the modeset.
 
 pub mod pch;
 
@@ -45,18 +34,10 @@ const PGETBL_CTL_REG: BarReg<u32, PgetblCtl::Register> = BarReg::new(PGETBL_CTL)
 const GFX_FLSH_CNTL_REG: BarReg<u32> = BarReg::new(GFX_FLSH_CNTL);
 
 /// PCI vendor ID shared by every Intel IGD policy check in this crate.
-///
-/// Kept here — next to the shared display bring-up — so the gm965, i945,
-/// and Pineview drivers match against one constant instead of each
-/// declaring their own.
 pub const INTEL_VENDOR_ID: u16 = 0x8086;
 
 /// Pure policy: does `(vendor, device)` match one of the expected IGD IDs?
 ///
-/// No hardware access. Each chipset driver keeps a thin `const fn` wrapper
-/// pinning its own ID table (unit-tested there); this owns the single copy
-/// of the vendor check and the table scan so a misconfigured board fails
-/// closed to headless.
 #[must_use]
 pub const fn igd_id_matches(vendor: u16, device: u16, expected: &[u16]) -> bool {
     if vendor != INTEL_VENDOR_ID {
@@ -102,9 +83,6 @@ const NO_FRAMEBUFFER: FramebufferInfo = FramebufferInfo {
 };
 
 /// Board display policy for one IGD northbridge.
-///
-/// This is board code, not chipset metadata: it names the outputs the board
-/// wants lit and the framebuffer geometry it wants to hand to the payload.
 #[derive(Debug, Clone, Copy)]
 pub struct IgdDisplayPolicy {
     /// Outputs the board wants initialized, in preference order.
@@ -114,30 +92,21 @@ pub struct IgdDisplayPolicy {
 }
 
 /// Chipset-supplied IGD addresses and sizes.
-///
-/// Every field is read from chipset configuration space or MMIO by the
-/// northbridge driver, so the shared layer never has to know which register a
-/// particular generation keeps its stolen-memory base in.
 #[derive(Debug, Clone, Copy)]
 pub struct IgdAddresses {
     /// PCI address of the IGD function (usually 0:2.0).
     pub pci_bdf: PciAddress,
     /// GTTMMADR BAR base: the display MMIO window.
     pub gtt_mmio_base: u64,
-    /// GTTMMADR BAR size in bytes.
     pub gtt_mmio_size: u32,
     /// MMIO-visible GTT page-table base, for chipsets that expose it through a
     /// separate BAR (Pineview BAR3) instead of the top of GTTMMADR.
     pub gtt_pte_base: Option<u64>,
     /// CPU-visible graphics aperture base (GMADR), if the aperture is used.
     pub gmadr_base: Option<u64>,
-    /// Graphics aperture size in bytes.
     pub gmadr_size: u32,
-    /// Physical base of stolen memory.
     pub stolen_base: u64,
-    /// Stolen memory size in bytes.
     pub stolen_size: u32,
-    /// GTT page-table size in bytes.
     pub gtt_size: u32,
     /// `GCFGC` value: selects the chipset display clock. `None` falls back to
     /// conservative defaults.
@@ -177,7 +146,6 @@ const OPREGION_VBT_EXT_OFFSET: usize = OPREGION_BASE_SIZE;
 /// coreboot copies `vbt->coreblock_biosbuild` into the header's
 /// `vbios_version` field.
 const VBT_BIOS_BUILD_OFFSET: usize = 79;
-/// Length of the VBT BIOS build stamp.
 const VBT_BIOS_BUILD_SIZE: usize = 4;
 
 /// Allocation size for an OpRegion carrying `vbt_len` bytes of VBT.
@@ -238,9 +206,7 @@ struct OpRegionMailbox3 {
 /// physical address; OpRegion 2.1 stores it relative to the OpRegion base.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpRegionVersion {
-    /// OpRegion 2.0 (absolute extended VBT physical address).
     V20,
-    /// OpRegion 2.1 (OpRegion-base-relative extended VBT offset).
     V21,
 }
 
@@ -389,7 +355,6 @@ pub fn vbt_len(bytes: &[u8]) -> Option<usize> {
     (size >= core::mem::size_of::<VbtHeaderPrefix>() && size <= bytes.len()).then_some(size)
 }
 
-/// Read a VBT from a raw physical address staged by board firmware.
 fn staged_vbt(staged: Option<(u64, u32)>) -> Option<&'static [u8]> {
     let (address, size) = staged?;
     if size == 0 {
@@ -400,7 +365,6 @@ fn staged_vbt(staged: Option<(u64, u32)>) -> Option<&'static [u8]> {
     vbt_len(bytes).map(|len| &bytes[..len])
 }
 
-/// Scan the legacy VBIOS window for a VBT.
 fn legacy_vbt(probe_base: Option<u64>) -> Option<&'static [u8]> {
     let base = probe_base? as usize;
     // SAFETY: the legacy option-ROM window is readable on PC-compatible x86.
@@ -586,7 +550,6 @@ pub struct IgdDisplay {
 }
 
 impl IgdDisplay {
-    /// Create an uninitialized display state.
     #[must_use]
     pub const fn new() -> Self {
         Self { info: None }
@@ -674,7 +637,6 @@ pub enum GfxBacklight {
     Gen9,
 }
 
-/// The GMCH layout of [`gfx0_acpi_node_with`].
 #[must_use]
 pub fn gfx0_acpi_node<NB: crate::IntelNorthbridgeDriver>(gttmmio: u64) -> alloc::vec::Vec<u8> {
     gfx0_acpi_node_with::<NB>(gttmmio, GfxBacklight::Gmch)

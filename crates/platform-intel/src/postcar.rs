@@ -1,6 +1,3 @@
-//! Intel postcar: fresh DRAM stack, caching on; authenticate and load the
-//! ramstage. Postcar has no board work; a board's postcar `main` is one call.
-
 #[cfg(any(feature = "ehci-console", feature = "flash-console"))]
 use crate::IntelChipsetConfig;
 use crate::{IntelBoard, IntelEarlyPlatform};

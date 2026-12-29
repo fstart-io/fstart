@@ -18,7 +18,6 @@ pub const fn region(range: Range, region_type: MemoryType) -> MemoryRegion {
     }
 }
 
-/// The memory type of an e820 `kind`; what is not known is reserved.
 #[must_use]
 pub const fn e820_type(kind: u32) -> MemoryType {
     use fstart_core::services::memory_detect::E820Kind;
@@ -118,7 +117,6 @@ pub(crate) fn from_bounds<const N: usize>(mut bounds: [(u64, u64); N]) -> [Range
     ranges
 }
 
-/// The ECAM window of every PCI segment.
 #[must_use]
 pub fn ecam_regions(
     description: &Description<'_>,

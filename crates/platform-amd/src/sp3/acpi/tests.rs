@@ -1,8 +1,3 @@
-//! Whole-set tests of the SP3 generations on the common builder
-//! ([`crate::acpi`]): every table assembles with valid checksums, the
-//! per-generation FADT/MADT values, NUMA gating, x2APIC, CPPC, and the DSDT
-//! through `iasl` when it is installed.
-
 use std::vec::Vec;
 
 use crate::sp3::silicon::Generation;
@@ -25,28 +20,19 @@ use crate::silicon::Cppc;
 
 const TABLE_ADDR: u64 = 0x7F00_0000;
 
-/// A 1P (or 2P) S8030-like system: 4 NBIOs per socket, bus 0 on NBIO3
-/// (the FCH NBIO, IOAPIC 0xF4 → GSI 120 as on the donor), as the flow
-/// fills the inputs from it (`flow::handoff`).
 struct System {
     generation: Generation,
     cpus: Vec<Cpu>,
     bridges: Vec<RootBridge>,
-    /// The FCH's devices and those of them the IVRS lists.
     sb_aml: Vec<u8>,
     ivrs_devices: Vec<fstart_acpi::ivrs::DeviceEntry>,
-    /// \[EINJ\], PCCT.
     tables: Vec<Vec<u8>>,
     board: Board,
 }
 
-/// The root bridge of `bridge` as the allocator had it: the primary with
-/// the legacy I/O, each with one window below and one above 4 GiB.
 fn pci_root(bridge: &RootBridge) -> &'static fstart_pci::PciRoot {
     use fstart_pci::PciRole::{Forwarded, Own, Window};
     use fstart_pci::PciRoot;
-    // The primary forwards the legacy ports and VGA memory too and owns
-    // the ECAM window.
     let (io, vga, ecam) = if bridge.primary {
         (0, 0x2_0000, 256 << 20)
     } else {
@@ -72,7 +58,6 @@ fn pci_root(bridge: &RootBridge) -> &'static fstart_pci::PciRoot {
     Box::leak(Box::new(root))
 }
 
-/// One PCC channel serving every thread in `apic_ids`.
 fn channel(apic_ids: &[u32]) -> Cppc {
     Cppc {
         info: CppcInfo::from_answer(0x007F_FFFF),
@@ -175,8 +160,6 @@ const PSTATES: [Pstate; 2] = [
     },
 ];
 
-/// A Rome FCH with UART0, UART1 as COM1, I2C0 and GPIO (routes FCH_SP3
-/// §3.3).
 fn fch() -> FchAcpi {
     use fstart_driver_amd::fch::aml::{I2c, LegacyCom, Uart};
     let mut f = FchAcpi {
@@ -251,13 +234,11 @@ fn inputs<'a>(
     }
 }
 
-/// Assemble and return each table by signature (RSDP excluded).
 fn assemble(tables: &Tables) -> Vec<([u8; 4], Vec<u8>)> {
     let mut buf = std::vec![0u8; 1 << 20];
     let len = tables.assemble_into(&mut buf, TABLE_ADDR).unwrap();
     let buf = &buf[..len];
     assert_eq!(&buf[..8], b"RSD PTR ");
-    // Walk the XSDT plus the DSDT/FACS it reaches through the FADT.
     let at = |addr: u64| &buf[(addr - TABLE_ADDR) as usize..];
     let table = |addr: u64| {
         let t = at(addr);
@@ -403,7 +384,6 @@ fn dsdt_root_bridges_in_bus_order() {
     assert!(d[pci0..pci1].windows(2).any(|w| w == gsi150));
 }
 
-/// Disassemble and recompile the assembled DSDT with `iasl` when present.
 #[test]
 fn dsdt_passes_iasl() {
     use std::process::Command;
@@ -477,7 +457,6 @@ fn cppc_slots_are_local_to_each_sockets_subspace() {
             .windows(15)
             .any(|r| r == [0x82, 12, 0, 0x0a, 32, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0])
     );
-    // A thread no channel serves has no `_CPC`.
     assert_eq!(cppc::cpc(&channels, 2), Ok(Vec::new()));
     let mut bad = channels;
     bad[1].slots = std::vec![0, 129];
@@ -505,7 +484,6 @@ fn fadt_flags_match_the_donor_pins() {
     assert_eq!(fadt_flags(Generation::Milan) | rr, 0x2052D);
 }
 
-/// The IVHDs of `ivrs`: type, bus of the IOMMU, the block.
 fn ivhds(ivrs: &[u8]) -> Vec<(u8, u8, &[u8])> {
     let mut blocks = Vec::new();
     let mut at = 48;
@@ -517,7 +495,6 @@ fn ivhds(ivrs: &[u8]) -> Vec<(u8, u8, &[u8])> {
     blocks
 }
 
-/// The IVHD entries of the FCH NBIO (NBIO3, bus 0) and of another one.
 #[test]
 fn fch_nbio_gets_the_fch_entries() {
     let s = system(Generation::Rome, 1, 8);
@@ -537,15 +514,12 @@ fn fch_nbio_gets_the_fch_entries() {
     assert_eq!(entries(blocks[1].2), 2);
     assert_eq!(entries(blocks[7].2), 4);
 
-    // No IOMMU, no IVRS.
     let mut none = root_bridges(&s);
     none.iter_mut().for_each(|rb| rb.iommu = None);
     let t = assemble(&build(&inputs(&s, &none, None)).unwrap());
     assert!(get(&t, b"IVRS").is_none());
 }
 
-/// Milan's IVRS lists the FCH's MMIO UART, by the `_HID` and `_UID` of its
-/// device, in an IVHD 40h of the FCH NBIO alone; Rome's has no 40h.
 #[test]
 fn milan_lists_the_fch_uart_as_an_iommu_requester() {
     let ivrs = |generation| {
@@ -573,7 +547,6 @@ fn milan_lists_the_fch_uart_as_an_iommu_requester() {
     for &(kind, bus, block) in &milan {
         assert_eq!(has(block), (kind, bus) == (0x40, 0), "{kind:#x} {bus:#x}");
     }
-    // The DSDT has the device the entry names.
     assert!(fch().sb_aml().unwrap().windows(4).any(|w| w == b"FUR0"));
 
     let rome = ivrs(Generation::Rome);

@@ -1,5 +1,3 @@
-//! Generation-specific Intel GMA display operations.
-
 use crate::gma::GmaInitConfig;
 use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
@@ -49,17 +47,9 @@ pub(crate) fn output_pipe<G: GenerationOps>(
     }
 }
 
-/// A display generation's modeset executor.
-///
-/// The chipset driver names its generation as a type ([`I945`](i945::I945),
-/// [`G45`](g45::G45), [`Ironlake`](ironlake::Ironlake)), so a stage links only
-/// that generation's executor; the [`Cpu`] then only picks a variant within it.
-/// The generation stays internal: it is the northbridge's fact, not the board's.
 pub(crate) trait GenerationOps: sealed::Sealed {
-    /// Display generation implemented by this marker.
     const GENERATION: Generation;
 
-    /// Program generation-specific display path for one mode.
     fn init_display(_ctx: &mut crate::gma::GmaContext<'_>, _mode: Mode) -> Result<(), GmaError> {
         Err(GmaError::UnsupportedPlatform)
     }
@@ -79,12 +69,8 @@ pub(crate) trait GenerationOps: sealed::Sealed {
         Err(GmaError::UnsupportedPlatform)
     }
 
-    /// Return the display to libgfxinit's `Clean_State`: every pipe, port,
-    /// panel and PLL off. Used once before the first modeset, not per output.
     fn clean(_mmio: &Mmio, _cpu: Cpu) {}
 
-    /// Prepare generation-owned connector/panel hardware before probing EDID/AUX
-    /// (for example eDP panel power sequencing and display power wells on Haswell).
     fn prepare_port_probe(
         _mmio: &Mmio,
         _cpu: Cpu,
@@ -93,8 +79,6 @@ pub(crate) trait GenerationOps: sealed::Sealed {
     ) {
     }
 
-    /// Clean up any probe-time panel power when the panel connector was not
-    /// selected by mode resolution.
     fn cleanup_unused_panel_probe(
         _mmio: &Mmio,
         _cpu: Cpu,
@@ -103,8 +87,6 @@ pub(crate) trait GenerationOps: sealed::Sealed {
     ) {
     }
 
-    /// libgfxinit `Initialize`, once before the first probe. Generations
-    /// without more to do only clean up.
     fn initialize(
         mmio: &Mmio,
         cpu: Cpu,
@@ -114,8 +96,6 @@ pub(crate) trait GenerationOps: sealed::Sealed {
         Self::clean(mmio, cpu);
     }
 
-    /// libgfxinit `Port_Detect.Hotplug_Detect`: report and clear a pending
-    /// hotplug event of `port`.
     fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
         match Self::GENERATION {
             Generation::I945 | Generation::G45 => port_detect::hotplug_detect(mmio, port),
@@ -127,7 +107,6 @@ pub(crate) trait GenerationOps: sealed::Sealed {
         }
     }
 
-    /// Power panels before probing them (libgfxinit `Scan_Ports`).
     fn prepare_panel_probe(mmio: &Mmio, config: &GmaInitConfig<'_>, _state: &mut GenerationState) {
         if matches!(Self::GENERATION, Generation::I945 | Generation::G45)
             && config
@@ -139,10 +118,8 @@ pub(crate) trait GenerationOps: sealed::Sealed {
         }
     }
 
-    /// Prepare probing one port (libgfxinit `Probe_Port`).
     fn before_probe(_mmio: &Mmio, _port: Port, _state: &mut GenerationState) {}
 
-    /// Turn off a probed panel that no pipe drives (libgfxinit `Scan_Ports`).
     fn release_unused_panel(mmio: &Mmio, _state: &mut GenerationState) {
         if matches!(Self::GENERATION, Generation::I945 | Generation::G45) {
             g45::panel_backlight_off(mmio);
@@ -152,7 +129,6 @@ pub(crate) trait GenerationOps: sealed::Sealed {
 }
 
 pub(crate) mod sealed {
-    /// Prevent external generation implementations.
     pub trait Sealed {}
 }
 

@@ -132,7 +132,6 @@ const TIMEOUT_COMMAND: u32 = 120_000_000;
 /// Re-reads of one response before giving up.
 const RESPONSE_RETRIES: u32 = 3;
 
-/// What the interface reports before any command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     /// Family by the interface version; `TPM2_Startup` has the last word.
@@ -165,7 +164,6 @@ fn fifo_family(did_vid: u32, interface: u32, capability: u32) -> Option<Family> 
     }
 }
 
-/// A FIFO TPM at a locality.
 pub struct Tis<D> {
     base: usize,
     locality: u8,
@@ -222,7 +220,6 @@ impl<D: DelayNs> Tis<D> {
             .is_some()
     }
 
-    /// Identify the TPM, or `None` when nothing answers at the base.
     pub fn probe(&self) -> Option<Identity> {
         let regs = self.regs(0);
         let access = regs.access.get();
@@ -258,13 +255,11 @@ impl<D: DelayNs> Tis<D> {
         })
     }
 
-    /// Whether the TPM speaks the CRB interface instead of this one.
     pub fn is_crb(&self) -> bool {
         let id = self.regs(0).interface_id.extract();
         id.get() != u32::MAX && id.matches_all(InterfaceId::INTERFACE_TYPE::Crb)
     }
 
-    /// Claim the current locality.
     pub fn request_locality(&mut self) -> Result<(), Error> {
         let regs = self.regs(self.locality);
         if regs
@@ -284,7 +279,6 @@ impl<D: DelayNs> Tis<D> {
         }
     }
 
-    /// Give the current locality up.
     pub fn release_locality(&mut self) {
         self.regs(self.locality)
             .access

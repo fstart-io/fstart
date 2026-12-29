@@ -1,11 +1,4 @@
-//! AML CondRefOf and RefOf operations.
-//!
-//! - [`CondRefOf`] -- conditional reference: returns `True` if the
-//!   named object exists, storing a reference to it in the target.
-//! - [`RefOf`] -- creates a reference to a named object.
-//!
-//! `CondRefOf` is commonly used in `_OSC` and `_DSM` methods to check
-//! for optional ACPI objects before accessing them.
+//! AML `CondRefOf` (`5B 12`) and `RefOf` (`71`) operations.
 
 use acpi_tables::{Aml, AmlSink};
 

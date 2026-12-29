@@ -1,30 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! MPIO on the PHX and HPT dies (Phoenix, Hawk Point): the RS MPIO
-//! protocol ([`super::mpio`]: the mailbox at SMN 0x0C9109C8, its doorbell
-//! at 0x0C910554, the ASK, the map/configure/PERST/train phases), with
-//! what the Phoenix die does differently:
-//!
-//! - the board's lanes are package lanes, which the plan turns into PHY
-//!   lanes (`phy`); the ASK takes PHY lanes;
-//! - two wrappers, GPP0 on PHY lanes 0-19 and GPP1 on 20-27, six ports
-//!   each, neither reversed;
-//! - GLOBAL_CONFIG's second word enables MPIO's power management
-//!   ([`session::Power`]), and the PSP's vetting is skipped;
-//! - EXT_ATTRIBUTES carries strap lists (`ancillary`), not PHY records;
-//! - straps go to instance = wrapper (`strap`);
-//! - a port is placed by its wrapper-local port ID: its physical bridge is
-//!   `wrapper * 6 + port`, its devfn is written to that bridge's remap
-//!   register at IOHC 0xB8 (`remap`), and its logical bridge (the IOHC
-//!   bridge control index) is the devfn's place in `NATIVE_DEVFNS`;
-//! - after training each board port's ASK carries its logical bridge ID
-//!   back to MPIO, without UPDATE_LINK.
-//!
-//! The request ID goes in bits 19:8 (`0x304` for a posted SETUP_LINK),
-//! which MPIO accepts with status 1; the vendor firmware writes
-//! `(id & 0xff) << 8`.
-//!
-//! [`Controller`] runs the phases as a typestate, each with the die's
-//! register work around it ([`pcie`]).
+//! MPIO lane training and port setup for PHX/HPT (Phoenix, Hawk Point).
 use super::mpio::{
     ancillary::Ancillary,
     ask::{self, Ask, Kind, Lane, LinkSpeed, Mapping, Status},
@@ -44,7 +19,6 @@ mod post;
 pub use post::{NvmeEndpoint, Post, S0i3Resets};
 mod strap;
 
-/// Root-port bridges of the die: six per wrapper.
 pub const MAX_PORTS: usize = 12;
 pub const PORTS_PER_WRAPPER: u8 = 6;
 /// The PHY lanes of GPP0 and GPP1; the DXIO lanes are the PHY lanes.
@@ -54,7 +28,6 @@ pub const WRAPPERS: [(u8, u8); 2] = [(0, 19), (20, 27)];
 const NATIVE_DEVFNS: [u8; MAX_PORTS] = [
     0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16,
 ];
-/// An ASK's link state after training.
 const TRAINED: u32 = 6;
 
 /// How the FP7 and FP8 packages bring the lanes of the PHX and HPT dies to
@@ -73,7 +46,6 @@ const fn phy(start: u8, end: u8) -> Option<(u8, u8)> {
     }
 }
 
-/// Whether `silicon`'s package brings the lanes out as [`phy`] has them.
 const fn mapped_by_phy(silicon: Silicon) -> bool {
     match silicon {
         Silicon::PhoenixA0 | Silicon::PhoenixA1 | Silicon::PhoenixA2 | Silicon::HawkPointA2 => true,
@@ -129,8 +101,6 @@ impl ClockRequest {
     }
 }
 
-/// A board's PCIe port: package lanes, the root port's devfn and its
-/// clock request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port {
     pub start: u8,
@@ -256,7 +226,6 @@ impl Plan {
             }) {
                 return Err(Error::Overlap(port.start));
             }
-            // Capacity checked above.
             let _ = engines.push(engine);
         }
         let (stream, indices, usb4_indices) =
@@ -342,7 +311,6 @@ pub struct Binding {
     pub local: u8,
     pub bridge: u8,
     pub logical: u8,
-    /// The ASK's state.
     pub state: u32,
 }
 impl Binding {
@@ -423,7 +391,6 @@ pub struct Controller<P, S> {
     engines: Vec<Engine, MAX_PORTS>,
 }
 
-/// The controller with the ports as MPIO placed them.
 pub struct MappedController<P> {
     controller: Controller<P, Mapped>,
     ports: Vec<Binding, MAX_PORTS>,

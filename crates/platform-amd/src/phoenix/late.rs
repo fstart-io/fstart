@@ -1,20 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix from SMM installation to the payload: what the steps of
-//! [`crate::soc::Init`] after MP do, for the SoC's `Init` to call with
-//! the [`Late`] it keeps in its state.
-//!
-//! The PSP's late commands, in the vendor firmware's order: SmmInfo (0x02)
-//! once SMM is installed and locked
-//! ([`smm_installed`]), LockDFReg (0x1B) once PCI is enumerated
-//! ([`after_resources`], the vendor's PciEnumerationComplete), SmmLock
-//! (0x6C) with the locks ([`finalize`]) and BootDone (0x06) right before
-//! the payload ([`boot_done`]). Never ROM Armor (0x50): x86 flash writes
-//! would stop working. The mailbox is MMIO at the PSP BAR the IOHC has at
-//! `+0x2E0` (registers at `+0x10570`).
-//!
-//! The vendor ignores a refused command; here each is fail-closed like the
-//! other SoCs': LockDFReg needs the SMM info (the DF lock breaks device DMA
-//! without it) and a refusal halts before the OS runs unlocked.
 use super::{Phoenix, mpio::Trained};
 use crate::acpi::prt;
 use crate::soc::Ctx;
@@ -27,15 +11,9 @@ use fstart_driver_amd::{
 use fstart_pci::{PciEcam, ecam::GlobalEcam};
 use tock_registers::interfaces::{ReadWriteable, Readable};
 
-/// The bridges an IOHC routes: NB_PROG_DEVICE_REMAP and
-/// IOAPIC_BR_INTERRUPT_ROUTING each have one register per bridge.
 const BRIDGES: usize = 20;
-
-/// The class and subclass of a PCI-to-PCI bridge.
 const PCI_TO_PCI_BRIDGE: u16 = 0x0604;
 
-/// The flash Phoenix booted from, as `crate::flow::Soc::map` found it: the
-/// lower 16 MiB page, and in it the FFS and the variable store.
 #[cfg(feature = "media")]
 pub struct Booted {
     pub media: super::Media,
@@ -43,17 +21,11 @@ pub struct Booted {
     pub nvram: crate::layout::Region,
 }
 
-/// What the steps after MP keep.
 pub struct Late {
-    /// The NBIO IOAPIC, where the NBIO early init mapped it
-    /// ([`super::fabric::Routed`]'s BARs).
     pub nbio_ioapic: u32,
-    /// Die 0's PSP mailbox once it took the SMM info.
     psp: Option<Psp>,
     pub(super) mpio: Trained,
-    /// The INTx routes of the bridges [`ready_to_boot`] found, for `_PRT`.
     pub routes: heapless::Vec<prt::Bridge, BRIDGES>,
-    /// Booted lower 16 MiB flash window (ROM2 or ROM3).
     #[cfg(all(feature = "bundle", target_os = "none"))]
     media: Option<super::Media>,
 }
@@ -78,9 +50,6 @@ impl Late {
     }
 }
 
-/// The board's SMM handler in TSEG with the FCH as the SMI owner (the
-/// ACPI blocks decoded first), then `SmmInfo` (C2P 0x02) from SMM on
-/// [`crate::smm::sw::PSP_SMM_INFO`]: `crate::flow::Soc::install_smm`.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 #[inline]
 pub fn install_smm(
@@ -195,8 +164,6 @@ pub fn install_smm(
     Ok(())
 }
 
-/// Locate the `PSP_NVRAM` (0x04) and `PSP_RPMC_NVRAM` (0x54) extents in the
-/// booted lower 16 MiB flash page so SMM can service P2C SPI NV requests.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 #[inline]
 fn flash_nv_extents(media: &super::Media) -> [Extent; 2] {
@@ -219,9 +186,6 @@ fn flash_nv_extents(media: &super::Media) -> [Extent; 2] {
     }
 }
 
-/// Persist the DRAM APOB into the BIOS directory's `APOB_NV` (0x63) flash slot
-/// via [`crate::restore::keep_context`] and sign off in CMOS bank 1 `0x0D`
-/// (`fch::rtc::MEMORY_CONTEXT`) for ABL fast boot (memory context restore).
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub fn keep_memory_context(ctx: &Ctx<'_, Phoenix>, late: &Late) {
     use crate::soc::Init as _;
@@ -243,8 +207,6 @@ pub fn keep_memory_context(ctx: &Ctx<'_, Phoenix>, late: &Late) {
 #[cfg(not(all(feature = "bundle", target_os = "none")))]
 pub fn keep_memory_context(_ctx: &Ctx<'_, Phoenix>, _late: &Late) {}
 
-/// Open die 0's normal-mode PSP mailbox session at `bar` after SMM has
-/// registered `SmmInfo`.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 #[inline]
 fn psp_session(bar: u32) -> Result<Psp, &'static str> {
@@ -264,11 +226,7 @@ fn psp_session(bar: u32) -> Result<Psp, &'static str> {
     })
 }
 
-/// PCI is enumerated and the fabric routed: MPIO AIM-T NBIF trap (0x21),
-/// S0i3 NVMe endpoint registration (0x25), PCIe/USB4 late PM and `HwInit`
-/// locks, and LockDFReg (0x1B), where the vendor sends them at
-/// PciEnumerationComplete. No DF write follows but [`ready_to_boot`]'s,
-/// which the vendor makes after the lock too.
+/// Runs MPIO/USB4 post-enumeration locks and PSP `LockDFReg` (`0x1B`).
 #[inline]
 pub fn after_resources(
     ctx: &Ctx<'_, Phoenix>,
@@ -296,17 +254,8 @@ pub fn after_resources(
     Ok(())
 }
 
-/// Ready to boot, before the tables: the IOAPIC IDs (FCH 0, NBIO 1), the
-/// vendor's DF ReadyToBoot write (no CF8 extended configuration access,
-/// D18F0x0C00 bit 0) and the bridges' INTx routes for `_PRT`, read back
-/// from the IOHC: which bridge each routing register is for
-/// (NB_PROG_DEVICE_REMAP) and its route. `bsp_apic` is the BSP's APIC ID.
-///
-/// On Phoenix a route's MAP is the bridge's own group of four IOAPIC pins
-/// (the vendor's root `_PRT`: device 1 at pins 0-3, 2 at 4-7, 3 at 8-11, 4
-/// at 12, 8 at 16-18: MAPs 0 to 4), where the server
-/// NBIOs have the pin itself: [`prt::Bridge`] gets the pin of the bridge's
-/// INTx in that group.
+/// On Phoenix `BridgeRouting::MAP` is a group of 4 IOAPIC pins (unlike server
+/// NBIOs where it is the pin itself), so `map = 4 * MAP + intx()`.
 #[inline]
 pub fn ready_to_boot(
     ctx: &Ctx<'_, Phoenix>,
@@ -359,7 +308,6 @@ pub fn ready_to_boot(
             let Some(dev) = pci.device(addr) else {
                 continue;
             };
-            // The die's HD Audio controller.
             use fstart_driver_amd::hda;
             if (dev.vendor_id(), dev.device_id()) != (hda::VENDOR_ID, hda::DEVICE_ID) {
                 continue;
@@ -401,8 +349,6 @@ pub fn ready_to_boot(
     Ok(())
 }
 
-/// After the last fabric write: SmmLock (0x6C). SMM was locked on every
-/// CPU when it was installed.
 #[inline]
 pub fn finalize(ctx: &Ctx<'_, Phoenix>, late: &mut Late) -> Result<(), &'static str> {
     late.psp()?.send(&ctx.clock, SmmLock).map_err(|error| {
@@ -414,8 +360,6 @@ pub fn finalize(ctx: &Ctx<'_, Phoenix>, late: &mut Late) -> Result<(), &'static 
     Ok(())
 }
 
-/// Right before the payload, with SMM locked and the APs parked: PSP
-/// `BootDone` (C2P `0x06`), after which the PSP accepts only SMM buffers.
 pub fn boot_done(ctx: &Ctx<'_, Phoenix>, late: &mut Late) {
     // SAFETY: SMM is locked and all APs are parked.
     unsafe { psp::boot::boot_done(late.psp.as_mut(), &ctx.clock) };

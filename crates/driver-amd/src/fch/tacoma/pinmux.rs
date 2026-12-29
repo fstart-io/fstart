@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix pins: the 81 pads of GPIO bank 0 (pins 0-157) and the IOMUX
-//! function that makes each a GPIO. Native functions are the boards'
-//! [`crate::fch::gpio::Pad::native`] values.
+//! Phoenix GPIO bank 0 pinmux (81 pads among pins 0–157).
 
 /// The pin numbers below 158 without a pad.
 pub const RESERVED: &[u8] = &[
@@ -40,8 +38,6 @@ pub const fn gpio_function(pin: u8) -> Option<u8> {
     }
 }
 
-/// The pin numbers below 158 are the 81 pads, each with its GPIO
-/// function, and the reserved ones, which have none; 158 is no pin.
 const _: () = {
     let (mut pin, mut pads) = (0u8, 0);
     while pin < 158 {

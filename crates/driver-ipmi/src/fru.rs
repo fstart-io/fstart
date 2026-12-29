@@ -18,7 +18,6 @@ const MAX_FIELD_LEN: usize = 126;
 /// Maximum size of a single FRU info area (length byte `0xff` * 8 = 2040).
 const MAX_AREA_BYTES: usize = 255 * 8;
 
-/// A bounded ASCII string decoded from an IPMI FRU area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FruString {
     buf: [u8; MAX_FIELD_LEN],
@@ -172,7 +171,6 @@ impl FruIdentity {
         Ok(None)
     }
 
-    /// A board area with an identity in it.
     fn has_board(&self) -> bool {
         !(self.board_manufacturer.is_empty()
             && self.board_product.is_empty()
@@ -545,9 +543,6 @@ mod tests {
         fru
     }
 
-    /// The S8040's OpenBMC: no FRU 0, a supply (product area only) at 72,
-    /// the baseboard at 74. The scan skips both to the baseboard, and a
-    /// riser's board area before it when the board product is given.
     #[test]
     fn find_system_skips_absent_board_less_and_foreign_frus() {
         let frus = |id| match id {
@@ -577,8 +572,6 @@ mod tests {
         assert_eq!(any.unwrap().unwrap().board_serial.as_str(), "R1");
     }
 
-    /// FRU 0 with a board area is taken without a scan; a BMC that times
-    /// out costs one query; none with a matching board area is `Ok(None)`.
     #[test]
     fn find_system_prefers_fru0_and_stops_on_timeout() {
         let mut asked = 0;
@@ -720,7 +713,6 @@ mod tests {
         assert_eq!(fru.board_manufacturer.as_str(), "TYAN");
         assert_eq!(fru.board_product.as_str(), "12-3");
 
-        // Corrupting common header checksum rejects the image.
         raw[7] ^= 1;
         assert!(FruIdentity::parse(&raw).is_err());
     }

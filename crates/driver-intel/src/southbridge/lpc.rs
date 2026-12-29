@@ -183,18 +183,13 @@ register_bitfields![u32,
     ]
 ];
 
-/// I/O access types matched by an ICH8/ICH9 trap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoTrapAccess {
-    /// Trap read cycles only.
     Read,
-    /// Trap write cycles only.
     Write,
-    /// Trap both read and write cycles.
     Any,
 }
 
-/// Semantic ICH8/ICH9 I/O trap configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IoTrapConfig {
     /// I/O trap register index, 0..3.
@@ -203,7 +198,6 @@ pub struct IoTrapConfig {
     pub base: u16,
     /// Trapped range size in bytes. Must be a power-of-two dword multiple, up to 256.
     pub size: u16,
-    /// Cycle type to trap.
     pub access: IoTrapAccess,
 }
 
@@ -235,24 +229,15 @@ impl IoTrapConfig {
     }
 }
 
-/// Legacy serial-port decode selector in the LPC I/O decode register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LpcSerialDecode {
-    /// COM1 at 0x3f8.
     Com1,
-    /// COM2 at 0x2f8.
     Com2,
-    /// Serial decode at 0x220.
     Io220,
-    /// Serial decode at 0x228.
     Io228,
-    /// Serial decode at 0x238.
     Io238,
-    /// Serial decode at 0x2e8.
     Io2e8,
-    /// Serial decode at 0x338.
     Io338,
-    /// Serial decode at 0x3e8.
     Io3e8,
 }
 
@@ -271,14 +256,10 @@ impl LpcSerialDecode {
     }
 }
 
-/// Parallel-port decode selector in the LPC I/O decode register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LpcParallelDecode {
-    /// LPT at 0x378.
     Lpt378,
-    /// LPT at 0x278.
     Lpt278,
-    /// LPT at 0x3bc.
     Lpt3bc,
 }
 
@@ -292,12 +273,9 @@ impl LpcParallelDecode {
     }
 }
 
-/// Floppy-controller decode selector in the LPC I/O decode register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LpcFloppyDecode {
-    /// FDC at 0x3f0.
     Fdd3f0,
-    /// FDC at 0x370.
     Fdd370,
 }
 
@@ -310,16 +288,13 @@ impl LpcFloppyDecode {
     }
 }
 
-/// Fixed legacy I/O decode selections for COM/LPT/FDC ranges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LpcFixedIoDecode {
     /// COMA selector. COMA is enabled through `LPC_EN_ALL`.
     pub com_a: LpcSerialDecode,
     /// COMB selector. COMB is enabled through `LPC_EN_ALL`.
     pub com_b: LpcSerialDecode,
-    /// Optional LPT selector.
     pub lpt: Option<LpcParallelDecode>,
-    /// Optional FDC selector.
     pub fdd: Option<LpcFloppyDecode>,
 }
 
@@ -348,10 +323,8 @@ impl LpcFixedIoDecode {
     }
 }
 
-/// Board-level LPC decode policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LpcDecodeConfig {
-    /// Fixed COM/LPT/FDC decode selector register.
     pub fixed_io: LpcFixedIoDecode,
     /// Up to four generic I/O decode windows, programmed to GEN1..GEN4.
     pub generic_io: fstart_core::ConstVec<LpcGenericIoDecode, 4>,

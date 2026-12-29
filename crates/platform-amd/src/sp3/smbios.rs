@@ -1,7 +1,3 @@
-//! The SMBIOS tables of SP3 ([`crate::smbios`]): a package per socket, the
-//! dies the fabric found, the DRAM ranges of the APOB's memory map, built
-//! in the reserved firmware heap.
-
 use crate::smbios::SocSmbios;
 use crate::sp3::silicon::Generation;
 
@@ -17,10 +13,8 @@ pub const fn of(generation: Generation) -> SocSmbios {
     }
 }
 
-/// Build the tables before the APs are parked for the payload; returns
-/// their entry point's address. `rom_size` is the image extent recorded by
-/// the flash anchor, not a possibly partial EFS mapping or a physical
-/// flash-geometry measurement.
+/// `rom_size` is the image extent recorded by the flash anchor, not a possibly
+/// partial EFS mapping or a physical flash-geometry measurement.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) fn install(
     ctx: &crate::sp3::flow::Ctx<'_>,

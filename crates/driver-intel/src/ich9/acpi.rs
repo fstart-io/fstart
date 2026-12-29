@@ -143,8 +143,6 @@ impl X86PlatformProvider for IntelIch9 {
 }
 
 impl SouthbridgeAcpi for IntelIch9 {
-    /// Produce ICH9-M DSDT content in the northbridge's `pci_root`.
-    /// Mainboard-specific EC, dock/GPE/SMI trap glue stays with the board.
     fn dsdt_aml(&self, config: &Self::Config, pci_root: &AcpiPath) -> Vec<u8> {
         // PM/GPIO SystemIO OpRegions are intentionally omitted until an
         // emitted AML method actually consumes them. Declaring unused
@@ -212,7 +210,6 @@ impl SouthbridgeAcpi for IntelIch9 {
         };
         let routing = config.pirq.as_ref().unwrap_or(&hardware_routing);
 
-        // Chipset RCRB, PCI bridge and the shared ICH namespace fragments.
         let rcba = config.rcba as u32;
         let mut body: Vec<u8> = acpi_dsl! {
             OperationRegion("RCRB", SystemMemory, #{dword rcba}, 0x4000u32);

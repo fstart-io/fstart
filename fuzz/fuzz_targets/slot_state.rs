@@ -13,7 +13,6 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(SlotStateRecord::parse(&rec.encode()), Ok(rec));
     }
 
-    // Exercise arbitrary-length rejection paths.
     let _ = scan_sector(data);
     let mid = data.len() / 2;
     let _ = scan_journal(&data[..mid], &data[mid..]);

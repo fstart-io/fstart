@@ -1,5 +1,3 @@
-//! q35: x86 stages started from the reset vector of a top-mapped flash.
-
 use super::{QemuOptions, boot_tests, region, span, stack_heap, strings};
 use crate::facts::VirtMachine;
 use fstart_core::layout::RegionKind as Kind;
@@ -29,14 +27,9 @@ use std::{
     vec::Vec,
 };
 
-/// The name of the x86 flash image step.
 const FLASH_STEP: &str = "flash";
-/// The top-mapped flash.
 const FLASH: Span = span(0xff00_0000, 0x0100_0000);
-/// Where the FFS of an image without slots starts.
 const FFS_BASE: u64 = 0xff10_0000;
-/// The stage's statics, stack and heap.
-///
 /// Top 16 MiB of low RAM is reserved for TSEG: Q35 TSEG always sits at the
 /// top of installed RAM and is hidden from non-SMM access once SMM locks it,
 /// so firmware statics (stack/heap/BSS, carved top-down) must live below it.
@@ -47,28 +40,20 @@ const RAM: Span = span(0x0100_0000, 0x3e00_0000);
 const STACK_SIZE: u64 = 0x0040_0000;
 const HEAP_SIZE: u64 = 0x0020_0000;
 
-/// Split prolog+body entry mechanism of the x86_64 stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryMode {
-    /// Body linked in DRAM; RO prolog copies it from flash and jumps.
     LoadAndJump,
-    /// Body linked at `QEMU_Q35_XIP_ALIAS_VADDR`; RO prolog maps it XIP.
     XipAlias,
 }
 
-/// The linked stage and the flash it is composed into.
 struct Linked {
     linker_script: String,
     output: UnitOutput,
-    /// Load address the FFS records for the stage.
     load_address: u64,
-    /// The FFS window in an image without slots.
     firmware: Span,
     flash: X86FlashAssembly,
 }
 
-/// The x86_64 stage: a RO prolog at the reset vector starts a body stored in
-/// the FFS.
 pub(super) fn long_mode(
     selection: BuildSelection,
     options: QemuOptions,
@@ -101,7 +86,6 @@ pub(super) fn long_mode(
     build_plan(Platform::X86_64, payload, linked, run)
 }
 
-/// The 32-bit stage: linked below the reset vector, in place in flash.
 pub(super) fn protected_mode(selection: BuildSelection) -> Result<BuildPlan, PlanError> {
     // CrabEFI and the coreboot payload launcher are x86_64-only.
     let payload = X86Payload::select(
@@ -289,8 +273,6 @@ fn link_top_aligned() -> Result<Linked, PlanError> {
     })
 }
 
-/// Top-aligned XIP stage with the reset vector, plus the linked descriptor the
-/// common ELF validation requires.
 fn top_aligned_script(
     heap: Span,
     stack: Span,

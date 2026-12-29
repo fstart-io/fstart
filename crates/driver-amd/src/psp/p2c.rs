@@ -1,19 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The P2C (PSP to CPU) mailbox an SMM handler answers once SmmInfo
-//! registered its buffer ([`super::command::SmmInfo::p2c_buffer`],
-//! PSP_APOB §3.4). The PSP raises its SMI for each request (SmmInfo's
-//! `trigger`: SmiTrig0\[25\]); the handler answers it and drops that
-//! trigger again, or the source stays asserted and the FCH raises SMIs
-//! forever.
-//!
-//! The buffer: dword 0 the PSP's command, dword 1 flags, then the command
-//! buffer `{size, status, data}`. Layout and answers are AGESA's
-//! (AmdPspP2CmboxV2Ssp `0x720`, Rome a9724bd1, instruction-checked); the
-//! RS donors register the same 2000h-byte buffer with the same header.
-//! The SPI NV (`0x83..=0x86`) and RPMC (`0x88..=0x89`) requests go to the
-//! [`SpiNv`] a caller gives [`answer_with`]. The ARS service (`0x8a`) is
-//! not implemented, and [`answer`] has no SPI NV: those requests get
-//! "unsupported".
+//! PSP-to-CPU (P2C) SMM mailbox (PSP_APOB §3.4, AmdPspP2CmboxV2Ssp).
 
 use fstart_core::mmio::{read8, read32, write32};
 
@@ -120,7 +106,6 @@ pub unsafe fn ready(buffer: *mut u32) {
     }
 }
 
-/// Zero-sized no-op [`SpiNv`] used by [`answer`].
 struct NoSpiNv;
 
 impl SpiNv for NoSpiNv {
@@ -163,8 +148,6 @@ pub unsafe fn answer(buffer: *mut u32, writeback: unsafe fn(), acknowledge: impl
     unsafe { answer_with::<NoSpiNv>(buffer, writeback, acknowledge, None) }
 }
 
-/// Read an unaligned little-endian `u64` from `base + offset` bytes.
-///
 /// # Safety
 /// `base..base + offset + 8` must be readable.
 unsafe fn read_u64_at(base: *const u8, offset: usize) -> u64 {
@@ -172,8 +155,6 @@ unsafe fn read_u64_at(base: *const u8, offset: usize) -> u64 {
     u64::from_le_bytes(unsafe { read_bytes_at(base, offset) })
 }
 
-/// Write an unaligned little-endian `u64` to `base + offset` bytes.
-///
 /// # Safety
 /// `base..base + offset + 8` must be writable.
 unsafe fn write_u64_at(base: *mut u8, offset: usize, value: u64) {
@@ -181,8 +162,6 @@ unsafe fn write_u64_at(base: *mut u8, offset: usize, value: u64) {
     unsafe { write_bytes_at(base, offset, &value.to_le_bytes()) };
 }
 
-/// Read `N` bytes starting at `base + offset`.
-///
 /// # Safety
 /// `base..base + offset + N` must be readable.
 unsafe fn read_bytes_at<const N: usize>(base: *const u8, offset: usize) -> [u8; N] {
@@ -194,8 +173,6 @@ unsafe fn read_bytes_at<const N: usize>(base: *const u8, offset: usize) -> [u8; 
     out
 }
 
-/// Write `bytes` starting at `base + offset`.
-///
 /// # Safety
 /// `base..base + offset + N` must be writable.
 unsafe fn write_bytes_at<const N: usize>(base: *mut u8, offset: usize, bytes: &[u8; N]) {
@@ -502,7 +479,6 @@ mod tests {
         } else {
             pending.finish(&acpi);
             unsafe { release(psp.buffer, cached) };
-            // Not before READY: the PSP sends it now.
             assert!(psp.next.get());
             psp.poll();
         }
@@ -561,7 +537,6 @@ mod tests {
         buffer[SIZE] = 8;
         assert_eq!(unsafe { answer(buffer.as_mut_ptr(), cached, || {}) }, 0x88);
         assert_eq!(buffer[STATUS], UNSUPPORTED);
-        // Busy until released.
         assert_eq!((buffer[COMMAND], buffer[FLAGS] & READY), (0x88, 0));
         unsafe { release(buffer.as_mut_ptr(), cached) };
         assert_eq!((buffer[COMMAND], buffer[FLAGS] & READY), (0, READY));
@@ -578,7 +553,6 @@ mod tests {
         buffer[SIZE] = 12;
         buffer[4] = 0x0102_0304;
         unsafe { answer(buffer.as_mut_ptr(), cached, || {}) };
-        // 12 + status 0 + 1 + 2 + 3 + 4.
         assert_eq!(buffer[FLAGS], CHECKSUM | 22);
         buffer[COMMAND] = 0x81;
         buffer[SIZE] = MAX_SIZE + 1;

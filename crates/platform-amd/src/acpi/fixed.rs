@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! FADT, MADT and HPET (ACPI_SMM §3.1–§3.3).
-//!
-//! FADT/MADT/HPET go through fstart-acpi's x86 platform builder; this file
-//! only supplies the SoC's values. The IOAPIC list built here is the single
-//! GSI model the DSDT `_PRT`s and the IVRS use too.
 
 extern crate alloc;
 
@@ -15,17 +10,11 @@ use fstart_driver_amd::nbio::ioapic::{FCH_IOAPIC_PINS, NBIO_IOAPIC_PINS};
 
 use super::{Inputs, RootBridgeAcpi};
 
-/// FCH IOAPIC, GSI 0..23.
 pub const FCH_IOAPIC_BASE: u64 = fch::IOAPIC as u64;
 pub const LAPIC_BASE: u64 = 0xFEE0_0000;
-/// FCH HPET (SbDxe, ACPI_SMM §3.3).
 pub const HPET_BASE: u64 = fch::HPET as u64;
-/// The FCH's GPE0 block: status and enable of 32 events.
 pub const GPE0_LEN: u8 = 8;
 
-/// One MADT IOAPIC with its GSI base, and the root bridge whose NBIO it
-/// belongs to, by its index in [`Inputs::root_bridges`] (`None` for the FCH
-/// IOAPIC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GsiWindow {
     pub bridge: Option<usize>,
@@ -76,7 +65,6 @@ fn isos() -> Vec<IsoConfig> {
         .collect()
 }
 
-/// The x86 platform description: MADT, HPET and the FADT fields.
 pub fn x86_config(inputs: &Inputs, windows: &[GsiWindow]) -> X86Config {
     let soc = inputs.soc;
     let i8042 = if inputs.board.i8042 {
@@ -138,8 +126,6 @@ mod tests {
             iommu: None,
             iommu_host: None,
         };
-        // NBIO3 (bus 0, the FCH NBIO) has ID 0xF4 on the SP3 donors: GSI
-        // 120. A root bridge without an IOAPIC has no window.
         let bridges = [0xF4, 0xF1, 0xF3, 0xF2].map(|id| rb(Some(id)));
         let w = gsi_windows(0xF0, &[&bridges[..2], &[rb(None)], &bridges[2..]].concat());
         let got: Vec<_> = w.iter().map(|w| (w.id, w.gsi_base)).collect();

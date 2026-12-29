@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The flash anchor: where a reset image finds its FFS in the SPI flash.
-//!
-//! The image builder patches it into the reset image; the reset image reads
-//! it to map the FFS through ROM2 or ROM3. Both sides use this one
-//! definition, so the builder needs no silicon driver.
+//! SPI flash anchor (`SP3FLASH`) patched into the reset image by image-build.
 use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 

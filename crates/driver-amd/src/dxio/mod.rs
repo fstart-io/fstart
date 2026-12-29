@@ -1,33 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The DXIO (PCIe/SATA lane) firmware client every Zen SoC shares: the
-//! opcodes, the RPC over an SMU message, the wire records ([`wire`]), the
-//! DMA window of the heaps and the state-machine event loop.
-//!
-//! DXIO is an RPC carried by one SMU message: per die on the RV and ZP
-//! dies (0x0F on ZP), per IOD on SSP and GN (0x08). All take the same
-//! opcodes, the same 0x28-byte engine record and the same state machine;
-//! they differ in how board lanes become engines, in the request sequence
-//! and in the work at the events ([`Hooks`]):
-//!
-//! - [`rv`]: Picasso's board descriptors and training;
-//! - [`zp`]: the ZP die with board descriptors in die lanes (Zeppelin),
-//!   and the ZP request sequence for the units of a multi-socket SoC
-//!   ([`zp::sequence`]: each die runs to completion, PCD 0x1E = 0);
-//! - [`ssp`]: SSP and GN, every socket set up and run to CONFIGURED, then
-//!   every socket resumed to DONE (two-pass, PCIE_DXIO §3.3).
-//!
-//! The multi-socket SoCs describe their lanes by package lane group
-//! ([`lanes`]), encode them per die ([`encode`]: tuning, heaps), set the
-//! ports up around the training ([`ports`]: devfn remap, bridges, straps,
-//! post-training, SATA, xGMI) and serve hotplug through the SMU
-//! ([`hotplug`]). No ALIB: AGESA keeps the AML defaults on SP3 (§3.12).
-//! The integrator builds [`Unit`]s (one per die or socket with engines),
-//! calls [`train`] with a [`ports::PortSetup`] as the hooks, then
-//! [`ports::PortSetup::finish`] and, with hotplug slots, [`hotplug`].
-//!
-//! The RS and Brh dies run DXIO's successor, MPIO: its protocol is
-//! [`mpio`], what each die does its own way [`rs`] and [`brh`], and the
-//! discovery of UBM backplanes through it [`ubm`].
+//! DXIO (PCIe/SATA lane) SMU RPC client, wire heaps, and state-machine event loop.
 use crate::cpu::Silicon;
 use crate::smu::{ARGUMENT_COUNT, Error as SmuError};
 use core::ptr::NonNull;
@@ -68,7 +40,6 @@ pub trait DxioSoc: crate::soc::Soc {
 /// DXIO opcodes (`args[0]`). Names as in Oxide's `milan/dxio_impl.h`,
 /// checked against the donor's use of each (§3.1).
 pub mod op {
-    /// Initialize the firmware.
     pub const INIT: u32 = 0x00;
     pub const GET_SM_STATE: u32 = 0x09;
     /// `| SINGLE` for one engine.
@@ -93,7 +64,6 @@ pub mod op {
     pub const SM_RESUME: u32 = 0x308;
 }
 
-/// Heap types of LOAD_DATA.
 pub mod heap {
     pub const MACPCS: u32 = 2;
     pub const ENGINE_CONFIG: u32 = 3;
@@ -318,7 +288,6 @@ impl DxioError {
     }
 }
 
-/// The DXIO RPC of one SMU instance.
 pub struct Dxio<'s, M: ?Sized> {
     smu: &'s M,
     msg: u32,
@@ -462,7 +431,6 @@ pub(crate) const fn result_of(word: u32) -> u32 {
     }
 }
 
-/// What the hooks see of a DXIO instance.
 pub struct UnitView<'u> {
     pub socket: u8,
     /// Die within the socket (Naples; 0 on Rome/Milan).
@@ -508,7 +476,6 @@ pub trait Hooks {
     fn release_all(&mut self) {}
 }
 
-/// No-op hooks.
 impl Hooks for () {
     type Error = DxioError;
 }
@@ -555,7 +522,6 @@ impl<'s, M: ?Sized> Unit<'s, M> {
         }))
     }
 
-    /// The wire engines as last sent or read back.
     pub fn engines(&self) -> &[FwEngine] {
         &self.engines
     }
@@ -622,7 +588,6 @@ impl<'s, M: crate::smu::SmuMessages + ?Sized> Unit<'s, M> {
     }
 }
 
-/// How one run of the event loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     Done,
@@ -683,7 +648,6 @@ where
         }
         let r = unit.dxio.raw(op::GET_SM_STATE, [0; 5]).await?;
         let (res, kind, st) = (result_of(r[0]), r[1] & 0xFF, r[2]);
-        // Bring-up trace: every distinct state-machine reply.
         if last != Some(r) {
             fstart_log::info!(
                 "dxio: socket {} sm {:x} {:x} {:x} {:x} {:x} {:x}",

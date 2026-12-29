@@ -1,10 +1,4 @@
-//! Timer service — delay and timestamp abstraction.
-//!
-//! Drivers that only wait take an embedded-hal [`DelayNs`]; drivers that
-//! bound a wait by elapsed time take a [`Timer`]. [`TimerDelay`] hands a
-//! timer to the former.
-//!
-//! [`DelayNs`]: embedded_hal::delay::DelayNs
+//! Timer service — delay, timestamp, and polling helpers.
 
 /// An embedded-hal delay backed by a firmware timer, any `T` or a
 /// `dyn Timer`. Nanosecond requests round up to the timer's microsecond
@@ -32,15 +26,12 @@ impl<T: Timer + ?Sized> embedded_hal::delay::DelayNs for TimerDelay<'_, T> {
     }
 }
 
-/// Timer for delays and timestamps.
 pub trait Timer: Send + Sync {
-    /// Busy-wait for the specified number of microseconds.
     fn delay_us(&self, us: u64);
 
-    /// Get a monotonic timestamp in microseconds.
+    /// Monotonic timestamp in microseconds.
     fn timestamp_us(&self) -> u64;
 
-    /// Busy-wait for the specified number of milliseconds.
     fn delay_ms(&self, ms: u64) {
         self.delay_us(ms * 1000);
     }

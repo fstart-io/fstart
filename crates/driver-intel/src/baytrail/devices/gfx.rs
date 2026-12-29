@@ -1,8 +1,3 @@
-//! Graphics (00:02.0): stolen memory sizing before raminit, then power
-//! wells, power management, panel power sequencing and the locks
-//! (coreboot `romstage/gfx.c` and `gfx.c`). No VBIOS runs; the OS driver
-//! sets the mode from the OpRegion's VBT.
-
 use super::{bar0 as device_bar0, poll_bar};
 use crate::baytrail::dev;
 use crate::baytrail::iosf::{Iosf, PUNIT};
@@ -50,10 +45,8 @@ const PP_DIVISOR: u32 = 0x61210;
 const BACKLIGHT_CTL: u32 = 0x61254;
 const PP_CONTROL_UNLOCK: u32 = 0xabcd_0000;
 const PP_CONTROL_EDP_FORCE_VDD: u32 = 1 << 3;
-/// 100 ms.
 const TIMEOUT_US: u32 = 100_000;
 
-/// Panel power sequencing of one pipe.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PanelPipe {
     /// 1 = DP B, 2 = DP C.
@@ -67,7 +60,6 @@ pub struct PanelPipe {
     pub pwm_freq_hz: u32,
 }
 
-/// Graphics policy.
 #[derive(Debug, Clone, Copy)]
 pub struct GfxConfig {
     pub vbt: Option<VbtSource>,
@@ -117,7 +109,6 @@ pub fn stolen() -> Stolen {
     }
 }
 
-/// Point GSM_BASE and GTT_BASE at the carve-outs raminit chose.
 pub fn set_stolen_bases(map: &MemoryMap) {
     let igd = igd();
     igd.modify32(GSM_BASE, 0xf_ffff, map.gsm_base_mb << 20);
@@ -146,22 +137,14 @@ fn punit_power_gate<P: ConfigRegionAccess>(
     Err(ServiceError::Timeout)
 }
 
-/// Bus master and memory decode, then ungate the display, the lanes and
-/// the display controller (coreboot `gpu_pre_vbios_script`).
 fn pre_vbios<P: ConfigRegionAccess>(igd: &EcamDevice, iosf: &Iosf<P>) -> Result<(), ServiceError> {
     igd.or32(0x04, 0x6);
     for (control, mask, status) in [
-        // Display.
         (0xc0, 0xc0, 0xc0),
-        // TX/RX lanes.
         (0xfff0c0, 0xfff0c0, 0xfff0c0),
-        // Common lane.
         (0xfffcc0, 0xfffcc0, 0xfffcc0),
-        // Ungate TX only.
         (0xf00cc0, 0xfffcc0, 0xf00cc0),
-        // Ungate the common lane only.
         (0xf000c0, 0xffffc0, 0xf000c0),
-        // Ungate the display.
         (0xf00000, 0xfffff0, 0xf00000),
     ] {
         punit_power_gate(iosf, control, mask, status)?;
@@ -169,7 +152,6 @@ fn pre_vbios<P: ConfigRegionAccess>(igd: &EcamDevice, iosf: &Iosf<P>) -> Result<
     Ok(())
 }
 
-/// PowerMeter weights: OR-ed into BAR0, as the reference writes them.
 const POWER_METER: &[(u32, u32)] = &[
     (0xa800, 0x0000_0000),
     (0xa804, 0x0000_0000),
@@ -199,7 +181,6 @@ const POWER_METER: &[(u32, u32)] = &[
     (0xaa80, 0x00ff_00ff),
     (0xaa84, 0x0000_0000),
     (0x1300a4, 0x0000_0000),
-    // Set 2.
     (0xa900, 0x0000_0000),
     (0xa904, 0x0000_0000),
     (0xa908, 0x0000_0000),
@@ -223,15 +204,12 @@ const POWER_METER: &[(u32, u32)] = &[
     (0xa950, 0x0000_0800),
     (0xa954, 0x0000_0000),
     (0xa960, 0x0000_0000),
-    // Set 3.
     (0xaa3c, 0x0000_0000),
     (0xaa54, 0x0000_0000),
     (0xaa60, 0x0000_0000),
-    // Enable the counters.
     (0xa248, 0x0000_0058),
 ];
 
-/// RC6, RC-state and turbo settings: OR-ed into BAR0.
 const RC_TURBO: &[(u32, u32)] = &[
     (0xa090, 0x0000_0000),
     (0xa09c, 0x0028_0000),
@@ -239,11 +217,9 @@ const RC_TURBO: &[(u32, u32)] = &[
     (0xa0ac, 0x0000_0019),
     (0xa0b0, 0x0000_0000),
     (0xa0b8, 0x0000_0557),
-    // Render/video/blitter idle max count.
     (0x2054, 0x0000_000a),
     (0x12054, 0x0000_000a),
     (0x22054, 0x0000_000a),
-    // RP down timeout, up/down thresholds and evaluation intervals.
     (0xa010, 0x000f_4240),
     (0xa02c, 0x0000_e8e8),
     (0xa030, 0x0003_bd08),
@@ -251,14 +227,11 @@ const RC_TURBO: &[(u32, u32)] = &[
     (0xa06c, 0x0005_5730),
 ];
 
-/// Wake the wells and program power management (coreboot
-/// `gfx_init_script`), then lock the power context base.
 fn pm_init<P: ConfigRegionAccess>(
     igd: &EcamDevice,
     bar: MmioWindow,
     iosf: &Iosf<P>,
 ) -> Result<(), ServiceError> {
-    // Allow-wake the render and media wells, then force them awake.
     bar.modify32(0x130090, !1, 1);
     poll_bar(bar, 0x130094, 1, 1, TIMEOUT_US)?;
     bar.write32(0x1300b0, 0x8000_8000);
@@ -273,13 +246,9 @@ fn pm_init<P: ConfigRegionAccess>(
     // GPU EC virus: 0xcf08 except for SDP profile 4.
     iosf.reg(punit::GPU_EC_VIRUS).set(0xcf08);
     for (offset, value) in [
-        // GfxPause.
         (0xa000, 0x0007_1388),
-        // Dynamic EU control.
         (0xa080, 0x0000_0004),
-        // Lock ECO bits.
         (0xa180, 0x8000_0000),
-        // DOP clock gating.
         (0x9424, 0x0000_0001),
     ] {
         bar.write32(offset, value);
@@ -290,15 +259,12 @@ fn pm_init<P: ConfigRegionAccess>(
         bar.setbits32(offset, bits);
     }
     for (offset, value) in [
-        // RP idle hysteresis, HW RC6 control, RP control.
         (0xa070, 0x0000_000a),
         (0xa090, 0x1100_0000),
         (0xa024, 0x0000_0592),
-        // PM interrupts.
         (0x44024, 0x0300_0000),
         (0x4402c, 0x0300_0076),
         (0xa168, 0x0000_007e),
-        // Aggressive clock gating.
         (0x9400, 0),
         (0x9404, 0),
         (0x9408, 0),
@@ -348,8 +314,6 @@ fn panel_setup(bar: MmioWindow, pipe: &PanelPipe, offset: u32) {
     bar.write32(reg(BACKLIGHT_CTL), (25_000_000 / (16 * hz)) << 16);
 }
 
-/// Release force-wake and lock GGC, GSM_BASE and GTT_BASE (coreboot
-/// `gfx_post_vbios_script`).
 fn post_vbios(igd: &EcamDevice, bar: MmioWindow) -> Result<(), ServiceError> {
     bar.write32(0x1300b0, 0x8000_0000);
     poll_bar(bar, 0x1300b4, 0x8000, 0, TIMEOUT_US)?;
@@ -361,7 +325,6 @@ fn post_vbios(igd: &EcamDevice, bar: MmioWindow) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// Ramstage graphics init after PCI allocation.
 pub fn init<P: ConfigRegionAccess>(config: &GfxConfig, iosf: &Iosf<P>) -> Result<(), ServiceError> {
     let igd = igd();
     if !igd.is_present() {
@@ -384,7 +347,6 @@ pub fn init<P: ConfigRegionAccess>(config: &GfxConfig, iosf: &Iosf<P>) -> Result
     post_vbios(&igd, bar)
 }
 
-/// Publish the OpRegion with the board's VBT.
 pub fn publish_opregion(config: &GfxConfig, memory: crate::igd::OpRegionMemory<'_>) {
     let igd = igd();
     if !igd.is_present() {
@@ -395,7 +357,6 @@ pub fn publish_opregion(config: &GfxConfig, memory: crate::igd::OpRegionMemory<'
     }
 }
 
-/// Restore the cold-boot OpRegion pointer and SWSMISCI routing on S3 resume.
 pub fn restore_opregion(address: u32) {
     let igd = igd();
     if !igd.is_present() {

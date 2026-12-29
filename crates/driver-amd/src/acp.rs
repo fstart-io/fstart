@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The ACP (audio coprocessor) 3.x of Raven/Picasso: its native shutdown
-//! before DXIO. Register names from
-//! Linux's ACP 3.x driver.
 use crate::smn::{Smn, SmnAccess, SmnReg};
 use embedded_hal::delay::DelayNs;
 use fstart_pci::ConfigRegionAccess;
@@ -121,9 +118,6 @@ const PIN_CONFIG_V6_3: SmnReg<PinConfig::Register> = SmnReg::new(0x0124_1440);
 /// ACP 6.3 `ACP_PAD_DISABLE_OE_CTRL` (SMN `0x0124_1468`), 32 bits.
 const PAD_DISABLE_OE_CTRL_V6_3: SmnReg<PadDisableOeCtrl::Register> = SmnReg::new(0x0124_1468);
 
-/// Power on ACP 6.3 if needed, give its audio pads to the HD Audio link
-/// and the digital microphones (`ACP_PIN_CONFIG`), and let every pad
-/// drive (`ACP_PAD_DISABLE_OE_CTRL` = 0).
 pub fn hda_dmic_pins_v6_3(smn: &impl SmnAccess, delay: &mut impl DelayNs) -> Result<(), Error> {
     if !smn
         .reg(PGFSM_STATUS_V6_3)

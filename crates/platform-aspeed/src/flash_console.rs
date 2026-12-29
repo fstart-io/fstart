@@ -1,13 +1,7 @@
-//! The SPI flash log (`fbuild --debug flash-console`) for boards whose
-//! console is out of reach: every stage appends its output to the erased
-//! [`FLASH_CONSOLE`] region of CE0, read back later with a programmer.
-//!
-//! The commands go out in CE0's user mode, which turns the decode window
-//! into a raw SPI transfer: while it lasts, and while the flash programs,
-//! the CPU must not fetch from CE0. The bootblock executes CE0 in place, so
-//! the one routine that runs during that time sits in SRAM (or DRAM in the
-//! main stage), copied there with the stage's data, and puts CE0 back into
-//! its read mode before it returns.
+//! SPI flash log (`fbuild --debug flash-console`) appended to CE0's erased
+//! [`FLASH_CONSOLE`] region. CE0 user mode disables XIP fetches, so
+//! `aspeed_fmc_program` runs from `.data` (SRAM/DRAM) and restores read mode
+//! before returning.
 
 use crate::layout::{FLASH_ALIAS, FLASH_CONSOLE, FLASH_CONSOLE_SIZE};
 use fstart_core::services::ServiceError;
@@ -111,7 +105,6 @@ aspeed_fmc_program:
 "#
 );
 
-/// The log region through CE0.
 struct Ce0Log;
 
 impl Medium for Ce0Log {

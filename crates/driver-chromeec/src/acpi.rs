@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What an OS needs to find the EC's devices without probing.
 
 extern crate alloc;
 use crate::Host;
@@ -40,8 +39,6 @@ pub fn keyboard_aml_with_irq(irq: &dyn fstart_acpi::Aml) -> Vec<u8> {
 }
 
 impl Host {
-    /// The `_HID` of the command device, by which the OS's ChromeEC driver
-    /// knows where to look for the memory map.
     const fn command_hid(self) -> &'static str {
         match self {
             Self::Chromebook => "GOOG0004",
@@ -50,8 +47,6 @@ impl Host {
     }
 }
 
-/// What the EC's ACPI devices say of a board, coreboot's
-/// `ec/google/chromeec/acpi` with its board defines.
 #[derive(Debug, Clone, Copy)]
 pub struct Ec {
     /// The GPE of the EC's SCI (`EC_SCI_GPI`).
@@ -132,16 +127,6 @@ impl Ec {
     /// Additional SCI bits for a board enabling [`LpcPolicy::thermal`].
     pub const THERMAL_EVENTS: u32 = crate::HostEvent::THERMAL_EVENTS;
 
-    /// The EC for the LPC/eSPI bridge's scope: its host interface and
-    /// memory map (`SIO`), and the ACPI EC `EC0` with the lid, the AC
-    /// adapter, the battery and the command device `CREC` that the OS's
-    /// ChromeEC driver binds to. Everything refers to the EC by relative
-    /// names, so it works below any bridge.
-    ///
-    /// Unlike coreboot, the default `CREC` and `KBLT` are below `EC0`, not in `\_SB`:
-    /// `CREC` has no interrupt to keep it from the ISA bridge, and nothing
-    /// then needs the bridge's path. No platform notification, thermal or
-    /// DPTF events, or second battery are emitted by default.
     pub fn lpc_aml(&self) -> Result<Vec<u8>, fstart_acpi::AmlError> {
         self.lpc_aml_with_policy(LpcPolicy::default())
     }
@@ -150,7 +135,6 @@ impl Ec {
         self.lpc_aml_for(Host::Chromebook, policy)
     }
 
-    /// [`Self::lpc_aml_with_policy`] for the EC of `host`.
     pub(crate) fn lpc_aml_for(
         &self,
         host: Host,
@@ -214,7 +198,6 @@ impl Ec {
                 IO(0x62u16, 0x62u16, 0u8, 1u8);
                 IO(0x66u16, 0x66u16, 0u8, 1u8);
             });
-            // Read the tablet mode.
             Method("RCTM", 0, NotSerialized) { Return(TBMD); }
 
             Method("_Q01", 0, NotSerialized) { Notify(LID0, 0x80u8); }
@@ -365,7 +348,6 @@ impl Ec {
         }
         if self.pd {
             body.extend(Vec::<u8>::from(acpi_dsl! {
-                // PD and USB mux events.
                 Method("_Q16", 0, NotSerialized) { Notify(#{const "^CREC.ECPD"}, 0x80u8); }
                 Method("_Q1C", 0, NotSerialized) { Notify(#{const "^CREC.ECPD"}, 0x80u8); }
             }));
@@ -441,7 +423,6 @@ impl Ec {
     }
 }
 
-/// `_PRW`: wake on `gpe` from up to S5.
 fn prw(gpe: u8) -> Result<Vec<u8>, fstart_acpi::AmlError> {
     let gpe = u64::from(gpe);
     let mut aml = Vec::new();
@@ -449,8 +430,6 @@ fn prw(gpe: u8) -> Result<Vec<u8>, fstart_acpi::AmlError> {
     Ok(aml)
 }
 
-/// The EC's host interface and memory map as motherboard resources
-/// (superio.asl with `SIO_EC_MEMMAP_ENABLE` and `SIO_EC_HOST_ENABLE`).
 fn sio(memmap: u16) -> Result<Vec<u8>, fstart_acpi::AmlError> {
     let memmap = u64::from(memmap);
     let mut aml = Vec::new();
@@ -483,7 +462,6 @@ fn sio(memmap: u16) -> Result<Vec<u8>, fstart_acpi::AmlError> {
     Ok(aml)
 }
 
-/// The lid switch the EC reports in its memory map.
 fn lid(wake_gpe: Option<u8>) -> Result<Vec<u8>, fstart_acpi::AmlError> {
     use fstart_acpi::aml_linker::device_vec;
     let mut body: Vec<u8> = acpi_dsl! {
@@ -497,8 +475,6 @@ fn lid(wake_gpe: Option<u8>) -> Result<Vec<u8>, fstart_acpi::AmlError> {
     device_vec("LID0", &body)
 }
 
-/// The one battery of the EC's memory map (battery.asl, without the
-/// second battery and the long-string FIFO): 15% warning, 10% low.
 fn battery(full_workaround: bool) -> Vec<u8> {
     acpi_dsl! {
         Device("BAT0") {
@@ -543,7 +519,6 @@ fn battery(full_workaround: bool) -> Vec<u8> {
                 "",
             ));
             Name("PBST", Package(0u32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32));
-            // The last state _BST reported.
             Name("BSTP", 0u8);
             Method("_STA", 0, Serialized) {
                 If (BTEX) { Return(0x1Fu8); }
@@ -557,7 +532,6 @@ fn battery(full_workaround: bool) -> Vec<u8> {
                 PBIX[6] = Local0 * 15u8 / 100u8;
                 PBIX[7] = Local0 * 10u8 / 100u8;
                 PBIX[8] = BTCC;
-                // Up to eight characters each.
                 PBIX[16] = ToString(Concatenate(BMOD, 0u8));
                 PBIX[17] = ToString(Concatenate(BSER, 0u8));
                 PBIX[19] = ToString(Concatenate(BMFG, 0u8));
@@ -609,8 +583,6 @@ fn battery(full_workaround: bool) -> Vec<u8> {
     .into()
 }
 
-/// The keyboard backlight the EC drives (keyboard_backlight.asl): present
-/// if the EC says so or can't say.
 fn keyboard_backlight() -> Vec<u8> {
     acpi_dsl! {
         Device("KBLT") {
@@ -643,12 +615,10 @@ pub(crate) mod tests {
         keyboard_backlight: true,
     };
 
-    /// A DSDT with `\_SB.PCI0.LPCB` holding the EC, in a fresh directory.
     fn dsdt(name: &str) -> std::path::PathBuf {
         dsdt_with(name, VILBOZ.lpc_aml().unwrap(), &[])
     }
 
-    /// [`dsdt`] with `ec` below the bridge and `extra` in `\_SB`.
     pub(crate) fn dsdt_with(name: &str, ec: Vec<u8>, extra: &[u8]) -> std::path::PathBuf {
         let lpc = fstart_acpi::aml_linker::device_vec("LPCB", &ec).unwrap();
         let mut pci = fstart_acpi::aml_linker::device_vec("PCI0", &lpc).unwrap();
@@ -667,7 +637,6 @@ pub(crate) mod tests {
         dir
     }
 
-    /// The output of an ACPICA tool, or `None` where it is not installed.
     pub(crate) fn run(dir: &std::path::Path, program: &str, args: &[&str]) -> Option<String> {
         match Command::new(program).current_dir(dir).args(args).output() {
             Ok(output) => {
@@ -818,7 +787,6 @@ pub(crate) mod tests {
         };
         assert!(!log.contains("AE_") && !log.contains("ACPI Error"), "{log}");
         assert_eq!(log.matches("Evaluating ").count(), methods.len(), "{log}");
-        // Battery absent, on battery: present but no battery, discharging.
         assert!(log.contains("[Integer] = 000000000000000F"), "{log}");
         fs::remove_dir_all(dir).unwrap();
     }

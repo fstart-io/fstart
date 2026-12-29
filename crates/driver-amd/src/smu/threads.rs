@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The threads of a die, which its SMU holds in reset until software sets
-//! their ThreadEn bit ([`launch`]); its ThreadConfig is the thread topology,
-//! which a [`Policy`] can reduce for the next reset ([`apply`]).
 use crate::{
     df::Die,
     smn::Smn,
@@ -34,14 +31,12 @@ impl Downcore {
         }
     }
 }
-/// The board's thread policy: fewer cores per complex, no SMT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Policy {
     pub downcore: Downcore,
     pub disable_smt: bool,
 }
 impl Policy {
-    /// Every thread the part has.
     pub const DEFAULT: Self = Self {
         downcore: Downcore::Auto,
         disable_smt: false,
@@ -62,7 +57,6 @@ pub enum Error {
     /// A die's SMU didn't complete the TEST message.
     Smu { die: u8, error: smu::Error },
 }
-/// What [`apply`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub enum Effect {
@@ -70,7 +64,6 @@ pub enum Effect {
     ResetRequired,
 }
 
-/// The thread topology of a die.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Threads {
     pub cores_per_complex: u8,
@@ -93,7 +86,6 @@ impl Threads {
         }
         Ok(threads)
     }
-    /// The threads of a die as `policy` leaves them.
     pub fn query(smn: &Smn<impl ConfigRegionAccess>, policy: Policy) -> Result<Self, Error> {
         let mut threads = Self::decode(smn.reg(THREAD_CONFIG).extract())?;
         if let Some((cores, _)) = policy.downcore.request() {
@@ -130,7 +122,6 @@ fn test<S: Soc, P: ConfigRegionAccess + Copy>(
     })
 }
 
-/// The logical CPUs of all dies under `policy`.
 pub fn thread_count<S: Soc, P: ConfigRegionAccess + Copy>(
     dies: &[Die<S, P>],
     policy: Policy,
@@ -215,7 +206,6 @@ pub unsafe fn launch<S: Soc, P: ConfigRegionAccess + Copy>(
 ) -> Result<(), Error> {
     let mut started = 0;
     for die in dies {
-        // A die's topology is only read once its threads are needed.
         if started == ap_count {
             break;
         }

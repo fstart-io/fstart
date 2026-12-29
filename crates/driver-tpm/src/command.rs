@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Big-endian command marshalling, shared by both command sets.
 
 use crate::{BUFFER_SIZE, Error};
 use zerocopy::big_endian::{U16, U32};
@@ -28,8 +27,6 @@ pub struct TpmResponseHeader {
     pub code: U32,
 }
 
-/// A command under construction: tag, size (patched by [`Command::finish`])
-/// and command code or ordinal, then parameters.
 pub struct Command {
     buf: [u8; BUFFER_SIZE],
     len: usize,
@@ -37,7 +34,6 @@ pub struct Command {
 }
 
 impl Command {
-    /// Start a command with `tag` and `code`.
     pub fn new(tag: u16, code: u32) -> Self {
         let mut command = Self {
             buf: [0; BUFFER_SIZE],
@@ -84,7 +80,6 @@ impl Command {
         self.u16(bytes.len() as u16).bytes(bytes)
     }
 
-    /// Patch the size field and return the command bytes.
     pub fn finish(&mut self) -> Result<&[u8], Error> {
         if self.overflow {
             return Err(Error::Response);

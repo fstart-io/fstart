@@ -42,7 +42,6 @@ fn payload_console_retains_debug_output_and_input_without_a_board_console() {
         input: Mutex::new(Some(b'x')),
     });
 
-    // The UART of whichever console has one.
     assert_eq!(ConsoleMux.uart_port(), Some(UART));
     ConsoleMux.write_bytes(b"CrabEFI\n").unwrap();
     ConsoleMux.flush().unwrap();

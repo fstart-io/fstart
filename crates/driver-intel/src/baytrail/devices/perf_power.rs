@@ -1,11 +1,6 @@
-//! Performance and power settings applied before the OS (coreboot
-//! `perf_power.c`): arbiter weights, clock gating and S0ix settings across
-//! the SoC units.
-
 use super::Rmw;
 use crate::baytrail::iosf::*;
 
-/// `(unit, register, bits msb..=lsb, value)` read-modify-writes, in order.
 #[rustfmt::skip]
 pub const SETTINGS: &[Rmw] = &[
     Rmw::field(AUNIT, 0x018, 22, 22, 0x1), // ACKGATE.AMESSAGE_MSGIF
@@ -130,14 +125,12 @@ pub const SETTINGS: &[Rmw] = &[
     Rmw::field(BUNIT, 0x03f, 23, 16, 0xff), // BTHMASK.ORREAD_MASK
     Rmw::field(BUNIT, 0x03f, 15, 8, 0xff), // BTHMASK.ERWRITE_MASK
     Rmw::field(BUNIT, 0x03f, 7, 0, 0xff), // BTHMASK.ERREAD_MASK
-    //0x02,  0x0,   2,   0,  0x1,  //T_INTR_REDIR_CTL.REDIR_MODE_SEL
     Rmw::field(CPU_BUS, 0x003, 20, 20, 0x1), // T_CTL.SPLIT_GOIWP_MODE
     Rmw::field(CPU_BUS, 0x003, 19, 19, 0x0), // T_CTL.DISABLE_TRDY_RDGO
     Rmw::field(CPU_BUS, 0x003, 18, 18, 0x0), // T_CTL.DISABLE_ISOC_HIGHPRI_RDDATA_RETURN
     Rmw::field(CPU_BUS, 0x003, 17, 17, 0x0), // T_CTL.ENABLE_NPC_COLLECTOR
     Rmw::field(CPU_BUS, 0x003, 16, 16, 0x1), // T_CTL.ENABLE_IN_ORDER_APIC
     Rmw::field(CPU_BUS, 0x003, 15, 15, 0x0), // T_CTL.TG_HIGHPRI_WRITE_PULLS
-    //0x02,  0x3,  12,  12,  0x1,  // T_CTL.TG_NDRAMSNP
     Rmw::field(CPU_BUS, 0x003, 10, 10, 0x1), // T_CTL.TG_DW_POST_PUSH_LOG
     Rmw::field(CPU_BUS, 0x003, 3, 3, 0x0), // T_CTL.ALWAYS_SNP_IDI
     Rmw::field(CPU_BUS, 0x003, 2, 2, 0x0), // T_CTL.DIS_LIVE_BRAM_BYP_IDI
@@ -184,7 +177,6 @@ pub const SETTINGS: &[Rmw] = &[
     Rmw::field(PORT_46, 0xc000, 0, 0, 0x0), // power_options.clkgate_disable
     Rmw::field(PUNIT, 0x000, 11, 11, 0x1), // PUNIT_CONTROL.MODE_DEMOTE_EN
     Rmw::field(PUNIT, 0x000, 10, 10, 0x1), // PUNIT_CONTROL.CORE_DEMOTE_EN
-    //s0ix_PnP_Settings
     Rmw::field(LPE, 0x1e0, 4, 4, 0x1), // vlv.audio.lpe.bridge.pmctl.iosfprim_trunk_gate_en
     Rmw::field(LPE, 0x1e0, 0, 0, 0x0), // vlv.audio.lpe.bridge.pmctl.iosfprimclk_gate_en
     Rmw::field(LPE, 0x1e0, 5, 5, 0x1), // vlv.audio.lpe.bridge.pmctl.iosfsb_trunk_gate_en
@@ -229,10 +221,6 @@ pub const SETTINGS: &[Rmw] = &[
     Rmw::field(LPSS, 0x180, 3, 3, 0x1), // vlv.lpss.iosf2ahb.pmctl.iosfprim_trunk_gate_enable
     Rmw::field(LPSS, 0x180, 5, 5, 0x1), // vlv.lpss.iosf2ahb.pmctl.iosfsb_trunk_gate_enable
     Rmw::field(LPSS, 0x180, 2, 2, 0x1), // vlv.lpss.iosf2ahb.pmctl.side_clk_gate_enable
-    //0x54,  0xfc,    31,    0,    0x0,    //vlv.pcu.iosfahbep.clock_gating_control
-    //0x55,  0xfc,     1,    1,    0x0,    //vlv.pcu.smbus.smb_config_cgc.pri_local_cgd
-    //0x55,  0xfc,     0,    0,    0x0,    //vlv.pcu.smbus.smb_config_cgc.pri_trunk_cgd
-    //0x55,  0xfc,     8,    8,    0x0,    //vlv.pcu.smbus.smb_config_cgc.sb_trunk_cgd
     Rmw::field(SCC, 0x600, 31, 15, 0x5), // vlv.scc.iosf2ocp.gen_regrw1.gen_reg_rw1
     Rmw::field(SCC, 0x1e0, 4, 4, 0x1), // vlv.scc.iosf2ocp.pmctl.iosfprim_trunk_gate_en
     Rmw::field(SCC, 0x1e0, 0, 0, 0x1), // vlv.scc.iosf2ocp.pmctl.iosfprimclk_gate_en

@@ -1,19 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! SMU v13.0.4, the Phoenix die's BIOS mailbox. Only the response register
-//! moved from V10; the message numbers are their own namespace (the OS
-//! driver's channel is another one). The common transport is
-//! [`super::Smu`] with [`MAILBOX`].
-//!
-//! The vendor firmware clears the previous response without waiting for
-//! it to be nonzero; the mailbox waits for it first
-//! ([`Mailbox::wait_before`]). After the PSP's ABL the response holds the
-//! last message's status.
-//!
-//! The power management init: after the PCIe training [`plan`] and
-//! [`upload`] (the [`pptable`]), after the AP launch [`after_ccx`] (the
-//! PMFW features and the calibrations). Only the FP7, FP7r2 and FP8
-//! packages of Phoenix and Hawk Point are taken; Phoenix2, Hawk Point2 and
-//! AM5 set other features ([`PlanError::Unsupported`]).
+//! SMU v13.0.4 (Phoenix/Hawk Point) BIOS mailbox and power management init.
 use crate::ccx::phx::{Package, Silicon};
 use crate::ccx::pm::{self, CacWeights};
 use crate::smn::{SmnAccess, SmnReg};
@@ -135,20 +121,15 @@ pub enum Table {
     Gpio = 3,
 }
 
-/// Why [`plan`] has no table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanError {
-    /// A part whose PMFW features are set another way.
     Unsupported,
-    /// The PMFW did not report the fused power.
     Smu(Error),
 }
 
 /// The boot-time DC calibration: VID 0x97, no margin.
 const DC_BTC_VID: u32 = 0x97;
 
-/// The SMU init's inputs and outputs: the table to upload and the
-/// features [`after_ccx`] enables.
 pub struct Plan {
     pub table: PpTable,
     pub features: Features,
@@ -179,22 +160,17 @@ pub fn plan(
         return Err(PlanError::Unsupported);
     }
     let mut table = PpTable::new(version);
-    // The board's inputs, then what every part gets.
     config.apply(&mut table);
     table.fch_iomux_19_20 = fch_iomux_19_20;
     table.core_count_control_en = 1;
     table.stb_verbosity_level = 2;
     table.psi_decay_condition = [7, 7, 7];
 
-    // The fan policy of the fused power, for every package here.
     let tdp_tjmax =
         crate::smu::send1(smu, GET_SUSTAINED_POWER_AND_THM_LIMIT, 0).map_err(PlanError::Smu)?;
     if let Some(fan) = fan_policy(tdp_tjmax) {
         table.fan = fan;
     }
-    // The Z-states off; CCLK and FCLK DPM, S0i3, HSPCLK deep sleep, STAPM
-    // and the SMU's low-power state on; the DF C-states follow the CPU's
-    // C-states.
     let mut standard = Standard::CCLK_DPM::SET + Standard::ZSTATES::CLEAR + Standard::FCLK_DPM::SET;
     let extended = Extended::S0I3::SET
         + Extended::DS_HSPCLK::SET

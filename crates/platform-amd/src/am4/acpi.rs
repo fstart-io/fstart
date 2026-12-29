@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the AM4 SoCs' ACPI tables differ in.
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, Wake, prt};
 use fstart_acpi::{
     fadt::{Flags, PmProfile},
@@ -33,14 +32,11 @@ pub const ACPI: SocAcpi = SocAcpi {
     fch_intx_gsi: None,
     root_complex_pin: None,
     rcec: None,
-    // PME of the internal bridges.
     wake: Some(Wake {
         gpe: 0x0b,
         bridges: &[(7, 1), (8, 1)],
     }),
-    // The die's xHCI, behind 8.1.
     xhci: Some(((8, 1), 3)),
-    // Without a resume path there is no S3.
     sleep_states: &[(0, 0), (5, S5_SLEEP_TYPE)],
     socket_distance: 10,
 };

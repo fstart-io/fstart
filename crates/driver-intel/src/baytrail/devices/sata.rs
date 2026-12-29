@@ -1,21 +1,16 @@
-//! SATA (00:13.0), AHCI or IDE (coreboot `sata.c`).
-
 use super::Function;
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-/// SATA policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataConfig {
     /// Enabled ports, one bit per port (two ports).
     pub port_map: u8,
     pub ahci: bool,
-    /// IDE mode: legacy combined decoding instead of native.
     pub ide_legacy_combined: bool,
 }
 
-/// Indexed SATA initialization registers.
 const SIRI: u16 = 0xa0;
 const SIRD: u16 = 0xa4;
 const MAP: u16 = 0x90;
@@ -33,8 +28,6 @@ fn sir_write(sata: &EcamDevice, index: u32, value: u32) {
     sata.write32(SIRD, value);
 }
 
-/// Before enumeration: port mapping, test modes and the requested ports
-/// (coreboot `sata_enable`).
 pub fn enable(config: &SataConfig) {
     let sata = device();
     if !sata.is_present() {
@@ -57,7 +50,6 @@ pub fn enable(config: &SataConfig) {
         1 << 29 | 1 << 25 | 1 << 23 | 1 << 22 | 1 << 20 | 1 << 19 | 1 << 18 | 1 << 9 | 1 << 5,
     );
     sata.or8(0x04, 1 << 2);
-    // Test modes, OOB detection margin and gasket control.
     for (index, value) in [
         (0x70, 0x0028_8301),
         (0x54, 0x0000_0300),
@@ -70,8 +62,6 @@ pub fn enable(config: &SataConfig) {
     sata.and8_or8(PCS, !0x03, config.port_map);
 }
 
-/// After allocation: decode, AHCI capabilities and ports, clocks and the
-/// SATAGC lock (coreboot `sata_init`).
 pub fn init(config: &SataConfig) {
     let sata = device();
     if !sata.is_present() {
@@ -79,7 +69,6 @@ pub fn init(config: &SataConfig) {
     }
     fstart_log::debug!("baytrail: SATA init");
     if !config.ahci {
-        // Legacy (combined) or native IDE decoding.
         let progif = sata.read8(0x09);
         sata.write8(
             0x09,
@@ -92,7 +81,6 @@ pub fn init(config: &SataConfig) {
         sata.write8(0x34, 0x70);
         sata.and16(0x70, !0xff00);
     }
-    // Primary and secondary timing decode enable.
     sata.or16(0x40, 1 << 15);
     sata.or16(0x42, 1 << 15);
     let map = u16::from(config.port_map);
@@ -123,7 +111,6 @@ pub fn init(config: &SataConfig) {
             // Two extra reads latch the port enables.
             let _ = hba.pi.get();
             let _ = hba.pi.get();
-            // CAP2: DevSleep.
             hba.cap2
                 .write(CAP2::DESO::SET + CAP2::SADM::SET + CAP2::SDS::SET);
             for port in &hba.ports {
@@ -137,7 +124,6 @@ pub fn init(config: &SataConfig) {
                         + PXCMD::SUD::SET,
                 );
             }
-            // No reset features; interrupts on.
             abar.write32(0xc8, 0);
             hba.ghc.modify(GHC::IE::SET);
         } else {

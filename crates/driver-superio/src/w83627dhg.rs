@@ -73,7 +73,6 @@ impl W83627dhg {
             .modify(ACPI_POWER::DRAM_STANDBY_GATE::SET);
         session.logical_device(10).set_enabled(true);
     }
-    /// Allocate the floppy controller's standard PnP resources.
     pub fn enable_floppy(&mut self, base: u16, irq: u8, dma: u8) {
         let session = self.config_mode();
         let mut device = session.logical_device(0);

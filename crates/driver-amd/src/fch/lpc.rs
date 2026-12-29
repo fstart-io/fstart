@@ -11,7 +11,6 @@ use tock_registers::{
     register_bitfields,
 };
 
-/// The LPC bridge function.
 pub fn function() -> PciAddress {
     PciAddress::new(0, 0, 0x14, 3)
 }
@@ -137,7 +136,6 @@ pub enum Error {
 /// af42): serial, parallel, KBC, ACPI micro-controller and the rest.
 pub const RESET_PORT_DECODE: u32 = 0xFF03_FFD5;
 
-/// One of the three wide I/O windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WideIo {
     W0,
@@ -189,17 +187,14 @@ pub fn set_wideio_range(fch: &impl FchHw, start: u16, size: u16) -> Result<(), E
     Ok(())
 }
 
-/// Decode the Super I/O config ports `2Eh` and/or `4Eh`.
 pub fn enable_super_io(fch: &impl FchHw, port_2e: bool, port_4e: bool) {
     fch.lpc()
         .at(IO_MEM_DECODE)
         .modify(IoMemDecode::SIO_2E.val(port_2e.into()) + IoMemDecode::SIO_4E.val(port_4e.into()));
 }
-/// Decode POST codes on port 0x80 to LPC.
 pub fn enable_port80(fch: &impl FchHw) {
     fch.lpc().at(IO_MEM_DECODE).modify(IoMemDecode::PORT80::SET);
 }
-/// Add fixed legacy decodes (COM ports, KBC, ...).
 pub fn enable_io_decode(
     fch: &impl FchHw,
     field: tock_registers::fields::FieldValue<u32, IoPortDecode::Register>,

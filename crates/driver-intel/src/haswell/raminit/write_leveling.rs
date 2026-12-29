@@ -1,4 +1,3 @@
-//! JEDEC write leveling and the subsequent byte-wise whole-cycle search.
 use super::{
     centering::restore_dq,
     change_margin::{Margin, Param, RegFile, Target, set_tx},

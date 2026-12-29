@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Data Fabric of a whole system: every node's registers by node
-//! index, for the multi-socket SoCs (SOC_DF §3.1). A single node is
-//! [`super::Df`].
+//! System-wide Data Fabric register access across nodes (SOC_DF §3.1).
 use super::{DfReg, DfRegister, Target};
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::RegisterLongName;
 use tock_registers::interfaces::{Readable, Writeable};
 
-/// The DF of a system, reached through config space on bus 0.
 #[derive(Clone, Copy)]
 pub struct Fabric<P> {
     pci: P,
@@ -18,13 +15,10 @@ impl<P: ConfigRegionAccess + Clone> Fabric<P> {
         Self { pci }
     }
 
-    /// The config access the DF uses (also reaches the host bridges' SMN).
     pub fn pci(&self) -> &P {
         &self.pci
     }
 
-    /// `reg` of `node` at `target`.
-    ///
     /// # Safety
     /// `node` exists, `reg` is a DF register valid for `target`, and the
     /// caller owns the node's FICAA/FICAD pair while instance accesses run
@@ -39,8 +33,6 @@ impl<P: ConfigRegionAccess + Clone> Fabric<P> {
         unsafe { DfRegister::new(self.pci.clone(), node, target, reg) }
     }
 
-    /// The node's own copy of `reg` ([`Target::Node`]).
-    ///
     /// # Safety
     /// As [`reg`](Self::reg).
     pub unsafe fn node<R: RegisterLongName>(&self, node: u8, reg: DfReg<R>) -> DfRegister<P, R> {
@@ -48,9 +40,6 @@ impl<P: ConfigRegionAccess + Clone> Fabric<P> {
         unsafe { self.reg(node, Target::Node, reg) }
     }
 
-    /// Each of `nodes` as its own [`crate::df::Df`], for the writers
-    /// shared with the single-socket SoCs.
-    ///
     /// # Safety
     /// As [`reg`](Self::reg), for every node in `nodes`.
     pub unsafe fn each(
@@ -66,8 +55,6 @@ impl<P: ConfigRegionAccess + Clone> Fabric<P> {
             .collect()
     }
 
-    /// Instance `inst` of `reg` on `node` ([`Target::Instance`]).
-    ///
     /// # Safety
     /// As [`reg`](Self::reg).
     pub unsafe fn inst<R: RegisterLongName>(
@@ -81,7 +68,6 @@ impl<P: ConfigRegionAccess + Clone> Fabric<P> {
     }
 }
 
-/// OR `bits` into a register without named fields.
 pub fn or_bits<P: ConfigRegionAccess + Clone>(reg: &DfRegister<P>, bits: u32) {
     reg.set(reg.get() | bits)
 }

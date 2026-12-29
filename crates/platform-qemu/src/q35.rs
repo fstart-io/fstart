@@ -1,5 +1,3 @@
-//! QEMU q35 host bridge setup.
-
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind};
 use fstart_pci::{
@@ -32,7 +30,6 @@ pub struct Q35HostBridgeConfig {
 pub struct Q35HostBridge {
     config: Q35HostBridgeConfig,
     ecam: PciEcam,
-    /// The base and size [`Self::locate_tseg`] found.
     #[cfg(all(feature = "smm", feature = "stage"))]
     tseg: Option<(u64, u32)>,
 }
@@ -142,13 +139,10 @@ impl Q35HostBridge {
         self.ecam.device_count()
     }
 
-    /// Config-space access for post-enumeration PCI children
-    /// (e.g. the bochs-display probe after `init_with_e820`).
     pub fn ecam(&self) -> &PciEcam {
         &self.ecam
     }
 
-    /// The base and size [`Self::locate_tseg`] found.
     #[cfg(all(feature = "smm", feature = "stage"))]
     pub(crate) fn located_tseg(&self) -> Option<(u64, u32)> {
         self.tseg

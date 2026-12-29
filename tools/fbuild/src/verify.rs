@@ -1,11 +1,4 @@
-//! One command for what a change must pass before review (`fbuild verify`),
-//! and the steps CI runs for it: its `boards` job runs `format`, its `test`
-//! job `host`, so the two lists cannot drift.
-//!
-//! `fast` is both, with CI's warning policy; `full` adds what the `miri` and
-//! `kani` jobs run. Board builds and QEMU boots stay with `fbuild
-//! build-boards` and `fbuild boot-test`, which take the boards a change
-//! touches. Every step runs even after an earlier one failed.
+//! Pre-review and CI verification runner (`fbuild verify`).
 
 use std::process::Command;
 

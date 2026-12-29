@@ -1,6 +1,4 @@
-//! Pieces the H8-era ThinkPads share across chipsets (X200 on GM45, X201
-//! on Ironlake): the PC87382 tablet digitizer and the DSDT glue around the
-//! H8 (coreboot `mainboard/lenovo/{x200,x201}`).
+//! Shared H8-era ThinkPad digitizer, DSDT glue, and SMBIOS helpers.
 
 #[cfg(feature = "acpi")]
 use crate::h8::H8Config;
@@ -34,19 +32,12 @@ pub const PC87382_DEVICES: &[fstart_driver_superio::pc87382::PnpDevice] = {
     ]
 };
 
-/// Program the PC87382 like the devicetree and report a tablet (coreboot
-/// `drivers/lenovo/wacom.c`): a responding SuperIO and a tablet machine
-/// type.
 pub fn digitizer_init(part_number: Option<&str>) -> bool {
     fstart_driver_superio::pc87382::configure(PC87382_BASE, PC87382_DEVICES);
     fstart_driver_superio::pc87382::sid(PC87382_BASE) != 0xff
         && part_number.is_some_and(crate::wacom::is_tablet)
 }
 
-/// The H8 DSDT plus the root glue these ThinkPads share: hotkey brightness
-/// through `\_SB.PCI0.GFX0`, the ThinkLight `\UCMS` method (coreboot
-/// `ec/lenovo/h8/acpi/thinklight.asl`), `_PTS`/`_WAK` (`acpi/platform.asl`)
-/// and the EC wake GPE handler (`acpi/gpe.asl`).
 #[cfg(feature = "acpi")]
 #[must_use]
 pub fn h8_dsdt_aml<N: fstart_acpi::PcNamespace>(
@@ -96,10 +87,6 @@ pub fn h8_dsdt_aml<N: fstart_acpi::PcNamespace>(
     aml
 }
 
-/// Apply ThinkPad AT24RF08C EEPROM identity and H8 EC OEM string onto a
-/// board-static SMBIOS identity. Matches coreboot's
-/// `drivers/i2c/at24rf08c/lenovo_serials.c`, where EEPROM fields populate both
-/// system and baseboard entries.
 #[cfg(feature = "acpi")]
 #[must_use]
 pub fn smbios_identity<'a>(

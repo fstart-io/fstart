@@ -1,27 +1,4 @@
-//! Flattened device trees, read and patched in place without alloc or tree
-//! conversion: [`blob_from_addr`] finds a blob in memory, [`set_bootargs`] /
-//! [`set_memory`] (and their raw-pointer wrappers [`fdt_set_bootargs`] /
-//! [`fdt_set_memory`]) patch it.
-//!
-//! ## Patching
-//!
-//! Operates directly on the FDT binary format over a `&mut [u8]` slice using
-//! `zerocopy` big-endian wire types: walks the structure block to locate target
-//! nodes, then either overwrites existing properties in-place or inserts new
-//! ones by shifting the tail of the blob.
-//!
-//! ## Supported operations
-//!
-//! - [`set_bootargs`] / [`fdt_set_bootargs`] — set or replace `/chosen/bootargs`.
-//! - [`set_memory`] / [`fdt_set_memory`] — create or update `/memory@...` node
-//!   with `device_type` and `reg` properties. Reads root `#address-cells` and
-//!   `#size-cells` to encode `reg` correctly.
-//!
-//! ## Buffer requirements
-//!
-//! The DTB must be a v17+ blob in standard block order (header -> mem_rsvmap ->
-//! dt_struct -> dt_strings) residing in a writable buffer with headroom beyond
-//! `totalsize` (for property insertion + strings growth).
+//! In-place Flattened Device Tree (v17+) reader and patcher without alloc.
 
 #![no_std]
 
@@ -33,8 +10,6 @@ pub use view::{
 
 use zerocopy::byteorder::big_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
-// ---- FDT constants (big-endian on the wire) --------------------------------
 
 const FDT_MAGIC: u32 = 0xD00D_FEED;
 const FDT_VERSION_MIN: u32 = 17;
@@ -62,7 +37,6 @@ struct FdtHeader {
 
 const FDT_HEADER_SIZE: usize = core::mem::size_of::<FdtHeader>();
 
-/// Header of an `FDT_PROP` payload immediately following the `FDT_PROP` token.
 #[repr(C)]
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 struct FdtPropHeader {
@@ -70,7 +44,6 @@ struct FdtPropHeader {
     nameoff: U32,
 }
 
-/// Validated mutable view of the header offsets we update during patching.
 #[derive(Clone, Copy)]
 struct HeaderLayout {
     totalsize: usize,
@@ -80,28 +53,16 @@ struct HeaderLayout {
     size_struct: usize,
 }
 
-// ---- Error type ------------------------------------------------------------
-
-/// Errors from FDT patching operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FdtPatchError {
-    /// First four bytes are not 0xD00DFEED.
     BadMagic,
-    /// The working buffer is too small for the patched DTB.
     BufferTooSmall,
-    /// `/chosen` node was not found in the structure block.
     ChosenNotFound,
-    /// Root's `#address-cells` or `#size-cells` property has an unsupported
-    /// value (only 1 and 2 are supported) or cannot represent the given region.
+    /// Root's `#address-cells` or `#size-cells` is not 1 or 2, or cannot represent the region.
     UnsupportedCellSize,
-    /// Unexpected token, unsupported header/block layout, or premature end of
-    /// the structure block.
     StructureCorrupt,
 }
 
-// ---- Helpers ---------------------------------------------------------------
-
-/// Align `off` up to the next 4-byte boundary.
 #[inline]
 const fn align4(off: usize) -> Option<usize> {
     match off.checked_add(3) {
@@ -110,14 +71,12 @@ const fn align4(off: usize) -> Option<usize> {
     }
 }
 
-/// Read a big-endian `u32` at `buf[off..off+4]`.
 fn read_be32(buf: &[u8], off: usize) -> Result<u32, FdtPatchError> {
     let slice = buf.get(off..).ok_or(FdtPatchError::StructureCorrupt)?;
     let (val, _) = U32::read_from_prefix(slice).map_err(|_| FdtPatchError::StructureCorrupt)?;
     Ok(val.get())
 }
 
-/// Write a big-endian `u32` to `buf[off..off+4]`.
 fn write_be32(buf: &mut [u8], off: usize, val: u32) -> Result<(), FdtPatchError> {
     let slice = buf.get_mut(off..).ok_or(FdtPatchError::StructureCorrupt)?;
     let (slot, _) = U32::mut_from_prefix(slice).map_err(|_| FdtPatchError::StructureCorrupt)?;
@@ -125,7 +84,6 @@ fn write_be32(buf: &mut [u8], off: usize, val: u32) -> Result<(), FdtPatchError>
     Ok(())
 }
 
-/// Read an `FDT_PROP`'s `(len, nameoff)` starting at `buf[off..off+8]`.
 fn read_prop_header(buf: &[u8], off: usize) -> Result<(usize, usize), FdtPatchError> {
     let slice = buf.get(off..).ok_or(FdtPatchError::StructureCorrupt)?;
     let (hdr, _) =
@@ -133,7 +91,6 @@ fn read_prop_header(buf: &[u8], off: usize) -> Result<(usize, usize), FdtPatchEr
     Ok((hdr.len.get() as usize, hdr.nameoff.get() as usize))
 }
 
-/// Copy `src` into `dst[off..off+src.len()]` without panicking.
 fn copy_bytes(dst: &mut [u8], off: usize, src: &[u8]) -> Result<(), FdtPatchError> {
     let end = off
         .checked_add(src.len())
@@ -145,7 +102,6 @@ fn copy_bytes(dst: &mut [u8], off: usize, src: &[u8]) -> Result<(), FdtPatchErro
     Ok(())
 }
 
-/// Zero `dst[start..end]` without panicking.
 fn zero_bytes(dst: &mut [u8], start: usize, end: usize) -> Result<(), FdtPatchError> {
     let out = dst
         .get_mut(start..end)
@@ -156,7 +112,6 @@ fn zero_bytes(dst: &mut [u8], start: usize, end: usize) -> Result<(), FdtPatchEr
     Ok(())
 }
 
-/// Shift `buf[start..end]` right by `delta` bytes without panicking.
 fn shift_right(
     buf: &mut [u8],
     start: usize,
@@ -277,7 +232,6 @@ fn parse_header(buf: &[u8]) -> Result<HeaderLayout, FdtPatchError> {
     })
 }
 
-/// Write the updated layout fields back into the FDT header.
 fn write_header(buf: &mut [u8], layout: HeaderLayout) -> Result<(), FdtPatchError> {
     let (hdr, _) = FdtHeader::mut_from_prefix(buf).map_err(|_| FdtPatchError::StructureCorrupt)?;
     hdr.totalsize
@@ -293,8 +247,6 @@ fn write_header(buf: &mut [u8], layout: HeaderLayout) -> Result<(), FdtPatchErro
     Ok(())
 }
 
-/// Read a NUL-terminated node name starting at `buf[off..struct_end]`.
-/// Returns `(name_without_nul, next_4byte_aligned_offset)`.
 fn read_node_name(
     buf: &[u8],
     off: usize,
@@ -315,8 +267,6 @@ fn read_node_name(
     Ok((name, next))
 }
 
-/// Compare the NUL-terminated property name at `nameoff` in the strings block
-/// against `needle` (which does NOT include the trailing NUL).
 fn prop_name_eq(buf: &[u8], layout: HeaderLayout, nameoff: usize, needle: &[u8]) -> bool {
     if needle.is_empty() {
         return false;
@@ -355,7 +305,6 @@ fn find_in_strings(strings: &[u8], needle: &[u8]) -> Option<usize> {
     None
 }
 
-/// Advance past an `FDT_PROP` token at `off` (validating bounds within `struct_end`).
 fn next_after_prop(off: usize, prop_len: usize, struct_end: usize) -> Result<usize, FdtPatchError> {
     let end = off
         .checked_add(12)
@@ -368,7 +317,6 @@ fn next_after_prop(off: usize, prop_len: usize, struct_end: usize) -> Result<usi
     Ok(end)
 }
 
-/// Overwrite `[start..end)` (4-byte aligned) with `FDT_NOP` tokens.
 fn fill_nops(buf: &mut [u8], start: usize, end: usize) -> Result<(), FdtPatchError> {
     debug_assert!(start <= end && start.is_multiple_of(4) && end.is_multiple_of(4));
     let mut off = start;
@@ -379,8 +327,6 @@ fn fill_nops(buf: &mut [u8], start: usize, end: usize) -> Result<(), FdtPatchErr
     Ok(())
 }
 
-/// Preflight that adding `add_struct` structure bytes and `add_strings` string
-/// bytes fits in `buf` and in `u32` header fields.
 fn check_growth(
     buf_len: usize,
     layout: HeaderLayout,
@@ -442,9 +388,6 @@ fn splice_struct_and_strings(
     Ok(layout.totalsize)
 }
 
-/// Write a value as 1 or 2 big-endian `u32` cells into `buf[off..]`.
-/// Returns the number of bytes written (4 or 8), or `UnsupportedCellSize` if
-/// `cells == 1` and `val > u32::MAX`.
 fn write_cells(buf: &mut [u8], off: usize, val: u64, cells: u32) -> Result<usize, FdtPatchError> {
     if cells == 2 {
         write_be32(buf, off, (val >> 32) as u32)?;
@@ -457,7 +400,6 @@ fn write_cells(buf: &mut [u8], off: usize, val: u64, cells: u32) -> Result<usize
     }
 }
 
-/// Encode a single `FDT_PROP` entry into `dst[off..]`, returning the new offset.
 fn encode_prop(
     dst: &mut [u8],
     off: usize,
@@ -483,8 +425,6 @@ fn encode_prop(
     zero_bytes(dst, off + 12 + value.len(), off + aligned_total)?;
     Ok(off + aligned_total)
 }
-
-// ---- Shared structure-block walkers ----------------------------------------
 
 struct TreeInfo {
     chosen_begin: Option<usize>,
@@ -636,13 +576,7 @@ fn scan_node_props(
     Ok(scan)
 }
 
-// ---- Public safe slice API -------------------------------------------------
-
-/// Set or replace `/chosen/bootargs` in a mutable FDT buffer.
-///
-/// The buffer must contain a valid FDT blob at the start and have enough
-/// capacity for any growth. On failure the buffer is left unmodified.
-/// On success returns the new `totalsize` of the DTB.
+/// Set or replace `/chosen/bootargs`. On failure `buf` is unmodified; on success returns `totalsize`.
 pub fn set_bootargs(buf: &mut [u8], bootargs: &str) -> Result<usize, FdtPatchError> {
     let mut layout = parse_header(buf)?;
     let struct_end = layout.off_struct + layout.size_struct;
@@ -785,16 +719,6 @@ pub unsafe fn fdt_set_bootargs(
     set_bootargs(buf, bootargs)
 }
 
-// ---- Memory node -----------------------------------------------------------
-
-/// Maximum size of the node blob we build on the stack.
-///
-/// Layout (worst case, 64-bit cells):
-///   FDT_BEGIN_NODE(4) + "memory@XXXXXXXXXXXXXXXX\0"(24 aligned) +
-///   FDT_PROP(12) + "memory\0"(8 aligned) +  // device_type
-///   FDT_PROP(12) + reg_value(16) +           // reg (#addr-cells=2, #size-cells=2)
-///   FDT_END_NODE(4)
-/// Total: 80 bytes. 128 gives generous headroom.
 const MEMORY_NODE_MAX: usize = 128;
 
 /// Create or update the `/memory@...` node in a mutable FDT buffer.
@@ -946,8 +870,6 @@ pub unsafe fn fdt_set_memory(
     set_memory(buf, base, size)
 }
 
-/// Write a u64 value as lowercase hex digits (without "0x" prefix) into `buf[off..]`.
-/// Leading zeros are skipped (minimum 1 digit). Returns the number of bytes written.
 fn write_hex_to_buf(buf: &mut [u8], off: usize, val: u64) -> Result<usize, FdtPatchError> {
     if val == 0 {
         copy_bytes(buf, off, b"0")?;
@@ -970,8 +892,6 @@ fn write_hex_to_buf(buf: &mut [u8], off: usize, val: u64) -> Result<usize, FdtPa
     Ok(digits)
 }
 
-/// Set the `reg` property inside an existing `/memory*` node.
-/// Preflights all growth before mutating the buffer.
 fn set_reg_in_existing_memory_node(
     buf: &mut [u8],
     layout: &mut HeaderLayout,
@@ -1017,7 +937,6 @@ fn set_reg_in_existing_memory_node(
     splice_struct_and_strings(buf, layout, node.insert_off, prop_slice, extra_slice)
 }
 
-/// Find an immediate child node named `child_name` inside `parent_start`.
 fn find_child_node(
     buf: &[u8],
     layout: HeaderLayout,
@@ -1058,7 +977,6 @@ fn find_child_node(
     }
 }
 
-/// Set or replace a single property on an existing node at `node_start`.
 fn set_node_prop(
     buf: &mut [u8],
     node_start: usize,
@@ -1313,7 +1231,6 @@ mod tests {
 
     use super::*;
 
-    /// Build a minimal valid FDT blob for testing.
     struct DtbBuilder {
         struct_block: Vec<u8>,
         strings: Vec<u8>,

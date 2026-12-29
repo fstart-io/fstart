@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Source-order native SA pre-memory composition, never MemoryInit/MemoryReady.
-//! sa_pre_mem_native.c:1678–1714, SHA256
-//! 27e7566c9724ee95db1b69db040a64b5211a8460eb789b1758f7ebd2cf06a372.
 //! Requires actual PMC classification, exclusive stage-owned UC resources and
 //! immutable CPU/board/OC-watchdog facts. No reset or privileged transport is
 //! executed by this module; supplied standard MSR/HECI endpoints do the I/O.

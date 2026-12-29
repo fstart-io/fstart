@@ -1,6 +1,4 @@
-//! One dedicated, platform-owned FDT workspace. Not a general memory manager.
-//! Its entire capacity is excluded from executable/data loads from registration
-//! until handoff; only FDT loading and bounded preparation may mutate it.
+//! Dedicated platform-owned FDT workspace.
 #[cfg(feature = "ffs")]
 use crate::boot::MemoryPolicy;
 use crate::boot::MemoryWindow;
@@ -133,7 +131,6 @@ fn be32(bytes: &[u8], offset: usize) -> Result<usize, ServiceError> {
     ) as usize)
 }
 
-/// Validate all header-described ranges before any pointer walk or mutation.
 fn used_size(bytes: &[u8]) -> Result<usize, ServiceError> {
     if bytes.len() < 40
         || be32(bytes, 0)? != 0xd00d_feed
@@ -271,7 +268,6 @@ fn prepare_in(
     )
 }
 
-/// Copy a validated FDT into its dedicated workspace without property patching.
 pub fn copy_fdt_to_workspace(source: u64, destination: u64) -> Result<usize, ServiceError> {
     prepare(source, destination, None)
 }
@@ -287,7 +283,6 @@ pub fn fdt_prepare_platform(
     prepare(source, destination, Some((bootargs, base, size))).map(|_| ())
 }
 
-/// Bytes the registered device-tree workspace holds (0 without one).
 pub fn fdt_workspace_capacity() -> u64 {
     workspace().map_or(0, |workspace| workspace.destination.size)
 }

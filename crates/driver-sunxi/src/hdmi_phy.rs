@@ -1,10 +1,4 @@
-//! Allwinner HDMI PHY driver.
-//!
-//! Currently implements the direct-MMIO PHY shared by H3, H5, A64, and A83T
-//! (offset `+0x10000` from the DW-HDMI controller base). H6/D1 PHYs can live
-//! alongside in this module.
-//!
-//! Reference: U-Boot `drivers/video/sunxi/sunxi_dw_hdmi.c`.
+//! Allwinner H3/H5/A64/A83T direct-MMIO HDMI PHY driver (`hdmi_base + 0x10000`).
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use tock_registers::interfaces::{Readable, Writeable};
@@ -46,7 +40,6 @@ register_structs! {
     }
 }
 
-/// Direct-MMIO HDMI PHY for Allwinner H3, H5, A64, and A83T.
 pub struct SunxiH3HdmiPhy {
     base: usize,
 }
@@ -115,7 +108,6 @@ impl SunxiH3HdmiPhy {
         phy.unscramble.set(UNSCRAMBLE_MAGIC);
     }
 
-    /// Program the PHY PLL and analog parameters for `pixel_clock_hz` and `phy_div`.
     pub fn configure(&self, pixel_clock_hz: u32, phy_div: u32) {
         let phy = self.regs();
         let div_bits = (phy_div.saturating_sub(1)) & 0x0f;

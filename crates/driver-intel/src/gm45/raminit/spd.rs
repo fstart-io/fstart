@@ -1,10 +1,6 @@
-//! Coreboot GM45 `verify_ddr3_dimm()`: the DDR3 DIMMs the GM45 raminit can
-//! train.
-
 use fstart_driver_spd::ChipWidth;
 use fstart_driver_spd::ddr3::{Ddr3DimmInfo, Ddr3ModuleType, Ddr3SpdError, decode_dimm};
 
-/// Validate a decoded DDR3 DIMM against GM45/coreboot limits.
 pub fn validate(info: &Ddr3DimmInfo) -> Result<(), Ddr3SpdError> {
     // Coreboot GM45 `verify_ddr3_dimm()` accepts only DDR3 SO-DIMMs and
     // rejects ECC/extended bus width before training.
@@ -62,7 +58,6 @@ pub fn validate(info: &Ddr3DimmInfo) -> Result<(), Ddr3SpdError> {
     Ok(())
 }
 
-/// Decode raw DDR3 SPD and enforce the GM45/coreboot limitations.
 pub fn decode(spd_data: &[u8; 256]) -> Result<Ddr3DimmInfo, Ddr3SpdError> {
     let info = decode_dimm(spd_data)?;
     validate(&info)?;
@@ -91,7 +86,6 @@ mod tests {
     #[test]
     fn rejects_density_geometry_mismatch_before_gm45_training() {
         let mut spd = synthetic_ddr3_spd();
-        // The density still says 1 Gbit, but 15 rows describe a 2 Gbit chip.
         spd[SPD_ADDRESSING as usize] = (3 << 3) | 1;
         let info = decode_dimm(&spd).expect("generic decoder retains SPD geometry");
         assert_eq!(info.rank_capacity_mb, 2048);

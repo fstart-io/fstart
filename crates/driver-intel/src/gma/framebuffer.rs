@@ -1,12 +1,9 @@
-//! Framebuffer surface layout helpers.
-
 use fstart_core::services::FramebufferInfo;
 
 use crate::gma::error::GmaError;
 use crate::gma::gtt::GTT_PAGE_SIZE;
 use crate::gma::scaler::ScalingPolicy;
 
-/// Supported framebuffer pixel formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
     /// XRGB8888 in little-endian memory, byte order B, G, R, X.
@@ -14,28 +11,22 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
-    /// Bits per pixel.
     pub const fn bits_per_pixel(self) -> u8 {
         match self {
             Self::Xrgb8888 => 32,
         }
     }
 
-    /// Bytes per pixel.
     pub const fn bytes_per_pixel(self) -> u32 {
         (self.bits_per_pixel() as u32) / 8
     }
 }
 
-/// Framebuffer memory tiling mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TilingMode {
-    /// Linear framebuffer layout.
     #[default]
     Linear,
-    /// Intel X-tiled framebuffer layout.
     X,
-    /// Intel Y-tiled framebuffer layout.
     Y,
 }
 
@@ -52,7 +43,6 @@ impl TilingMode {
         }
     }
 
-    /// Tile row granularity in scanlines, matching libgfxinit's `Tile_Rows`.
     pub const fn tile_rows(self) -> u32 {
         match self {
             Self::Linear => 1,
@@ -61,62 +51,43 @@ impl TilingMode {
         }
     }
 
-    /// True when this mode requires a legacy fence for CPU aperture access.
     pub const fn needs_fence(self) -> bool {
         !matches!(self, Self::Linear)
     }
 }
 
-/// Framebuffer scanout rotation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Rotation {
-    /// No rotation.
     #[default]
     None,
-    /// 90 degree rotation.
     Rotate90,
-    /// 180 degree rotation.
     Rotate180,
-    /// 270 degree rotation.
     Rotate270,
 }
 
 impl Rotation {
-    /// True for rotations that use libgfxinit's rotated GTT mapping.
     pub const fn is_90_or_270(self) -> bool {
         matches!(self, Self::Rotate90 | Self::Rotate270)
     }
 }
 
-/// CPU-visible framebuffer surface configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SurfaceConfig {
     /// CPU-visible framebuffer physical address, normally GMADR aperture base.
     pub base_addr: u64,
-    /// Active width in pixels.
     pub width: u32,
-    /// Active height in pixels.
     pub height: u32,
-    /// Pixels per scanline.
     pub stride: u32,
-    /// Allocated vertical stride in scanlines.
     pub v_stride: u32,
-    /// Surface start X offset in pixels.
     pub start_x: u32,
-    /// Surface start Y offset in pixels.
     pub start_y: u32,
-    /// Byte offset in the aperture.
     pub offset: u32,
-    /// Memory tiling mode.
     pub tiling: TilingMode,
-    /// Scanout rotation.
     pub rotation: Rotation,
-    /// Pixel format.
     pub pixel_format: PixelFormat,
 }
 
 impl SurfaceConfig {
-    /// Create a surface with tightly packed scanlines.
     pub fn packed(base_addr: u64, width: u32, height: u32, pixel_format: PixelFormat) -> Self {
         Self {
             base_addr,
@@ -133,7 +104,6 @@ impl SurfaceConfig {
         }
     }
 
-    /// Return required framebuffer bytes, checking for overflow.
     pub fn required_bytes(&self) -> Result<u32, GmaError> {
         self.stride
             .checked_mul(self.v_stride)
@@ -141,7 +111,6 @@ impl SurfaceConfig {
             .ok_or(GmaError::GttSetupFailed)
     }
 
-    /// Validate that the surface fits a reserved framebuffer region.
     pub fn validate_fits(&self, region_size: u32) -> Result<(), GmaError> {
         if self.width == 0
             || self.height == 0
@@ -167,30 +136,25 @@ impl SurfaceConfig {
         Ok(())
     }
 
-    /// Return the scanline stride in bytes.
     pub fn stride_bytes(&self) -> Result<u32, GmaError> {
         self.stride
             .checked_mul(self.pixel_format.bytes_per_pixel())
             .ok_or(GmaError::GttSetupFailed)
     }
 
-    /// Return the pitch value used by legacy fence registers.
     pub fn fence_pitch(&self) -> Result<u32, GmaError> {
         let denom = self.tiling.tile_width_units() * 4;
         Ok(self.stride_bytes()?.div_ceil(denom))
     }
 
-    /// First GTT page covered by this surface offset.
     pub fn first_page(&self) -> Result<u32, GmaError> {
         Ok(self.offset / GTT_PAGE_SIZE)
     }
 
-    /// Number of GTT pages covered by this surface.
     pub fn page_count(&self) -> Result<u32, GmaError> {
         Ok(self.required_bytes()?.div_ceil(GTT_PAGE_SIZE))
     }
 
-    /// Last GTT page covered by this surface.
     pub fn last_page(&self) -> Result<u32, GmaError> {
         let first = self.first_page()?;
         let count = self.page_count()?;
@@ -200,7 +164,6 @@ impl SurfaceConfig {
             .ok_or(GmaError::GttSetupFailed)
     }
 
-    /// Offset used in the plane surface register.
     pub const fn plane_surface_offset(&self) -> u32 {
         self.offset & 0xffff_f000
     }
@@ -234,7 +197,6 @@ impl SurfaceConfig {
         Ok(())
     }
 
-    /// Convert to fstart's generic framebuffer handoff structure.
     pub const fn to_framebuffer_info(self) -> FramebufferInfo {
         match self.pixel_format {
             PixelFormat::Xrgb8888 => FramebufferInfo {
@@ -254,35 +216,22 @@ impl SurfaceConfig {
     }
 }
 
-/// Board policy for framebuffer dimensions and mode selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FramebufferConfig {
-    /// Requested framebuffer width in pixels.
     pub width: u32,
-    /// Requested framebuffer height in pixels.
     pub height: u32,
-    /// Requested bits per pixel. Initial implementation supports 32.
     pub bits_per_pixel: u8,
-    /// Optional scanline stride in pixels. Defaults to `width`.
     pub stride: Option<u32>,
-    /// Optional vertical stride in scanlines. Defaults to `height`.
     pub v_stride: Option<u32>,
-    /// Surface start X offset in pixels.
     pub start_x: u32,
-    /// Surface start Y offset in pixels.
     pub start_y: u32,
-    /// Aperture byte offset.
     pub offset: u32,
-    /// Framebuffer tiling mode.
     pub tiling: TilingMode,
-    /// Framebuffer scanout rotation.
     pub rotation: Rotation,
-    /// Preferred mode source.
     pub preferred_mode: crate::gma::config::PreferredMode,
     /// Optional board-policy mode. Used directly by `PreferredMode::Fixed` and
     /// as fallback for `PreferredMode::VbtPanel`.
     pub fallback_mode: Option<crate::gma::mode::FallbackMode>,
-    /// Requested scaler behavior. Defaults to exact-size scanout with no scaling.
     pub scaling: ScalingPolicy,
 }
 
@@ -333,7 +282,6 @@ impl FramebufferConfig {
         }
     }
 
-    /// Return the requested pixel format.
     pub fn pixel_format(&self) -> Result<PixelFormat, GmaError> {
         match self.bits_per_pixel {
             32 => Ok(PixelFormat::Xrgb8888),

@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The NBIO IOAPIC of a die or IOD quadrant, in SMN. Its MMIO BAR is the
-//! IOHC's ([`super::iohc::IOAPIC_BAR`]).
-//!
-//! The NBIO IOAPIC: features, bridge interrupt routing, ID and the plain
-//! data ACPI needs (NBIO_SMU §3.6, ACPI_SMM §3.2).
-//!
-//! The routing registers are programmed by the generated NBIO tables; the
-//! same routes are data for `_PRT` (`crate::nbio::ioapic::Route`) and
-//! checked against the tables in the tests.
+//! NBIO IOAPIC features, bridge INTx routing, and ACPI _PIC/NAPE AML.
 use super::Nbio;
 use crate::cpu::Silicon;
 use crate::smn::SmnAccess;
@@ -208,7 +200,6 @@ pub mod acpi {
     }
 }
 
-/// The bridge routes of `generation`.
 pub const fn routes_for(generation: Silicon) -> &'static [Route] {
     match generation {
         Silicon::Zp => &ROUTES_ZP,
@@ -233,7 +224,6 @@ pub const fn nbio_ioapic_id(generation: Silicon, n: u8) -> u8 {
     fch_ioapic_id(generation) + 1 + n
 }
 
-/// What the MADT and the IVRS need of one NBIO IOAPIC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoapicInfo {
     pub socket: u8,
@@ -278,12 +268,10 @@ impl<P: ConfigRegionAccess + Clone> Nbio<P> {
         self.reg(IOAPIC_ID).write(IoapicId::ID.val(id as u32));
     }
 
-    /// The IOAPIC's current ID.
     pub fn ioapic_id(&self) -> u8 {
         self.reg(IOAPIC_ID).read(IoapicId::ID) as u8
     }
 
-    /// ACPI data for this NBIO's IOAPIC, if its BAR is enabled.
     pub fn ioapic_info(&self) -> Option<IoapicInfo> {
         Some(IoapicInfo {
             socket: self.socket,

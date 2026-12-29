@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix die's GPU before the OS. The ABL carves out the UMA and
-//! sets the GPU's frame buffer location; the firmware copies the CPU's
-//! DRAM map into the GPU's registers and caps the HD audio endpoints. The
-//! OS's driver loads the display firmware and sets every mode itself, so
-//! nothing here touches the display.
-//!
-//! The board's DDIs become the video BIOS's display paths
-//! ([`display_paths`]) with the DRAM's type and channels ([`memory`]), for
-//! [`super::atom::VideoBios::with_displays`].
+//! Phoenix integrated GPU pre-OS setup (DRAM map, HDA endpoints, DDI paths).
 use super::atom::{EXT_PATHS, ExtPath, Memory, MemoryType, ObjectId, PathCaps};
 use crate::{
     apob::{
@@ -125,14 +117,10 @@ pub fn initialize(smn: &Smn<impl ConfigRegionAccess>, top_mem: u64, top_mem2: Op
         .write(AudioEndpoints::WITHHELD.val(7 - ENDPOINTS) + AudioEndpoints::BIT4::SET);
 }
 
-/// The DRAM as the UMCs with a DIMM have it: a pair of UMCs of which one
-/// has a DIMM address mask is a channel, and its configuration says the
-/// type. DDR5 only.
 pub fn memory(smn: &Smn<impl ConfigRegionAccess>) -> Result<Memory, &'static str> {
     let fitted = |umc: &u32| {
         ADDRESS_MASKS.iter().any(|mask| {
             let mask = smn.reg(mask.offset(umc * UMC_STRIDE)).get();
-            // A UMC that does not answer has none.
             mask != 0 && mask != u32::MAX
         })
     };
@@ -161,7 +149,6 @@ pub const fn video_bios_device(device: u16) -> u16 {
     }
 }
 
-/// What a board wires to a DDI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Connector {
     Dp,

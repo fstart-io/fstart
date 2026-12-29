@@ -1,7 +1,3 @@
-//! Memory controller (D-unit) and arbiter (B-unit) programming: timings,
-//! the pre-JEDEC setup, the JEDEC init sequence, and the final geometry,
-//! memory map and power-management configuration.
-
 use super::dunit::*;
 use super::{DdrFreq, Params};
 use crate::baytrail::bunit::{self, BC0AHASHCFG, BISOC, BMBOUND, BMBOUND_HI, BMISC, BTHCTRL, SMRR};
@@ -47,7 +43,6 @@ pub fn select_frequency(dimm: &Ddr3DimmInfo, fused: DdrFreq) -> DdrFreq {
 /// can hold, whatever the module supports.
 pub const MAX_CAS_LATENCY: u32 = 12;
 
-/// The lowest supported CAS latency covering tAA, from CL5.
 pub fn select_cas_latency(dimm: &Ddr3DimmInfo, tck: u32) -> Result<u32, ServiceError> {
     let cl_min = dimm.taa_min_256ns.div_ceil(tck).max(5);
     (cl_min..=MAX_CAS_LATENCY)
@@ -61,7 +56,6 @@ pub fn select_cas_latency(dimm: &Ddr3DimmInfo, tck: u32) -> Result<u32, ServiceE
         })
 }
 
-/// Clock cycles covering `time` (1/256 ns) at `tck`.
 fn clocks(time: u32, tck: u32) -> u32 {
     time.div_ceil(tck)
 }
@@ -79,7 +73,6 @@ pub fn program_timings<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     let trtp = clocks(d.trtp_256ns, tck);
     let tfaw = clocks(d.tfaw_256ns, tck);
 
-    // Scrambler off during init.
     iosf.reg(SCRMSEED_REG).write(SCRMSEED::DISABLE::SET);
     iosf.reg(SCRMLO).set(0);
     iosf.reg(SCRMHI).set(0);
@@ -96,7 +89,6 @@ pub fn program_timings<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     let rtp_min = if p.freq <= DdrFreq::Ddr1066 { 4 } else { 5 };
     iosf.reg(DTR1_REG).modify(
         DTR1::T_WCL.val(wl - 3)
-            // 1N command rate.
             + DTR1::T_CMD.val(0)
             + DTR1::T_WTP.val(wl + 4 + twr - 14)
             + DTR1::T_CCD.val(0)
@@ -115,7 +107,6 @@ pub fn program_timings<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
             + DTR2::T_RWDD.val(1),
     );
 
-    // 1N: tCMD = 0.
     let (rwsr, wrsr) = match p.freq {
         DdrFreq::Ddr1333 => (3, 5),
         DdrFreq::Ddr1066 => (cl - 5, 3),
@@ -143,8 +134,6 @@ pub fn program_timings<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     );
 }
 
-/// Single channel arbitration, refresh and ZQ off, every rank enabled for
-/// training and a temporary memory map below 3.5 GiB.
 pub fn pre_jedec<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     iosf.reg(bunit::BMISC_REG).modify(BMISC::DUAL_CHAN.val(0));
     iosf.reg(bunit::BISOC_REG).modify(BISOC::PRIORITY.val(0x10));
@@ -159,7 +148,6 @@ pub fn pre_jedec<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
             + DRP::DIMM0_MIRROR.val(u32::from(p.dimm.mirrored)),
     );
 
-    // 0xe00 MiB, TSEG at the MiB below it.
     const BMBOUND_MB: u32 = 0xe00;
     let tseg_mb = BMBOUND_MB - 1;
     iosf.reg(bunit::BMBOUND_REG)
@@ -193,7 +181,6 @@ fn jedec_mirror(command: u32) -> u32 {
         })
 }
 
-/// A mode register write to `rank`.
 fn jedec_mrs<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     p: &Params,
@@ -207,7 +194,6 @@ fn jedec_mrs<P: ConfigRegionAccess>(
     iosf.message(DUNIT_CH0, OP_DRAM_INIT, word);
 }
 
-/// Reset, wake and mode-register programming of every populated rank.
 pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     fstart_log::info!("baytrail: JEDEC init");
     let twr = clocks(p.dimm.twr_256ns, p.freq.tck());
@@ -215,7 +201,6 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     let drmc_reg = iosf.reg(DRMC_REG);
     let mut drmc = drmc_reg.extract();
 
-    // DDR3 reset: cold wake, then release.
     drmc.modify(DRMC::COLD_WAKE::SET);
     drmc_reg.set(drmc.get());
     iosf.message(DUNIT_CH0, OP_DRAM_WAKE, 0);
@@ -224,7 +209,6 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     drmc_reg.set(drmc.get());
     udelay(1000);
 
-    // CKE on for the enabled ranks.
     let ranks = iosf.reg(DRP_REG).read(DRP::RANK_EN);
     drmc.modify(DRMC::CKE_VAL.val(ranks) + DRMC::CKE_MODE::SET);
     drmc_reg.set(drmc.get());
@@ -234,7 +218,6 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     }
     udelay(1000);
 
-    // Release the CKE/ODT overrides, keep bits 31:16 and 7:5, ODT mode on.
     drmc.modify(
         DRMC::CKE_VAL.val(0) + DRMC::CKE_MODE::CLEAR + DRMC::ODT_VAL.val(0) + DRMC::ODT_MODE::CLEAR,
     );
@@ -242,7 +225,6 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
 
     let cl_field = iosf.reg(DTR0_REG).read(DTR0::T_CL);
     for rank in 0..p.ranks {
-        // MR2: CWL, dynamic ODT 120 ohm.
         jedec_mrs(
             iosf,
             p,
@@ -252,9 +234,7 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
                 + JEDEC::ADDRESS
                     .val((MR2::CWL.val(p.write_latency - 5) + MR2::RTT_WR.val(2)).value >> 6),
         );
-        // MR3.
         jedec_mrs(iosf, p, rank, JEDEC::COMMAND::Mrs + JEDEC::BANK.val(3));
-        // MR1: DLL on, 34 ohm, RTT_NOM 120 ohm (one rank) or 40 ohm.
         let rtt = if p.ranks == 1 {
             MR1::RTT_NOM1::SET
         } else {
@@ -268,7 +248,6 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
                 + JEDEC::BANK.val(1)
                 + JEDEC::ADDRESS.val((MR1::DIC0::SET + rtt).value >> 6),
         );
-        // MR0: on-the-fly BL, CL, DLL reset, write recovery, fast exit.
         let wr = if twr < 10 { twr - 4 } else { (twr >> 1) & 7 };
         let ppd = if p.freq == DdrFreq::Ddr800 {
             MR0::PPD::CLEAR
@@ -291,7 +270,6 @@ pub fn jedec_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
                         >> 6,
                 ),
         );
-        // ZQ calibration long (MA10).
         jedec_command(
             iosf,
             JEDEC::COMMAND::Zqcal + JEDEC::ADDRESS.val(1 << 10) + JEDEC::RANK.val(rank),
@@ -356,14 +334,12 @@ fn addr_map_index(size_mb: u32) -> usize {
         .unwrap_or(4)
 }
 
-/// Graphics stolen memory, from the GGC raminit's pre-init programmed.
 #[derive(Debug, Clone, Copy)]
 pub struct Stolen {
     pub gsm_mb: u32,
     pub gtt_mb: u32,
 }
 
-/// The DRAM map raminit programmed (MiB).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryMap {
     pub tom_mb: u32,
@@ -376,8 +352,6 @@ pub struct MemoryMap {
     pub tseg_mb: u32,
 }
 
-/// Compute the DRAM map (MiB) for a 2 GiB MMIO hole below 4 GiB and top-down
-/// carve-outs (TXE UMA, graphics stolen, GTT, TSEG).
 pub fn compute_memory_map(tom_mb: u32, stolen: Stolen, txe_mb: u32, tseg_mb: u32) -> MemoryMap {
     const MMIO_MB: u32 = 0x800;
     let bmbound_mb = (0x1000 - MMIO_MB).min(tom_mb);
@@ -397,7 +371,6 @@ pub fn compute_memory_map(tom_mb: u32, stolen: Stolen, txe_mb: u32, tseg_mb: u32
     }
 }
 
-/// Clear any latched D-unit self-refresh status before S3 PHY/controller setup.
 pub fn clear_self_refresh<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     let pmsts = iosf.reg(PMSTS_REG);
     let before = pmsts.get();
@@ -451,7 +424,6 @@ fn program_geometry<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) -> Result
             + BC0AHASHCFG::DIMM0_DENSITY.val(size_log),
     );
 
-    // The masks split a system address by the geometry of one rank.
     let [bank, row, rank, pick] = ADDR_MAP_64[addr_map_index(rank_size_mb)];
     iosf.reg(bunit::BBANKMASK).set(bank);
     iosf.reg(bunit::BROWMASK).set(row);
@@ -486,8 +458,6 @@ pub(crate) fn drp_size_mb<P: ConfigRegionAccess>(iosf: &Iosf<P>) -> Option<u32> 
     ranks.checked_mul(rank_mb)
 }
 
-/// Derive `(BMBOUND, BMBOUND_HI)` byte addresses from total DRAM in MiB,
-/// matching [`compute_memory_map`] and [`program_memory_bounds`].
 pub(crate) fn bounds_from_tom_mb(tom_mb: u32) -> (u32, u64) {
     const MMIO_MB: u32 = 0x800;
     let bmbound_mb = (0x1000 - MMIO_MB).min(tom_mb);
@@ -514,11 +484,9 @@ pub(crate) fn program_memory_bounds<P: ConfigRegionAccess>(iosf: &Iosf<P>, map: 
         .modify(BMBOUND_HI::ADDRESS.val(bmbound_hi));
 }
 
-/// Program BMBOUND, BMBOUND_HI, TXE/GFX IMRs and TSEG SMRRs.
 fn program_memory_map<P: ConfigRegionAccess>(iosf: &Iosf<P>, map: &MemoryMap) {
     program_memory_bounds(iosf, map);
     if map.txe_mb != 0 {
-        // Fence the stolen regions off from the host cores.
         iosf.reg(bunit::bimr_low(0)).set(map.gtt_base_mb << 10);
         iosf.reg(bunit::bimr_high(0))
             .set(((map.txe_base_mb << 10) - 1) | 1 << 31);
@@ -533,7 +501,6 @@ fn program_memory_map<P: ConfigRegionAccess>(iosf: &Iosf<P>, map: &MemoryMap) {
     iosf.reg(bunit::SMRRL).set(map.tseg_base_mb);
     iosf.reg(bunit::SMRRH)
         .write(SMRR::MB.val(map.tseg_base_mb + map.tseg_mb - 1) + SMRR::ENABLE.val(3));
-    // SMRAM: host cores only.
     iosf.reg(bunit::SMRRAC).set(0x14);
     iosf.reg(bunit::SMRWAC).set(0x14);
 }
@@ -588,13 +555,10 @@ fn program_scheduler_and_bmisc<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     iosf.reg(DPMC1_REG)
         .modify(DPMC1::CMD_TRIST.val(2) + DPMC1::CS_TRIST::SET);
     iosf.reg(BONUS0_REG).modify(BONUS0::SLOWPDXEN::CLEAR);
-    // E and F segments to DRAM; B0+ PnP setting.
     iosf.reg(bunit::BMISC_REG)
         .modify(BMISC::EDSEG_TO_DRAM::SET + BMISC::FDSEG_TO_DRAM::SET + BMISC::PNP.val(0xe));
 }
 
-/// Geometry, address map, stolen and TSEG carve-outs, refresh, power
-/// management, and the locks.
 pub fn finalize<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     p: &Params,
@@ -613,7 +577,6 @@ pub fn finalize<P: ConfigRegionAccess>(
     let map = compute_memory_map(p.dimm.size_mb(), stolen, txe_mb, tseg_mb);
     program_memory_map(iosf, &map);
 
-    // Normal operation: no CKE/ODT forcing, refresh and periodic ZQ on.
     iosf.reg(DRMC_REG).modify(
         DRMC::COLD_WAKE::CLEAR
             + DRMC::CKE_VAL.val(0)
@@ -680,7 +643,6 @@ pub fn finalize_s3<P: ConfigRegionAccess>(
         udelay(1);
     }
 
-    // Run a full ZQCL on every active rank after self-refresh exit.
     for rank in 0..p.ranks {
         jedec_command(
             iosf,
@@ -709,7 +671,6 @@ pub fn finalize_s3<P: ConfigRegionAccess>(
     Ok(map)
 }
 
-/// Lock DRP and the REUT/CPGC configuration.
 pub fn lock<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     iosf.reg(DCO_REG)
         .modify(DCO::DRPLOCK::SET + DCO::REUTLOCK::SET);
@@ -734,17 +695,13 @@ mod tests {
 
     #[test]
     fn mirrored_rank_swaps_bank_and_address_pairs() {
-        // BA0 (bit 3) set, A3 (bit 9) set, A6 (bit 12) set.
         let command = 1 << 3 | 1 << 9 | 1 << 12;
         assert_eq!(jedec_mirror(command), 1 << 4 | 1 << 10 | 1 << 11);
-        // Equal pairs stay put.
         assert_eq!(jedec_mirror(0b11 << 3), 0b11 << 3);
     }
 
     #[test]
     fn geometry_uses_the_mrc_encodings() {
-        // Four 4 Gb x16 devices, one rank: the board the vendor MRC decodes
-        // as DRP width 1 and density 2.
         let dimm = kingston();
         assert_eq!(width_encoding(dimm.width.bits()), Ok(1));
         assert_eq!(density_encoding(&dimm), Ok(2));

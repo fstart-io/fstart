@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Songshan's MMIO UARTs: their pads and AOAC devices differ from the
-//! other FCHs' ([`crate::fch::uart`]); the registers are the same.
-//! Genoa openSIL and coreboot's UART, AOAC and GPIO tables.
+//! Songshan MMIO UARTs (Genoa openSIL/coreboot tables).
 use crate::fch::FchHw;
 use crate::fch::acpimmio::{self, Error};
 use crate::fch::gpio::{self, Control, Pad, Pin};
@@ -20,12 +18,10 @@ const UARTS: [(u64, u8, u8, [u16; 2]); 3] = [
     (0xfedc_e000, 0x78, 16, [137, 135]),
 ];
 
-/// The MMIO base of UART `n`.
 pub const fn base(n: u8) -> u64 {
     UARTS[n as usize].0
 }
 
-/// The PCI_INTR source of UART `n`.
 pub const fn intr_source(n: u8) -> u8 {
     UARTS[n as usize].1
 }

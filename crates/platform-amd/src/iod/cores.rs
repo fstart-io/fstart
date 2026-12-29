@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The cores of a SoC with an I/O die, whatever its socket: the CCDs the
-//! APOB lists, the CCX sequence of the BSP and what every thread runs, and
-//! the SMU's release of each thread.
 use crate::silicon::cpu::{release_all, this_thread};
 use crate::silicon::hw::{Pci, Smu, msr};
 use crate::silicon::{Ctx, Step, microcode_candidates};
@@ -18,14 +15,11 @@ use fstart_driver_amd::smn::Smn;
 use fstart_driver_amd::smu::Error as SmuError;
 use tock_registers::interfaces::Readable;
 
-/// The most sockets a SoC has.
 pub const MAX_SOCKETS: usize = 2;
 
-/// The package's cores.
 pub struct Cores {
     /// APOB 3/3 core map per socket.
     pub maps: heapless::Vec<CoreMap, MAX_SOCKETS>,
-    /// How the threads are released, once their driver is made.
     release: Option<Release>,
 }
 
@@ -36,7 +30,6 @@ struct Release {
     settings: ThreadSettings,
 }
 
-/// Every socket's first root bus ([`socket_bus`]), indexed by socket.
 pub(crate) fn socket_buses<S>(ctx: &Ctx<S>) -> Result<[u8; 2], &'static str> {
     let mut buses = [0; 2];
     for socket in 0..ctx.topology.sockets.min(2) {
@@ -45,7 +38,6 @@ pub(crate) fn socket_buses<S>(ctx: &Ctx<S>) -> Result<[u8; 2], &'static str> {
     Ok(buses)
 }
 
-/// Socket `socket`'s first root bus: its IOD's SMN and SMU.
 pub(crate) fn socket_bus<S>(ctx: &Ctx<S>, socket: u8) -> Result<u8, &'static str> {
     ctx.topology
         .root_bridges
@@ -105,14 +97,10 @@ impl Cores {
         }
     }
 
-    /// The threads MP brings up, the BSP included.
     pub fn threads(&self) -> u16 {
         self.maps.iter().map(CoreMap::threads).sum::<usize>() as u16
     }
 
-    /// CCX on the BSP and the driver every thread runs, with the patches
-    /// of `microcode`; the order the threads are released in.
-    /// `psp_addr` are the PSP BARs by socket.
     pub fn driver<V: super::Variant, S>(
         &mut self,
         ctx: &Ctx<S>,
@@ -192,7 +180,6 @@ impl Cores {
         Ok(driver)
     }
 
-    /// The SMUs release `aps` APs into the reset vector.
     pub fn release<V: super::Variant>(&self, smus: &[Smu], aps: u16) -> Result<(), u32> {
         let release = self.release.as_ref().ok_or(0u32)?;
         if usize::from(aps) != release.order.len() {
@@ -209,8 +196,6 @@ impl Cores {
         }
     }
 
-    /// The [`ThreadSettings`] on the APs, then the BSP, for a SoC whose
-    /// threads start without them.
     pub fn apply_settings(&self, mp: &MpHandle) {
         if let Some(Release { settings, .. }) = &self.release {
             mp.scope(|scope| scope.broadcast(&|| settings.apply(&msr())));
@@ -218,7 +203,6 @@ impl Cores {
         }
     }
 
-    /// The BSP's last CCX steps, once every thread ran its own.
     pub fn finish_bsp<V: super::Variant>(&self) {
         let cpu = msr();
         mca::init(&cpu, &this_thread(V::SILICON));

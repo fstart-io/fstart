@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Promontory chipset behind one of the CPU's links: its xHCI firmware
-//! from the flash, its USB and SATA configuration, and its last step before
-//! the OS. A board boots from the CPU's own lanes without it, so a failure
-//! is logged and not fatal.
 use super::init::{Context, Die};
 use fstart_core::mmio::MmioWindow;
 use fstart_driver_amd::{
@@ -12,29 +8,22 @@ use fstart_driver_amd::{
 };
 use fstart_pci::{EcamDevice, PciAddress, PciEcam};
 
-/// A board's chipset.
 #[derive(Clone, Copy)]
 pub struct Chipset {
     pub policy: &'static Policy,
-    /// The straps that say which board this is.
     pub straps: Straps,
-    /// The chipset's GPIOs the board drives before the OS, and those high.
     pub outputs: (u8, u8),
 }
 
-/// The board ID on the chipset's GPIOs 0-7.
 #[derive(Debug, Clone, Copy)]
 pub struct Straps {
     pub mask: u8,
     pub expected: u8,
 }
 
-/// The chipset's GPIO block, where its vendor drivers put it.
 const GPIO: (usize, u32) = (0xfec3_0000, 0x1000);
-/// The chipset's bus while the PCI allocator hasn't run.
 const TEMPORARY_BUS: u8 = 1;
 const APERTURE: u64 = 1 << 20;
-/// The firmware's slot in the flash: its header and image.
 const FIRMWARE_SIZE: usize = 0x1_c00c;
 
 fn gpio() -> MmioWindow {
@@ -58,7 +47,6 @@ fn describe(error: Error) -> (&'static str, u32) {
     }
 }
 
-/// The 400-series firmware the EFS of `flash` names.
 fn firmware(flash: &'static [u8]) -> Result<Firmware<'static>, Error> {
     use fstart_amdfw_format::{Flash, Profile, efs::BiosDirectorySlot::Family17hModel30};
     let (_, efs) = Flash::new(flash)
@@ -74,8 +62,6 @@ fn firmware(flash: &'static [u8]) -> Result<Firmware<'static>, Error> {
         .and_then(Firmware::parse)
 }
 
-/// With the links trained: load the chipset's firmware through its
-/// early trained `link` and configure its USB and SATA ports.
 pub(super) fn initialize(
     die: &mut Die,
     chipset: &Chipset,
@@ -147,7 +133,6 @@ fn start(
     )
 }
 
-/// The chipset's function `function` as `pci` enumerated it.
 fn function(ctx: &Context, pci: &PciEcam, function: u8) -> Option<EcamDevice> {
     let xhci = pci.devices().find(|&address| {
         pci.device(address)
@@ -157,8 +142,6 @@ fn function(ctx: &Context, pci: &PciEcam, function: u8) -> Option<EcamDevice> {
     EcamDevice::from_root(ctx.pci_root, ctx.pci_root.ecam_size() as usize, address)
 }
 
-/// Before the OS, after enumeration: the board's chipset outputs, and the
-/// chipset's end of boot.
 pub(super) fn finish(ctx: &Context, chipset: &Chipset, pci: &PciEcam, state: BootState) {
     let result = (|| {
         let (pins, high) = chipset.outputs;

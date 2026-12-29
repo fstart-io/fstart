@@ -8,21 +8,13 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 use crate::ccu_regs::{PLL6_CFG, SunxiA20CcuRegs};
 
-/// A20 SRAM base address.
 pub const A20_SRAM_BASE: u64 = 0x0000_0000;
-/// A20 CCU base address.
 pub const A20_CCU_BASE: u64 = 0x01c2_0000;
-/// A20 PIO base address.
 pub const A20_PIO_BASE: u64 = 0x01c2_0800;
-/// A20 DRAMC base address.
 pub const A20_DRAMC_BASE: u64 = 0x01c0_1000;
-/// A20 UART0 base address.
 pub const A20_UART0_BASE: u64 = 0x01c2_8000;
-/// A20 MMC0 base address.
 pub const A20_MMC0_BASE: u64 = 0x01c0_f000;
-/// A20 SPI0 base address.
 pub const A20_SPI0_BASE: u64 = 0x01c0_5000;
-/// eGON's MMC image offset.
 pub const A20_EGON_MMC_OFFSET: u64 = 8192;
 
 const OSC24M_FREQ: u32 = 24_000_000;
@@ -54,20 +46,17 @@ const TIMER0_EN: u32 = 1;
 const TIMER0_RELOAD: u32 = 1 << 1;
 const TIMER0_CLK_SRC_OSC24M: u32 = 1 << 2;
 
-/// A20 early-clock policy.
 #[derive(Debug, Clone, Copy)]
 pub struct A20CcuConfig {
     pub console: A20Uart,
 }
 
 impl A20CcuConfig {
-    /// Construct the A20 clock policy for the selected board console.
     #[must_use]
     pub const fn new(console: A20Uart) -> Self {
         Self { console }
     }
 
-    /// Validate and return the fixed policy.
     #[must_use]
     pub const fn build(self) -> Self {
         self
@@ -80,7 +69,6 @@ impl Default for A20CcuConfig {
     }
 }
 
-/// A20 clock controller initialized from static platform policy.
 pub struct A20Ccu {
     ccu: &'static SunxiA20CcuRegs,
     _config: &'static A20CcuConfig,
@@ -92,7 +80,6 @@ unsafe impl Send for A20Ccu {}
 unsafe impl Sync for A20Ccu {}
 
 impl A20Ccu {
-    /// Construct without touching hardware.
     #[must_use]
     pub fn new_from_config(config: &'static A20CcuConfig) -> Self {
         Self {
@@ -102,7 +89,6 @@ impl A20Ccu {
         }
     }
 
-    /// UART0's fixed NS16550 MMIO base.
     #[must_use]
     pub const fn uart0_addr() -> MmioAddr<Mmio32> {
         mmio32(A20_UART0_BASE)
@@ -153,8 +139,7 @@ impl A20Ccu {
         );
     }
 
-    /// Mux UART0 to its standard pins, PB22 (TX) and PB23 (RX, pulled up),
-    /// as the H3 CCU does for its PA4/PA5.
+    /// UART0 pins: PB22 (TX), PB23 (RX, pull-up).
     fn gpio_init_uart(&self) {
         if !matches!(self._config.console, A20Uart::Uart0) {
             return;
@@ -165,8 +150,6 @@ impl A20Ccu {
         pio.set_pull(crate::pio::PORT_B, 23, crate::pio::Pull::Up);
     }
 
-    /// Program Timer0, PLL1/PLL6, CNTFRQ, the board-selected UART gate and
-    /// UART0's pins.
     pub fn init_early(&self) -> Result<(), ServiceError> {
         self.timer_init();
         self.clock_init_safe();

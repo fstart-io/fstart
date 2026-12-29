@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FSP calls after FSP-T. Every one may ask for a reset ([`Error`]).
 
 use crate::{Component, Error, ImageError, Kind, Reset, hob::HobList};
 use core::marker::PhantomData;
@@ -15,9 +14,7 @@ pub enum CallError {
     Phase,
 }
 
-/// Why something that calls the FSP did not succeed.
 pub trait Failure: core::fmt::Debug {
-    /// The reset the FSP asks for, if that is all.
     fn reset(&self) -> Option<Reset>;
 }
 
@@ -94,11 +91,8 @@ enum Phase {
     EndOfFirmware = 0xf0,
 }
 
-/// FSP-S has initialized the silicon; PCI is not enumerated yet.
 pub struct Initialized;
-/// PCI is enumerated and the FSP has been told.
 pub struct PciEnumerated;
-/// The FSP did its last work before the payload.
 pub struct ReadyToBoot;
 
 /// FSP-S after `FspSiliconInit`, in phase `S`.
@@ -164,7 +158,6 @@ impl<S> Silicon<S> {
     }
 }
 
-/// FSP-S over a boot, for an owner that lives through all of its phases.
 #[derive(Default)]
 pub enum Progress {
     #[default]

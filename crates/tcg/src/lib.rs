@@ -1,27 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! TCG measured boot for TPM 1.2 and TPM 2.0.
-//!
-//! The static root of trust (the first fstart stage running from flash)
-//! starts the TPM with [`start`], records its own measurements and those of
-//! everything it hands control to with [`measure`] and friends, and leaves
-//! one TCG event log behind for the payload and the OS:
-//!
-//! - TPM 2.0: crypto-agile log, all allocated banks (PC Client Platform
-//!   Firmware Profile 1.06).
-//! - TPM 1.2: SHA-1 log (TCG EFI Platform 1.22 / Conventional BIOS 1.21).
-//!
-//! PCR usage follows the PFP for both families. fstart itself measures into
-//! PCR 0 (its code: S-CRTM, SMM, payload firmware) and, booting Linux
-//! directly, PCR 4 (the kernel) and 9 (its command line); it measures no
-//! configuration into PCR 1-3 yet, so those hold only the separators
-//! unless the payload measures more.
-//!
-//! Who finishes the pre-OS phase depends on the payload (see [`Handoff`]):
-//! a coreboot-style payload (SeaBIOS) continues the log, extends the
-//! separators and locks the TPM itself, as it does on coreboot; before a
-//! UEFI or Linux payload fstart locks the TPM itself.
-//!
-//! Without [`start`], or after a TPM failure, every call is a no-op.
+//! TCG measured boot for TPM 1.2 (EFI Platform 1.22 / BIOS 1.21) and TPM 2.0 (PFP 1.06).
 #![no_std]
 
 pub mod event;
@@ -35,18 +13,15 @@ pub use log::{Format, PlatformClass};
 use spin::mutex::SpinMutex;
 use zeroize::Zeroize;
 
-/// Measured-boot state, owned by the boot CPU.
 struct State {
     tpm: &'static mut (dyn Transport + Send),
     family: Family,
-    /// The platform class the log was started for.
     class: PlatformClass,
     /// `(algorithm, allocated PCR mask)` of each bank.
     banks: [(u16, u32); MAX_BANKS],
     bank_count: usize,
     log: EventLog,
     chain: Chain,
-    /// The TPM is locked against later firmware (see [`lock`]).
     locked: bool,
 }
 
@@ -78,7 +53,6 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 /// has a separator of zeros (PFP §3.3.2.2).
 const ERROR_SEPARATOR: [u8; 4] = 1u32.to_le_bytes();
 
-/// Why measured boot is off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartError {
     /// A TPM command failed while starting (PFP §3.3.2.1); the TPM is left
@@ -132,7 +106,6 @@ impl StartError {
         }
     }
 
-    /// Print the reason to the firmware log.
     pub fn report(&self) {
         match *self {
             Self::Startup(command, TpmError::Code(code)) => {
@@ -225,10 +198,8 @@ fn hide_tpm20(tpm: &mut dyn Transport) -> bool {
     ok
 }
 
-/// Banks, bank count and log of a started TPM.
 type Prepared = ([(u16, u32); MAX_BANKS], usize, EventLog);
 
-/// Self test, banks and the first event log entry of a started TPM.
 fn prepare(
     tpm: &mut dyn Transport,
     family: Family,
@@ -329,13 +300,11 @@ pub fn start(
     Ok(family)
 }
 
-/// The TPM family when measured boot is on.
 pub fn family() -> Option<Family> {
     with(|state| (state.chain == Chain::Measuring).then_some(state.family)).flatten()
 }
 
 impl State {
-    /// One digest of `data` for each bank `pcr` is allocated in.
     fn digests(&self, data: &[u8], pcr: u32) -> Digests {
         let mut digests = Digests::new();
         let allocated = |pcrs: u32| pcr < 32 && pcrs & 1 << pcr != 0;
@@ -482,7 +451,6 @@ pub fn measurement_error() {
     });
 }
 
-/// Measure `data` into `pcr` and log it with `event` as event data.
 pub fn measure(pcr: u32, event_type: u32, data: &[u8], event: &[u8]) {
     with(|state| {
         let digests = state.digests(data, pcr);
@@ -531,7 +499,6 @@ impl fstart_core::services::Measure for Tcg {
     }
 }
 
-/// Measure the version of the static root of trust (`EV_S_CRTM_VERSION`).
 pub fn measure_crtm_version(version: &str) {
     measure_event(
         0,
@@ -561,18 +528,14 @@ pub fn lock() -> Result<(), TpmError> {
     exclusive(|state| state.as_mut().map_or(Ok(()), State::lock)).unwrap_or(Err(TpmError::Locality))
 }
 
-/// The event log as handed to the payload and the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogInfo {
     /// The TPM that measured boot started, also after a failure.
     pub family: Family,
-    /// The platform class the log was started for.
     pub class: PlatformClass,
     pub format: Format,
-    /// Physical address and size of the whole log area.
     pub base: u64,
     pub capacity: usize,
-    /// Bytes used and offset of the last entry.
     pub used: usize,
     pub last_entry: Option<usize>,
 }
@@ -591,7 +554,6 @@ pub fn log() -> Option<LogInfo> {
     })
 }
 
-/// What happens to the TPM at the payload handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handoff {
     /// The coreboot payload contract (SeaBIOS, ...): the payload continues
@@ -605,7 +567,6 @@ pub enum Handoff {
     Final,
 }
 
-/// The TPM cannot be handed over safely.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffError {
     /// The platform hierarchy or physical presence could not be locked.
@@ -653,20 +614,16 @@ pub fn handoff(kind: Handoff) -> Result<(), HandoffError> {
     Ok(())
 }
 
-/// Measured boot as a payload takes it over.
 pub struct PayloadTpm {
     pub family: Family,
-    /// The TPM, for the payload's own measurements and TPM commands.
     pub transport: &'static mut (dyn Transport + Send),
     banks: [u16; MAX_BANKS],
     bank_count: usize,
-    /// The event log area; the log is in its first `log_used` bytes.
     pub log_area: &'static mut [u8],
     pub log_used: usize,
 }
 
 impl PayloadTpm {
-    /// The allocated PCR banks, by algorithm ID.
     pub fn banks(&self) -> &[u16] {
         &self.banks[..self.bank_count]
     }

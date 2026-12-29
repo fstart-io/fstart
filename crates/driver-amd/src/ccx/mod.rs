@@ -1,21 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The CCX init every Family 17h CPU runs after its microcode update: the
-//! SoC's reset MSR table, MMCONFIG, the PSP base, TOM2 write-back, MCA, the DPM weights,
-//! C-states and the P0 rewrite. What the SoCs do differently is a [`Ccx`]
-//! parameter; their MSR tables stay theirs: [`rv`] (AGESA AmdCcxZenRv)
-//! and [`zp`] (AmdCcxZenZp, the [`tables::zp`] records). [`phx`] is the
-//! Phoenix die's: its silicon revisions, its AP release and the init its
-//! threads run.
-//!
-//! The vendor sequence of the SP3 donors is [`init`]: the [`table`] engine
-//! over [`tables`] with the [`logical`] IDs, the [`topology`] and
-//! [`x2apic`] mode, [`downcore`], the AP [`release`], [`mca`], power
-//! management ([`pm`]), [`security`] (SME/SNP), [`errata`] and the [`ras`]
-//! observer in SMM.
-//!
-//! The MSRs, the DRAM-first cache plan, the microcode loader and the TSC
-//! are [`msr`], [`cache`], [`microcode`] and [`tsc`]; the name string is
-//! [`brand`], what the OS gets of the P- and C-states [`power`].
+//! AMD Core Complex (CCX) initialization, tables, MCA, power management, and MP support.
 pub mod brand;
 pub mod brh;
 pub mod cache;
@@ -75,21 +59,18 @@ impl Thread {
             threads_per_core: ((topology_ebx >> 8) & 0xff) as u8 + 1,
         }
     }
-    /// The executing thread.
     pub fn current() -> Self {
         Self::from_cpuid(
             fstart_arch::x86::cpuid(1).1,
             fstart_arch::x86::cpuid(0x8000_001e).1,
         )
     }
-    /// Another thread of the same topology.
     pub const fn with_apic_id(self, apic_id: u8) -> Self {
         Self { apic_id, ..self }
     }
     pub const fn apic_id(self) -> u8 {
         self.apic_id
     }
-    /// 2 with SMT, else 1.
     pub const fn threads_per_core(self) -> u8 {
         self.threads_per_core
     }
@@ -97,7 +78,6 @@ impl Thread {
     pub const fn die(self) -> u8 {
         Self::die_of(self.apic_id as u32)
     }
-    /// The die of APIC ID `apic_id`.
     pub const fn die_of(apic_id: u32) -> u8 {
         ((apic_id >> 4) & 3) as u8
     }
@@ -121,7 +101,6 @@ pub enum L3Owner {
     DiePrimary,
 }
 
-/// What a SoC's MCA init does its own way.
 #[derive(Debug, Clone)]
 pub struct Mca {
     /// The bank counts the init handles; it accesses MISC1 of banks 15/16.
@@ -135,7 +114,6 @@ pub struct Mca {
     pub l3_owner: L3Owner,
 }
 
-/// What a SoC's CCX init does its own way.
 #[derive(Debug, Clone)]
 pub struct Ccx {
     pub mca: Mca,
@@ -149,7 +127,6 @@ pub struct Ccx {
     pub tail: &'static [MsrUpdate],
 }
 
-/// Number of CAC weights the SMU has and the DPM weight MSRs take.
 pub const CAC_WEIGHT_COUNT: usize = 21;
 pub type CacWeights = [u64; CAC_WEIGHT_COUNT];
 
@@ -159,8 +136,6 @@ pub struct Inputs<'a> {
     /// The PSP MMIO base of the CPU's die, for RDRAND.
     pub psp_bar: Option<u64>,
     pub cac_weights: Option<&'a CacWeights>,
-    /// The name string to write to the CPU's name MSRs, if the SoC's BIOS
-    /// writes it.
     pub name: Option<&'a brand::Name>,
     /// SYSCFG.SMEE: lets the OS use SME and SEV. Set last: the MTRRs are
     /// installed with it clear.
@@ -233,10 +208,8 @@ pub fn cpu_init(
     Ok(())
 }
 
-/// CC6 enabled.
 const CSTATE_CONFIG_CC6: u64 = 0x48_4848;
 
-/// The MCA init alone, e.g. for the BSP before MP init.
 pub fn mca_init(cpu: &impl MsrAccess, mca: &Mca, thread: Thread) -> Result<(), Error> {
     let cap = mca_cap(cpu, mca)?;
     mca_setup(cpu, mca, cap, thread);

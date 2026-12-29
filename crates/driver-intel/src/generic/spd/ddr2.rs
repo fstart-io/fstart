@@ -3,11 +3,6 @@
 use super::{ChipCapacity, ChipWidth, DimmInfo};
 use fstart_core::services::{ServiceError, SmBus};
 
-// ===================================================================
-// DDR2 SPD byte offset constants
-// ===================================================================
-
-/// Maximum DDR2 SPD payload size used by coreboot's common DDR2 decoder.
 pub const SPD_SIZE_MAX_DDR2: usize = 128;
 /// SPD byte 0: number of bytes written by the SPD manufacturer.
 pub const SPD_BYTES_WRITTEN: u8 = 0;
@@ -83,7 +78,6 @@ pub const SPD_PART_NUMBER: u8 = 73;
 pub const SPD_PART_NUMBER_LEN: usize = 18;
 /// SPD bytes 95-98: module serial number.
 pub const SPD_SERIAL_NUMBER: u8 = 95;
-/// End of the identity bytes SMBIOS needs (exclusive).
 pub const SPD_IDENTITY_END: u8 = SPD_SERIAL_NUMBER + 4;
 
 /// DDR2 memory type identifier (SPD byte 2).
@@ -116,8 +110,6 @@ pub fn read_spd<B: SmBus + ?Sized>(
     Ok(Some(spd))
 }
 
-/// SPD bytes that identify a DIMM: the checksum over the bytes before it,
-/// then the manufacturer, location, part number, revision, date and serial.
 const SPD_IDENTITY: core::ops::Range<usize> = SPD_CHECKSUM as usize..SPD_IDENTITY_END as usize;
 const SPD_IDENTITY_LEN: usize = SPD_IDENTITY.end - SPD_IDENTITY.start;
 
@@ -148,7 +140,6 @@ pub fn read_spd_cached<B: SmBus + ?Sized>(
     Ok(Some(spd))
 }
 
-/// Return the index of the most-significant set bit in `value`.
 pub fn msb_index(value: u8) -> Option<u8> {
     if value == 0 {
         None
@@ -157,7 +148,6 @@ pub fn msb_index(value: u8) -> Option<u8> {
     }
 }
 
-/// Decode DDR2 tCK encoding to units of 1/256 ns.
 pub fn decode_tck_256ns(raw: u8) -> Option<u32> {
     let high = raw >> 4;
     let low = match raw & 0x0f {
@@ -172,7 +162,6 @@ pub fn decode_tck_256ns(raw: u8) -> Option<u32> {
     Some((((high as u32) * 100 + low as u32) << 8) / 100)
 }
 
-/// Decode DDR2 BCD timing encoding to units of 1/256 ns.
 pub fn decode_bcd_256ns(raw: u8) -> Option<u32> {
     let high = raw >> 4;
     let low = raw & 0x0f;
@@ -182,7 +171,6 @@ pub fn decode_bcd_256ns(raw: u8) -> Option<u32> {
     Some((((high as u32) * 10 + low as u32) << 8) / 100)
 }
 
-/// Decode DDR2 quarter-ns timing encoding to units of 1/256 ns.
 pub fn decode_quarter_256ns(raw: u8) -> u32 {
     let high = raw >> 2;
     let low = 25 * (raw & 0x03);
@@ -234,11 +222,6 @@ fn sizes_valid(spd_data: &[u8; 256]) -> bool {
     spd_size >= 64 && eeprom_size >= 64
 }
 
-/// Decode DDR2 raw SPD data into a [`DimmInfo`].
-///
-/// Returns `None` if the memory type is not DDR2 or the data looks
-/// unpopulated/invalid. Timing fields are decoded in the same 1/256 ns units
-/// as coreboot's common DDR2 SPD library.
 pub fn decode_dimm(spd_data: &[u8; 256]) -> Option<DimmInfo> {
     let mem_type = spd_data[super::SPD_MEMORY_TYPE as usize];
     if mem_type != DDR2 || !sizes_valid(spd_data) {
@@ -282,7 +265,6 @@ pub fn decode_dimm(spd_data: &[u8; 256]) -> Option<DimmInfo> {
         _ => return None,
     };
 
-    // Chip capacity in bits = 2^rows * 2^cols * banks * chip width.
     let chip_cap_bits = (1u64 << rows as u64)
         .saturating_mul(1u64 << cols as u64)
         .saturating_mul(banks as u64)
@@ -297,7 +279,6 @@ pub fn decode_dimm(spd_data: &[u8; 256]) -> Option<DimmInfo> {
         _ => ChipCapacity::Cap16G,
     };
 
-    // Module data width (typically 64 for non-ECC, 72 for ECC).
     let module_width = spd_data[SPD_MODULE_DATA_WIDTH_LSB as usize] as u32
         | ((spd_data[SPD_MODULE_DATA_WIDTH_MSB as usize] as u32) << 8);
     if module_width == 0 {
@@ -345,7 +326,6 @@ pub fn decode_dimm(spd_data: &[u8; 256]) -> Option<DimmInfo> {
         }
     }
 
-    // tRFC: keep the compact raw field for legacy users, and expose decoded ns.
     let trfc = spd_data[SPD_TRFC_LO as usize] as u16
         | (((spd_data[SPD_TRC_TRFC_EXT as usize] & 0x01) as u16) << 8);
 
@@ -390,10 +370,6 @@ pub fn decode_dimm(spd_data: &[u8; 256]) -> Option<DimmInfo> {
     })
 }
 
-/// Describe a decoded DDR2 module for the SMBIOS memory inventory.
-///
-/// `configured_mts` is the data rate raminit programmed. Identity fields come
-/// from SPD bytes 64-98, which the caller must have read.
 pub fn memory_device(
     dimm: &DimmInfo,
     channel: u8,
@@ -407,7 +383,6 @@ pub fn memory_device(
         .iter()
         .take_while(|byte| **byte == 0x7f)
         .count();
-    // DDR2 SPD byte 20 module type: RDIMM, UDIMM, SO-DIMM, Micro, Mini-R, Mini-U.
     let (form_factor, buffering) = match spd[SPD_DIMM_TYPE as usize] & 0x3f {
         0x01 | 0x10 => (mi::FORM_FACTOR_DIMM, mi::TYPE_DETAIL_REGISTERED),
         0x02 | 0x20 => (mi::FORM_FACTOR_DIMM, mi::TYPE_DETAIL_UNBUFFERED),
@@ -419,7 +394,6 @@ pub fn memory_device(
         | u16::from(spd[SPD_MODULE_DATA_WIDTH_MSB as usize]) << 8;
     let max_mts = decode_tck_256ns(spd[SPD_MIN_CYCLE_TIME_AT_CAS_MAX as usize])
         .filter(|tck| *tck != 0)
-        // Two transfers per clock: MT/s = 2 * 1000 / tCK[ns].
         .map_or(0, |tck| ((512_000 + tck / 2) / tck) as u16);
     let mut part_number = [b' '; 30];
     part_number[..SPD_PART_NUMBER_LEN].copy_from_slice(
@@ -432,7 +406,6 @@ pub fn memory_device(
             .into(),
         configured_mts: configured_mts.into(),
         max_mts: max_mts.into(),
-        // DDR2 modules run at 1.8 V (SSTL_18).
         voltage_mv: 1800.into(),
         data_width: total_width
             .saturating_sub(if dimm.is_ecc { 8 } else { 0 })
@@ -576,8 +549,6 @@ pub(crate) mod tests {
         assert!(decode_dimm(&spd).is_none());
     }
 
-    /// One EEPROM behind a controller without an I2C read, counting the
-    /// bytes it hands out.
     struct Eeprom {
         addr: u8,
         bytes: [u8; 128],
@@ -612,7 +583,6 @@ pub(crate) mod tests {
         assert_eq!(spd[..128], bytes);
         assert_eq!(bus.reads, SPD_IDENTITY_LEN);
 
-        // A different serial number means another DIMM: read it in full.
         bytes[98] ^= 0xff;
         bus.reads = 0;
         let spd = read_spd_cached(&mut bus, 0x50, Some(&bytes))
@@ -621,7 +591,6 @@ pub(crate) mod tests {
         assert_eq!(spd[..128], bus.bytes);
         assert_eq!(bus.reads, SPD_IDENTITY_LEN + 128);
 
-        // An empty cached slot reads the SPD; an empty slot reports nothing.
         bus.reads = 0;
         assert!(
             read_spd_cached(&mut bus, 0x50, Some(&[0; 128]))

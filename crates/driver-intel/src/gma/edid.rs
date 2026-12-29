@@ -1,9 +1,3 @@
-//! EDID helpers for Intel GMA display initialization.
-//!
-//! This module mirrors libgfxinit's `HW.GFX.EDID`: base-block header/checksum
-//! validation, optional header sanitization, display input compatibility, and
-//! detailed/standard/established timing conversion for live DDC callers.
-
 use heapless::Vec;
 use tock_registers::register_bitfields;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
@@ -13,7 +7,6 @@ use crate::gma::error::GmaError;
 use crate::gma::mode::{Mode, ModeFlags};
 use crate::gma::types::Port;
 
-/// Size in bytes of an EDID base block.
 pub const EDID_BLOCK_LEN: usize = 128;
 
 const HEADER: [u8; 8] = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
@@ -40,7 +33,6 @@ register_bitfields![u8,
     ]
 ];
 
-/// Two-byte EDID Standard Timing entry.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
 struct StandardTimingWire {
@@ -48,7 +40,6 @@ struct StandardTimingWire {
     aspect_refresh: u8,
 }
 
-/// 128-byte EDID base block wire layout.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
 struct EdidBaseBlock {
@@ -67,7 +58,6 @@ struct EdidBaseBlock {
     checksum: u8,
 }
 
-/// Common 5-byte prefix of an 18-byte EDID monitor descriptor.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
 struct MonitorDescriptorPrefix {
@@ -76,7 +66,6 @@ struct MonitorDescriptorPrefix {
     offset_flags: u8,
 }
 
-/// 18-byte EDID Monitor Range Limits descriptor (tag `0xFD`).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
 struct MonitorRangeWire {
@@ -89,7 +78,6 @@ struct MonitorRangeWire {
     _timing_support: [u8; 8],
 }
 
-/// 4-byte CTA-861 / CEA extension block header.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
 struct CeaExtensionHeader {
@@ -103,11 +91,8 @@ const _: () = assert!(core::mem::size_of::<EdidBaseBlock>() == EDID_BLOCK_LEN);
 const _: () = assert!(core::mem::size_of::<MonitorRangeWire>() == DESCRIPTOR_LEN);
 const _: () = assert!(core::mem::size_of::<CeaExtensionHeader>() == 4);
 
-/// Maximum number of EDID base-block modes returned by the EDID helpers.
 pub const MAX_BASE_MODES: usize = 32;
-/// Maximum number of EDID extension blocks read during firmware probing.
 pub const MAX_EXTENSION_BLOCKS: usize = 4;
-/// Maximum number of modes returned after folding base and extension blocks.
 pub const MAX_EDID_MODES: usize = 48;
 
 const CEA_EXTENSION_TAG: u8 = 0x02;
@@ -130,23 +115,16 @@ const EXTENSION_COUNT: usize = 126;
 #[cfg(test)]
 const CEA_DTD_START: usize = 2;
 
-/// EDID monitor range limits descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonitorRange {
-    /// Minimum vertical refresh in Hz.
     pub min_vrefresh_hz: u16,
-    /// Maximum vertical refresh in Hz.
     pub max_vrefresh_hz: u16,
-    /// Minimum horizontal scan frequency in kHz.
     pub min_hfreq_khz: u16,
-    /// Maximum horizontal scan frequency in kHz.
     pub max_hfreq_khz: u16,
-    /// Maximum pixel clock in MHz, when the descriptor provides one.
     pub max_pixel_clock_mhz: Option<u16>,
 }
 
 impl MonitorRange {
-    /// Return whether a mode lies within the advertised EDID range limits.
     pub fn contains_mode(&self, mode: Mode) -> bool {
         if !mode.is_valid() {
             return false;
@@ -167,14 +145,12 @@ impl MonitorRange {
     }
 }
 
-/// Borrowed, validated EDID base block.
 #[derive(Debug, Clone, Copy)]
 pub struct Edid<'a> {
     raw: &'a [u8; EDID_BLOCK_LEN],
 }
 
 impl<'a> Edid<'a> {
-    /// Validate and borrow an EDID base block.
     pub fn parse(raw: &'a [u8]) -> Result<Self, GmaError> {
         let raw: &'a [u8; EDID_BLOCK_LEN] =
             raw.try_into().map_err(|_| GmaError::ModeUnavailable)?;
@@ -184,7 +160,6 @@ impl<'a> Edid<'a> {
         Ok(Self { raw })
     }
 
-    /// Return the raw EDID base block.
     pub const fn raw(&self) -> &'a [u8; EDID_BLOCK_LEN] {
         self.raw
     }
@@ -193,12 +168,10 @@ impl<'a> Edid<'a> {
         EdidBaseBlock::ref_from_bytes(self.raw).expect("EDID_BLOCK_LEN bytes")
     }
 
-    /// Return true when the sink reports a digital input.
     pub fn is_digital(&self) -> bool {
         (self.base().input & INPUT_DIGITAL) != 0
     }
 
-    /// Return true when the sink reports an analog input.
     pub fn is_analog(&self) -> bool {
         !self.is_digital()
     }
@@ -215,15 +188,10 @@ impl<'a> Edid<'a> {
         }
     }
 
-    /// Number of EDID extension blocks advertised by the base block.
     pub fn extension_count(&self) -> u8 {
         self.base().extension_count
     }
 
-    /// Return true when the EDID input type is compatible with the output port.
-    ///
-    /// This follows libgfxinit's distinction: VGA is analog, all other current
-    /// ports are treated as digital sinks.
     pub fn compatible_with_port(&self, port: Port) -> bool {
         matches!(port, Port::Vga) == self.is_analog()
     }
@@ -246,12 +214,10 @@ impl<'a> Edid<'a> {
             .next_back()
     }
 
-    /// Return true when descriptor 1 contains a usable detailed timing.
     pub fn has_preferred_mode(&self) -> bool {
         detailed_timing_present(&self.base().descriptors[0])
     }
 
-    /// Convert descriptor 1 into a display mode.
     pub fn preferred_mode(&self) -> Result<Mode, GmaError> {
         if !self.has_preferred_mode() {
             return Err(GmaError::ModeUnavailable);
@@ -262,7 +228,6 @@ impl<'a> Edid<'a> {
         })
     }
 
-    /// Return all valid detailed timing modes from the base block.
     pub fn detailed_modes(&self) -> Vec<Mode, DESCRIPTOR_COUNT> {
         let mut modes = Vec::new();
         for dtd in &self.base().descriptors {
@@ -275,7 +240,6 @@ impl<'a> Edid<'a> {
         modes
     }
 
-    /// Return modes advertised by the EDID established timing bitmaps.
     pub fn established_modes(&self) -> Vec<Mode, 17> {
         let mut modes = Vec::new();
         let base = self.base();
@@ -309,7 +273,6 @@ impl<'a> Edid<'a> {
         modes
     }
 
-    /// Return the first monitor range limits descriptor in the base block.
     pub fn monitor_range(&self) -> Option<MonitorRange> {
         let base = self.base();
         base.descriptors
@@ -334,9 +297,6 @@ impl<'a> Edid<'a> {
         modes
     }
 
-    /// Return base-block modes filtered by the optional EDID monitor range.
-    ///
-    /// This helper is used by `PreferredMode::Edid` after live DDC probing.
     pub fn filtered_modes(&self) -> Vec<Mode, MAX_BASE_MODES> {
         let range = self.monitor_range();
         let mut modes = Vec::new();
@@ -390,16 +350,11 @@ impl<'a> Edid<'a> {
             .ok_or(GmaError::ModeUnavailable)
     }
 
-    /// Compatibility wrapper for older callers.
-    ///
-    /// Prefer `first_candidate_mode()` in new code because this helper reports
-    /// EDID/range candidates, not fully hardware-supported modes.
     pub fn first_supported_mode(&self) -> Result<Mode, GmaError> {
         self.first_candidate_mode()
     }
 }
 
-/// Return whether a raw EDID base block is valid.
 pub fn is_valid(raw: &[u8]) -> bool {
     Edid::parse(raw).is_ok()
 }
@@ -459,7 +414,6 @@ fn standard_timing_mode(entry: StandardTimingWire, edid_revision: u8) -> Option<
     dmt_mode_for_standard_timing(width, height, refresh_hz)
 }
 
-/// Return modes advertised by a validated EDID extension block.
 pub fn extension_modes(block: &[u8; EDID_BLOCK_LEN]) -> Vec<Mode, 6> {
     let mut modes = Vec::new();
     let Ok((hdr, _)) = CeaExtensionHeader::ref_from_prefix(block) else {
@@ -485,7 +439,6 @@ pub fn extension_modes(block: &[u8; EDID_BLOCK_LEN]) -> Vec<Mode, 6> {
     modes
 }
 
-/// Return true when an EDID extension block checksum is valid.
 pub fn extension_is_valid(block: &[u8; EDID_BLOCK_LEN]) -> bool {
     checksum(block) == 0
 }
@@ -542,7 +495,6 @@ fn monitor_range_descriptor(desc: &[u8], edid_revision: u8) -> Option<MonitorRan
     })
 }
 
-/// The built-in DMT timing of a size and refresh rate, if there is one.
 pub(crate) fn dmt_mode(width: u16, height: u16, refresh_hz: u16) -> Option<Mode> {
     dmt_mode_for_standard_timing(width, height, refresh_hz)
 }
@@ -827,9 +779,6 @@ const ESTABLISHED_MODES: [Mode; 17] = [
     },
 ];
 
-// Linux `drm_dmt_modes` subset beyond the established timing bitmap modes
-// above. This covers common standard-timing EDID entries without implementing
-// GTF/CVT synthesis or the complete DMT catalog yet.
 const ADDITIONAL_DMT_MODES: &[Mode] = &[
     Mode {
         hdisplay: 640,

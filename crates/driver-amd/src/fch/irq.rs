@@ -1,13 +1,4 @@
-//! Legacy interrupt routing: the PCI_INTR index/data pair at `C00h/C01h`
-//! of every FCH, reached through its I/O window
-//! ([`crate::fch::FchHw::io`]), with a PIC and an IOAPIC value per source.
-//!
-//! Indices 0x00–0x7F route to the PIC, 0x80–0xFF to the IOAPIC (FCH_SP3
-//! §3.3): [`index`] of a source and a [`Mode`]. The late task writes the generation's table ([`routes`]); the
-//! S3 resume path writes all 256 bytes back (§3.4, SW SMI b3).
-//!
-//! The Naples table differs from the SP4 (sp4r2) one at F2–F5/F8/F9: the
-//! SP3 donor routes F2/F3 to 0C/0D and F4/F5/F8/F9 to 04/03/04/03.
+//! PCI_INTR routing at I/O C00h/C01h: 0x00–0x7F -> PIC, 0x80–0xFF -> IOAPIC (FCH_SP3 §3.3).
 
 use fstart_core::indexed::Indexed;
 use tock_registers::interfaces::{Readable, Writeable};
@@ -64,12 +55,9 @@ pub const I2C4: u8 = 0x76;
 pub const I2C5: u8 = 0x77;
 pub const UART2: u8 = 0x78;
 pub const UART3: u8 = 0x79;
-/// I2C controllers 0-5.
 pub const I2C: [u8; 6] = [I2C0, I2C1, I2C2, I2C3, I2C4, I2C5];
-/// UARTs 0-3.
 pub const UART: [u8; 4] = [UART0, UART1, UART2, UART3];
 
-/// Entries of the table.
 pub const ENTRIES: u8 = 0x80;
 
 /// The sources of this FCH and their names; other indices aren't connected.
@@ -119,14 +107,12 @@ pub const SOURCES: &[(u8, &str)] = &[
     (UART3, "UART3"),
 ];
 
-/// Which of the two values of a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Pic,
     Apic,
 }
 
-/// The PCI_INTR index of `source`'s `mode` value.
 pub const fn index(source: u8, mode: Mode) -> u8 {
     match mode {
         Mode::Pic => source,
@@ -134,7 +120,6 @@ pub const fn index(source: u8, mode: Mode) -> u8 {
     }
 }
 
-/// The route at `index`.
 pub fn entry<I: Window>(io: &I, index: u8) -> Indexed<Reg<&I, u8>, Reg<&I, u8>> {
     indexed(io, INDEX, DATA, index)
 }
@@ -179,7 +164,6 @@ pub fn program<I: Window>(io: &I, routes: &[(u8, u8)]) {
         .for_each(|&(index, irq)| write(io, index, irq));
 }
 
-/// Save all 256 routes (for the S3 resume restore).
 pub fn save<I: Window>(io: &I) -> [u8; 256] {
     core::array::from_fn(|i| read(io, i as u8))
 }

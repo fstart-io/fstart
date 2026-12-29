@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMBIOS inventory of an AMD system from its APOB: the DIMM positions
-//! the ABL reports with the modules of the APOB's SPD copies, and the
-//! processor packages, added to the shared SMBIOS builder. The platform
-//! supplies the packages' CPUID, the DRAM ranges and the board identity.
+//! SMBIOS processor and memory inventory from APOB.
 extern crate alloc;
 
 use super::{Apob, mem};
@@ -14,7 +11,6 @@ use fstart_core::memory_info::MemoryDevice;
 /// SMBIOS processor family of Zen 1, 2 and 3.
 pub const FAMILY_ZEN: u16 = 0x6b;
 
-/// A DRAM range of the memory map, for type 19.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DramRange {
     pub base: u64,
@@ -121,7 +117,6 @@ fn spd_error(error: fstart_driver_spd::ddr4::Error) -> &'static str {
     }
 }
 
-/// The RAM of a memory map, for type 19.
 pub fn dram_ranges<'a>(
     regions: impl IntoIterator<Item = &'a super::sysmap::Region>,
 ) -> Vec<DramRange> {

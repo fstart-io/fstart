@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Naples' silicon steps for the SP3 flow glue
-//! ([`crate::sp3::soc::Steps`]): the DF2, per-die NBIO, SMU V9, DXIO and
-//! Taishan sequences of [`super::silicon`].
 use super::Naples;
 use super::silicon::Silicon;
 use crate::silicon::hw;

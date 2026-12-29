@@ -1,5 +1,4 @@
-//! T60/R60/Z61t family H8/PMH7 and dock policy, from coreboot's T60 family.
-//! This is source-level integration, not hardware or thermal-safety validation.
+//! T60/R60/Z61t family H8/PMH7 and dock policy.
 
 #[cfg(feature = "acpi")]
 pub mod acpi;

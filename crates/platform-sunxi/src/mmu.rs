@@ -28,7 +28,6 @@ const MIB2: u64 = 0x20_0000;
 const BOOTBLOCK_TABLES: usize = 3;
 const _: () = assert!(BOOTBLOCK_TABLES as u64 * 4096 <= BL31_WINDOW.size);
 
-/// The DRAM stage's tables: the EL3 map, then the EL2 map after BL31.
 const DRAM_STAGE_TABLES: usize = 4;
 static mut DRAM_STAGE_TABLES_MEM: [PageTable; DRAM_STAGE_TABLES] =
     [PageTable::EMPTY; DRAM_STAGE_TABLES];
@@ -86,8 +85,6 @@ pub(crate) fn dram_stage_sized(mmu: &mut El3Mmu, dram: Range) -> Result<(), MmuE
     unsafe { mmu.map(rest) }
 }
 
-/// The end of the running DRAM stage's image, heap and stack, rounded up
-/// to a 2 MiB block.
 fn dram_stage_end() -> Result<u64, MmuError> {
     let windows =
         fstart_stage::boot::running_stage_windows().map_err(|_| MmuError::InvalidRegion)?;

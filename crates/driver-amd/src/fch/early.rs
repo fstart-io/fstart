@@ -60,7 +60,6 @@ pub fn prepare_lpc(fch: &impl FchHw) -> Result<(), Error> {
     Ok(())
 }
 
-/// SMBus registers of the SMBus and ASF controllers.
 const SMB_HOST_STATUS: u32 = 0x00;
 const SMB_SLAVE_STATUS: u32 = 0x01;
 /// Native nominal 400-kHz divider 41 (66MHz/(400kHz*4), integer truncation).
@@ -91,23 +90,19 @@ pub fn initialize_smbus(fch: &impl FchHw) -> Result<(), Error> {
 fn modify_decode(fch: &impl FchHw, field: FieldValue<u32, Decode::Register>) {
     fch.acpi().at(PM_DECODE).modify(field);
 }
-/// fch_enable_cf9_io: the CF9 reset port.
 pub fn enable_cf9_io(fch: &impl FchHw) {
     modify_decode(fch, Decode::CF9::SET);
 }
-/// fch_enable_legacy_io: the legacy I/O ranges (PIC, PIT, RTC, ...).
 pub fn enable_legacy_io(fch: &impl FchHw) {
     modify_decode(fch, Decode::LEGACY::SET);
 }
 
-/// What the system does when AC power returns (board policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerFailure {
     Off,
     On,
     Previous,
 }
-/// pm_set_power_failure_state.
 pub fn set_power_failure_state(fch: &impl FchHw, state: PowerFailure) {
     let policy = match state {
         PowerFailure::Off => RtcShadow::POWER_FAILURE::Off,

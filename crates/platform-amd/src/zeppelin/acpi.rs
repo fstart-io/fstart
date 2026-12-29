@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the Zeppelin ACPI tables differ in.
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, Wake, prt};
 use fstart_acpi::{
     fadt::{Flags, PmProfile},
@@ -10,7 +9,6 @@ use fstart_driver_amd::fch::taishan;
 pub const ACPI: SocAcpi = SocAcpi {
     ports: taishan::ACPI_PORTS,
     fadt: X86Fadt {
-        // The default SMBIOS enclosure is a desktop.
         pm_profile: PmProfile::Desktop,
         iapc_boot_arch: IAPC_LEGACY_DEVICES,
         flags: Flags::Wbinvd as u32
@@ -22,7 +20,6 @@ pub const ACPI: SocAcpi = SocAcpi {
             | Flags::UsePlatformClock as u32
             | Flags::S4RtcStsValid as u32
             | Flags::RemotePowerOnCapable as u32,
-        // C2/C3 not supported here, _CST would describe them.
         p_lvl2_lat: 101,
         p_lvl3_lat: 1001,
         duty_offset: 0,
@@ -43,7 +40,6 @@ pub const ACPI: SocAcpi = SocAcpi {
         bridges: &[(7, 1)],
     }),
     xhci: None,
-    // Without ACPI resume there is no S3.
     sleep_states: &[(0, 0), (1, 1), (4, 4), (5, S5_SLEEP_TYPE)],
     // The vendor's SLIT: 16 between the dies of the socket.
     socket_distance: 16,

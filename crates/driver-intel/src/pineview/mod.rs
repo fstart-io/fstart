@@ -1,16 +1,4 @@
 //! Intel Atom D4xx/D5xx (Pineview) northbridge driver.
-//!
-//! Covers the integrated memory controller hub on the Atom D410/D510/D525
-//! family. Responsibilities:
-//!
-//! - **Early init ([`PciHost::early_init`])**: enable ECAM (PCIEXBAR) via
-//!   the single legacy CF8/CFC write, then use ECAM MMIO for everything:
-//!   MCHBAR/DMIBAR/EPBAR setup, PAM unlock, graphics clocks, and
-//!   miscellaneous chipset init.
-//! - **DRAM training**: full DDR2 raminit ported from coreboot’s ~2600-line
-//!   `raminit.c`. Called by the fixed Pineview platform flow.
-//!
-//! Register definitions live in the crate-local [`regs`] module.
 
 pub mod raminit;
 mod regs;
@@ -43,12 +31,10 @@ fn publish_mtrr_wb_ranges(entries: &[E820Entry]) -> Result<(), ServiceError> {
     )
 }
 
-/// IGD PCI configuration offsets and command bits.
 const IGD_MSAC: u16 = 0x62;
 /// GTTMMADR BAR0 window size. Pineview keeps the display MMIO in the lower
 /// 512 KiB and exposes the page table through BAR3.
 const IGD_GTTMMADR_SIZE: u32 = 512 * 1024;
-/// GTT page-table size in bytes.
 const IGD_GTT_SIZE: u32 = 512 * 1024;
 
 /// IGD (D2:F0) device IDs from coreboot `northbridge/intel/pineview/gma.c`.
@@ -69,18 +55,14 @@ pub const fn pineview_igd_id_matches(mobile: bool, vendor: u16, device: u16) -> 
     }
 }
 
-/// Intel integrated graphics configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct PineviewIgdConfig {
-    /// Enable the VGA CRT output.
     pub use_crt: bool,
-    /// Enable the LVDS panel output.
     pub use_lvds: bool,
     /// IGD stolen memory size in MiB.
     ///
     /// Pineview supports 8, 16, 32, 48, 64, 128, or 256 MiB.
     pub stolen_memory_mb: u16,
-    /// Where the VBT for the OpRegion comes from.
     pub vbt: super::igd::VbtSource,
 
     /// Board display policy. `None` leaves the display engine untouched.
@@ -114,18 +96,12 @@ const fn pineview_gms(stolen_memory_mb: u16) -> Option<u16> {
     }
 }
 
-/// Pineview northbridge configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelPineviewConfig {
-    /// MCHBAR base address.
     pub mchbar: u64,
-    /// DMIBAR base address.
     pub dmibar: u64,
-    /// EPBAR base address.
     pub epbar: u64,
-    /// ECAM (PCIEXBAR) base address. Default: `0xE000_0000`.
     pub ecam_base: u64,
-    /// Optional integrated graphics configuration.
     pub igd: PineviewIgdConfig,
     /// SPD EEPROM SMBus addresses for DIMM slots A/B. Zero means absent.
     /// The board's wiring; `new()` wires none.
@@ -175,17 +151,12 @@ const PCI_ECAM_SIZE: u64 = 0x1000_0000;
 const PCI_BUS_START: u8 = 0;
 const PCI_BUS_END: u8 = 0xff;
 
-/// Pineview NB driver.
 pub struct IntelPineview {
     config: &'static IntelPineviewConfig,
-    /// The user options over the board config.
     options: crate::igd::options::Options,
-    /// Detected DRAM size (bytes), populated by `init()`.
     detected_size: u64,
     boot_path: crate::BootPath,
-    /// Framebuffer programmed by the shared GMA layer, if the board asked for it.
     display: super::igd::IgdDisplay,
-    /// Slot inventory recorded by DRAM init for SMBIOS.
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
 
@@ -237,13 +208,11 @@ impl IntelPineview {
         unsafe { hb.regs::<PineviewHostBridgePciConfig>() }
     }
 
-    /// MCHBAR accessor.
     fn mchbar(&self) -> MchBar {
         // SAFETY: MCHBAR is enabled at this 16 KiB base during early init.
         unsafe { MchBar::new(self.config.mchbar as usize) }
     }
 
-    /// DMIBAR accessor.
     fn dmibar(&self) -> DmiBar {
         // SAFETY: DMIBAR is enabled at this 4 KiB base during early init.
         unsafe { DmiBar::new(self.config.dmibar as usize) }
@@ -271,14 +240,6 @@ impl IntelPineview {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Early init sub-routines (ported from coreboot early_init.c)
-    // ---------------------------------------------------------------
-
-    /// Enable ECAM by writing PCIEXBAR via legacy CF8/CFC.
-    ///
-    /// This is the **only** place legacy PIO is used. After this, all
-    /// PCI config access goes through [`EcamPci`].
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn enable_ecam(&self) {
         // PCIEXBAR value: base address | length encoding | enable.
@@ -300,27 +261,21 @@ impl IntelPineview {
         fstart_log::info!("pineview: ECAM enable (stub, non-x86)");
     }
 
-    /// Program northbridge BARs and PAM registers via ECAM.
-    ///
-    /// Ported from coreboot `pineview_setup_bars()`.
     fn setup_bars(&self) {
         let hb = self.hostbridge_regs();
         // Match coreboot pineview_setup_bars(): set the host bridge
         // revision scratch value before programming static BARs. Revision is
         // read-only in the generic overlay, so keep this exact raw write.
         ecam::EcamDevice::new(0, 0, 0).write8(PCI_CLASS_REVISION, 0x69);
-        // EPBAR, MCHBAR, DMIBAR — 32-bit writes with enable bit 0.
         hb.epbar.set((self.config.epbar as u32) | 1);
         hb.mchbar.set((self.config.mchbar as u32) | 1);
         hb.dmibar.set((self.config.dmibar as u32) | 1);
         hb.pmiobar.set(hostbridge::DEFAULT_PMIOBAR | 1);
 
-        // DEVEN — enable D0F0, D2F0, D2F1.
         hb.deven.write(
             regs::DEVEN_REG::D0F0::SET + regs::DEVEN_REG::D2F0::SET + regs::DEVEN_REG::D2F1::SET,
         );
 
-        // PAM0..PAM6: unlock BIOS shadow region C0000–FFFFF for RAM r/w.
         hb.pam[0].set(0x30);
         for pam in &hb.pam[1..] {
             pam.set(0x33);
@@ -329,9 +284,6 @@ impl IntelPineview {
         fstart_log::info!("pineview: northbridge BARs and PAM configured");
     }
 
-    /// Graphics clock and output setup.
-    ///
-    /// Ported from coreboot `early_graphics_setup()`.
     fn early_graphics_setup(&self) {
         let mch = self.mchbar();
 
@@ -364,7 +316,6 @@ impl IntelPineview {
             hb.ggc.get() as u32
         );
 
-        // Graphics clock dividers.
         let gcfgc = mch.reg(MchBar::GCFGC);
         let mut val = gcfgc.extract();
         val.modify(regs::MCH_GCFGC_REG::UPDATE::SET);
@@ -397,7 +348,6 @@ impl IntelPineview {
         igd.and8(0x62, !0x3);
         igd.or8(0x62, 2);
 
-        // VGA CRT / LVDS output control.
         let igd_cfg = &self.config.igd;
         let dac = mch.reg(MchBar::DACGIOCTRL1);
         if igd_cfg.use_crt {
@@ -419,15 +369,11 @@ impl IntelPineview {
         mch.clrbits32(mchbar::DACGIOCTRL1, 0xFF);
         mch.setbits32(mchbar::DACGIOCTRL1, 1 << 5);
 
-        // Legacy backlight control.
         igd.write8(0xF4, 0x4C);
 
         fstart_log::info!("pineview: graphics clocks configured");
     }
 
-    /// Miscellaneous early chipset setup.
-    ///
-    /// Ported from coreboot `early_misc_setup()`.
     fn early_misc_setup(&self) {
         let mch = self.mchbar();
         let dmi = self.dmibar();
@@ -437,20 +383,17 @@ impl IntelPineview {
 
         dmi.write32(0x2C, 0x8600_0040);
 
-        // PCI bridge (1E:0): secondary bus programming.
         let pci_bridge = ecam::EcamDevice::new(0, 0x1e, 0);
         pci_bridge.write32(PCI_PRIMARY_BUS, 0x0002_0200);
         pci_bridge.write32(PCI_PRIMARY_BUS, 0x0000_0000);
 
         self.early_graphics_setup();
 
-        // HIT4 sequence.
         let _ = mch.read32(mchbar::HIT4);
         mch.write32(mchbar::HIT4, 0);
         let _ = mch.read32(mchbar::HIT4);
         mch.write32(mchbar::HIT4, 1 << 3);
 
-        // LPC device (1F:0) revision ID reset sequence.
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
         lpc.write8(PCI_CLASS_REVISION, 0x1D);
         lpc.write8(PCI_CLASS_REVISION, 0x00);
@@ -480,9 +423,6 @@ impl IntelPineview {
 
 impl IntelPineview {
     fn pre_console_phase(&mut self) -> Result<(), ServiceError> {
-        // Enable ECAM (single legacy CF8/CFC write).
-        // This is the only early step needed before the console —
-        // the southbridge needs ECAM to open LPC decode.
         self.enable_ecam();
         Ok(())
     }
@@ -493,13 +433,10 @@ impl IntelPineview {
         // is idempotent and matches coreboot's repeated hostbridge setup.
         self.enable_ecam();
 
-        // 1. Program BARs + PAM via ECAM.
         self.setup_bars();
 
-        // 3. Miscellaneous chipset init (graphics, DMI, USB, RCBA routing).
         self.early_misc_setup();
 
-        // 4. Route port80 to LPC.
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
         let rcba_val = lpc.read32(ich7::RCBA_REG);
         // SAFETY: RCBA is enabled in LPC config for a 16 KiB window.
@@ -851,10 +788,6 @@ impl fstart_core::services::MemoryInit for IntelPineview {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Ramstage helpers — memory map readback
-// ---------------------------------------------------------------------------
-
 impl IntelPineview {
     fn build_e820_entries(
         &self,
@@ -899,19 +832,16 @@ impl IntelPineview {
         Ok(count)
     }
 
-    /// Read Top of Upper Usable DRAM (TOUUD) in bytes.
     pub fn touud(&self) -> u64 {
         let raw = self.hostbridge_regs().touud.get();
         (raw as u64) << 20
     }
 
-    /// Read Top of Lower Usable DRAM (TOLUD) in bytes.
     pub fn tolud(&self) -> u32 {
         let raw = self.hostbridge_regs().tolud.get() & 0xFFF0;
         (raw as u32) << 16
     }
 
-    /// Read Top of Memory (TOM) in bytes.
     pub fn tom(&self) -> u64 {
         let raw = self.hostbridge_regs().tom.get() & 0x01FF;
         // Coreboot programs TOM as `tom_mib >> 6`, i.e. units of 64 MiB.
@@ -968,14 +898,9 @@ impl IntelPineview {
         }
     }
 
-    /// Enable SERR on the PCI domain root.
     pub fn enable_serr(&self) {
         ecam::EcamDevice::new(0, 0, 0).or16(PCI_COMMAND, PCI_COMMAND_BITS::SERR_ENABLE::SET.value);
     }
-
-    // ---------------------------------------------------------------
-    // TSEG / SMRAM (from memmap.c)
-    // ---------------------------------------------------------------
 
     /// Decode TSEG size from ESMRAMC register (bytes).
     ///
@@ -988,14 +913,10 @@ impl IntelPineview {
         })
     }
 
-    /// Read the TSEG base address.
     pub fn tseg_base(&self) -> u32 {
         self.hostbridge_regs().tseg.get()
     }
 
-    /// Get the SMM region (base + size) as a `(base, size)` pair.
-    ///
-    /// Used by the MP init code to know where TSEG lives.
     pub fn smm_region(&self) -> (u32, u32) {
         (self.tseg_base(), self.tseg_size())
     }
@@ -1018,19 +939,13 @@ impl IntelPineview {
         top
     }
 
-    /// Write the SMRAM register (used by SMM relocation).
     pub fn write_smram(&self, val: u8) {
         self.hostbridge_regs().smram.set(val);
     }
 
-    /// Read the SMRAM register.
     pub fn read_smram(&self) -> u8 {
         self.hostbridge_regs().smram.get()
     }
-
-    // ---------------------------------------------------------------
-    // Full memory map (from northbridge.c)
-    // ---------------------------------------------------------------
 
     /// Program the IGD BARs and hand the display engine to the shared GMA layer.
     ///
@@ -1176,19 +1091,14 @@ impl IntelPineview {
         }
     }
 
-    /// Read the graphics stolen memory base (GBSM register).
     pub fn igd_base(&self) -> u32 {
         self.hostbridge_regs().gbsm.get()
     }
 
-    /// Read the GTT stolen memory base (BGSM register).
     pub fn gtt_base(&self) -> u32 {
         self.hostbridge_regs().bgsm.get()
     }
 
-    /// Log the full memory map.
-    ///
-    /// Reads and prints TOUUD, TOLUD, TOM, IGD, GTT, and TSEG.
     pub fn dump_memory_map(&self) {
         let touud = self.touud();
         let tolud = self.tolud();
@@ -1229,10 +1139,6 @@ impl fstart_arch::x86::cpu::intel::smm::SmramControl for IntelPineview {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ACPI device implementation — Host bridge (MCHC)
-// ---------------------------------------------------------------------------
-
 mod acpi_impl {
     extern crate alloc;
     use crate::IntelNorthbridgeDriver;
@@ -1244,27 +1150,7 @@ mod acpi_impl {
     impl AcpiDevice for IntelPineview {
         type Config = IntelPineviewConfig;
 
-        /// Produce Pineview northbridge DSDT content.
-        ///
-        /// Includes:
-        /// - **MCHC** (0:0.0): host bridge device with PCI config
-        ///   OperationRegion exposing EPBAR/MCHBAR/PCIEXBAR/DMIBAR/PAM/
-        ///   TOLUD/TOM fields for OS runtime use.
-        /// - **PDRC**: Platform Device Resource Consumption (PNP0C02)
-        ///   reserving RCBA, MCHBAR, DMIBAR, EPBAR, and ICH misc MMIO.
-        /// - **PCI0 `_HID`/`_CID`/`_BBN`**: PCIe host bridge identity.
-        ///
-        /// PCI0 `_CRS` includes the low and high PCI MMIO apertures;
-        /// runtime bounds are read while generating the tables.
-        ///
-        /// Ported from coreboot `northbridge/intel/pineview/acpi/`.
         fn dsdt_aml(&self, _config: &Self::Config) -> Vec<u8> {
-            // 1. MCHC device with PCI config OperationRegion.
-            //
-            // Coreboot hostbridge.asl: MCHP OpRegion in PCI_Config
-            // with fields for EPBAR, MCHBAR, PCIEXBAR, DMIBAR, PAM
-            // registers, TOM, and TOLUD.  These are read by the OS
-            // to discover memory topology.
             let mut aml: Vec<u8> = fstart_acpi_macros::acpi_dsl! {
                 Device("MCHC") {
                     Name("_ADR", 0u32);
@@ -1272,58 +1158,47 @@ mod acpi_impl {
                     OperationRegion("MCHP", PciConfig, 0x00u32, 0x100u32);
                     Field("MCHP", DWordAcc, NoLock, Preserve) {
                         Offset(0x40),
-                        // EPBAR
                         EPEN, 1,
                         , 11,
                         EPBR, 20,
                         Offset(0x48),
-                        // MCHBAR
                         MHEN, 1,
                         , 13,
                         MHBR, 18,
                         Offset(0x60),
-                        // PCIEXBAR
                         PXEN, 1,
                         PXSZ, 2,
                         , 23,
                         PXBR, 6,
                         Offset(0x68),
-                        // DMIBAR
                         DMEN, 1,
                         , 11,
                         DMBR, 20,
 
                         Offset(0x90),
-                        // PAM0
                         , 4,
                         PM0H, 2,
                         , 2,
-                        // PAM1
                         PM1L, 2,
                         , 2,
                         PM1H, 2,
                         , 2,
-                        // PAM2
                         PM2L, 2,
                         , 2,
                         PM2H, 2,
                         , 2,
-                        // PAM3
                         PM3L, 2,
                         , 2,
                         PM3H, 2,
                         , 2,
-                        // PAM4
                         PM4L, 2,
                         , 2,
                         PM4H, 2,
                         , 2,
-                        // PAM5
                         PM5L, 2,
                         , 2,
                         PM5H, 2,
                         , 2,
-                        // PAM6
                         PM6L, 2,
                         , 2,
                         PM6H, 2,
@@ -1340,13 +1215,6 @@ mod acpi_impl {
             }
             .into();
 
-            // 3. PCI0 host bridge identity + _CRS.
-            //
-            // _HID PNP0A08 (PCIe), _CID PNP0A03 (PCI), _BBN 0.
-            // The _CRS is what the host bridge decodes, from the live
-            // chipset bounds: the windows the allocator worked in.
-            //
-            // Coreboot: hostbridge.asl.
             aml.extend(Vec::from(fstart_acpi_macros::acpi_dsl! {
                 Device(#{const name Self::ACPI_PCI_ROOT_NAME}) {
                     Name("_HID", EisaId("PNP0A08"));
@@ -1380,14 +1248,6 @@ mod acpi_impl {
                 .expect("Pineview PCI0 scope emission"),
             );
 
-            // ---------------------------------------------------------------
-            // 4. Processor power-management devices (\._SB.C000, C001).
-            //
-            // Ported from coreboot's `cpu/intel/speedstep` ACPI generator:
-            // each CPU device gets `_PCT`, `_PSD`, and an MSR-derived `_PSS`.
-            // Pineview board `get_cst_entries()` implementations return 0,
-            // so no `_CST` is emitted for this chipset.
-            // ---------------------------------------------------------------
             aml.extend_from_slice(&crate::cpu::core2_aml::pineview_cpu_devices_aml(2));
 
             aml

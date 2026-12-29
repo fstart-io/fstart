@@ -1,10 +1,3 @@
-//! D-unit (memory controller) registers, IOSF port 0x01 (channel 0), and
-//! the JEDEC commands the D-unit sends to the DRAM.
-//!
-//! Field layout from coreboot `soc/intel/baytrail/include/soc/dunit_regs.h`,
-//! with the DRP width/density encodings confirmed against the vendor MRC
-//! (`ProgDraDrb`).
-
 use crate::baytrail::iosf::{DUNIT_CH0, IosfReg};
 use tock_registers::register_bitfields;
 

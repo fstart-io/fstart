@@ -1,24 +1,3 @@
-//! Intel GMA display initialization (libgfxinit's modeset).
-//!
-//! Not a fstart `Device`: the northbridge drivers own the IGD and call
-//! [`init`] once the chipset has programmed the display BARs, stolen memory
-//! and OpRegion. Boards only use the output policy types.
-//!
-//! Layers, from the bottom up:
-//!
-//! - [`types`], [`error`], [`mode`]: small copy types and structured errors.
-//! - [`regs`], [`mmio`]: typed `tock-registers` definitions and the single
-//!   unsafe MMIO boundary. MMIO bases use `fstart_core::typed::MmioAddr<Mmio32>`
-//!   and the IGD's PCI address is `fstart_pci::PciAddress`, so callers pass the
-//!   same values they use for the rest of the chipset.
-//! - [`pci`]: the [`GmaResources`] hand-off from the northbridge driver.
-//! - Pure encoders: [`pipe`], [`plane`], [`port`], [`pll`], [`panel`],
-//!   [`scaler`], [`gtt`], [`framebuffer`].
-//! - [`vbt`], [`edid`]: bounded zero-copy parsers.
-//! - [`gmbus`], [`dp_aux`], [`dp_training`]: DDC and DisplayPort link bring-up.
-//! - [`ddi`] calculates clocks and encodes port settings. The drivers in
-//!   [`generation`] program the hardware.
-
 pub mod config;
 pub mod ddi;
 pub mod dp_aux;
@@ -69,30 +48,18 @@ pub use state::{GmaDisplayState, PipeOutputConfig, UpdateOutputsResult};
 pub use types::{Cpu, Generation, PciAddress, Pipe, Plane, Port};
 pub use vbt::GeneralDefinitionsMetadata;
 
-/// Capabilities for one supported CPU/platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformCaps {
-    /// Display generation.
     pub generation: Generation,
-    /// CPU/platform id.
     pub cpu: Cpu,
-    /// Supported pipes.
     pub pipes: &'static [Pipe],
-    /// Hardware ports exposed by this CPU family.
     pub ports: &'static [Port],
-    /// Platform has split CPU/PCH display hardware.
     pub has_pch_split: bool,
-    /// Platform uses FDI links.
     pub has_fdi: bool,
-    /// Platform has Intel GMBUS.
     pub has_gmbus: bool,
-    /// Platform supports LVDS.
     pub has_lvds: bool,
-    /// Platform uses DDI ports.
     pub has_ddi: bool,
-    /// Platform supports DisplayPort outputs.
     pub supports_displayport: bool,
-    /// Pineview GPIO bit-bang GMBUS clock-gating workaround is required.
     pub requires_pineview_gmbus_clock_wa: bool,
 }
 
@@ -152,8 +119,6 @@ const PORTS_GEN9: &[Port] = &[
     Port::HdmiD,
 ];
 
-/// Return static platform capabilities for a CPU. A planning capability does
-/// not imply that every generation has a live modeset executor.
 pub const fn caps_for(cpu: Cpu) -> PlatformCaps {
     match cpu {
         Cpu::I945G => PlatformCaps {
@@ -237,7 +202,6 @@ pub const fn caps_for(cpu: Cpu) -> PlatformCaps {
         Cpu::Ironlake | Cpu::Sandybridge | Cpu::Ivybridge => PlatformCaps {
             generation: Generation::Ironlake,
             cpu,
-            // `Has_Tertiary_Pipe`.
             pipes: if matches!(cpu, Cpu::Ivybridge) {
                 PIPES_ABC
             } else {
@@ -320,33 +284,24 @@ pub const fn caps_for(cpu: Cpu) -> PlatformCaps {
     }
 }
 
-/// Input configuration for shared GMA initialization.
 #[derive(Clone, Copy)]
 pub struct GmaInitConfig<'a> {
-    /// CPU/platform selector.
     pub cpu: Cpu,
-    /// Board output policy.
     pub outputs: &'a [OutputConfig],
-    /// Framebuffer policy.
     pub framebuffer: FramebufferConfig,
-    /// Optional VBT bytes.
     pub vbt: Option<&'a [u8]>,
 }
 
-/// Result returned to the northbridge driver for framebuffer handoff.
 #[derive(Debug, Clone, Copy)]
 pub struct GmaInitResult {
-    /// Generic framebuffer information for payload handoff.
     pub framebuffer: FramebufferInfo,
 }
 
-/// Internal init context shared by generation-specific code.
 pub(crate) struct GmaContext<'a> {
     resources: &'a GmaResources,
     config: &'a GmaInitConfig<'a>,
     surface: SurfaceConfig,
     pipe: Pipe,
-    /// Generation state kept across outputs (panel timers, shared PLLs).
     state: &'a mut state::GenerationState,
 }
 
@@ -363,7 +318,6 @@ impl GmaContext<'_> {
     }
 }
 
-/// Statically dispatched generation controller.
 pub(crate) struct GmaController<'a, G: GenerationOps> {
     ctx: GmaContext<'a>,
     generation: PhantomData<G>,
@@ -385,8 +339,6 @@ impl<'a, G: GenerationOps> GmaController<'a, G> {
     }
 }
 
-/// Initialize Intel GMA display hardware of generation `G` and return
-/// framebuffer handoff state.
 pub(crate) fn init<G: GenerationOps>(
     resources: &GmaResources,
     config: &GmaInitConfig<'_>,
@@ -542,7 +494,6 @@ const fn hdmi_max_dotclock_khz(cpu: Cpu) -> u32 {
     }
 }
 
-/// Clamp an HDMI mode's dot clock to the platform maximum.
 pub(crate) fn clamp_hdmi_dotclock(cpu: Cpu, port: Port, mut mode: Mode) -> Mode {
     if matches!(port, Port::HdmiA | Port::HdmiB | Port::HdmiC | Port::HdmiD) {
         let max = hdmi_max_dotclock_khz(cpu);
@@ -553,7 +504,6 @@ pub(crate) fn clamp_hdmi_dotclock(cpu: Cpu, port: Port, mut mode: Mode) -> Mode 
     mode
 }
 
-/// Return the first enabled output port in board-policy order.
 pub(crate) fn selected_enabled_port(outputs: &[OutputConfig]) -> Result<Port, GmaError> {
     outputs
         .iter()

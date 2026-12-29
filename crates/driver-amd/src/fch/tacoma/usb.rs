@@ -1,40 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Tacoma FCH's USB: the xHCIs HC0 (2 USB3 + 5 USB2 ports, one combo
-//! PHY) and HC1 (1 + 1), and the two USB4 routers with their xHCIs HC3
-//! and HC4 (1 + 1 each) and C20 PHYs. The SMU owns their registers and
-//! PHY firmware: the host sends their cold setup as a stream of BIOS-SMU
-//! configuration updates ([`CONFIG_UPDATE`]) before PCIe training
-//! ([`Usb::before_training`]), and starts them with [`USB_INIT`] after it
-//! ([`Staged::after_training`]). The controllers are left for the OS's
-//! xHCI and USB4 drivers; nothing here starts a connection manager.
-//!
-//! The SMU answers each update of the stream as done, and the vendor
-//! firmware of a board with this FCH runs the same operations.
-//!
-//! An update is [`crate::fch::usb`]'s, as on Songshan: it writes a field
-//! of a register of a host ([`Host`]) or runs an operation on it
-//! ([`Operation`]). The hosts are the four xHCIs, the routers and the
-//! USB4 ports' PHYs; those beside HC0 and HC1, and the operations beside
-//! the PHY firmware load, are this FCH's and named here.
-//!
-//! What a board chooses is which controllers and ports it has, the tuning
-//! of their PHYs, each port's over-current input and their polarity, where
-//! a PD controller interrupts and a router's P4 power gating ([`Policy`]).
-//! The rest is the same on every board and written as such: no port has
-//! a DeviceRemovable bit or a speed limit, every xHCI spreads a control
-//! transfer over (micro)frames, and a router has every tunnel and adapter,
-//! Thunderbolt 3 compatibility, the PHY firmware's TxFFE and Gen 3 links.
-//!
-//! What is deliberately not done:
-//! - BIOS-SMU message 0 after the xHCI setup, which the SMU answers as
-//!   unknown.
-//! - The USB4 PHY overrides of the AM5 package: no board here has that
-//!   package.
-//! - The combo PHYs default to USB-C mode and HC0's DDI mode to 0 (USB);
-//!   boards can override each controller's static combo PHY mode via
-//!   [`Xhci0ComboMode`] and [`Usb4Mode`] ([`ComboPhy`]).
-//!
-//! Every SMU response is checked.
+//! Tacoma USB: HC0 (2 USB3 + 5 USB2), HC1 (1+1), and USB4 routers with HC3/HC4 (1+1 each),
+//! programmed via BIOS-SMU config updates before PCIe training and `USB_INIT` after.
 use crate::{
     fch::usb::{
         self as update, GUARD, Guard, Host, OVER_CURRENT, Operation, OverCurrent, PORT_CONTROL,
@@ -234,11 +200,9 @@ const TUNNEL_OFF: UsbReg<TunnelOff::Register> = UsbReg::new(6, 0xe_7b0c);
 const ROUTER_D8264: UsbReg<RouterD8264::Register> = UsbReg::new(3, 0xd_8264);
 const ROUTER_D8270: UsbReg<RouterD8270::Register> = UsbReg::new(3, 0xd_8270);
 
-/// USB 2.0 port `port`'s bit of [`PortDisable`].
 const fn usb2_off(port: usize) -> Field<u32, PortDisable::Register> {
     Field::new(1, port)
 }
-/// SuperSpeed port `port`'s bit of [`PortDisable`].
 const fn usb3_off(port: usize) -> Field<u32, PortDisable::Register> {
     Field::new(1, 16 + port)
 }
@@ -261,7 +225,6 @@ const GEN3_LINK: Operation = Operation::new(0xf4);
 /// The operand turns debug streaming off, on both routers.
 const DEBUG_STREAMING: Operation = Operation::new(0xf5);
 
-/// The tuning of a USB 2.0 port's PHY, by the PHY's parameter names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb2Phy {
     pub compdistune: u8,
@@ -278,7 +241,6 @@ pub struct Usb2Phy {
     pub txrestune: u8,
 }
 impl Usb2Phy {
-    /// Each field with the parameter that goes into it.
     fn control0(&self) -> [(Field<u32, Usb2Control0::Register>, u8); 10] {
         [
             (Usb2Control0::COMPDISTUNE, self.compdistune),
@@ -304,7 +266,6 @@ impl Usb2Phy {
     }
 }
 
-/// The tuning of a SuperSpeed port's PHY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb3Phy {
     pub tx_term_ctrl: u8,
@@ -330,13 +291,11 @@ impl Usb3Phy {
     }
 }
 
-/// Whether every value fits its field.
 fn fit<R: RegisterLongName>(fields: &[(Field<u32, R>, u8)]) -> bool {
     fields
         .iter()
         .all(|(field, value)| u32::from(*value) <= field.mask)
 }
-/// The fields with their values, as one update.
 fn values<R: RegisterLongName>(fields: &[(Field<u32, R>, u8)]) -> FieldValue<u32, R> {
     all(fields
         .iter()
@@ -366,7 +325,6 @@ pub enum ComboPhy<P> {
 }
 
 impl<P: Copy> ComboPhy<P> {
-    /// The encoded `USB_INIT` combo PHY byte value for this mode.
     const fn mode_value(self) -> u32 {
         match self {
             Self::DpOnly => InitComboLo::HC0::DpOnly.value,
@@ -374,7 +332,6 @@ impl<P: Copy> ComboPhy<P> {
         }
     }
 
-    /// The USB-capable port policy, or `None` in [`Self::DpOnly`].
     pub const fn usb(self) -> Option<P> {
         match self {
             Self::DpOnly => None,
@@ -412,7 +369,6 @@ pub enum OcPin {
     Oc3 = 3,
 }
 
-/// A USB 2.0 port of HC0 or HC1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb2Port {
     /// The tuning of its PHY; `None` leaves the PHY as it is.
@@ -421,14 +377,12 @@ pub struct Usb2Port {
     pub oc: Option<OcPin>,
 }
 impl Usb2Port {
-    /// No tuning and no over-current input.
     pub const DEFAULT: Self = Self {
         tuning: None,
         oc: None,
     };
 }
 
-/// A SuperSpeed port of HC0 or HC1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usb3Port {
     /// The tuning of its PHY; `None` leaves the PHY as it is.
@@ -437,7 +391,6 @@ pub struct Usb3Port {
     pub oc: Option<OcPin>,
 }
 impl Usb3Port {
-    /// No tuning and no over-current input.
     pub const DEFAULT: Self = Self {
         tuning: None,
         oc: None,
@@ -459,7 +412,6 @@ pub struct Xhci0 {
     pub pd_interrupt: bool,
 }
 impl Xhci0 {
-    /// Every port on, as [`Usb2Port::DEFAULT`] and [`Usb3Port::DEFAULT`].
     pub const DEFAULT: Self = Self {
         usb2: [Some(Usb2Port::DEFAULT); 5],
         combo_phy: Xhci0ComboMode::Usb {
@@ -495,7 +447,6 @@ impl Xhci1 {
     };
 }
 
-/// The router of a USB4 port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Router {
     pub p4_power_gating: bool,
@@ -519,7 +470,6 @@ pub struct Usb4 {
     pub mode: Usb4Mode,
 }
 impl Usb4 {
-    /// With the router, no tuning and no over-current inputs.
     pub const DEFAULT: Self = Self {
         usb2: Usb2Port::DEFAULT,
         pd_interrupt: false,
@@ -532,7 +482,6 @@ impl Usb4 {
         },
     };
 
-    /// The port's USB4 router, if enabled.
     pub const fn router(&self) -> Option<Router> {
         match self.mode {
             ComboPhy::DpOnly => None,
@@ -553,7 +502,6 @@ pub struct Policy {
     pub over_current_low: bool,
 }
 impl Policy {
-    /// Everything on, no tuning.
     pub const DEFAULT: Self = Self {
         xhci0: Some(Xhci0::DEFAULT),
         xhci1: Some(Xhci1::DEFAULT),
@@ -561,7 +509,6 @@ impl Policy {
         over_current_low: false,
     };
 
-    /// The xHCIs that are on, HC0 first.
     fn xhcis(&self) -> impl Iterator<Item = Host> {
         [
             (Host::XHCI0, self.xhci0.is_some()),
@@ -573,7 +520,6 @@ impl Policy {
         .filter_map(|(host, on)| on.then_some(host))
     }
 
-    /// The USB4 ports that are on, each with its number.
     fn usb4_ports(&self) -> impl Iterator<Item = (usize, Usb4)> {
         self.usb4
             .into_iter()
@@ -581,7 +527,6 @@ impl Policy {
             .filter_map(|(port, usb4)| Some((port, usb4?)))
     }
 
-    /// The routers that are on, each with its port's number.
     fn routers(&self) -> impl Iterator<Item = (usize, Router)> {
         self.usb4_ports()
             .filter_map(|(port, usb4)| Some((port, usb4.router()?)))
@@ -676,8 +621,6 @@ impl Usb {
         usb4(p, &mut stream, skip_phy)?;
 
         let init = init_args(p);
-        // Arguments 1 and 2 are the static modes of the combo PHYs of HC0
-        // (arg1[7:0]) and of the USB4 ports (arg2[7:0], arg2[15:8]).
         Ok(Staged {
             init,
             updates: stream.sent,
@@ -685,8 +628,6 @@ impl Usb {
     }
 }
 
-/// Encode the four `USB_INIT` arguments (`hosts`, `combo_lo`, `combo_hi`,
-/// `ports_off`) for `policy`.
 fn init_args(p: &Policy) -> [u32; 4] {
     let mut hosts = InitHosts::BIT31::SET;
     let mut combo_lo = none();
@@ -715,7 +656,6 @@ fn init_args(p: &Policy) -> [u32; 4] {
 }
 
 impl Staged {
-    /// The updates sent.
     pub fn updates(&self) -> usize {
         self.updates
     }
@@ -745,14 +685,12 @@ fn read<R: RegisterLongName>(
     Ok(value)
 }
 
-/// Clear a function's EXIST strap.
 fn hide(smn: &impl SmnAccess, strap: SmnReg<Strap::Register>) -> Result<(), Error> {
     read(smn, strap)?;
     smn.reg(strap).modify(Strap::EXIST::CLEAR);
     Ok(())
 }
 
-/// Hide the PCIe tunnel bridge of USB4 port `port`.
 fn bridge_off(smn: &impl SmnAccess, port: usize) -> Result<(), Error> {
     read(smn, TUNNEL_BRIDGE[port])?;
     smn.reg(TUNNEL_BRIDGE[port])
@@ -760,13 +698,10 @@ fn bridge_off(smn: &impl SmnAccess, port: usize) -> Result<(), Error> {
     Ok(())
 }
 
-/// No field of a register: what a sum of fields starts from, and an
-/// update that changes nothing.
 fn none<R: RegisterLongName>() -> FieldValue<u32, R> {
     FieldValue::<u32, R>::new(0, 0, 0)
 }
 
-/// The fields of one update.
 fn all<R: RegisterLongName>(
     fields: impl IntoIterator<Item = FieldValue<u32, R>>,
 ) -> FieldValue<u32, R> {
@@ -785,7 +720,6 @@ impl<M: SmuMessages> Stream<'_, M> {
         self.sent += 1;
         Ok(())
     }
-    /// Write `field` of `reg` in `host`.
     fn write<R: RegisterLongName>(
         &mut self,
         host: Host,
@@ -794,13 +728,11 @@ impl<M: SmuMessages> Stream<'_, M> {
     ) -> Result<(), Error> {
         self.send(CONFIG_UPDATE, update::write(host, reg, field))
     }
-    /// Run `operation` on `host`.
     fn run(&mut self, host: Host, operation: Operation, operand: u32) -> Result<(), Error> {
         self.send(CONFIG_UPDATE, update::operation(host, operation, operand))
     }
 }
 
-/// What the updates say of one xHCI's ports.
 #[derive(Clone, Copy)]
 struct Ports {
     off: FieldValue<u32, PortDisable::Register>,
@@ -813,7 +745,6 @@ impl Ports {
     /// Of an xHCI's USB 2.0 and SuperSpeed ports: `None` means the port is
     /// off; `Some(oc)` means it is on with optional over-current input.
     fn new(usb2: &[Option<Option<OcPin>>], usb3: &[Option<Option<OcPin>>]) -> Self {
-        /// An over-current nibble that names no input.
         const NO_INPUT: u32 = 0xf;
         Self {
             off: all(usb2
@@ -847,7 +778,6 @@ impl Ports {
     }
 }
 
-/// What every xHCI that is on needs, whatever the board.
 fn common(s: &mut Stream<'_, impl SmuMessages>, host: Host) -> Result<(), Error> {
     s.write(host, RAS_CONTROL, RasControl::BIT8::SET)?;
     for port in 0..2 {
@@ -870,8 +800,6 @@ fn common(s: &mut Stream<'_, impl SmuMessages>, host: Host) -> Result<(), Error>
     s.write(host, XHCI_C604, XhciC604::BIT2::SET)
 }
 
-/// What goes to every xHCI that is on, and the ports and PHYs of HC0 and
-/// HC1.
 fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Result<(), Error> {
     let controllers = [
         p.xhci0.map(|hc0| (Host::XHCI0, Ports::of_hc0(&hc0))),
@@ -891,7 +819,6 @@ fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
     for host in p.xhcis() {
         s.write(host, PORT_CONTROL, polarity)?;
     }
-    // The update of the DeviceRemovable bits, which names no port.
     for (host, _) in on() {
         s.write(host, REMOVABLE, none())?;
     }
@@ -944,7 +871,6 @@ fn xhci(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
     Ok(())
 }
 
-/// Tune USB 2.0 port `port` of `host`, if the board does.
 fn usb2_phy(
     s: &mut Stream<'_, impl SmuMessages>,
     host: Host,
@@ -964,8 +890,6 @@ fn usb2_phy(
     )
 }
 
-/// The termination of SuperSpeed port `port` of `host`, if the board
-/// tunes it.
 fn usb3_termination(
     s: &mut Stream<'_, impl SmuMessages>,
     host: Host,
@@ -980,8 +904,6 @@ fn usb3_termination(
     )
 }
 
-/// Select the PHY of SuperSpeed port `port` of `host`, then its vboost,
-/// if the board tunes it.
 fn usb3_vboost(
     s: &mut Stream<'_, impl SmuMessages>,
     host: Host,
@@ -997,8 +919,6 @@ fn usb3_vboost(
     s.write(host, USB3_TUNE, values(&tuning.vboost()))
 }
 
-/// The ports of HC3 and HC4, the routers and the USB4 ports' PHYs, of
-/// the USB4 ports that are on.
 fn usb4(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Result<(), Error> {
     for (port, usb4) in p.usb4_ports() {
         let ports = Ports::of_usb4(&usb4);
@@ -1012,7 +932,6 @@ fn usb4(p: &Policy, s: &mut Stream<'_, impl SmuMessages>, skip_phy: bool) -> Res
         let ports = Ports::of_usb4(&usb4);
         s.write(USB4_XHCIS[port], PORT_CONTROL, ports.gen1)?;
     }
-    // Every tunnel on and every adapter shown.
     for (port, _) in p.routers() {
         s.write(
             ROUTERS[port],

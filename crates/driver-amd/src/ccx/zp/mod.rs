@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! CCX initialization of the vendor AmdCcxZenZpPei/Dxe (sp4r2 report
-//! CCX_ZP), with the ZP reset MSR table ([`crate::ccx::tables::zp`]).
-//!
-//! The BSP applies the reset register table before MP
-//! init ([`bsp_init`]); every CPU, BSP included, runs [`cpu_init`] during MP
-//! init. Data that needs SMN (PSP BARs, CAC weights) is read by the BSP
-//! before MP init and handed to every CPU in a [`CpuPolicy`], since the
-//! APs can't use the SMN index/data pair in parallel.
+//! Zeppelin CCX initialization (AmdCcxZenZpPei/Dxe, sp4r2 CCX_ZP).
 use super::{
     self as ccx, CacWeights, Ccx, Error, Inputs, L3Owner, Mca, Thread,
     cache::CacheControl,
@@ -15,7 +8,6 @@ use super::{
 use crate::cpu::Revision;
 use fstart_arch::x86::cpu::msr::MsrAccess;
 
-/// The Zeppelin parameters of the Family 17h CCX init.
 const CCX: Ccx = Ccx {
     mca: Mca {
         // MISC1 of banks 15 and 16.
@@ -34,8 +26,6 @@ const CCX: Ccx = Ccx {
     tail: &[],
 };
 
-/// The reset register table of the vendor CCX code, for this thread: the
-/// ZP records whose scope and logical revision guard it passes.
 pub fn msr_table(revision: Revision, thread: Thread) -> impl Iterator<Item = MsrUpdate> {
     use crate::ccx::{logical::LogicalId, table::PlatformFlags, topology::Scope};
     let ids = LogicalId::of(revision);
@@ -58,7 +48,6 @@ pub fn bsp_init(cpu: &impl MsrAccess, revision: Revision, thread: Thread) {
     msr::apply(cpu, msr_table(revision, thread));
 }
 
-/// ZP dies in a socket: the die field of the APIC ID.
 pub const DIES_PER_SOCKET: usize = 4;
 
 /// What every CPU needs that only the BSP can read through SMN.
@@ -70,11 +59,8 @@ pub struct CpuPolicy {
     pub psp_bars: [u32; DIES_PER_SOCKET],
     /// MMCONFIG base and bus count: the APs start with its reset value.
     pub ecam: (u64, u16),
-    /// From [`crate::smu::v9::cac_weights`]; `None` if reading them failed.
     pub cac_weights: Option<CacWeights>,
-    /// From [`crate::smu::v9::name`], for the name MSRs.
     pub name: Option<ccx::brand::Name>,
-    /// SYSCFG.SMEE, as the vendor code sets it: the OS may use SME and SEV.
     pub memory_encryption: bool,
 }
 
@@ -138,11 +124,9 @@ mod tests {
 
     #[test]
     fn table_scope_and_revision_filtering() {
-        // Thread 1 of core 0 on B2: only the per-thread records.
         let cpu = cpu([]);
         bsp_init(&cpu, Revision::ZpB2, Thread::from_cpuid(1 << 24, 1 << 8));
         assert_eq!(cpu.borrow().writes.len(), 3);
-        // The first thread of the second complex of die 1 gets every B2 record.
         let cpu = self::cpu([]);
         let thread = Thread::from_cpuid(0x18 << 24, 1 << 8);
         assert!(thread.complex_primary() && thread.core_primary() && thread.die() == 1);
@@ -153,7 +137,7 @@ mod tests {
             .filter(|r| r.applies(&ids, crate::ccx::table::PlatformFlags(0)))
             .count();
         assert_eq!(cpu.borrow().writes.len(), applicable);
-        assert_eq!(get(&cpu, 0xc0011093), 0x480060); // the B1/B2 variant
+        assert_eq!(get(&cpu, 0xc0011093), 0x480060);
         assert_eq!(get(&cpu, 0xc0011097), 0xff6);
     }
 
@@ -174,11 +158,9 @@ mod tests {
             name: Some(*b"AMD EPYC 3151 4-Core Processor\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"),
             memory_encryption: true,
         };
-        // Primary thread of core 0, die 1.
         cpu_init(&cpu, &policy, Thread::from_cpuid(0x10 << 24, 1 << 8)).unwrap();
         assert_eq!(get(&cpu, PSP_ADDRESS.index()), 0xd010_0000);
         assert_eq!(get(&cpu, MMIO_CFG_BASE.index()), 0xf000_001d);
-        // TOM2 write-back, then SMEE.
         assert_eq!(get(&cpu, SYSCFG.index()), 1 << 21 | 1 << 22 | 1 << 23);
         assert_eq!(get(&cpu, 0xc001_0030), u64::from_le_bytes(*b"AMD EPYC"));
         let cache: Vec<_> = cpu
@@ -205,7 +187,6 @@ mod tests {
             .collect();
         assert_eq!(weights, policy.cac_weights.unwrap());
 
-        // The SMT sibling skips the per-core MSRs; die 0 without a PSP BAR.
         let cpu = self::cpu([
             (MCG_CAP.index(), 23),
             (SYSCFG.index(), (1 << 21) | (1 << 22)),

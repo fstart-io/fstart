@@ -1,4 +1,3 @@
-//! DDRIO train-offset and per-bit margin controls (`change_margin.c`).
 use super::{
     configure_mc::{DdrioReg, TrainingState, io},
     reut::read_qword,

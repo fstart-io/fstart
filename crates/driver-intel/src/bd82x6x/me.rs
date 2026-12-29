@@ -1,14 +1,3 @@
-//! Intel Management Engine host interface, early (pre-DRAM) protocol of the
-//! 6/7-series PCH (ME firmware 7.x/8.x, MEI1 at PCI 00:16.0).
-//!
-//! Follows coreboot `southbridge/intel/bd82x6x/early_me.c`: wait for the ME
-//! to size its UMA, tell it when DRAM is up (the DRAM-init-done message) and
-//! perform the reset the ME then requests. The ramstage half
-//! (`me.c`, `me_common.c`, `me_smm.c`) picks the BIOS path, drains the ME 8
-//! boot parameters, applies the optional soft-disable policy, sends
-//! END_OF_POST and hides the interface. This is ME firmware policy, not
-//! firmware removal.
-
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
@@ -108,14 +97,12 @@ register_bitfields![u32,
         WRITE_PTR OFFSET(16) NUMBITS(8) [],
         DEPTH OFFSET(24) NUMBITS(8) []
     ],
-    /// `struct mei_header`.
     pub MEI_HEADER [
         CLIENT OFFSET(0) NUMBITS(8) [],
         HOST OFFSET(8) NUMBITS(8) [],
         LENGTH OFFSET(16) NUMBITS(9) [],
         COMPLETE OFFSET(31) NUMBITS(1) []
     ],
-    /// `struct mkhi_header`.
     pub MKHI_HEADER [
         GROUP OFFSET(0) NUMBITS(8) [],
         COMMAND OFFSET(8) NUMBITS(7) [],
@@ -175,7 +162,6 @@ const SOFT_DISABLE_REQUEST: [u8; 6] = [6, 0, 0, 0, 1, 0];
 const MEI_RETRY: u32 = 100_000;
 const MEI_DELAY_US: u32 = 10;
 
-/// coreboot `me_bios_path`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeBiosPath {
     Normal,
@@ -189,15 +175,12 @@ pub enum MeBiosPath {
 pub use crate::southbridge::options::MeState;
 
 register_bitfields![u8,
-    /// coreboot `me_state_prev`: the state a transition was attempted to.
     ME_CONTROL_STATE [
         DISABLED OFFSET(0) NUMBITS(1) [],
         ATTEMPTED OFFSET(1) NUMBITS(1) []
     ]
 ];
 
-/// The CMOS option record of [`ME_CONTROL_STATE`], beside the `me_state`
-/// option it guards.
 const ME_STATE_PREV: &str = "me_state_prev";
 
 /// The reset-loop guard of an ME state change (coreboot `me_state_prev`),
@@ -237,7 +220,6 @@ impl MeStateGuard {
     }
 }
 
-/// The requested ME state and the storage for its reset-loop guard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MeControl {
     pub state: MeState,
@@ -311,25 +293,19 @@ impl MeControl {
     }
 }
 
-/// Polling budget for the UMA-valid bit (coreboot `ME_RETRY` * `ME_DELAY`).
 const UMA_RETRY: u32 = 100_000;
 const UMA_DELAY_US: u32 = 10;
 
-/// What the ME asked the BIOS to do after DRAM init done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MeAction {
     Continue,
-    /// Host reset without a power cycle.
     Reset,
-    /// Power-cycle reset.
     PowerCycle,
-    /// Global (ME and host) reset.
     GlobalReset,
     /// The ME asked for a sleep state; coreboot continues.
     Sleep,
 }
 
-/// The MEI1 function on bus 0.
 pub struct Me {
     dev: EcamDevice,
 }
@@ -357,8 +333,6 @@ impl Me {
         Some(unsafe { self.dev.regs::<MeiConfig>() })
     }
 
-    /// coreboot `intel_early_me_init()`: wait for the ME's UMA size and check
-    /// its firmware. Returns whether the ME is usable.
     pub fn early_init(&self) -> bool {
         fstart_log::info!("intel-me: early init");
         let Some(regs) = self.regs() else {
@@ -483,7 +457,6 @@ impl Me {
         action
     }
 
-    /// coreboot `intel_early_me_status()`.
     pub fn log_status(&self) {
         match self.regs() {
             Some(regs) => {
@@ -526,13 +499,11 @@ impl MeAction {
 }
 
 impl Me {
-    /// The MEI device ID, when present.
     #[must_use]
     pub fn device_id(&self) -> Option<u16> {
         self.regs().map(|regs| regs.device_id.get())
     }
 
-    /// coreboot `intel_me_path`.
     #[must_use]
     pub fn bios_path(&self, s3_wake: bool) -> MeBiosPath {
         if s3_wake {
@@ -617,7 +588,6 @@ impl Me {
         Ok(MeAction::GlobalReset)
     }
 
-    /// coreboot `intel_me_extend_valid`: log the firmware hash.
     pub fn extend_valid(&self) -> bool {
         let Some(regs) = self.regs() else {
             return false;
@@ -641,8 +611,6 @@ impl Me {
         true
     }
 
-    /// The MEI MMIO window as PCI enumeration assigned it, with memory
-    /// decode and bus mastering enabled (coreboot `intel_mei_setup`).
     #[must_use]
     pub fn mei(&self) -> Option<Mei> {
         self.regs()?;
@@ -659,8 +627,6 @@ impl Me {
         Some(Mei { mmio })
     }
 
-    /// Hide MEI1 (coreboot `intel_me_hide` / the `me_smm.c` tail): clear its
-    /// decode and set the function-disable bit through `hide`.
     pub fn hide(&self, hide: impl FnOnce()) {
         if self.regs().is_some() {
             self.dev.and16(
@@ -671,8 +637,6 @@ impl Me {
         hide();
     }
 
-    /// coreboot `intel_me_finalize_smm`: END_OF_POST in the normal working
-    /// state, then disable decode; the caller hides the function.
     pub fn finalize(&self) {
         let Some(regs) = self.regs() else {
             return;
@@ -713,7 +677,6 @@ impl Me {
     }
 }
 
-/// The MEI circular-buffer transport (coreboot `me_common.c`).
 pub struct Mei {
     mmio: &'static MeiMmio,
 }
@@ -798,8 +761,6 @@ impl Mei {
             && reply.read(MKHI_HEADER::RESULT) == 0
     }
 
-    /// One MKHI request with a byte-exact payload and a response of
-    /// `response.len()` dwords (coreboot `mei_sendrecv`).
     pub fn sendrecv(
         &self,
         group: u32,
@@ -807,7 +768,6 @@ impl Mei {
         data: &[u8],
         response: &mut [u32],
     ) -> Result<(), ServiceError> {
-        // MEI header, MKHI header, payload.
         if response.len() > 126 {
             return Err(ServiceError::InvalidParam);
         }
@@ -831,7 +791,6 @@ impl Mei {
         self.mmio.h_csr.modify(MEI_CSR::INTERRUPT_GENERATE::SET);
         self.wait_me_ready()?;
 
-        // Wait for the whole response in the ME's circular buffer.
         let expected = 2 + response.len() as u32;
         let ready = (0..MEI_RETRY).any(|attempt| {
             if attempt != 0 {
@@ -860,7 +819,6 @@ impl Mei {
         self.wait_me_ready()
     }
 
-    /// coreboot `enter_soft_temp_disable`: SET_RULE 6 with u16 value 1.
     pub fn enter_soft_temp_disable(&self) -> Result<(), ServiceError> {
         let mut response = [0u32; 1];
         self.sendrecv(
@@ -876,7 +834,6 @@ impl Mei {
         Ok(())
     }
 
-    /// coreboot `mkhi_get_fw_version` (ME 7): log the firmware version.
     pub fn log_firmware_version(&self) -> Result<(), ServiceError> {
         const MKHI_GET_FW_VERSION: u32 = 0x02;
         // code minor/major, build/hotfix, recovery minor/major, build/hotfix.
@@ -896,8 +853,6 @@ impl Mei {
         Ok(())
     }
 
-    /// coreboot `intel_me_read_mbp`: drain the ME 8 boot parameter block the
-    /// ME queued for the BIOS, logging the firmware version.
     pub fn read_mbp(&self) -> Result<(), ServiceError> {
         let mut remaining = self.pending_words();
         if remaining == 0 {
@@ -941,7 +896,6 @@ impl Mei {
                 }
             }
             if id == 0x101 {
-                // mbp_fw_version_name: major/minor, hotfix/build.
                 fstart_log::info!(
                     "intel-me: firmware {}.{}.{}.{}",
                     words[0] & 0xffff,
@@ -1003,7 +957,6 @@ mod tests {
         assert_eq!(Mei::request_header(0), Ok(0x8004_0007));
         assert!(Mei::request_header(508).is_err());
         assert!(Mei::request_header(usize::MAX).is_err());
-        // Re-enable uses H_GS, not an invented MKHI command.
         assert_eq!(H_GS::INIT_DONE.val(2).value, 0x2000_0000);
     }
 
@@ -1168,7 +1121,6 @@ mod tests {
 
     #[test]
     fn did_message_matches_coreboot_layout() {
-        // coreboot writes uma_base | (1 << 28): init_done=1, status=success.
         let did =
             (H_GS::UMA_BASE.val(0x1f80) + H_GS::STATUS::Success + H_GS::INIT_DONE.val(1)).value;
         assert_eq!(did, 0x1f80 | 1 << 28);

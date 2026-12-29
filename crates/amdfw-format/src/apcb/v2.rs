@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! APCB v2 structured entry editors (Picasso, Zeppelin):
-//! - `PSP / 0x60`: GPIO board-ID strap selection (`method = 3`, four
-//!   `(gpio, iomux, bank)` triples starting at data offset `+2`);
-//! - `MEMORY / 0x30`: per-slot DDR4 SPD table (`u32 count` followed by
-//!   `count` `SpdSlot` records of 28-byte [`SpdDescriptor`] + 512-byte SPD);
-//! - Parameter-list entries (`PSPG/0x02`, `CCXG/0x04`, `DFG/0x06`,
-//!   `MEMG/0x08`, `GNBG/0x0a`, `FCHG/0x0c`, `CBSG/0x0d`, `CBSG/0x0f`):
-//!   packed `APCB_PARAM_ATTRIBUTE_ENTRY` (`u32`) table terminated by
-//!   `(time_point = 0, token = 0x1fff)` followed by contiguous little-endian
-//!   values of `1`, `2`, `4`, or `8` bytes each ([`for_each_entry_param`],
-//!   [`read_param`], [`update_param`]).
-//!
-//! Because this walks the APCB v2 container directly rather than scanning for
-//! magic sentinels, it works identically on both sentinel templates
-//! (`APCB_magic.bin`) and real donor APCBs (such as Vilboz's and MJ11's
-//! extracted instances).
+//! APCB v2 entry editors (Picasso, Zeppelin): GPIO board-ID (`PSP/0x60`), SPD (`MEMORY/0x30`), and parameter lists.
 
 use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};

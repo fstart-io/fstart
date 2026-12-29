@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD native FFH CPPC, independent of the SMU PCC ABI. The OS owns request
-//! and enable MSRs. Publish only if all participating CPUs advertise the
-//! MSRs and expose a coherent capability tuple (Linux msr-index.h).
 use alloc::vec::Vec;
 use fstart_acpi::{
     gas::{AccessSize, AddressSpace, GAS},

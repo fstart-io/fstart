@@ -1,8 +1,3 @@
-//! Concrete Allwinner sunxi plans: an SRAM SPL plus a DRAM mainstage.
-//!
-//! Policy values are copied verbatim from the retired per-board `BoardConfig`
-//! builders; only the build-policy boundary moved into shared platform code.
-//! Hardware flows and the eGON finalizer contract are unchanged.
 extern crate std;
 use crate::facts::{BoardFacts, SunxiBoardFacts, SunxiEmulator, SunxiSoc};
 use fstart_core::layout::RegionKind as LayoutKind;
@@ -44,7 +39,6 @@ pub const MAINSTAGE_HEAP_SIZE: u32 = 256 * 1024;
 
 mod boot_tests;
 
-/// Conventional platform export consumed by the generic fbuild runner.
 pub struct Plan<B>(core::marker::PhantomData<B>);
 impl<B: SunxiBoardFacts> HostPlan<B> for Plan<B> {
     type Options = NoOptions;
@@ -84,7 +78,6 @@ fn policy(soc: SunxiSoc) -> SocPolicy {
     }
 }
 
-/// An SRAM SPL loading the DRAM mainstage. Only the mainstage has a heap.
 fn stages(facts: BoardFacts) -> StageLayout {
     StageLayout::MultiStage(hvec([
         StageConfig {
@@ -150,7 +143,6 @@ fn unit(
     .into()
 }
 
-/// How `emulator` runs the image.
 fn run(emulator: SunxiEmulator, facts: &BoardFacts) -> Result<RunRecipe, String> {
     match emulator {
         SunxiEmulator::OrangePiPc if facts.soc != SunxiSoc::H3 => {

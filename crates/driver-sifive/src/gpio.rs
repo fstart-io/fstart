@@ -5,7 +5,6 @@ use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_structs;
 
-/// The FU740's GPIO controller.
 pub const FU740_GPIO_BASE: usize = 0x1006_0000;
 
 register_structs! {
@@ -19,7 +18,6 @@ register_structs! {
     }
 }
 
-/// A SiFive GPIO controller.
 #[derive(Debug, Clone, Copy)]
 pub struct Gpio {
     base: usize,
@@ -49,7 +47,6 @@ impl Gpio {
     }
 }
 
-/// One GPIO driven as an output.
 #[derive(Debug)]
 pub struct Pin {
     gpio: Gpio,

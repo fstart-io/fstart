@@ -1,34 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The memory map of every SoC: e820 from the APOB's memory map, the
-//! TOM/TOM2 limits and the firmware's reservations (PSP_APOB §3.5, §3.6).
-//!
-//! [`fstart_driver_amd::apob::sysmap::memory_map`] turns the APOB's 9/9
-//! holes into RAM and non-RAM regions (with the 1 TiB rule). [`e820`]
-//! checks those against the TOM/TOM2 MSRs, overlays what the firmware
-//! keeps from the OS (the SoC's [`Reservation`]s: the legacy area and low
-//! scratch, the APOB, the firmware's DRAM, TSEG) and returns a sorted,
-//! merged e820 list. It is a pure function so it can be tested on the
-//! host; the flow reads the MSRs and the APOB.
-//!
-//! Differences to AGESA/AMI (AMI MemDetect, PSP_APOB §3.6):
-//! - MMIO holes are left out of e820 (AMI reports them in its HOBs; the OS
-//!   needs the gaps for PCI windows), every other hole type is reserved;
-//! - the firmware's whole DRAM ([`crate::layout::Layout::early`]) stays
-//!   reserved (AMI only reserves the reset image): page tables, parked APs
-//!   and the AP route of the reset image live there.
 
 use crate::layout::Region;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind, E820State};
 use fstart_driver_amd::apob::sysmap::{self, RegionKind};
 use heapless::Vec;
 
-/// 4 GiB.
 pub const FOUR_GIB: u64 = 1 << 32;
-/// Most reservations [`e820`] takes.
 pub const MAX_RESERVATIONS: usize = 16;
 const MAX_POINTS: usize = 2 * (fstart_driver_amd::apob::sysmap::MAX_REGIONS + MAX_RESERVATIONS);
 
-/// A range firmware keeps from the OS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reservation {
     pub span: Region,
@@ -65,7 +45,6 @@ pub enum MemoryError {
 }
 
 impl Reservation {
-    /// `span` reserved.
     pub const fn reserved(span: Region) -> Self {
         Self {
             span,
@@ -111,7 +90,6 @@ pub fn place_tseg(
         .max_by_key(|s| s.base)
 }
 
-/// The e820 map of `regions` with `reservations` ([`e820`]), logged.
 pub fn build(
     name: &str,
     regions: &[sysmap::Region],
@@ -158,7 +136,6 @@ pub(crate) fn cache_ram(regions: &[sysmap::Region]) -> Result<(), &'static str> 
     Ok(())
 }
 
-/// What covers an address: higher wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Use {
     Ram,
@@ -220,7 +197,6 @@ pub fn e820(
         return Err(MemoryError::ReservationOutsideDram(r.span));
     }
 
-    // Base layer: RAM, and every non-MMIO hole reserved.
     let base = regions.iter().filter(|r| !is_mmio(r)).map(|r| {
         let usage = if r.kind.is_ram() {
             Use::Ram
@@ -246,8 +222,6 @@ pub fn e820(
     }
     points.sort_unstable();
 
-    // Each elementary interval takes the strongest covering use; equal
-    // neighbours merge.
     let count = points
         .windows(2)
         .filter(|w| w[0] < w[1])
@@ -306,8 +280,6 @@ mod tests {
         out.iter().map(|e| (e.addr, e.size, e.kind)).collect()
     }
 
-    /// A 1P Rome-like map: 2 GiB MMIO below 4 GiB, DRAM to 1.5 TiB with the
-    /// HyperTransport hole, a reserved type-2 hole above 4 GiB.
     fn rome_map() -> std::vec::Vec<sysmap::Region> {
         let holes = [
             Hole {
@@ -356,7 +328,6 @@ mod tests {
                 (0x7500_0000, 0x100_0000, rsv),
                 (0x7600_0000, 0x7c00_0000 - 0x7600_0000, ram),
                 (0x7c00_0000, 0x400_0000, rsv),
-                // MMIO hole [2 GiB, 4 GiB) is a gap.
                 (FOUR_GIB, 4 * GIB, ram),
                 (FOUR_GIB + 4 * GIB, 0x1000_0000, rsv),
                 (
@@ -374,7 +345,6 @@ mod tests {
     fn limits_and_reservations_fail_closed() {
         let regions = rome_map();
         let mut out = [E820Entry::zeroed(); 32];
-        // TOM below the APOB's first hole: RAM [TOM, 2 GiB) is not decoded.
         let low_tom = TopOfMemory {
             tom: 0x7000_0000,
             tom2: Some(1536 * GIB),
@@ -440,7 +410,6 @@ mod tests {
         let early = crate::sp3::layout::LAYOUT.early;
         let t = place_tseg(&regions, 0x8000_0000, TSEG_SIZE, &[early]).unwrap();
         assert_eq!(t, Region::new(0x7f80_0000, TSEG_SIZE));
-        // TOM inside the firmware window: step below it.
         let t = place_tseg(&regions, 0x7600_0000, TSEG_SIZE, &[early]).unwrap();
         assert_eq!(t, Region::new(0x7480_0000, TSEG_SIZE));
         assert_eq!(place_tseg(&regions[1..], 0x8000_0000, 8 << 20, &[]), None);

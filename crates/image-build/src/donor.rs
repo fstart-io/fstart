@@ -1,11 +1,4 @@
-//! Firmware files extracted from a donor (vendor) flash image for
-//! `fbuild blobs`, `--donor` and a bundle's assembly (natively and in the
-//! browser): the one dispatch on the firmware-table namespace a board
-//! declares in `[package.metadata.fstart]`. Each image format that packs
-//! vendor firmware owns its namespace and extraction; callers never name a
-//! format.
-//!
-//! A donor is a flash image, or a vendor update ZIP holding one ([`image`]).
+//! Donor (vendor) flash image and update-ZIP firmware extractor.
 pub use crate::amd::blobs::{Donated as Extraction, Extracted};
 use std::{borrow::Cow, io::Cursor};
 

@@ -1,16 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Where MPIO's trained ports appear in PCI: the IOHC's device remap and
-//! logical bridges. Each IOS has 24 root-port slots: wrappers 0 and 1 with
-//! nine ports each, and on an even IOS the four ports of wrapper 2 (the
-//! S8040's port templates at `FFA4A63C`/`FFA4B37C`). A slot's root port
-//! appears at the devfn its remap register names; by default the slot's own
-//! of [`NATIVE_DEVFNS`], whose index is the logical bridge ID MPIO's UPDATE
-//! takes and the IOHC's bridge controls are indexed by.
-//!
-//! MPIO reports a trained port by its wrapper-local port ID, not by a slot:
-//! [`bind`] matches each ASK to its board port by the start lane it was
-//! sent with and gives it its slot, devfn and logical bridge; [`remap`]
-//! then lays every IOS's devfns out, the board's requests first.
+//! RS IOS root-port slot/devfn remapping (24 slots per IOS; S8040 templates FFA4A63C/FFA4B37C).
 use super::translate;
 use crate::dxio::mpio::ask::{self, Ask, Binding, Kind, Lane, Port, Status};
 use crate::nbio::iohc::NbProgDeviceRemap;
@@ -18,7 +7,6 @@ use crate::smn::{SmnAccess, SmnReg};
 use heapless::Vec;
 use tock_registers::interfaces::ReadWriteable;
 
-/// Root-port slots of an IOS.
 pub const SLOTS: usize = 24;
 /// The devfn of each slot's root port, by default: the slot's logical
 /// bridge ID is its index here.
@@ -43,7 +31,6 @@ pub enum Error {
     Lanes(ask::Error),
 }
 
-/// The slot of wrapper-local port `port` of `wrapper` on IOS `ios`.
 pub const fn slot(ios: u8, wrapper: u8, port: u8) -> Result<u8, Error> {
     match (wrapper, port) {
         (0, 0..=8) => Ok(port),
@@ -53,7 +40,6 @@ pub const fn slot(ios: u8, wrapper: u8, port: u8) -> Result<u8, Error> {
     }
 }
 
-/// The wrapper and wrapper-local port of slot `slot`.
 pub const fn wrapper_port(slot: u8) -> (u8, u8) {
     match slot {
         0..=8 => (0, slot),

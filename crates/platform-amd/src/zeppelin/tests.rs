@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Zeppelin flow, in the order the flow runs its phases, against the
-//! host model of the dies: the PCI roots and host bridges it plans. MP init
-//! is stood in by the SMU's AP release.
 extern crate std;
 use super::{Config, DxioConfig, FchConfig};
 use crate::zeppelin::{
@@ -40,7 +37,6 @@ const fn pcie(start: u8, end: u8, device: u8, function: u8) -> Descriptor {
     }
 }
 
-/// The MJ11-EC1 engines.
 const EC1: &[Descriptor] = &[
     Descriptor {
         turn_off_unused_lanes: true,
@@ -68,7 +64,6 @@ const ROUTES: &[irq::Route] = &[
     },
 ];
 
-/// An APOB with the populated channels of every die and the PIE power flag.
 fn apob(dies: u32) -> Vec<u8> {
     let entry = |kind: u32, instance: u32, size: usize, bytes: &[(usize, u8)]| {
         let mut entry = std::vec![0; 48 + size];
@@ -99,8 +94,6 @@ fn apob(dies: u32) -> Vec<u8> {
         .collect()
 }
 
-/// From the FCH pre-init to the ReadyToBoot of the silicon. `dma` is a free
-/// 2 MiB-aligned address below 4 GiB.
 fn flow(
     hw: &Hw,
     config: &Config,
@@ -115,14 +108,12 @@ fn flow(
     let apob = apob(dies.len() as u32);
     let apob = Apob::new(&apob, fstart_driver_amd::psp::Variant::Zp).unwrap();
 
-    // Entry
     fch::post(&fch, 0x30);
     silicon::fch_pre_init(&fch).unwrap();
     fch::post(&fch, 0x31);
     silicon::fch_early_init(&fch, config);
     fch::post(&fch, 0x32);
 
-    // Silicon init
     let config = &{ *config };
     let nonpci = silicon::pre_mp_reset(&dies, &fch, identity, top, Some(&apob), &clock).unwrap();
     let trained = fstart_core::task::block_on(silicon::pre_mp_dxio(
@@ -154,14 +145,11 @@ fn flow(
     silicon::cpus_up(&dies, &mut clock);
     fch::post(&fch, 0x42);
     silicon::route_interrupts(&fch, config).unwrap();
-    // The legacy VGA ranges, to the display's die (die 0's).
     df::zp::route_vga(&dies, dies[0].ioms_fabric_id().into());
 
-    // After resource allocation
     silicon::after_resources(&fch);
     fch::acpimmio::enable_hpet_ioapic(fch.acpi());
 
-    // Ready to boot
     let sata = PciAddress::new(0, 1, 0, 0);
     silicon::ready_to_boot(&dies, &fch, Some(sata));
     silicon::end_of_post(&dies);
@@ -170,7 +158,6 @@ fn flow(
     state
 }
 
-/// The model's SMU, DF and topology registers of `dies` dies.
 fn model(dies: u8) -> Hw {
     let buses: Vec<u8> = (0..dies).map(|die| die * 0x40).collect();
     let hw = Hw::new(
@@ -191,13 +178,10 @@ fn model(dies: u8) -> Hw {
         hw.set_smn(1, smu::THREAD_ENABLE, 0);
     }
     hw.set_smn(0, 0x13f0_0040_u32, 0x1964_000f);
-    // The FCH LPC bridge.
     hw.set_fch(Space::Lpc, 0, 4, 0x790e_1022);
     hw
 }
 
-/// MJ11-EC1: an EPYC 3151 (SP4r2, one die) with the board's engines,
-/// interrupt routes and SMI. `dma` as [`flow`]'s, one per test.
 fn mj11_ec1_flow_on(hw: &Hw, dma: usize) -> State {
     let config = Config {
         subsystem_id: 0x1000_1458,
@@ -224,7 +208,6 @@ fn mj11_ec1_flow_on(hw: &Hw, dma: usize) -> State {
     )
 }
 
-/// The ECAM segment of the tests: 128 buses at `base`.
 fn segment(base: u64) -> PciRootInfo {
     PciRootInfo {
         segment: 0,
@@ -234,25 +217,19 @@ fn segment(base: u64) -> PciRootInfo {
     }
 }
 
-/// The single die's PCI root from the DF plan: the whole ECAM with the DF's
-/// windows below 4 GiB, without the ECAM and the non-PCI pool.
 #[test]
 fn mj11_ec1_pci_root() {
     let hw = model(1);
-    // The PSP's bus map: every bus to die 0.
     hw.set_config(PciAddress::new(0, 0, 0x18, 0), 0xa0, 0xff00_0043);
     let state = mj11_ec1_flow_on(&hw, 0x6800_0000);
     let root = planned(&state.bridges[0], &segment(0xf000_0000)).unwrap();
     assert_eq!(root.buses(), 0..=127);
-    // `_CRS`: what the DF routes to the die, without what the die decodes
-    // itself: the ECAM window and the non-PCI pool.
     assert!(root.io().eq(core::iter::once(0..=0xffff)));
     assert_eq!(
         root.mmio().collect::<Vec<_>>(),
         [
             0xf800_0000..=0xfe3f_ffff,
             0x8000_0000..=0xefff_ffff,
-            // Above 4 GiB: from 1 TiB to the fabric's reserved top 12 GiB.
             0x100_0000_0000..=0xfffc_ffff_ffff
         ]
     );
@@ -260,8 +237,6 @@ fn mj11_ec1_pci_root() {
         ranges.iter().map(|r| (r.kind, r.base, r.end())).collect()
     };
     use PciWindowKind::{Io, Mmio};
-    // The allocator: the plan's pools and its second window, the leftover
-    // below the ECAM, without the legacy ports.
     assert_eq!(
         spans(root.allocatable()),
         [
@@ -271,7 +246,6 @@ fn mj11_ec1_pci_root() {
             (Mmio, 0x100_0000_0000, 0xfffd_0000_0000),
         ]
     );
-    // The motherboard device: the pool and the ECAM window.
     assert_eq!(
         spans(root.motherboard()),
         [
@@ -283,8 +257,6 @@ fn mj11_ec1_pci_root() {
 
 const DIE1: &[Descriptor] = &[pcie(0, 7, 1, 1), pcie(16, 31, 3, 1)];
 
-/// SP4: two dies, the second one with engines and its own FCH. `dma` as
-/// [`flow`]'s, one per test.
 fn sp4_flow_on(hw: &Hw, dma: usize) -> State {
     hw.set_config(PciAddress::new(0, 0x40, 8, 1), 0, 0x1452_1022);
     let config = Config {
@@ -311,8 +283,6 @@ fn sp4_flow_on(hw: &Hw, dma: usize) -> State {
     )
 }
 
-/// The address space descriptors (type, min, max) in `aml`: buses (2), I/O
-/// (1) and memory (0).
 fn address_spaces(aml: &[u8]) -> Vec<(u8, u64, u64)> {
     let field = |bytes: &[u8]| {
         let mut word = [0; 8];
@@ -336,12 +306,9 @@ fn address_spaces(aml: &[u8]) -> Vec<(u8, u64, u64)> {
         .collect()
 }
 
-/// SP4 enumerates and allocates below each die from what the DF routes to
-/// it, and has an ACPI host bridge per die with those buses and windows.
 #[test]
 fn sp4_pci_roots_and_host_bridges() {
     let hw = model(2);
-    // The PSP's bus maps, the last one up to bus 0xff.
     for node in 0..2 {
         let df = PciAddress::new(0, 0, 0x18 + node, 0);
         hw.set_config(df, 0xa0, 0x3f00_0043);
@@ -350,15 +317,12 @@ fn sp4_pci_roots_and_host_bridges() {
     let state = sp4_flow_on(&hw, 0x6000_0000);
     let dies: Vec<Die<&Hw>> = unsafe { df::dies(&hw) }.collect();
 
-    // Test RAM for the 128-bus ECAM: the GPP bridge 1.1 on each root bus
-    // with an NVMe drive behind; every BAR sizes as 16 bytes of 32-bit memory.
     let mut ecam = std::vec![0u32; 128 << 18];
     let config = |bus: usize, devfn: usize, offset: usize| (bus << 18) + (devfn << 10) + offset / 4;
     for bus in [0, 1, 0x40, 0x41] {
         (0..32).for_each(|device| ecam[config(bus, device << 3, 0)] = u32::MAX);
     }
     for root in [0, 0x40] {
-        // (bus, devfn, header type, class)
         for (bus, devfn, header, class) in [
             (root, 0x08, 0x80, 0x0600),
             (root, 0x09, 1, 0x0604),

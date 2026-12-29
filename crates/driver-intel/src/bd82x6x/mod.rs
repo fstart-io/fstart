@@ -1,16 +1,3 @@
-//! Intel 6-series (Cougar Point) and 7-series (Panther Point) PCH
-//! (coreboot `southbridge/intel/bd82x6x`).
-//!
-//! - [`early`]: bootblock decode, GPIO and SPI setup, the CPU flex-ratio/SMT
-//!   soft reset, pre-DRAM USB, IOBP, DMI and thermal programming.
-//! - [`devices`]: function enable/hide and PCIe root-port coalescing before
-//!   enumeration; PCIe, SATA, USB and HD Audio init after it.
-//! - [`lpc`]: the LPC bridge's ramstage power-management init.
-//! - [`acpi`]: FADT/MADT facts and the PCH namespace.
-//!
-//! The finalize locks run from the ramstage like the other fstart ICH
-//! drivers do, rather than from an SMI.
-
 mod acpi;
 mod devices;
 mod early;
@@ -37,7 +24,6 @@ pub use crate::southbridge::lpc::LpcGenericIoDecode;
 pub use crate::southbridge::options::MeState;
 pub use me::MeStateGuard;
 
-/// Fixed southbridge resources (coreboot `pch.h` and Kconfig defaults).
 pub const DEFAULT_PMBASE: u16 = 0x0500;
 /// Behind the 128 bytes at [`DEFAULT_PMBASE`]. The 128 bytes at ICH7's 0x480
 /// would cover the ELCR at 0x4d0, which the GPIO block then hides.
@@ -54,7 +40,6 @@ pub const IOAPIC_BUS: u8 = 250;
 pub const IOAPIC_DEV: u8 = 31;
 pub const HPET_BUS: u8 = 250;
 pub const HPET_DEV: u8 = 15;
-/// PCH silicon family (Cougar Point 6-series vs Panther Point 7-series).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PchType {
     CougarPoint,
@@ -65,18 +50,15 @@ const PCH_STEP_B0: u8 = 2;
 const PCH_STEP_B1: u8 = 3;
 /// UM77 has four root ports.
 const PCI_DID_UM77: u16 = 0x1e58;
-/// The mobile LPC device IDs (coreboot `pch_is_mobile`, from `pci_ids.h`).
 const MOBILE_LPC_IDS: [u16; 17] = [
     0x1c41, 0x1c43, 0x1c47, 0x1c49, 0x1c4b, 0x1c4d,
     0x1c4f, // 6-series SFF/mobile/UM67/HM65/HM67/QS67/QM67
     0x1e42, 0x1e43, 0x1e55, 0x1e56, 0x1e57, 0x1e58, 0x1e59, 0x1e5d, 0x1e5e,
     0x1e5f, // 7-series
 ];
-/// SATA IOBP Gen3 transmitter registers.
 const SATA_IOBP_SP0G3IR: u32 = 0xea00_0151;
 const SATA_IOBP_SP1G3IR: u32 = 0xea00_0051;
 
-/// Physical PCH PCIe root port (00:1c.0..7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum RootPort {
@@ -128,7 +110,6 @@ impl RootPort {
     }
 }
 
-/// Power state after AC power loss (G3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PowerAfterG3 {
@@ -144,7 +125,6 @@ impl PowerAfterG3 {
     }
 }
 
-/// SATA interface speed cap (`CAP.ISS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SataSpeed {
@@ -153,7 +133,6 @@ pub enum SataSpeed {
     Gen3 = 3,
 }
 
-/// Per-port PCIe ASPM override.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PcieAspm {
@@ -162,14 +141,10 @@ pub enum PcieAspm {
     L0sL1 = 3,
 }
 
-/// Board policy for one physical PCIe root port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PciePortPolicy {
-    /// Per-port ASPM override (`None` keeps the port's own).
     pub aspm: Option<PcieAspm>,
-    /// Root port has a hot-plug slot.
     pub hotplug: bool,
-    /// Soldered-down device: no slot number or power limit.
     pub onboard: bool,
 }
 
@@ -181,7 +156,6 @@ impl PciePortPolicy {
     };
 }
 
-/// SATA 1 policy (coreboot `sata_*` chip registers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataConfig {
     /// Implemented ports, bits 0..5.
@@ -191,12 +165,10 @@ pub struct SataConfig {
     /// Gen3 transmitter settings of ports 0 and 1; `None` keeps the default.
     pub port0_gen3_tx: Option<u32>,
     pub port1_gen3_tx: Option<u32>,
-    /// Maximum interface speed (`None` keeps the chip default).
     pub interface_speed: Option<SataSpeed>,
 }
 
 impl SataConfig {
-    /// AHCI on `ports` with the chip's default speed and transmitters.
     #[must_use]
     pub const fn ahci(ports: u8) -> Self {
         Self {
@@ -209,7 +181,6 @@ impl SataConfig {
     }
 }
 
-/// One USB 2.0 port (coreboot `struct southbridge_usb_port`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbPort {
     pub enabled: bool,
@@ -237,8 +208,6 @@ impl UsbPort {
     }
 }
 
-/// PCH PCI functions a board can disable (coreboot devicetree `off`),
-/// hidden through the function-disable registers (`pch_hide_devfn()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PchFunction {
     /// Panther Point only.
@@ -251,7 +220,6 @@ pub enum PchFunction {
     Ehci1,
     Ehci2,
     Hda,
-    /// PCIe root port 1..8 as its physical port.
     PcieRootPort(RootPort),
     PciBridge,
     Sata1,
@@ -261,7 +229,6 @@ pub enum PchFunction {
 }
 
 impl PchFunction {
-    /// Bus-0 device and function.
     #[must_use]
     pub const fn devfn(self) -> u8 {
         match self {
@@ -293,29 +260,21 @@ impl From<EhciController> for PchFunction {
     }
 }
 
-/// 6/7-series PCH policy (coreboot `southbridge_intel_bd82x6x_config`
-/// plus the board's CMOS defaults): chipset defaults plus the board's
-/// wiring.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelBd82x6xConfig {
     pub rcba: u64,
     pub pmbase: u16,
     pub gpiobase: u16,
     pub smbus_base: u16,
-    /// GPIO pad configuration (coreboot `mainboard_gpio_map`).
     pub gpio: GpioConfig,
     pub gpi_routing: [GpiRoute; 16],
     /// GPE0_EN (PMBASE+0x28).
     pub gpe0_en: u32,
     pub alt_gp_smi_en: u16,
-    /// LPC generic I/O decodes (GEN1..4_DEC).
     pub lpc_generic_io: ConstVec<LpcGenericIoDecode, 4>,
     pub sata: Option<SataConfig>,
-    /// Renumber enabled root ports linearly from function 0.
     pub pcie_port_coalesce: bool,
-    /// Per-port policy indexed by physical [`RootPort`].
     pub pcie_ports: [PciePortPolicy; 8],
-    /// Docking station support (FADT `DCK_CAP`).
     pub docking_supported: bool,
     pub xhci_switchable_ports: u32,
     pub superspeed_capable_ports: u32,
@@ -323,7 +282,6 @@ pub struct IntelBd82x6xConfig {
     pub spi_uvscc: u32,
     pub spi_lvscc: u32,
     pub spi_ops: SwseqConfig,
-    /// Devicetree-disabled functions.
     pub disabled: ConstVec<PchFunction, 24>,
     /// The board's ME state (coreboot `me_state`), which the user option
     /// overrides; `None` leaves the ME as it is. Hiding MEI is `disabled`.
@@ -331,20 +289,12 @@ pub struct IntelBd82x6xConfig {
     /// Where an ME state change records its attempt; without it the
     /// firmware never changes the ME's state.
     pub me_state_guard: Option<MeStateGuard>,
-    /// Power state after AC power loss (G3).
     pub power_on_after_fail: PowerAfterG3,
-    /// Unmask NMI sources.
     pub nmi: bool,
-    /// Mobile ACPI PM profile.
     pub laptop: bool,
     pub hda: Option<HdaConfig>,
-    /// The EHCI controller wired to the board's debug connector, if not the
-    /// default ([`EhciController::select`]).
     pub ehci_debug_controller: Option<EhciController>,
-    /// Serial IRQ stays in continuous mode (coreboot
-    /// `SERIRQ_CONTINUOUS_MODE`).
     pub serirq_continuous: bool,
-    /// Hyper-threading enabled (CMOS `hyper_threading`).
     pub hyper_threading: bool,
     /// GPIO that gates the DIMM reset across S3 (coreboot
     /// `DRAM_RESET_GATE_GPIO`), driven low by SMM on S3 entry.
@@ -388,7 +338,6 @@ impl IntelBd82x6xConfig {
         }
     }
 
-    /// Whether the board left `function` enabled.
     #[must_use]
     pub const fn enabled(&self, function: PchFunction) -> bool {
         let mut index = 0;
@@ -401,8 +350,6 @@ impl IntelBd82x6xConfig {
         true
     }
 
-    /// The EHCI debug console if the platform selects USB debug, with
-    /// the northbridge's ECAM window.
     pub fn ehci_debug(
         &self,
         ecam_base: usize,
@@ -419,7 +366,6 @@ impl IntelBd82x6xConfig {
         )
     }
 
-    /// The board's values of the user options.
     pub const fn options(&self) -> crate::southbridge::options::Options {
         let mut options = crate::southbridge::options::Options::from_config(
             self.power_on_after_fail.as_u8(),
@@ -437,12 +383,8 @@ impl Default for IntelBd82x6xConfig {
     }
 }
 
-/// Physical root port to enumerated PCI function mapping after presence
-/// detection and coalescing (RPFN).
 struct PortMapping {
-    /// Enumerated function number for each enabled physical root port.
     functions: [Option<u8>; 8],
-    /// Hot-plug policy indexed by enumerated function number.
     hotplug_by_function: [bool; 8],
 }
 
@@ -475,17 +417,13 @@ impl PortMapping {
     }
 }
 
-/// The 6/7-series PCH.
 pub struct IntelBd82x6x {
     config: &'static IntelBd82x6xConfig,
-    /// The user options over the board config.
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
     /// Advertise `_S3_`; set once training and stage caches persisted.
     s3_enabled: bool,
-    /// This boot resumes from S3.
     resume: bool,
-    /// Root port enable and RPFN function mapping.
     pcie_ports: PortMapping,
 }
 
@@ -495,7 +433,6 @@ unsafe impl Send for IntelBd82x6x {}
 unsafe impl Sync for IntelBd82x6x {}
 
 impl IntelBd82x6x {
-    /// The GPIO controller, for board code to take the pins it wires.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
         IchGpio::pch(self.config.gpiobase)
@@ -523,8 +460,6 @@ impl IntelBd82x6x {
         PmIo::new(self.config.pmbase)
     }
 
-    /// SMI routing view of this PCH for SMM installation; SMM gates the DRAM
-    /// reset before S3 like coreboot's bd82x6x handler.
     #[must_use]
     pub const fn smi(&self) -> crate::southbridge::smi::IchSmi {
         let smi = crate::southbridge::smi::IchSmi::new(
@@ -548,7 +483,6 @@ impl IntelBd82x6x {
         self.lpc_regs().device_id.get()
     }
 
-    /// coreboot `pch_silicon_type`.
     fn pch_type(&self) -> Option<PchType> {
         match (self.device_id() >> 8) as u8 {
             0x1c => Some(PchType::CougarPoint),
@@ -557,12 +491,10 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `pch_silicon_revision`.
     fn pch_revision(&self) -> u8 {
         self.lpc_regs().revision_id.get()
     }
 
-    /// coreboot `pch_silicon_supported`.
     fn silicon_supported(&self, kind: PchType, revision: u8) -> bool {
         match (kind, self.pch_type()) {
             (PchType::CougarPoint, Some(PchType::CougarPoint)) => self.pch_revision() >= revision,
@@ -584,8 +516,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// The CPU's platform type (coreboot `get_platform_type`: CAPID0 bits
-    /// of the host bridge device ID), which the CLKRUN policy follows.
     fn mobile_platform(&self) -> bool {
         EcamDevice::new(0, 0, 0).read16(fstart_pci::PCI_DEVICE_ID) & 0xc == 0x4
     }
@@ -599,7 +529,6 @@ impl IntelBd82x6x {
         done
     }
 
-    /// coreboot `pch_iobp_update` (`common.c`).
     fn iobp_update(&self, address: u32, and: u32, or: u32) {
         let r = self.rcba();
         // CPT B0+ and PPT use one read/write opcode; CPT A-steps read with
@@ -630,7 +559,6 @@ impl IntelBd82x6x {
         if !self.wait_iobp() {
             return;
         }
-        // Repeat write opcode and check status.
         r.iobps.modify(regs::IOBPS::OPCODE::ReadWrite);
         if !self.wait_iobp() {
             return;
@@ -644,7 +572,6 @@ impl IntelBd82x6x {
         Me::new()
     }
 
-    /// The user's ME policy, when the platform can guard its transition.
     fn me_control(&self) -> Option<me::MeControl> {
         let state = self.options.me_state?;
         match self.config.me_state_guard {
@@ -656,9 +583,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `intel_me_init`: report the ME, apply the optional state
-    /// policy before lockdown, and hide it on S3 without sending MKHI
-    /// messages.
     fn me_init(&self) -> Result<(), ServiceError> {
         let me = self.me();
         let control = self.me_control();
@@ -713,7 +637,6 @@ impl IntelBd82x6x {
         Ok(())
     }
 
-    /// coreboot `intel_pch_finalize_smm` + `intel_me_finalize_smm`.
     fn lockdown(&self) {
         let r = self.rcba();
         let me = self.me();
@@ -763,7 +686,6 @@ impl crate::southbridge::smi::SmiControl for IntelBd82x6x {
     }
 }
 
-/// Reject board policy the PCH cannot express before touching hardware.
 fn validate(config: &IntelBd82x6xConfig) -> Result<(), ServiceError> {
     let aligned = |base: u64, size: u64| {
         base != 0 && base <= u64::from(u32::MAX) && base.is_multiple_of(size)
@@ -856,10 +778,6 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.config
     }
 
-    /// coreboot bootblock and `early_pch_init()` up to the GPIOs: SPI
-    /// caching, LPC decode, BARs, port 80, SPI speed, upper CMOS and early
-    /// USB/RMH routing (which puts EHCI at .0 before the debug console probes
-    /// it). Every write is idempotent: the DRAM mainstage repeats this phase.
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the bootblock maps ECAM before southbridge init.
         let flash = unsafe { crate::southbridge::lpc::flash_config() };
@@ -881,7 +799,6 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         Ok(())
     }
 
-    /// coreboot romstage before raminit: GbE strap and SMBus.
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.enable_gbe();
         self.smbus = Some(I801SmBus::enable_on_i801(
@@ -941,24 +858,18 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         bars
     }
 
-    /// coreboot `early_pch_init_native` and the PCH half of
-    /// `early_init_dmi` before the system agent trains the link.
     fn prepare_dram_link_init(&mut self) -> Result<(), ServiceError> {
         self.early_pch_init_native();
         self.dmi_pre();
         Ok(())
     }
 
-    /// The PCH virtual channels after the system agent's, then
-    /// `early_thermal_init`.
     fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
         self.dmi_post()?;
         self.early_thermal_init();
         Ok(())
     }
 
-    /// coreboot romstage after raminit: `early_pch_reset_pmcon`, the default
-    /// interrupt map and `southbridge_rcba_config`.
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
         let pmcon3 = &self.lpc_regs().gen_pmcon_3;
         pmcon3.modify(regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
@@ -969,8 +880,6 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         Ok(())
     }
 
-    /// coreboot `pch_enable()` for every function: device enables, root
-    /// port coalescing and the SATA map before resource allocation.
     fn chip_init(&mut self) -> Result<(), ServiceError> {
         self.enable_devices();
         Ok(())
@@ -999,10 +908,6 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         Ok(())
     }
 
-    /// coreboot `lpc_final` and the `APM_CNT_FINALIZE` handlers, run from
-    /// the ramstage before the payload. Like the Ibex Peak binding, this
-    /// development configuration keeps firmware SPI writes open for the
-    /// training cache, the flash log and payload writes.
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         self.spi().finalize_ops(&self.config.spi_ops);
         // SAFETY: fixed LPC function; ECAM is up.

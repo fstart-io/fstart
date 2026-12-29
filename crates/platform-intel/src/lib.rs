@@ -1,11 +1,3 @@
-//! Intel CAR platforms: typed chipset pairings and the phases a board's
-//! stage `main`s call.
-//!
-//! Pairings supply hardware types and constants. The order inside a phase
-//! (DRAM training, DMI, S3 decisions) lives once here; the order of the
-//! phases and the board's work between them lives in the board's
-//! `src/bin/{bootblock,postcar,ramstage}.rs`.
-
 #![no_std]
 
 /// SMBIOS Type 0 release date selected by fbuild, defaulting to the build date.
@@ -20,17 +12,10 @@ pub mod debug_console;
 pub mod facts;
 pub mod memory_cache;
 
-/// How the FFS stores what this platform's stages load. The host plan
-/// compresses each image with its constant and the stage loading it passes
-/// `codec` of the same constant, so a stage links only the decoders it uses.
-/// Ramstage compression is resolved per board in
-/// [`facts::BoardFacts::ramstage_compression`].
 pub mod compression {
     use fstart_core::Compression;
-    /// Postcar, loaded by the bootblock: stored, so the bootblock links no
-    /// decoder.
+    /// Stored so the bootblock links no decoder.
     pub const POSTCAR: Compression = Compression::None;
-    /// The payload's files, loaded by the ramstage.
     pub const PAYLOAD: Compression = Compression::Lz4;
 }
 
@@ -121,7 +106,6 @@ macro_rules! smm_default_bin {
     };
 }
 
-/// Reject a platform that cannot train memory because no DIMM slots were wired.
 const fn require_spd_addresses(addresses: [u8; 4]) {
     assert!(
         addresses[0] != 0 || addresses[1] != 0 || addresses[2] != 0 || addresses[3] != 0,
@@ -143,7 +127,6 @@ pub mod skylake;
 #[cfg(target_arch = "x86_64")]
 pub mod skylake_sp;
 
-/// Shared IGD display bring-up types used by board display policy.
 pub use fstart_driver_intel::igd;
 
 #[cfg(any(test, feature = "bundle"))]
@@ -179,13 +162,6 @@ pub fn has_smm_image() -> bool {
     fstart_stage::has_ffs_asset(fstart_core::ffs::SMM_IMAGE_ASSET)
 }
 
-// ---------------------------------------------------------------------------
-// Chipset and board contracts
-// ---------------------------------------------------------------------------
-
-/// An Intel hardware binding driven by the shared flow below. Legacy chipset
-/// pairs take a board-selected CPU-package parameter; newer platforms can
-/// supply their CPU family directly. The family flow is not duplicated.
 #[cfg(feature = "bundle")]
 pub trait IntelEarlyPlatform:
     Sized
@@ -350,7 +326,6 @@ where
     })
 }
 
-/// ACPI contribution required of a northbridge driver.
 #[cfg(feature = "bundle")]
 pub trait NorthbridgeAcpi<NB: IntelNorthbridgeDriver>:
     fstart_acpi::device::AcpiDevice<Config = NB::Config>
@@ -364,7 +339,6 @@ where
 {
 }
 
-/// ACPI contribution required of a southbridge driver.
 #[cfg(feature = "bundle")]
 pub trait SouthbridgeAcpi<SB: IntelSouthbridgeDriver>:
     fstart_driver_intel::namespace::SouthbridgeAcpi + fstart_acpi::platform::X86PlatformProvider
@@ -378,7 +352,6 @@ where
 {
 }
 
-/// Built chipset policy: the derived driver configs and the CPU population.
 #[cfg(feature = "bundle")]
 pub trait IntelChipsetConfig: IntelPlatformConfig {
     type Northbridge: IntelNorthbridgeDriver;
@@ -389,14 +362,11 @@ pub trait IntelChipsetConfig: IntelPlatformConfig {
     -> &'static <Self::Southbridge as IntelSouthbridgeDriver>::Config;
 }
 
-/// A board on an Intel CAR platform: its hardware binding and facts. The
-/// board's stage `main`s drive [`bootblock`], [`postcar`] and [`ramstage`].
 #[cfg(feature = "bundle")]
 pub trait IntelBoard: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 #[cfg(feature = "bundle")]
 impl<B> IntelBoard for B where B: IntelBoardFacts<Platform: IntelEarlyPlatform> + 'static {}
 
-/// FFS name of the DRAM mainstage.
 pub const RAMSTAGE_NAME: &str = "ramstage";
 
 /// Canonical role name (see `fstart_core::stage::POSTCAR_STAGE_NAME`):
