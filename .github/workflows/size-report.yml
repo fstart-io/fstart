@@ -1,10 +1,10 @@
 name: Size report
 
 # Compare a pull request's stage sizes with its base commit's and keep one
-# comment on the pull request up to date. CI uploads the `stage-sizes`
-# artifact from every run; this runs from the default branch after CI
-# finishes, so it can comment on pull requests from forks too and only runs
-# trusted code on the artifact.
+# comment on the pull request up to date. Full CI runs upload the `stage-sizes`
+# artifact; this runs from the default branch after CI finishes, so it can
+# comment on pull requests from forks too and only runs trusted code on the
+# artifact.
 # Runs with a write token on artifacts of untrusted builds: only ever as data.
 on: # zizmor: ignore[dangerous-triggers]
   workflow_run:
@@ -20,7 +20,8 @@ jobs:
   report:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion != 'cancelled'
+      github.event.workflow_run.conclusion != 'cancelled' &&
+      github.event.workflow_run.conclusion != 'skipped'
     concurrency:
       group: ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.id || github.repository_id }}-${{ github.event.workflow_run.head_branch || github.event.workflow_run.id }}
       cancel-in-progress: true
@@ -44,7 +45,7 @@ jobs:
           if gh run download "$RUN_ID" -n stage-sizes -D head; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Run $RUN_ID has no stage sizes: its board builds did not finish."
+            echo "Run $RUN_ID has no stage sizes (light run, or board builds did not finish)."
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
 
