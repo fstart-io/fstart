@@ -104,7 +104,7 @@ pub enum Error {
     Ddr4FusedOff,
     ChannelCapacityExceeded,
     EccRequired,
-    Spd(fstart_driver_spd::ddr4::Error),
+    Spd(fstart_driver_spd::SpdError),
     UnsupportedDimm,
     InvalidTiming,
     NoMemory,
@@ -138,8 +138,8 @@ pub enum Error {
     RetainedMemoryUnsupported,
 }
 
-impl From<fstart_driver_spd::ddr4::Error> for Error {
-    fn from(value: fstart_driver_spd::ddr4::Error) -> Self {
+impl From<fstart_driver_spd::SpdError> for Error {
+    fn from(value: fstart_driver_spd::SpdError) -> Self {
         Self::Spd(value)
     }
 }

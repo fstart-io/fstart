@@ -2,9 +2,9 @@
 //! The FCH DesignWare I2C controllers at the SoC's [`Soc::I2C`] bases,
 //! numbered like the vendor AmdI2CMasterPei instances.
 use crate::soc::Soc;
+use crabefi_hw::designware::{DesignWare, Error};
+pub use crabefi_hw::designware::{Speed, Timing};
 use embedded_hal::delay::DelayNs;
-use fstart_driver_i2c::designware::{DesignWare, Error};
-pub use fstart_driver_i2c::designware::{Speed, Timing};
 
 /// Controller `index` of SoC `S` with `timing`. Its pads must already be
 /// routed.

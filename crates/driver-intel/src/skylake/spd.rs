@@ -185,7 +185,7 @@ impl<'a> Dimm<'a> {
             return Err(Error::UnsupportedDimm);
         }
         if crc16(&raw[128..254]) != spd.module_crc.get() {
-            return Err(ddr4::Error::Crc.into());
+            return Err(fstart_driver_spd::SpdError::Crc.into());
         }
         let organization = LocalRegisterCopy::<u8, Organization::Register>::new(spd.organization);
         let density = LocalRegisterCopy::<u8, Density::Register>::new(spd.density_banks);
@@ -350,7 +350,10 @@ mod tests {
         }
         let mut raw = sodimm();
         raw[131] ^= 1;
-        assert_eq!(Dimm::decode(&raw), Err(Error::Spd(ddr4::Error::Crc)));
+        assert_eq!(
+            Dimm::decode(&raw),
+            Err(Error::Spd(fstart_driver_spd::SpdError::Crc))
+        );
     }
     struct Bus {
         raw: [u8; 512],

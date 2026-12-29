@@ -2,10 +2,10 @@
 //!
 //! The SMBus host and ASF blocks live at the I/O base PMx00\[15:8\]
 //! (`B00h`, set by ResetHwAcpi; ASF at `B20h`). The I2C controllers are
-//! DesignWare masters driven by `fstart-driver-i2c`; here they are only
+//! DesignWare masters driven by `crabefi-hw`; here they are only
 //! powered and routed. Controller 5 is not at a linear MMIO offset.
 
-use fstart_driver_i2c::designware::{Speed, Timing};
+use crabefi_hw::designware::{Speed, Timing};
 
 use fstart_core::services::{ServiceError, Timer, poll_until, smbus::SmBus};
 use fstart_pci::PciAddress;
@@ -177,13 +177,11 @@ pub const I2C_TIMING: Timing = Timing {
 /// Nothing on x86 uses controller 0 from now on.
 pub unsafe fn i2c_for_smu<D: embedded_hal::delay::DelayNs>(
     delay: D,
-) -> Result<(), fstart_driver_i2c::designware::Error> {
+) -> Result<(), crabefi_hw::designware::Error> {
     // SAFETY: the FCH APB window is decoded since reset; the caller gives
     // up the controller.
-    unsafe {
-        fstart_driver_i2c::designware::DesignWare::new(i2c_base(0) as usize, &I2C_TIMING, delay)
-    }
-    .map(drop)
+    unsafe { crabefi_hw::designware::DesignWare::new(i2c_base(0) as usize, &I2C_TIMING, delay) }
+        .map(drop)
 }
 
 /// SMBus host I/O base after ResetHwAcpi (PMx00\[15:8\] = `0Bh`).

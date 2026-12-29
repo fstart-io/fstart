@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Explicit policy models from native chip.h, not chip defaults or telemetry.
+//! Explicit NCT6687D HWM policy models, not chip defaults or telemetry.
 
 /// Source sensor selector. Unlisted encodings are rejected before I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

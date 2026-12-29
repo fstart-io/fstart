@@ -5,12 +5,15 @@
 //! rejected rather than guessing a capacity; the caller can publish a
 //! present/unknown module using `MemoryDevice::unknown`.
 
-use crate::crc16;
+use crate::{SpdError, crc16};
 use fstart_core::memory_info::{
     FORM_FACTOR_DIMM, FORM_FACTOR_SODIMM, MEMORY_TYPE_DDR4, MemoryDevice, TYPE_DETAIL_LRDIMM,
     TYPE_DETAIL_REGISTERED, TYPE_DETAIL_SYNCHRONOUS, TYPE_DETAIL_UNBUFFERED,
 };
 use tock_registers::{LocalRegisterCopy, register_bitfields};
+
+/// DDR4 memory type identifier (SPD byte 2).
+pub const DDR4: u8 = 0x0c;
 
 register_bitfields![u8,
     /// Byte 0: bytes used and total SPD size.
@@ -52,19 +55,6 @@ register_bitfields![u8,
     ]
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    TooShort,
-    NotDdr4,
-    Header,
-    Revision,
-    Crc,
-    ModuleType,
-    Organization,
-    Timebase,
-    Clock,
-}
-
 /// Decode a DDR4 SPD copy. Requires the base block; identity is optional
 /// when the transport only supplied 128/256 bytes. Zero configured MT/s
 /// means unknown, never the SPD maximum. No slot wiring is inferred.
@@ -73,35 +63,35 @@ pub fn inventory(
     configured_mts: u16,
     channel: u8,
     slot: u8,
-) -> Result<MemoryDevice, Error> {
-    let base = spd.get(..128).ok_or(Error::TooShort)?;
-    if base[2] != 0x0c {
-        return Err(Error::NotDdr4);
+) -> Result<MemoryDevice, SpdError> {
+    let base = spd.get(..128).ok_or(SpdError::TooShort)?;
+    if base[2] != DDR4 {
+        return Err(SpdError::UnsupportedType(base[2]));
     }
     if LocalRegisterCopy::<u8, Revision::Register>::new(base[1]).read(Revision::MAJOR) != 1 {
-        return Err(Error::Revision);
+        return Err(SpdError::Revision);
     }
     if crc16(&base[..126]) != u16::from_le_bytes([base[126], base[127]]) {
-        return Err(Error::Crc);
+        return Err(SpdError::Crc);
     }
     // Hybrid/NVDIMM devices need a persistent-memory inventory adapter;
     // publishing their full capacity as ordinary volatile DDR4 is wrong.
     let module = LocalRegisterCopy::<u8, Module::Register>::new(base[3]);
     if module.is_set(Module::HYBRID) || module.read(Module::HYBRID_TYPE) != 0 {
-        return Err(Error::ModuleType);
+        return Err(SpdError::ModuleType);
     }
     let header = LocalRegisterCopy::<u8, Header::Register>::new(base[0]);
     let used_bytes = match header.read(Header::USED) {
         1..=4 => usize::from(header.read(Header::USED)) * 128,
-        _ => return Err(Error::Header),
+        _ => return Err(SpdError::Header),
     };
     let total_bytes = match header.read(Header::TOTAL) {
         1 => 256,
         2 => 512,
-        _ => return Err(Error::Header),
+        _ => return Err(SpdError::Header),
     };
     if header.is_set(Header::RESERVED) || used_bytes > total_bytes {
-        return Err(Error::Header);
+        return Err(SpdError::Header);
     }
     let (form_factor, buffering) = match module.read(Module::KIND) {
         1 => (FORM_FACTOR_DIMM, TYPE_DETAIL_REGISTERED),
@@ -111,7 +101,7 @@ pub fn inventory(
             FORM_FACTOR_DIMM,
             TYPE_DETAIL_REGISTERED | TYPE_DETAIL_LRDIMM,
         ),
-        _ => return Err(Error::ModuleType),
+        _ => return Err(SpdError::ModuleType),
     };
     let org = LocalRegisterCopy::<u8, Organization::Register>::new(base[12]);
     let bus = LocalRegisterCopy::<u8, BusWidth::Register>::new(base[13]);
@@ -122,19 +112,19 @@ pub fn inventory(
         || bus.read(BusWidth::PRIMARY) > 3
         || bus.read(BusWidth::EXTENSION) > 1
     {
-        return Err(Error::Organization);
+        return Err(SpdError::Organization);
     }
     // Non-binary densities are JEDEC encodings 8/9, not shifts.
     let density_mib = match density {
         0..=7 => 32u32 << density,
         8 => 1536,
         9 => 3072,
-        _ => return Err(Error::Organization),
+        _ => return Err(SpdError::Organization),
     };
     let device_width = 4u32 << org.read(Organization::WIDTH);
     let data_width = 8u32 << bus.read(BusWidth::PRIMARY);
     if data_width < device_width {
-        return Err(Error::Organization);
+        return Err(SpdError::Organization);
     }
     let package_ranks = u32::from(org.read(Organization::RANKS)) + 1;
     let dies = if package.is_set(Package::STACKED) {
@@ -142,11 +132,11 @@ pub fn inventory(
             // Multi-load stacks expose their ranks separately.
             1 => 1,
             2 => u32::from(package.read(Package::DIES)) + 1,
-            _ => return Err(Error::Organization),
+            _ => return Err(SpdError::Organization),
         }
     } else {
         if package.read(Package::DIES) != 0 || package.read(Package::LOADING) != 0 {
-            return Err(Error::Organization);
+            return Err(SpdError::Organization);
         }
         1
     };
@@ -160,17 +150,17 @@ pub fn inventory(
     let size_mib = density_mib
         .checked_mul(data_width / device_width)
         .and_then(|size| size.checked_mul(logical_ranks))
-        .ok_or(Error::Organization)?;
+        .ok_or(SpdError::Organization)?;
     if base[17] != 0 {
-        return Err(Error::Timebase);
+        return Err(SpdError::Timebase);
     }
     let tck_ps = i32::from(base[18]) * 125 + i32::from(base[125] as i8);
     if tck_ps <= 0 {
-        return Err(Error::Clock);
+        return Err(SpdError::Clock);
     }
-    let max_mts = u16::try_from(2_000_000 / tck_ps).map_err(|_| Error::Clock)?;
+    let max_mts = u16::try_from(2_000_000 / tck_ps).map_err(|_| SpdError::Clock)?;
     if max_mts == 0 {
-        return Err(Error::Clock);
+        return Err(SpdError::Clock);
     }
     let mut dimm = MemoryDevice {
         size_mib: size_mib.into(),
@@ -271,27 +261,27 @@ mod tests {
     fn rejects_corruption_reserved_and_asymmetric_encodings() {
         assert!(matches!(
             inventory(&[0; 127], 0, 0, 0),
-            Err(Error::TooShort)
+            Err(SpdError::TooShort)
         ));
         let mut bad = module();
         bad[4] ^= 1;
-        assert!(matches!(inventory(&bad, 0, 0, 0), Err(Error::Crc)));
+        assert!(matches!(inventory(&bad, 0, 0, 0), Err(SpdError::Crc)));
         for (offset, value, error) in [
-            (0, 0, Error::Header),
-            (0, 0x13, Error::Header),
-            (0, 0xa3, Error::Header),
-            (2, 0, Error::NotDdr4),
-            (1, 0x50, Error::Revision),
-            (1, 0x20, Error::Revision),
-            (3, 0xf, Error::ModuleType),
-            (3, 0x81, Error::ModuleType),
-            (12, 0x41, Error::Organization),
-            (12, 7, Error::Organization),
-            (13, 0x1b, Error::Organization),
-            (6, 0x80, Error::Organization),
-            (4, 0xf, Error::Organization),
-            (17, 1, Error::Timebase),
-            (18, 0, Error::Clock),
+            (0, 0, SpdError::Header),
+            (0, 0x13, SpdError::Header),
+            (0, 0xa3, SpdError::Header),
+            (2, 0, SpdError::UnsupportedType(0)),
+            (1, 0x50, SpdError::Revision),
+            (1, 0x20, SpdError::Revision),
+            (3, 0xf, SpdError::ModuleType),
+            (3, 0x81, SpdError::ModuleType),
+            (12, 0x41, SpdError::Organization),
+            (12, 7, SpdError::Organization),
+            (13, 0x1b, SpdError::Organization),
+            (6, 0x80, SpdError::Organization),
+            (4, 0xf, SpdError::Organization),
+            (17, 1, SpdError::Timebase),
+            (18, 0, SpdError::Clock),
         ] {
             let mut bad = module();
             bad[offset] = value;

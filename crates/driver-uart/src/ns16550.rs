@@ -190,7 +190,7 @@ impl Ns16550 {
 
 impl Ns16550 {
     pub fn new(config: Ns16550Config) -> Result<Self, DeviceError> {
-        // DIV_ROUND_CLOSEST(clock, 16 * baud), as U-Boot ns16550_setbrg().
+        // DIV_ROUND_CLOSEST(clock, 16 * baud).
         let divisor = (u64::from(config.clock_freq) + u64::from(config.baud_rate) * 8)
             .checked_div(u64::from(config.baud_rate) * 16)
             .and_then(|divisor| u16::try_from(divisor).ok())
@@ -255,6 +255,21 @@ impl Ns16550 {
 
         Ok(())
     }
+
+    /// Initialise a PC-compatible SuperIO UART: runs [`Self::init`], clears
+    /// both FIFOs, and asserts OUT2 to gate the legacy 16550 interrupt output.
+    pub fn init_pc_superio(&mut self) -> Result<(), DeviceError> {
+        self.init()?;
+        self.write_reg(
+            REG_FCR,
+            (FCR::FIFO_EN::SET + FCR::RX_RST::SET + FCR::TX_RST::SET).value,
+        );
+        self.write_reg(
+            REG_MCR,
+            (MCR::DTR::SET + MCR::RTS::SET + MCR::OUT2::SET).value,
+        );
+        Ok(())
+    }
 }
 
 impl fstart_core::services::ConsoleDevice for Ns16550 {
@@ -288,10 +303,8 @@ impl Console for Ns16550 {
     }
 
     fn write_byte(&self, byte: u8) -> Result<(), ServiceError> {
-        // Wait for THR empty, but keep this bounded like coreboot's 8250
-        // driver so a missing dock/SuperIO cannot wedge the firmware.
-        // coreboot's I/O-port path uses SINGLE_CHAR_TIMEOUT = 50_000 and then
-        // writes the byte even if the timeout expires.
+        // Wait for THR empty with a bounded spin so a missing dock/SuperIO
+        // cannot wedge the firmware; write the byte even if the timeout expires.
         let mut timeout = 50_000u32;
         while timeout != 0 && !self.lsr().is_set(LSR::THRE) {
             timeout -= 1;
@@ -312,8 +325,7 @@ impl Console for Ns16550 {
     }
 
     fn flush(&self) -> Result<(), ServiceError> {
-        // Match coreboot's FIFO_TIMEOUT = 16 * SINGLE_CHAR_TIMEOUT and wait
-        // for TEMT (shift register + holding register empty).
+        // Bounded spin waiting for TEMT (shift register + holding register empty).
         let mut timeout = 16 * 50_000u32;
         while timeout != 0 && !self.lsr().is_set(LSR::TEMT) {
             timeout -= 1;

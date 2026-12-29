@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Nuvoton NCT6687D resources and paged EC register transport.
 //!
-//! Resource assignments follow coreboot superio/nuvoton/nct6687d. Linux nct6683 and coreboot's
-//! superiotool identify the NCT6687D family with the low ID nibble masked.
+//! The NCT6687D family is identified with the low ID nibble masked.
 //! The EC is NOT the generic two-I/O-base environment controller. Use the
 //! separate single-base EC transport and explicit monitor/fan initialization.
 
-use crate::{ConfigMode, IoResource, SuperIo, SuperIoChip, SuperIoConfig};
+use crate::{IoResource, SuperIo, SuperIoChip};
 use fstart_core::pio::PioRegister;
 use fstart_core::services::device::DeviceError;
 use tock_registers::{
@@ -49,41 +48,13 @@ impl SuperIoChip for Nct6687dChip {
     const GPIO_LDN: Option<u8> = None;
     const CIR_LDN: Option<u8> = Some(6);
     const PARALLEL_LDN: Option<u8> = Some(1);
+    const IO_WINDOW_MASK: Option<u16> = Some(0x0ff8);
+    const KBC_IO_MASK: Option<u16> = Some(0x0fff);
 
     fn matches_chip_id(id: u16) -> bool {
-        // The M900 reports c73a, which superiotool lists as NCT6685D/NCT6686D
-        // with the same relevant global registers and LDN layout. The M900
-        // coreboot port uses this driver layout for both parts.
+        // The M900 reports c73a (NCT6685D/NCT6686D), which shares the same
+        // relevant global registers and LDN layout.
         id & Self::CHIP_ID_MASK == Self::CHIP_ID || id == 0xc73a
-    }
-
-    fn validate_config(config: &SuperIoConfig) -> Result<(), DeviceError> {
-        if config.env_controller.is_some() || config.gpio.is_some() {
-            return Err(DeviceError::ConfigError);
-        }
-        for base in [
-            config.com1.map(|c| c.io_base),
-            config.com2.map(|c| c.io_base),
-            config.parallel.map(|c| c.io_base),
-            config.cir.map(|c| c.io_base),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            // Source UART/parallel/CIR PNP_IO0 mask 0x0ff8.
-            if base == 0 || base & !0x0ff8 != 0 {
-                return Err(DeviceError::ConfigError);
-            }
-        }
-        if let Some(kbc) = config.keyboard {
-            // Both keyboard resources have the source 12-bit PNP mask.
-            for base in [kbc.io_base, kbc.io_ext] {
-                if base == 0 || base & !0x0fff != 0 {
-                    return Err(DeviceError::ConfigError);
-                }
-            }
-        }
-        Ok(())
     }
 }
 pub type Nct6687d = SuperIo<Nct6687dChip>;
@@ -113,28 +84,17 @@ pub enum AfterPowerFailure {
     PreviousState = 2,
 }
 
-fn require_chip(session: &ConfigMode<'_, Nct6687dChip>) -> Result<(), DeviceError> {
-    let id = session.read_chip_id();
-    if !Nct6687dChip::matches_chip_id(id) {
-        fstart_log::error!("NCT6687D: unexpected chip ID {:#06x}", id);
-        return Err(DeviceError::InitFailed);
-    }
-    fstart_log::debug!("NCT6687D: chip ID {:#06x}", id);
-    Ok(())
-}
-
 impl Nct6687d {
     /// Apply a known board's multifunction policy in source order. Caller
     /// owns the NCT config window; pin policy belongs to the board. UART PnP
     /// resources/console setup are still handled by the common SuperIo driver.
     ///
-    /// Like coreboot's bootblock, write without reading back: after a power-on
-    /// CR13 reads 0 right after it is written, and stopping there would leave
-    /// the UART pins unrouted. The UART resources are checked afterwards
-    /// (`verify_com_ports`).
+    /// Write without reading back: after a power-on CR13 reads 0 right after
+    /// it is written, and stopping there would leave the UART pins unrouted.
+    /// The UART resources are checked afterwards (`verify_com_ports`).
     pub fn configure_pins(&mut self, config: PinConfig) -> Result<(), DeviceError> {
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         for (register, value) in [
             (0x13, config.cr13),
             (0x1d, config.cr1d),
@@ -157,7 +117,7 @@ impl Nct6687d {
     /// Fan-engine policy must be validated separately before this mutation.
     pub fn configure_tach_pwm(&mut self, tach: u8, pwm: u8) -> Result<(), DeviceError> {
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         let mut device = session.logical_device(TACH_PWM_LDN);
         if session.register::<()>(0x07).get() != TACH_PWM_LDN {
             return Err(DeviceError::InitFailed);
@@ -177,7 +137,7 @@ impl Nct6687d {
     pub fn enable_ec_decode(&mut self, base: u16) -> Result<FirmwareEc, DeviceError> {
         let ec = FirmwareEc::ports(base).map_err(|_| DeviceError::ConfigError)?;
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         let mut device = session.logical_device(EC_LDN);
         if session.register::<()>(0x07).get() != EC_LDN {
             return Err(DeviceError::InitFailed);
@@ -202,7 +162,7 @@ impl Nct6687d {
             return Err(DeviceError::ConfigError);
         }
         let session = self.config_mode();
-        require_chip(&session)?;
+        session.require_chip()?;
         let mut device = session.logical_device(ACPI_LDN);
         if session.register::<()>(0x07).get() != ACPI_LDN {
             return Err(DeviceError::InitFailed);
@@ -225,6 +185,7 @@ impl Nct6687d {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SuperIoConfig;
 
     #[test]
     fn accepts_6687d_revisions_and_observed_m900_id_only() {

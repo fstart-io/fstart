@@ -5,12 +5,15 @@
 //! draft has two, over bytes 0..125 and 128..445.
 //! Only symmetric, monolithic RDIMM/UDIMM/SODIMM organizations are decoded;
 //! unsupported stacks/hybrids must not become guessed volatile capacities.
-use crate::crc16;
+use crate::{SpdError, crc16};
 use fstart_core::memory_info::{
     FORM_FACTOR_DIMM, FORM_FACTOR_SODIMM, MEMORY_TYPE_DDR5, MemoryDevice, TYPE_DETAIL_REGISTERED,
     TYPE_DETAIL_SYNCHRONOUS, TYPE_DETAIL_UNBUFFERED,
 };
 use tock_registers::{LocalRegisterCopy, register_bitfields};
+
+/// DDR5 memory type identifier (SPD byte 2).
+pub const DDR5: u8 = 0x12;
 register_bitfields![u8,
     Header [
         BETA OFFSET(0) NUMBITS(4) [],
@@ -39,17 +42,7 @@ register_bitfields![u8,
 ];
 /// The revision, in bytes 1 and 192, of a module made before encoding 1.0.
 const DRAFT: u8 = 0x09;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    TooShort,
-    NotDdr5,
-    Header,
-    Revision,
-    Crc,
-    ModuleType,
-    Organization,
-    Clock,
-}
+
 /// Configured MT/s comes from the controller, not the SPD. Zero is unknown.
 /// Manufacturing identity is optional and is not authenticated by the CRC.
 pub fn inventory(
@@ -57,17 +50,17 @@ pub fn inventory(
     configured_mts: u16,
     channel: u8,
     slot: u8,
-) -> Result<MemoryDevice, Error> {
-    let base = spd.get(..512).ok_or(Error::TooShort)?;
-    if base[2] != 0x12 {
-        return Err(Error::NotDdr5);
+) -> Result<MemoryDevice, SpdError> {
+    let base = spd.get(..512).ok_or(SpdError::TooShort)?;
+    if base[2] != DDR5 {
+        return Err(SpdError::UnsupportedType(base[2]));
     }
     let h = LocalRegisterCopy::<u8, Header::Register>::new(base[0]);
     if !matches!(h.read(Header::TOTAL), 2..=4)
         || h.read(Header::BETA) != 0
         || h.is_set(Header::BETA_HI)
     {
-        return Err(Error::Header);
+        return Err(SpdError::Header);
     }
     // The base's revision and the module annex's: both released or both draft.
     let revisions = [base[1], base[192]];
@@ -76,7 +69,7 @@ pub fn inventory(
         LocalRegisterCopy::<u8, Revision::Register>::new(revision).read(Revision::MAJOR) == 1
     });
     if !draft && !released {
-        return Err(Error::Revision);
+        return Err(SpdError::Revision);
     }
     let block = |bytes: core::ops::Range<usize>| {
         let crc = u16::from_le_bytes([base[bytes.end], base[bytes.end + 1]]);
@@ -90,17 +83,17 @@ pub fn inventory(
         block(0..510).1
     };
     if !valid {
-        return Err(Error::Crc);
+        return Err(SpdError::Crc);
     }
     let module = LocalRegisterCopy::<u8, Module::Register>::new(base[3]);
     if module.read(Module::HYBRID) != 0 {
-        return Err(Error::ModuleType);
+        return Err(SpdError::ModuleType);
     }
     let (form_factor, detail) = match module.read(Module::KIND) {
         1 => (FORM_FACTOR_DIMM, TYPE_DETAIL_REGISTERED),
         2 => (FORM_FACTOR_DIMM, TYPE_DETAIL_UNBUFFERED),
         3 => (FORM_FACTOR_SODIMM, TYPE_DETAIL_UNBUFFERED),
-        _ => return Err(Error::ModuleType),
+        _ => return Err(SpdError::ModuleType),
     };
     let density = LocalRegisterCopy::<u8, Density::Register>::new(base[4]);
     let org = LocalRegisterCopy::<u8, Organization::Register>::new(base[234]);
@@ -115,7 +108,7 @@ pub fn inventory(
         || bus.read(BusWidth::EXTENSION) > 2
         || bus.read(BusWidth::SUBCHANNELS) > 2
     {
-        return Err(Error::Organization);
+        return Err(SpdError::Organization);
     }
     let density_mib = match density.read(Density::GBITS) {
         1 => 512u32,
@@ -126,13 +119,13 @@ pub fn inventory(
         6 => 4096,
         7 => 6144,
         8 => 8192,
-        _ => return Err(Error::Organization),
+        _ => return Err(SpdError::Organization),
     };
     let device_width = 4u32 << width;
     let subchannels = 1u32 << bus.read(BusWidth::SUBCHANNELS);
     let primary = 8u32 << bus.read(BusWidth::PRIMARY);
     if primary < device_width {
-        return Err(Error::Organization);
+        return Err(SpdError::Organization);
     }
     let ranks = org.read(Organization::RANKS) + 1;
     let data_width = primary * subchannels;
@@ -140,16 +133,16 @@ pub fn inventory(
     let size_mib = density_mib
         .checked_mul(data_width / device_width)
         .and_then(|size| size.checked_mul(ranks.into()))
-        .ok_or(Error::Organization)?;
+        .ok_or(SpdError::Organization)?;
     // JEDEC bins are quantized to whole picoseconds (4800 MT/s: 416 ps).
     // Accept only a standard 400-MT/s bin within one ps, not custom/XMP timings.
     let tck = u32::from(u16::from_le_bytes([base[20], base[21]]));
     let max_mts = (3200u32..=8800)
         .step_by(400)
         .find(|rate| (2_000_000 / rate).abs_diff(tck) <= 1)
-        .ok_or(Error::Clock)? as u16;
+        .ok_or(SpdError::Clock)? as u16;
     if base[19] != 0 || configured_mts > max_mts {
-        return Err(Error::Clock);
+        return Err(SpdError::Clock);
     }
     let mut dimm = MemoryDevice {
         size_mib: size_mib.into(),
@@ -237,10 +230,13 @@ mod tests {
     #[test]
     fn rejects_bad_crc_stacks_asymmetry_and_custom_timings() {
         let s = module();
-        assert_eq!(inventory(&s[..511], 0, 0, 0).unwrap_err(), Error::TooShort);
+        assert_eq!(
+            inventory(&s[..511], 0, 0, 0).unwrap_err(),
+            SpdError::TooShort
+        );
         let mut bad = s;
         bad[400] ^= 1;
-        assert_eq!(inventory(&bad, 0, 0, 0).unwrap_err(), Error::Crc);
+        assert_eq!(inventory(&bad, 0, 0, 0).unwrap_err(), SpdError::Crc);
         for (offset, value) in [
             (0, 0x31),
             (1, 0x20),
@@ -261,7 +257,7 @@ mod tests {
             seal(&mut bad);
             assert!(inventory(&bad, 0, 0, 0).is_err(), "{offset}");
         }
-        assert_eq!(inventory(&s, 5200, 0, 0).unwrap_err(), Error::Clock);
+        assert_eq!(inventory(&s, 5200, 0, 0).unwrap_err(), SpdError::Clock);
         let mut identity = s;
         identity[521] = b'X';
         assert!(inventory(&identity, 0, 0, 0).is_ok()); // outside CRC
@@ -283,16 +279,16 @@ mod tests {
         for damaged in [4, 235] {
             let mut bad = *real;
             bad[damaged] ^= 1;
-            assert_eq!(inventory(&bad, 4800, 0, 0).unwrap_err(), Error::Crc);
+            assert_eq!(inventory(&bad, 4800, 0, 0).unwrap_err(), SpdError::Crc);
         }
         // The CRCs of the draft are not those of a released module.
         let mut released = *real;
         released[1] = 0x10;
         assert_eq!(
             inventory(&released, 4800, 0, 0).unwrap_err(),
-            Error::Revision
+            SpdError::Revision
         );
         released[192] = 0x10;
-        assert_eq!(inventory(&released, 4800, 0, 0).unwrap_err(), Error::Crc);
+        assert_eq!(inventory(&released, 4800, 0, 0).unwrap_err(), SpdError::Crc);
     }
 }

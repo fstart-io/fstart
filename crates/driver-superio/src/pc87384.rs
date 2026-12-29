@@ -2,8 +2,7 @@
 //!
 //! Configuration registers are always accessible. Like existing NSC profiles,
 //! this profile relies on fixed board routing, not generic Winbond-style IDs.
-//! Register/pin meanings below follow coreboot's PC87384 header and T60 dock
-//! driver. The available 2006 product brief is not a register specification.
+//! The available 2006 product brief is not a full register specification.
 
 pub use crate::nsc::GpioPort0;
 use crate::{SuperIo, SuperIoChip};
@@ -33,13 +32,10 @@ impl SuperIoChip for Pc87384Chip {
     }
 
     fn validate_config(config: &SuperIoConfig) -> Result<(), DeviceError> {
-        if config.keyboard.is_some()
-            || config.mouse.is_some()
-            || config.env_controller.is_some()
-            || config.cir.is_some()
-            || config
-                .gpio
-                .is_some_and(|gpio| !valid_gpio_base(gpio.io_base))
+        crate::validate_declarative::<Self>(config)?;
+        if config
+            .gpio
+            .is_some_and(|gpio| !valid_gpio_base(gpio.io_base))
         {
             return Err(DeviceError::ConfigError);
         }

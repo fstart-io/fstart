@@ -1473,7 +1473,7 @@ ufmt.workspace = true
 fstart-pci.workspace = true
 tock-registers.workspace = true
 embedded-hal.workspace = true
-fstart-driver-i2c.workspace = true
+crabefi-hw.workspace = true
 fstart-arch = { workspace = true, features = ["x86_64", "alloc", "x86-identity-paging"] }
 fstart-stage = { workspace = true, optional = true }
 fstart-payload = { workspace = true, optional = true }

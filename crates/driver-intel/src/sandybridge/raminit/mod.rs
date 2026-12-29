@@ -16,7 +16,10 @@ use super::regs::{
     SCHED_CBIT, TC_DBP, TC_DTP, TC_OTHP, TC_RAP, TC_RFP, TC_RFTP, TC_RWP, TC_SRFTP,
 };
 use fstart_core::services::{ServiceError, SmBus};
-use fstart_driver_spd::ddr3::{self, Ddr3Attr, XmpProfile};
+use fstart_driver_spd::ddr3::{
+    self,
+    attr::{self as ddr3_attr, Ddr3Attr, XmpProfile},
+};
 use iosav::{A10_ALL, Command, Iosav, McTarget};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
@@ -376,7 +379,9 @@ pub fn read_spds(smbus: &mut dyn SmBus, addresses: &[u8; 4]) -> Result<Spds, Ser
 
 /// The unique module CRC of every slot (coreboot `spd_crc` / fast-boot key).
 pub fn spd_crcs(spds: &Spds) -> [[u16; NUM_SLOTS]; NUM_CHANNELS] {
-    core::array::from_fn(|ch| core::array::from_fn(|slot| ddr3::unique_crc(&spds[2 * ch + slot])))
+    core::array::from_fn(|ch| {
+        core::array::from_fn(|slot| ddr3_attr::unique_crc(&spds[2 * ch + slot]))
+    })
 }
 
 pub struct Raminit {
@@ -432,8 +437,8 @@ impl Raminit {
             let ch_dimms = ch_spds.iter().filter(|spd| spd[2] == ddr3::DDR3).count() as u8;
             let mut reference = [None; NUM_SLOTS];
             for (slot, spd) in ch_spds.iter().enumerate() {
-                channel.spd_crc[slot] = ddr3::unique_crc(spd);
-                let attr = match ddr3::decode_xmp(spd, XmpProfile::One) {
+                channel.spd_crc[slot] = ddr3_attr::unique_crc(spd);
+                let attr = match ddr3_attr::decode_xmp(spd, XmpProfile::One) {
                     Ok(xmp)
                         if ch_dimms > xmp.dimms_per_channel
                             && !self.config.ignore_xmp_max_dimms =>
@@ -443,17 +448,17 @@ impl Raminit {
                             xmp.dimms_per_channel,
                             ch_dimms
                         );
-                        ddr3::decode_attr(spd).ok().map(|(attr, _)| attr)
+                        ddr3_attr::decode_attr(spd).ok().map(|(attr, _)| attr)
                     }
                     Ok(xmp) if xmp.voltage != 1500 && !self.config.ignore_xmp_voltage => {
                         fstart_log::info!(
                             "sandybridge: XMP requests unsupported {} mV",
                             xmp.voltage
                         );
-                        ddr3::decode_attr(spd).ok().map(|(attr, _)| attr)
+                        ddr3_attr::decode_attr(spd).ok().map(|(attr, _)| attr)
                     }
                     Ok(xmp) => Some(xmp),
-                    Err(_) => ddr3::decode_attr(spd).ok().map(|(attr, status)| {
+                    Err(_) => ddr3_attr::decode_attr(spd).ok().map(|(attr, status)| {
                         if status.is_some() {
                             fstart_log::error!(
                                 "sandybridge: SPD ch{} slot{} CRC or field error",

@@ -877,6 +877,7 @@ dependencies = [
 name = "fstart-board-amd-ethanolx"
 version = "0.1.0"
 dependencies = [
+ "crabefi-hw",
  "eeprom24x",
  "embedded-hal",
  "embedded-hal-mock",
@@ -884,7 +885,6 @@ dependencies = [
  "fstart-core",
  "fstart-driver-amd",
  "fstart-driver-aspeed",
- "fstart-driver-i2c",
  "fstart-driver-ipmi",
  "fstart-driver-redriver",
  "fstart-driver-uart",
@@ -1787,6 +1787,7 @@ dependencies = [
 name = "fstart-driver-amd"
 version = "0.1.0"
 dependencies = [
+ "crabefi-hw",
  "embedded-hal",
  "fstart-acpi",
  "fstart-amdfw-format",
@@ -1794,7 +1795,6 @@ dependencies = [
  "fstart-core",
  "fstart-driver-amd",
  "fstart-driver-hda",
- "fstart-driver-i2c",
  "fstart-driver-spd",
  "fstart-driver-tpm",
  "fstart-log",
@@ -1851,13 +1851,6 @@ dependencies = [
  "fstart-log",
  "tock-registers 0.11.0",
  "ufmt",
-]
-
-[[package]]
-name = "fstart-driver-i2c"
-version = "0.1.0"
-dependencies = [
- "crabefi-hw",
 ]
 
 [[package]]
@@ -1991,6 +1984,7 @@ dependencies = [
  "fstart-acpi",
  "fstart-acpi-macros",
  "fstart-core",
+ "fstart-driver-uart",
  "fstart-log",
  "heapless",
  "tock-registers 0.11.0",
@@ -2202,6 +2196,7 @@ dependencies = [
 name = "fstart-platform-amd"
 version = "0.1.0"
 dependencies = [
+ "crabefi-hw",
  "embedded-hal",
  "embedded-hal-bus",
  "fstart-acpi",
@@ -2211,7 +2206,6 @@ dependencies = [
  "fstart-core",
  "fstart-driver-amd",
  "fstart-driver-hda",
- "fstart-driver-i2c",
  "fstart-driver-ipmi",
  "fstart-driver-tpm",
  "fstart-driver-uart",

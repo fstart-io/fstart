@@ -12,8 +12,8 @@ impl SuperIoChip for SmscLpc47m15xChip {
     const EXIT_REG: u8 = 0x00;
     const EXIT_VAL: u8 = 0x00;
     const EXIT_RAW: Option<u8> = Some(0xaa);
-    // coreboot never validates the chip ID on this part; the ID registers
-    // are not reliable across LPC47M15x/192/997 revisions, so skip the check.
+    // The ID registers are not reliable across LPC47M15x/192/997 revisions,
+    // so skip the generic chip ID check.
     const CHIP_ID: u16 = 0;
     const COM1_LDN: Option<u8> = Some(0x04);
     const COM2_LDN: Option<u8> = Some(0x05);

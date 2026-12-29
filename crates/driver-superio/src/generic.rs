@@ -2,10 +2,194 @@ use fstart_core::services::device::DeviceError;
 
 use crate::{IoResource, IrqResource, LogicalDevice};
 use core::marker::PhantomData;
+use fstart_driver_uart::ns16550::{AccessMode, Ns16550, Ns16550Config};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use tock_registers::interfaces::{Readable, Writeable};
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use tock_registers::register_bitfields;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+register_bitfields![u8,
+    /// i8042 status register, command/status port read (8 bits).
+    I8042Status [
+        OBF OFFSET(0) NUMBITS(1) [],
+        IBF OFFSET(1) NUMBITS(1) []
+    ],
+    /// i8042 controller command byte, written via command 0x60 (8 bits).
+    I8042CommandByte [
+        KBD_IRQ OFFSET(0) NUMBITS(1) [],
+        AUX_IRQ OFFSET(1) NUMBITS(1) [],
+        SYS_FLAG OFFSET(2) NUMBITS(1) [],
+        KBD_DISABLE OFFSET(4) NUMBITS(1) [],
+        AUX_DISABLE OFFSET(5) NUMBITS(1) [],
+        XLATE OFFSET(6) NUMBITS(1) []
+    ]
+];
 
 pub const I8042_DATA_PORT: u16 = 0x60;
 
 pub const I8042_COMMAND_PORT: u16 = 0x64;
+
+/// Typed PC/AT i8042 keyboard controller port pair.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+struct I8042 {
+    data: fstart_core::pio::PioRegister<u8>,
+    status: fstart_core::pio::PioRegister<u8, I8042Status::Register>,
+    command: fstart_core::pio::PioRegister<u8>,
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl I8042 {
+    const fn new(data_port: u16, command_port: u16) -> Self {
+        Self {
+            data: fstart_core::pio::PioRegister::new(data_port),
+            status: fstart_core::pio::PioRegister::new(command_port),
+            command: fstart_core::pio::PioRegister::new(command_port),
+        }
+    }
+
+    fn wait_input_empty(&self) -> bool {
+        for _ in 0..100_000 {
+            if !self.status.is_set(I8042Status::IBF) {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+        false
+    }
+
+    fn wait_output_full(&self) -> bool {
+        for _ in 0..100_000 {
+            if self.status.is_set(I8042Status::OBF) {
+                return true;
+            }
+            core::hint::spin_loop();
+        }
+        false
+    }
+
+    fn flush(&self) -> bool {
+        for _ in 0..1024 {
+            if !self.wait_input_empty() {
+                return false;
+            }
+            let status = self.status.extract();
+            if !status.is_set(I8042Status::OBF) && !status.is_set(I8042Status::IBF) {
+                return true;
+            }
+            if status.is_set(I8042Status::OBF) {
+                let _ = self.data.get();
+            }
+        }
+        false
+    }
+
+    fn send_command(&self, cmd: u8) -> bool {
+        if !self.wait_input_empty() {
+            return false;
+        }
+        self.command.set(cmd);
+        true
+    }
+
+    fn write_command_byte(
+        &self,
+        value: tock_registers::fields::FieldValue<u8, I8042CommandByte::Register>,
+    ) -> bool {
+        if !self.send_command(0x60) || !self.wait_input_empty() {
+            return false;
+        }
+        self.data.set(value.value);
+        self.wait_input_empty()
+    }
+
+    fn send_keyboard(&self, cmd: u8) -> Option<u8> {
+        if !self.wait_input_empty() {
+            return None;
+        }
+        self.data.set(cmd);
+        self.wait_output_full().then(|| self.data.get())
+    }
+
+    fn quiesce(&self) {
+        if !self.flush() {
+            return;
+        }
+        // Keyboard enabled, AUX disabled, translation + system flag set, IRQs off.
+        let _ = self.write_command_byte(
+            I8042CommandByte::XLATE::SET
+                + I8042CommandByte::AUX_DISABLE::SET
+                + I8042CommandByte::SYS_FLAG::SET,
+        );
+        let _ = self.flush();
+    }
+
+    fn init(&self, enable_aux: bool, enable_irq: bool) {
+        // Drain stale bytes, self-test the 8042, then enable IRQs only after
+        // the keyboard (and optional AUX mouse) have been reset/programmed.
+        // Probe AUX only when the board advertises a mouse.
+        if !self.flush() || !self.send_command(0xAA) {
+            return;
+        }
+        if !self.wait_output_full() || self.data.get() != 0x55 {
+            return;
+        }
+        let _ = self.flush();
+
+        if !self.send_command(0xAB) || !self.wait_output_full() {
+            return;
+        }
+        let _ = self.data.get();
+
+        // Enable keyboard interface and keep AUX disabled until the mouse
+        // path is explicitly tested. IRQs stay off while cleaning/programming.
+        if !self.write_command_byte(I8042CommandByte::AUX_DISABLE::SET) {
+            return;
+        }
+        let _ = self.flush();
+
+        if enable_aux {
+            if !self.send_command(0xA8) || !self.send_command(0xA9) {
+                return;
+            }
+            if !self.wait_output_full() || self.data.get() != 0x00 {
+                let _ = self.write_command_byte(I8042CommandByte::AUX_DISABLE::SET);
+            } else {
+                let _ = self.flush();
+            }
+        }
+
+        // Reset keyboard and require the standard ACK/self-test sequence.
+        // If no keyboard is present, leave the 8042 command byte
+        // at AUX_DISABLE (keyboard interface enabled, IRQ1 disabled, AUX
+        // disabled) instead of unconditionally enabling IRQ1 on a floating line.
+        if self.send_keyboard(0xFF) != Some(0xFA) {
+            let _ = self.flush();
+            return;
+        }
+        if !self.wait_output_full() || self.data.get() != 0xAA {
+            let _ = self.flush();
+            return;
+        }
+        if self.send_keyboard(0xF5) != Some(0xFA)
+            || self.send_keyboard(0xF0) != Some(0xFA)
+            || self.send_keyboard(0x02) != Some(0xFA)
+        {
+            return;
+        }
+        // Never enable a floating interrupt or start scanning before the
+        // keyboard has acknowledged reset and scan-set programming.
+        if enable_irq && self.send_keyboard(0xF4) == Some(0xFA) {
+            // Translation, system flag, keyboard IRQ; AUX remains disabled.
+            let _ = self.write_command_byte(
+                I8042CommandByte::XLATE::SET
+                    + I8042CommandByte::AUX_DISABLE::SET
+                    + I8042CommandByte::SYS_FLAG::SET
+                    + I8042CommandByte::KBD_IRQ::SET,
+            );
+        }
+    }
+}
 
 /// Leave a PC/AT i8042 controller quiet for OS handoff.
 ///
@@ -19,52 +203,12 @@ pub fn quiesce_i8042_for_os() {
 
 pub fn quiesce_i8042_for_os_at(data_port: u16, command_port: u16) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        // SAFETY: callers select the legacy i8042 I/O ports decoded by the platform.
-        unsafe {
-            if !i8042_flush(data_port, command_port) || !i8042_wait_input_empty(command_port) {
-                return;
-            }
-
-            fstart_core::pio::outb(command_port, 0x60);
-            if !i8042_wait_input_empty(command_port) {
-                return;
-            }
-            fstart_core::pio::outb(data_port, 0x64);
-            let _ = i8042_flush(data_port, command_port);
-        }
-    }
+    I8042::new(data_port, command_port).quiesce();
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     {
         let _ = (data_port, command_port);
     }
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn i8042_wait_input_empty(status_port: u16) -> bool {
-    for _ in 0..100_000 {
-        // SAFETY: caller selected a decoded i8042 status port.
-        if unsafe { fstart_core::pio::inb(status_port) } & 0x02 == 0 {
-            return true;
-        }
-        core::hint::spin_loop();
-    }
-    false
-}
-
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-unsafe fn i8042_flush(data_port: u16, status_port: u16) -> bool {
-    for _ in 0..256 {
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        let status = unsafe { fstart_core::pio::inb(status_port) };
-        if status & 0x01 == 0 {
-            return true;
-        }
-        // SAFETY: output buffer is full; reading drains one byte.
-        let _ = unsafe { fstart_core::pio::inb(data_port) };
-    }
-    false
 }
 
 const SIO_REG_DEVID_HI: u8 = 0x20;
@@ -111,8 +255,16 @@ pub trait SuperIoChip: Send + Sync + 'static {
         IoResource::Secondary(base)
     }
 
-    fn validate_config(_config: &SuperIoConfig) -> Result<(), DeviceError> {
-        Ok(())
+    /// Required non-zero bitmask for single-window I/O resources (COM1, COM2,
+    /// parallel, CIR). `None` skips mask checks.
+    const IO_WINDOW_MASK: Option<u16> = None;
+
+    /// Required non-zero bitmask for KBC I/O ports (`io_base`, `io_ext`).
+    /// `None` skips mask checks.
+    const KBC_IO_MASK: Option<u16> = None;
+
+    fn validate_config(config: &SuperIoConfig) -> Result<(), DeviceError> {
+        validate_declarative::<Self>(config)
     }
 
     /// Optional chip-specific init hook, invoked inside config mode
@@ -205,6 +357,8 @@ pub struct GpioConfig {
 pub struct SuperIo<C: SuperIoChip> {
     base_port: u16,
     pub(crate) config: SuperIoConfig,
+    /// Resolved PIO console UART when `config.console_port` selects COM1/COM2.
+    console: Option<Ns16550>,
     _phantom: PhantomData<C>,
 }
 
@@ -234,169 +388,53 @@ impl<C: SuperIoChip> SuperIo<C> {
         }
         ConfigMode(self)
     }
+}
 
-    fn init_kbc_coreboot(
-        &self,
-        data_port: u16,
-        command_port: u16,
-        enable_aux: bool,
-        enable_irq: bool,
-    ) {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        unsafe {
-            // Port the essential parts of coreboot pc_keyboard_init(): drain
-            // stale bytes, self-test the 8042, then enable IRQs only after the
-            // keyboard (and optional AUX mouse) have been reset/programmed.
-            // Probe AUX only when the board advertises a mouse.
-            if !Self::kbc_flush(data_port, command_port) {
-                return;
-            }
-            if !Self::kbc_wait_input_empty(command_port) {
-                return;
-            }
-            fstart_core::pio::outb(command_port, 0xAA); // controller self-test
-            if !Self::kbc_wait_output_full(command_port) || fstart_core::pio::inb(data_port) != 0x55
-            {
-                return;
-            }
-            let _ = Self::kbc_flush(data_port, command_port);
-
-            if !Self::kbc_wait_input_empty(command_port) {
-                return;
-            }
-            fstart_core::pio::outb(command_port, 0xAB); // keyboard interface test
-            if !Self::kbc_wait_output_full(command_port) {
-                return;
-            }
-            let _ = fstart_core::pio::inb(data_port);
-
-            // Enable keyboard interface and keep AUX disabled until the mouse
-            // path is explicitly tested.  IRQs stay off while cleaning/programming.
-            if !Self::kbc_write_command_byte(data_port, command_port, 0x20) {
-                return;
-            }
-            let _ = Self::kbc_flush(data_port, command_port);
-
-            if enable_aux {
-                if !Self::kbc_wait_input_empty(command_port) {
-                    return;
-                }
-                fstart_core::pio::outb(command_port, 0xA8); // enable AUX interface
-                if !Self::kbc_wait_input_empty(command_port) {
-                    return;
-                }
-                fstart_core::pio::outb(command_port, 0xA9); // AUX interface test
-                if !Self::kbc_wait_output_full(command_port)
-                    || fstart_core::pio::inb(data_port) != 0x00
-                {
-                    let _ = Self::kbc_write_command_byte(data_port, command_port, 0x20);
-                } else {
-                    let _ = Self::kbc_flush(data_port, command_port);
-                }
-            }
-
-            // Reset keyboard and require the same ACK/self-test sequence as
-            // coreboot. If no keyboard is present, leave the 8042 command byte
-            // at 0x20 (keyboard interface enabled, IRQ1 disabled, AUX disabled)
-            // instead of unconditionally enabling IRQ1 on a floating line.
-            if Self::kbc_send_keyboard(data_port, command_port, 0xFF) != Some(0xFA) {
-                let _ = Self::kbc_flush(data_port, command_port);
-                return;
-            }
-            if !Self::kbc_wait_output_full(command_port) || fstart_core::pio::inb(data_port) != 0xAA
-            {
-                let _ = Self::kbc_flush(data_port, command_port);
-                return;
-            }
-            if Self::kbc_send_keyboard(data_port, command_port, 0xF5) != Some(0xFA) {
-                return;
-            }
-            if Self::kbc_send_keyboard(data_port, command_port, 0xF0) != Some(0xFA) {
-                return;
-            }
-            if Self::kbc_send_keyboard(data_port, command_port, 0x02) != Some(0xFA) {
-                return;
-            }
-            // Never enable a floating interrupt or start scanning before the
-            // keyboard has acknowledged reset and scan-set programming.
-            if enable_irq && Self::kbc_send_keyboard(data_port, command_port, 0xF4) == Some(0xFA) {
-                // Translation, system flag, keyboard IRQ; AUX remains disabled.
-                let _ = Self::kbc_write_command_byte(data_port, command_port, 0x65);
+/// Declarative preflight shared by chips: rejects functions whose `*_LDN` is
+/// `None` and enforces optional `IO_WINDOW_MASK` / `KBC_IO_MASK` constraints.
+pub(crate) fn validate_declarative<C: SuperIoChip + ?Sized>(
+    config: &SuperIoConfig,
+) -> Result<(), DeviceError> {
+    let unsupported = [
+        (C::COM1_LDN, config.com1.is_some()),
+        (C::COM2_LDN, config.com2.is_some()),
+        (C::KBC_LDN, config.keyboard.is_some()),
+        (C::MOUSE_LDN, config.mouse.is_some()),
+        (C::EC_LDN, config.env_controller.is_some()),
+        (C::GPIO_LDN, config.gpio.is_some()),
+        (C::CIR_LDN, config.cir.is_some()),
+        (C::PARALLEL_LDN, config.parallel.is_some()),
+    ]
+    .into_iter()
+    .any(|(ldn, requested)| requested && ldn.is_none());
+    if unsupported {
+        return Err(DeviceError::ConfigError);
+    }
+    if let Some(mask) = C::IO_WINDOW_MASK {
+        for base in [
+            config.com1.map(|c| c.io_base),
+            config.com2.map(|c| c.io_base),
+            config.parallel.map(|c| c.io_base),
+            config.cir.map(|c| c.io_base),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if base == 0 || base & !mask != 0 {
+                return Err(DeviceError::ConfigError);
             }
         }
     }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe fn kbc_wait_input_empty(status_port: u16) -> bool {
-        for _ in 0..100_000 {
-            // SAFETY: caller selected a decoded i8042 status port.
-            if unsafe { fstart_core::pio::inb(status_port) } & 0x02 == 0 {
-                return true;
+    if let Some(mask) = C::KBC_IO_MASK
+        && let Some(kbc) = config.keyboard
+    {
+        for base in [kbc.io_base, kbc.io_ext] {
+            if base == 0 || base & !mask != 0 {
+                return Err(DeviceError::ConfigError);
             }
         }
-        false
     }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe fn kbc_wait_output_full(status_port: u16) -> bool {
-        for _ in 0..100_000 {
-            // SAFETY: caller selected a decoded i8042 status port.
-            if unsafe { fstart_core::pio::inb(status_port) } & 0x01 != 0 {
-                return true;
-            }
-        }
-        false
-    }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe fn kbc_flush(data_port: u16, status_port: u16) -> bool {
-        for _ in 0..1024 {
-            // SAFETY: caller selected decoded i8042 data/status ports.
-            let status = unsafe { fstart_core::pio::inb(status_port) };
-            if status & 0x03 == 0 {
-                return true;
-            }
-            if status & 0x01 != 0 {
-                // SAFETY: output buffer is full; reading drains one byte.
-                let _ = unsafe { fstart_core::pio::inb(data_port) };
-            }
-        }
-        false
-    }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe fn kbc_write_command_byte(data_port: u16, command_port: u16, value: u8) -> bool {
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        if !unsafe { Self::kbc_wait_input_empty(command_port) } {
-            return false;
-        }
-        // SAFETY: caller selected decoded i8042 command/data ports.
-        unsafe { fstart_core::pio::outb(command_port, 0x60) };
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        if !unsafe { Self::kbc_wait_input_empty(command_port) } {
-            return false;
-        }
-        // SAFETY: caller selected decoded i8042 command/data ports.
-        unsafe { fstart_core::pio::outb(data_port, value) };
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        unsafe { Self::kbc_wait_input_empty(command_port) }
-    }
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe fn kbc_send_keyboard(data_port: u16, status_port: u16, command: u8) -> Option<u8> {
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        if !unsafe { Self::kbc_wait_input_empty(status_port) } {
-            return None;
-        }
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        unsafe { fstart_core::pio::outb(data_port, command) };
-        // SAFETY: caller selected decoded i8042 data/status ports.
-        if !unsafe { Self::kbc_wait_output_full(status_port) } {
-            return None;
-        }
-        // SAFETY: output buffer is full; reading consumes the keyboard response.
-        Some(unsafe { fstart_core::pio::inb(data_port) })
-    }
+    Ok(())
 }
 
 #[must_use = "dropping the session leaves configuration mode"]
@@ -454,9 +492,17 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         (hi << 8) | lo
     }
 
+    /// Verify the chip ID matches [`SuperIoChip::matches_chip_id`] when
+    /// `C::CHIP_ID != 0`.
+    pub(crate) fn require_chip(&self) -> Result<(), DeviceError> {
+        if C::CHIP_ID != 0 && !C::matches_chip_id(self.read_chip_id()) {
+            return Err(DeviceError::InitFailed);
+        }
+        Ok(())
+    }
     pub(crate) fn program_com(&self, ldn: u8, cfg: &ComPortConfig) {
         let mut device = self.logical_device(ldn);
-        // Match coreboot's ite_enable_serial() relocation order.
+        // Disable before relocating I/O base and IRQ, then re-enable.
         device.set_enabled(false);
         device.set_io_base(IoResource::Primary(cfg.io_base));
         device.set_irq(IrqResource::Primary(cfg.irq));
@@ -476,12 +522,9 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         device.set_io_base(IoResource::Secondary(cfg.io_ext));
         device.set_irq(IrqResource::Primary(cfg.irq));
         device.set_enabled(true);
-        self.0.init_kbc_coreboot(
-            cfg.io_base,
-            cfg.io_ext,
-            self.0.config.mouse.is_some(),
-            cfg.enable_keyboard_irq,
-        );
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        I8042::new(cfg.io_base, cfg.io_ext)
+            .init(self.0.config.mouse.is_some(), cfg.enable_keyboard_irq);
         if !cfg.enable_keyboard_irq {
             quiesce_i8042_for_os_at(cfg.io_base, cfg.io_ext);
         }
@@ -587,9 +630,7 @@ impl<C: SuperIoChip> SuperIo<C> {
             return Err(DeviceError::MissingResource("unsupported LDN"));
         }
         let session = self.config_mode();
-        if C::CHIP_ID != 0 && !C::matches_chip_id(session.read_chip_id()) {
-            return Err(DeviceError::InitFailed);
-        }
+        session.require_chip()?;
         for ldn in unconfigured_ldns(&requests) {
             let mut device = session.logical_device(ldn);
             if session.read_reg(0x07) != ldn {
@@ -630,9 +671,11 @@ impl<C: SuperIoChip> SuperIo<C> {
         if base_port == 0 || base_port == u16::MAX {
             return Err(DeviceError::MissingResource("lpc_base"));
         }
+        let console = resolve_console_uart(&config)?;
         Ok(Self {
             base_port,
             config,
+            console,
             _phantom: PhantomData,
         })
     }
@@ -659,104 +702,65 @@ impl<C: SuperIoChip> SuperIo<C> {
         session.program_functions()?;
         drop(session);
 
-        if let Some(com) = self.console_com() {
-            uart_init(com.io_base, com.baud_rate);
+        if let Some(uart) = self.console.as_mut() {
+            uart.init_pc_superio()?;
         }
 
         Ok(())
     }
 }
-
-impl<C: SuperIoChip> SuperIo<C> {
-    fn console_com(&self) -> Option<ComPortConfig> {
-        let port = self.config.console_port.as_deref()?;
-        match port {
-            "com1" => self.config.com1,
-            "com2" => self.config.com2,
-            _ => None,
-        }
-    }
-}
-
-// 16550 register indices (byte offset from io_base).
-const UART_THR: u16 = 0; // Transmit Holding / Receive Buffer / Divisor Low
-const UART_IER: u16 = 1; // Interrupt Enable / Divisor High
-const UART_FCR: u16 = 2; // FIFO Control (write-only)
-const UART_LCR: u16 = 3; // Line Control
-const UART_MCR: u16 = 4; // Modem Control
-const UART_LSR: u16 = 5; // Line Status
-
-/// LSR bit: Transmitter Holding Register Empty.
-const LSR_THRE: u8 = 1 << 5;
-/// LSR bit: Data Ready.
-const LSR_DR: u8 = 1 << 0;
-/// LCR bit: Divisor Latch Access Bit.
-const LCR_DLAB: u8 = 1 << 7;
 
 /// Standard ISA UART input clock (1.8432 MHz).
 const ISA_UART_CLOCK: u32 = 1_843_200;
-/// Conservative transmit wait bound, matching coreboot's 8250 I/O driver.
-const UART_SINGLE_CHAR_TIMEOUT: u32 = 50_000;
 
-/// Initialize a 16550 UART at `io_base` to 8N1 at the given baud rate.
-///
-/// Matches coreboot's 8250 I/O init path: do not wait for TEMT before
-/// programming the UART.  A disabled or not-yet-decoded SuperIO UART may
-/// report LSR=0, and an unbounded pre-init wait would hang before the first
-/// console byte is possible.
-fn uart_init(io_base: u16, baud_rate: u32) {
-    let baud = if baud_rate == 0 { 115_200 } else { baud_rate };
-    // Divide before rounding to avoid overflowing baud * 16 to zero. This
-    // is equivalent to (clock + baud * 8) / (baud * 16) without overflow.
-    let divisor = (ISA_UART_CLOCK / baud + 8) / 16;
-
-    // SAFETY: io_base comes from the board metadata config.
-    unsafe {
-        fstart_core::pio::outb(io_base + UART_IER, 0);
-        // Enable FIFO and clear both FIFOs.
-        fstart_core::pio::outb(io_base + UART_FCR, 0x07);
-        // Assert DTR + RTS + OUT2. OUT2 gates the 16550 interrupt output on
-        // PC-compatible SuperIO UARTs; leaving it low can produce confused
-        // legacy IRQ behaviour once Linux switches from earlycon to 8250.
-        fstart_core::pio::outb(io_base + UART_MCR, 0x0b);
-        fstart_core::pio::outb(io_base + UART_LCR, LCR_DLAB | 0x03);
-        fstart_core::pio::outb(io_base + UART_THR, divisor as u8);
-        fstart_core::pio::outb(io_base + UART_IER, (divisor >> 8) as u8);
-        fstart_core::pio::outb(io_base + UART_LCR, 0x03);
-    }
+fn resolve_console_uart(config: &SuperIoConfig) -> Result<Option<Ns16550>, DeviceError> {
+    let com = match config.console_port.as_deref() {
+        Some("com1") => config.com1,
+        Some("com2") => config.com2,
+        _ => None,
+    };
+    let Some(com) = com else {
+        return Ok(None);
+    };
+    let baud_rate = if com.baud_rate == 0 {
+        115_200
+    } else {
+        com.baud_rate
+    };
+    Ns16550::new(Ns16550Config {
+        regs: AccessMode::Pio {
+            base: u64::from(com.io_base),
+        },
+        clock_freq: ISA_UART_CLOCK,
+        baud_rate,
+    })
+    .map(Some)
 }
 
 impl<C: SuperIoChip> fstart_core::services::Console for SuperIo<C> {
+    fn uart_port(&self) -> Option<fstart_core::services::UartPort> {
+        self.console.as_ref()?.uart_port()
+    }
+
     fn write_byte(&self, byte: u8) -> Result<(), fstart_core::services::ServiceError> {
-        let com = match self.console_com() {
-            Some(c) => c,
-            None => return Err(fstart_core::services::ServiceError::NotSupported),
-        };
-        // SAFETY: io_base from board config.
-        unsafe {
-            let mut timeout = UART_SINGLE_CHAR_TIMEOUT;
-            while timeout != 0 && fstart_core::pio::inb(com.io_base + UART_LSR) & LSR_THRE == 0 {
-                timeout -= 1;
-                core::hint::spin_loop();
-            }
-            fstart_core::pio::outb(com.io_base + UART_THR, byte);
-        }
-        Ok(())
+        self.console
+            .as_ref()
+            .ok_or(fstart_core::services::ServiceError::NotSupported)?
+            .write_byte(byte)
     }
 
     fn read_byte(&self) -> Result<Option<u8>, fstart_core::services::ServiceError> {
-        let com = match self.console_com() {
-            Some(c) => c,
-            None => return Err(fstart_core::services::ServiceError::NotSupported),
-        };
-        // SAFETY: io_base from board config.
-        unsafe {
-            if fstart_core::pio::inb(com.io_base + UART_LSR) & LSR_DR != 0 {
-                Ok(Some(fstart_core::pio::inb(com.io_base + UART_THR)))
-            } else {
-                Ok(None)
-            }
-        }
+        self.console
+            .as_ref()
+            .ok_or(fstart_core::services::ServiceError::NotSupported)?
+            .read_byte()
+    }
+
+    fn flush(&self) -> Result<(), fstart_core::services::ServiceError> {
+        self.console
+            .as_ref()
+            .ok_or(fstart_core::services::ServiceError::NotSupported)?
+            .flush()
     }
 }
 

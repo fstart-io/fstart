@@ -37,7 +37,7 @@ fstart-core = { workspace = true }
 fstart-acpi = { workspace = true, features = ["x86"] }
 fstart-driver-ipmi = { workspace = true, features = ["acpi"] }
 fstart-driver-uart = { workspace = true, features = ["pio"] }
-fstart-driver-i2c = { workspace = true }
+crabefi-hw = { workspace = true }
 fstart-driver-redriver = { workspace = true }
 fstart-log = { workspace = true }
 fstart-options = { workspace = true }

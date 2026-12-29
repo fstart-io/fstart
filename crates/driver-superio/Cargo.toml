@@ -16,6 +16,7 @@ fstart-acpi = { workspace = true, features = ["x86"], optional = true }
 fstart-acpi-macros = { workspace = true, optional = true }
 fstart-log = { workspace = true }
 fstart-core = { workspace = true }
+fstart-driver-uart = { workspace = true, features = ["pio"] }
 heapless = { workspace = true }
 ufmt = { workspace = true }
 tock-registers = { workspace = true }
