@@ -95,7 +95,7 @@ dependencies = [
 [[package]]
 name = "aspeed-hal"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0#9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0"
+source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=dae449b72e41b22f05847fd9559d0d46a0c99e57#dae449b72e41b22f05847fd9559d0d46a0c99e57"
 dependencies = [
  "aspeed-mmio",
  "aspeed-pac",
@@ -104,12 +104,12 @@ dependencies = [
 [[package]]
 name = "aspeed-mmio"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0#9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0"
+source = "git+https://github.com/kyanitecomputer/aspeed-rs?rev=dae449b72e41b22f05847fd9559d0d46a0c99e57#dae449b72e41b22f05847fd9559d0d46a0c99e57"
 
 [[package]]
 name = "aspeed-pac"
 version = "0.1.0"
-source = "git+https://github.com/kyanitecomputer/aspeed-data?rev=13a60a454813fb0817957f367b3ef965294faf93#13a60a454813fb0817957f367b3ef965294faf93"
+source = "git+https://github.com/kyanitecomputer/aspeed-data?rev=a9a5b8d13406546c21c6f0a548be6f3e2c742487#a9a5b8d13406546c21c6f0a548be6f3e2c742487"
 
 [[package]]
 name = "autocfg"

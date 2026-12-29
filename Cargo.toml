@@ -75,9 +75,9 @@ rflasher-core = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "
 rflasher-internal = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "a37c758fd373b4c23d631c20b78a64c1210205c3", default-features = false }
 
 # ASPEED register access, generated from kyanitecomputer/aspeed-data.
-aspeed-pac = { git = "https://github.com/kyanitecomputer/aspeed-data", rev = "13a60a454813fb0817957f367b3ef965294faf93", default-features = false }
+aspeed-pac = { git = "https://github.com/kyanitecomputer/aspeed-data", rev = "a9a5b8d13406546c21c6f0a548be6f3e2c742487", default-features = false }
 # Blocking ASPEED driver cores; pins the same aspeed-data revision.
-aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "9969e8aa5a0e5423a8826ba1f6717c0c9d30beb0", default-features = false }
+aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "dae449b72e41b22f05847fd9559d0d46a0c99e57", default-features = false }
 
 # CrabEFI's EFI types and X.509 parsing, for host tools, and what it shares
 # with crabios; the same revision as crabefi-core in crates/boot.
