@@ -172,6 +172,12 @@ pub fn set_route<W: Window>(acpi: &W, source: Source, route: Route) {
         .modify(Field::<u32, ()>::new(3, shift).val(route as u32));
 }
 
+/// What `source` raises.
+pub fn is_routed_to_smi<W: Window>(acpi: &W, source: Source) -> bool {
+    let (reg, shift) = source.control();
+    acpi.at(reg).get() >> shift & 3 == Route::Smi as u32
+}
+
 pub fn is_pending<W: Window>(acpi: &W, source: Source) -> bool {
     acpi.at(source.status()).get() & source.mask() != 0
 }
@@ -289,6 +295,8 @@ pub fn software_smi<I: Window>(io: &I, value: u8) {
 
 /// SW SMI values the donors register (FCH_SP3 §5; ACPI_SMM_SP3 §3).
 pub mod sw {
+    /// Does nothing by itself: the handler looks at every pending source.
+    pub const LOOK: u8 = 0x00;
     /// ACPI enable / disable (FADT ACPI_ENABLE/ACPI_DISABLE).
     pub const ACPI_ENABLE: u8 = 0xA0;
     pub const ACPI_DISABLE: u8 = 0xA1;
