@@ -240,8 +240,8 @@ impl Lewisburg {
 
     fn interrupt_controllers(&self, p2sb: &EcamDevice, pci: &PciEcam) -> Result<(), ServiceError> {
         step("requester IDs", pcr::configure_vtd_originators(p2sb))?;
-        // SAFETY: the BSP owns the interrupt controllers, with interrupts off
-        // and the other processors not started.
+        // SAFETY: the BSP owns the interrupt controllers, with interrupts off;
+        // the other processors wait at their mailboxes.
         step("I/O APIC", unsafe {
             irq::initialize_ioapic(&self.pcr, p2sb, PCH_IO_APIC_ID, PCH_IO_APIC_PINS.into())
         })?;

@@ -20,13 +20,14 @@ fn main() -> ! {
     let rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
+        .start_cpus()
         .scan_bus();
     if mainboard::init_hwmon().is_err() {
         rs.fail("hardware monitor");
     }
     let rs = rs
         .init_chipset()
-        .start_cpus()
+        .finish_cpus()
         .verify_boot_media()
         .init_display();
     let rs = match rs.boot_path() {

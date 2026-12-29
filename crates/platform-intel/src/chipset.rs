@@ -10,13 +10,14 @@
 //! chipset.
 //!
 //! The pieces several chipsets share are functions: [`crate::pci::scan`],
-//! [`crate::mp::Start`], [`detect_dram`], [`crate::train_from_spds`].
+//! [`crate::mp::Cpus`], [`detect_dram`], [`crate::train_from_spds`].
 
 extern crate alloc;
 
 use crate::{IntelChipsetConfig, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
+use fstart_arch::x86::mp::MpHandle;
 use fstart_core::services::{
     FramebufferInfo, ServiceError,
     memory_detect::{E820State, MemoryDetector},
@@ -113,6 +114,9 @@ pub trait BootblockChipset: Chipset {
 /// A chipset in the ramstage, in the order of the calls. An S3 resume makes
 /// the same calls but for [`Self::before_payload`].
 pub trait RamstageChipset: Chipset {
+    /// The started processors, as [`Self::finish_cpus`] takes them.
+    type Cpus: AsRef<MpHandle>;
+
     /// Bind the chips again and open the decodes the console needs.
     fn open(config: &'static Self::Config, resume: bool) -> Result<Self, ServiceError>;
     fn early_init(&mut self) -> Result<(), ServiceError>;
@@ -131,16 +135,21 @@ pub trait RamstageChipset: Chipset {
     ) -> Result<(), ServiceError>;
     /// Whether the OS may be offered S3.
     fn set_s3(&mut self, enabled: bool);
-    /// Enumerate PCI and assign its resources ([`crate::pci::scan`]).
+    /// Start the processors ([`crate::mp::Cpus::start`]), which then wait for
+    /// work. What has to come first, or needs them before the PCI scan, is here
+    /// too. `smm_image` is the handler to install.
     ///
     /// # Safety
     /// Only once in the ramstage, on the BSP, with no other processor started.
-    unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError>;
+    unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>)
+    -> Result<Self::Cpus, ServiceError>;
+    /// Enumerate PCI and assign its resources ([`crate::pci::scan`]).
+    fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError>;
     /// Program the devices, now that their BARs are assigned.
     fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError>;
-    /// Start the processors and install the SMM handler
-    /// ([`crate::mp::Start`]), then what waits for that.
-    fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError>;
+    /// Set up the processors and install the SMM handler
+    /// ([`crate::mp::Cpus::finish`]), then what waits for that.
+    fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError>;
     /// Set up the graphics device, with the boot media verified.
     fn init_graphics(
         &mut self,

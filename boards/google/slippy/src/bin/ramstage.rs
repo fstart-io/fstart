@@ -22,7 +22,7 @@ fn main() -> ! {
     if !devices.lte_ngff {
         rs.southbridge_mut().disable_root_ports(1 << 1);
     }
-    let mut rs = rs.memory_map().scan_bus().init_chipset();
+    let mut rs = rs.memory_map().start_cpus().scan_bus().init_chipset();
     let resume = rs.is_resume();
     let tpm = rs.init_tis_tpm();
     let has_smm = fstart_platform_intel::has_smm_image();
@@ -33,7 +33,7 @@ fn main() -> ! {
         rs.withhold_s3();
     }
     let serial_io = rs.southbridge().serial_io_populated();
-    let rs = rs.start_cpus();
+    let rs = rs.finish_cpus();
     if has_smm {
         slippy::handoff_ec(routing);
     }

@@ -1,60 +1,98 @@
-//! Start the application processors and install the SMM handler.
+//! Start the application processors, and set them up with the SMM handler.
+
+extern crate alloc;
 
 use crate::{IntelPlatform, IntelSouthbridgeDriver};
+use alloc::vec::Vec;
 use fstart_arch::x86::{
     cpu::intel::smm::{IntelSmm, IntelSmmError, SmiControl, SmmCpu, SmramControl},
-    mp::{CpuDriver, MpConfig, MpError, MpHandle, launch},
+    mp::{CpuDriver, Launched, MpConfig, MpError, MpHandle, launch},
 };
 use fstart_core::services::ServiceError;
 use fstart_driver_intel::southbridge::PicRoute;
 
 /// When the processors move their SMBASE out of the default ASEG.
-pub enum Relocation {
+pub(crate) enum Relocation {
     /// Before the model setup.
     BeforeSetup,
     /// After the model setup.
     AfterSetup,
 }
 
-/// How a chipset starts its processors.
-pub(crate) struct Start<'a> {
-    pub max_cpus: u16,
-    pub resume: bool,
-    /// The handler to install; without one, SMM stays as it is.
-    pub smm_image: Option<&'a [u8]>,
-    pub relocation: Relocation,
+/// The started processors, with the driver of their model and the handler that
+/// [`Self::finish`] installs. They take scoped work before that.
+pub struct Cpus<C> {
+    launched: Launched,
+    driver: C,
+    /// Without one, SMM stays as it is.
+    smm_image: Option<Vec<u8>>,
 }
 
-impl Start<'_> {
-    pub(crate) fn run<P: IntelPlatform, S: IntelSouthbridgeDriver + SmiControl>(
-        self,
-        northbridge: &impl SmramControl,
-        southbridge: &S,
-        cpu: &(impl CpuDriver + SmmCpu),
-    ) -> Result<(), ServiceError> {
-        let drivers: [&dyn CpuDriver; 1] = [cpu];
+impl<C> AsRef<MpHandle> for Cpus<C> {
+    fn as_ref(&self) -> &MpHandle {
+        self.launched.as_ref()
+    }
+}
+
+fn mp_failed<P: IntelPlatform>(error: MpError) -> ServiceError {
+    fstart_log::error!("{} MP init failed: {}", P::NAME, error.name());
+    ServiceError::HardwareError
+}
+
+impl<C: CpuDriver + SmmCpu> Cpus<C> {
+    /// Start the processors of platform `P`, with LINT0 for how `southbridge`
+    /// routes the 8259.
+    pub(crate) fn start<P: IntelPlatform, S: IntelSouthbridgeDriver>(
+        driver: C,
+        _southbridge: &S,
+        max_cpus: u16,
+        smm_image: Option<Vec<u8>>,
+    ) -> Result<Self, ServiceError> {
         // The CPU model reports the threads of every socket, or on one-socket ones
         // its enabled threads when CPUID cannot (coreboot model_2065x
         // get_cpu_count()); otherwise CPUID's package-local count is used, as
         // in model_1067x. Multi-socket platforms need system-wide discovery.
-        let num_cpus = CpuDriver::logical_cpu_count(cpu).unwrap_or_else(|| {
+        let num_cpus = CpuDriver::logical_cpu_count(&driver).unwrap_or_else(|| {
             let (_, ebx, _, _) = fstart_arch::x86::cpuid(1);
             (((ebx >> 16) & 0xff) as u16).max(1)
         });
         let config = MpConfig {
-            cpu_drivers: &drivers,
+            cpu_drivers: &[&driver],
             num_cpus,
-            max_cpus: self.max_cpus,
+            max_cpus,
         };
-        let smm = IntelSmm::new(P::NAME, northbridge, southbridge, cpu, self.resume);
+        let launched = launch(&config, S::PIC == PicRoute::Lint0).map_err(mp_failed::<P>)?;
+        Ok(Self {
+            launched,
+            driver,
+            smm_image,
+        })
+    }
+
+    /// Set up the CPU model and install the handler. On a `resume` the OS keeps
+    /// its SMI sources.
+    pub(crate) fn finish<P: IntelPlatform>(
+        self,
+        relocation: Relocation,
+        resume: bool,
+        northbridge: &impl SmramControl,
+        southbridge: &impl SmiControl,
+    ) -> Result<MpHandle, ServiceError> {
+        let Self {
+            launched,
+            driver,
+            smm_image,
+        } = self;
+        let drivers: [&dyn CpuDriver; 1] = [&driver];
+        let smm = IntelSmm::new(P::NAME, northbridge, southbridge, &driver, resume);
         let mut relocated = None;
         let report = |e: IntelSmmError| {
             fstart_log::error!("{} SMM installation failed: {}", P::NAME, e.name());
             ServiceError::HardwareError
         };
         let mut relocate = |mp: &MpHandle| {
-            relocated = match self
-                .smm_image
+            relocated = match smm_image
+                .as_deref()
                 .map(|image| smm.relocate(mp, image))
                 .transpose()
             {
@@ -72,20 +110,14 @@ impl Start<'_> {
             };
             Ok(())
         };
-        let lint0 = S::PIC == PicRoute::Lint0;
-        let failed = |e: MpError| {
-            fstart_log::error!("{} MP init failed: {}", P::NAME, e.name());
-            ServiceError::HardwareError
-        };
-        let launched = launch(&config, lint0).map_err(failed)?;
-        let mp = match self.relocation {
+        let mp = match relocation {
             Relocation::BeforeSetup => launched
                 .set_up_after(&drivers, |mp| {
                     relocate(mp).map_err(|_| MpError::PlatformSetupFailed)
                 })
-                .map_err(failed)?,
+                .map_err(mp_failed::<P>)?,
             Relocation::AfterSetup => {
-                let mp = launched.set_up(&drivers).map_err(failed)?;
+                let mp = launched.set_up(&drivers).map_err(mp_failed::<P>)?;
                 relocate(&mp)?;
                 mp
             }
@@ -93,6 +125,6 @@ impl Start<'_> {
         if let Some(handler) = relocated {
             handler.activate(&mp).map_err(report)?;
         }
-        Ok(())
+        Ok(mp)
     }
 }

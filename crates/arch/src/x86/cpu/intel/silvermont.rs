@@ -4,7 +4,7 @@
 //! power limits and turbo on the BSP before the APs start, then per core
 //! VMX, the core power MSRs and the guaranteed frequency ratio. The SoC's
 //! B-unit SMM write-back policy is chipset state, programmed by the north
-//! cluster driver before MP init.
+//! cluster driver before SMM is installed.
 
 use crate::x86::cpu::intel::feature_control;
 use crate::x86::cpu::intel::smm::{SmmCpu, SmrrPair, X86SaveStateFormat};

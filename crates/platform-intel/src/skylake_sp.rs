@@ -81,10 +81,10 @@ mod stage {
         IntelSouthbridgeDriver, IntelStages, RamstageChipset,
         chipset::{BootstrapWindows, Graphics, TrainingIdentity, detect_dram},
         fsp,
-        mp::Relocation,
+        mp::{Cpus, Relocation},
     };
-    use alloc::boxed::Box;
-    use fstart_arch::x86::cpu::intel::skylake_sp::SkylakeSpCpuDriver;
+    use alloc::{boxed::Box, vec::Vec};
+    use fstart_arch::x86::{cpu::intel::skylake_sp::SkylakeSpCpuDriver, mp::MpHandle};
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
     use fstart_driver_intel::xeon_sp::Access;
     use fstart_pci::PciEcam;
@@ -206,6 +206,8 @@ mod stage {
     }
 
     impl RamstageChipset for SkylakeSpChipset {
+        type Cpus = Cpus<SkylakeSpCpuDriver>;
+
         /// The decodes and pads of the PCH last from the bootblock.
         fn open(config: &'static Config, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
@@ -234,14 +236,23 @@ mod stage {
 
         fn set_s3(&mut self, _enabled: bool) {}
 
-        /// FSP-S runs before the scan and hears about its end.
-        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+        /// FSP-S needs the boot processor to itself.
+        unsafe fn start_cpus(
+            &mut self,
+            smm_image: Option<Vec<u8>>,
+        ) -> Result<Self::Cpus, ServiceError> {
             let fsp_s = fsp::silicon_component()?;
-            // SAFETY: the one call on the BSP before PCI enumeration; flash
+            // SAFETY: the one call, on the BSP before the others start; flash
             // stays mapped.
             let initialized = unsafe { self.processors.init_silicon(fsp_s) };
             fsp::finish("FSP-S", initialized, |reset| self.pch.fsp_reset(reset))?;
             self.pch.hide_unused()?;
+            let driver =
+                SkylakeSpCpuDriver::new(fstart_stage::microcode_blob(), self.processors.sockets());
+            Cpus::start::<SkylakeSpLewisburg, _>(driver, &self.pch, self.config.max_cpus, smm_image)
+        }
+
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
             let pci = crate::pci::scan(&self.processors, &self.pch, &[])?;
             fsp::finish(
                 "FSP-S after PCI enumeration",
@@ -252,7 +263,6 @@ mod stage {
         }
 
         fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
-            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
             self.processors.post_dram_init()?;
             self.pch
                 .initialize(pci, self.processors.uboxes()?, |slot, pin| {
@@ -260,17 +270,15 @@ mod stage {
                 })
         }
 
-        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
-            let cpu =
-                SkylakeSpCpuDriver::new(fstart_stage::microcode_blob(), self.processors.sockets());
-            crate::mp::Start {
-                max_cpus: self.config.max_cpus,
-                resume: self.resume,
-                smm_image,
-                relocation: Relocation::AfterSetup,
-            }
-            .run::<SkylakeSpLewisburg, _>(&self.processors, &self.pch, &cpu)?;
-            self.processors.post_mp_init()
+        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
+            let mp = cpus.finish::<SkylakeSpLewisburg>(
+                Relocation::AfterSetup,
+                self.resume,
+                &self.processors,
+                &self.pch,
+            )?;
+            self.processors.post_mp_init()?;
+            Ok(mp)
         }
 
         fn init_graphics(

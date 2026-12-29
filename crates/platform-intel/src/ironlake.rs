@@ -380,10 +380,13 @@ mod stage {
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
         chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
-        mp::Relocation,
+        mp::{Cpus, Relocation},
     };
-    use alloc::boxed::Box;
-    use fstart_arch::x86::cpu::intel::model_2065x::{Model2065xCpuDriver, Model2065xPolicy};
+    use alloc::{boxed::Box, vec::Vec};
+    use fstart_arch::x86::{
+        cpu::intel::model_2065x::{Model2065xCpuDriver, Model2065xPolicy},
+        mp::MpHandle,
+    };
     use fstart_core::services::{
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
@@ -501,6 +504,8 @@ mod stage {
     }
 
     impl RamstageChipset for IronlakeChipset {
+        type Cpus = Cpus<Model2065xCpuDriver>;
+
         fn open(
             config: &'static IronlakeIbexPeakPlatform,
             resume: bool,
@@ -534,7 +539,20 @@ mod stage {
             self.pch.set_s3_enabled(enabled);
         }
 
-        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+        unsafe fn start_cpus(
+            &mut self,
+            smm_image: Option<Vec<u8>>,
+        ) -> Result<Self::Cpus, ServiceError> {
+            let driver = Model2065xCpuDriver::new(
+                fstart_stage::microcode_blob(),
+                Model2065xPolicy {
+                    tcc_offset: self.config.northbridge.tcc_offset,
+                },
+            );
+            Cpus::start::<IronlakeIbexPeak, _>(driver, &self.pch, self.config.max_cpus, smm_image)
+        }
+
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
             crate::pci::scan(&self.north, &self.pch, &[])
         }
 
@@ -543,26 +561,18 @@ mod stage {
                 self.config.pci_subsystem_ids,
                 fstart_driver_intel::southbridge::set_subsystem,
             );
-            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
             self.north.tune_dmi();
             self.pch.init_devices();
             Ok(())
         }
 
-        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
-            let cpu = Model2065xCpuDriver::new(
-                fstart_stage::microcode_blob(),
-                Model2065xPolicy {
-                    tcc_offset: self.config.northbridge.tcc_offset,
-                },
-            );
-            crate::mp::Start {
-                max_cpus: self.config.max_cpus,
-                resume: self.pch.is_resume(),
-                smm_image,
-                relocation: Relocation::AfterSetup,
-            }
-            .run::<IronlakeIbexPeak, _>(&self.north, &self.pch, &cpu)
+        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
+            cpus.finish::<IronlakeIbexPeak>(
+                Relocation::AfterSetup,
+                self.pch.is_resume(),
+                &self.north,
+                &self.pch,
+            )
         }
 
         fn init_graphics(

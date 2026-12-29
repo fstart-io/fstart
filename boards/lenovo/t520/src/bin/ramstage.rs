@@ -16,7 +16,11 @@ fstart_platform_intel::entry!(main);
 fn main() -> ! {
     let rs = Ramstage::<Board>::enter();
     let mut pins = mainboard::Pins::of(rs.southbridge().gpio());
-    let rs = rs.console(&CONSOLE, ()).memory_map().scan_bus();
+    let rs = rs
+        .console(&CONSOLE, ())
+        .memory_map()
+        .start_cpus()
+        .scan_bus();
     let mut rs = rs.init_chipset();
     let resume = rs.is_resume();
     let tpm = rs.init_tis_tpm();
@@ -24,7 +28,7 @@ fn main() -> ! {
     let _ = rs.resolve_set(&mainboard::HYBRID_GRAPHICS, |_| Ok(()));
     let (identity, acpi) =
         mainboard::init_devices(&mut pins, &mut rs.smbus(), &ec, tpm.family, resume);
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().verify_boot_media().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => {
             mainboard::legacy_ec_events();

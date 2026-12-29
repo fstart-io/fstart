@@ -621,11 +621,11 @@ impl Haswell {
         self.info
     }
 
+    /// Coreboot `pre_mp_init`: VR configuration, ULT C9/C10 voltage, 24 MHz
+    /// BCLK calibration and PCH power sharing, before any other processor
+    /// starts, `BIOS_RESET_CPL` and PCH PM_SYNC.
     pub fn prepare_cpus(&mut self) -> Result<(), ServiceError> {
         let rcba_base = self.config.pch.resources.rcba_base;
-        // Coreboot `pre_mp_init`: VR configuration, ULT C9/C10 voltage, 24 MHz
-        // BCLK calibration, and PCH power sharing must run before MP init,
-        // before `BIOS_RESET_CPL`, and before PCH PM_SYNC is enabled.
         let cpu_gen =
             fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(fstart_arch::x86::cpuid(1).0)
                 .ok_or(ServiceError::HardwareError)?;

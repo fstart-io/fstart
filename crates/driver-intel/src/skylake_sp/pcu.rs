@@ -168,7 +168,7 @@ impl Pcu {
         Ok(content.get())
     }
 
-    /// Prepare the unit before the processors start.
+    /// Prepare the unit before the processors are set up.
     pub(super) fn initialize(&self) -> Result<(), Error> {
         // The unit wants a configuration written even if it is its own.
         let mut config = LocalRegisterCopy::<u32, MiscConfig::Register>::new(

@@ -19,6 +19,7 @@ fn main() -> ! {
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
+        .start_cpus()
         .scan_bus();
     let ultrabay = mainboard::ultrabay_populated(&mut pins.dock_present);
     rs.southbridge_mut().set_ide_primary_enabled(ultrabay);
@@ -27,7 +28,7 @@ fn main() -> ! {
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));
     let (identity, acpi) =
         mainboard::init_devices(&mut pins.bluetooth_card, &mut rs.smbus(), &ec, resume);
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().verify_boot_media().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&identity.smbios(), &acpi),
         Path::Resume(rs) => rs.keep_tables(),

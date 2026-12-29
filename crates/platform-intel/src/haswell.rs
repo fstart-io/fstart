@@ -136,10 +136,10 @@ mod stage {
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
         chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
-        mp::Relocation,
+        mp::{Cpus, Relocation},
     };
-    use alloc::boxed::Box;
-    use fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
+    use alloc::{boxed::Box, vec::Vec};
+    use fstart_arch::x86::{cpu::intel::haswell::HaswellCpu, mp::MpHandle};
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
     use fstart_pci::PciEcam;
     use fstart_store::Store;
@@ -274,6 +274,8 @@ mod stage {
     }
 
     impl<const LP: bool> RamstageChipset for HaswellChipset<LP> {
+        type Cpus = Cpus<HaswellCpu>;
+
         fn open(config: &'static Config<LP>, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.pch.set_resume(resume);
@@ -308,7 +310,24 @@ mod stage {
             self.pch.set_s3_enabled(enabled);
         }
 
-        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+        unsafe fn start_cpus(
+            &mut self,
+            smm_image: Option<Vec<u8>>,
+        ) -> Result<Self::Cpus, ServiceError> {
+            self.system_agent.prepare_cpus()?;
+            let driver = HaswellCpu {
+                microcode: fstart_stage::microcode_blob(),
+                tcc_offset: self.config.northbridge.tcc_offset,
+            };
+            Cpus::start::<HaswellLynxPoint<LP>, _>(
+                driver,
+                &self.pch,
+                self.config.max_cpus,
+                smm_image,
+            )
+        }
+
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
             crate::pci::scan(&self.system_agent, &self.pch, &[])
         }
 
@@ -340,29 +359,23 @@ mod stage {
                 fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
                 self.set_s3(false);
             }
-            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            self.system_agent.prepare_cpus()?;
             self.pch.init_devices()
         }
 
         /// The system agent releases the package power limits once every core
         /// has its C-states, and the PCH follows it into power management.
-        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
-            let cpu = HaswellCpu {
-                microcode: fstart_stage::microcode_blob(),
-                tcc_offset: self.config.northbridge.tcc_offset,
-            };
-            crate::mp::Start {
-                max_cpus: self.config.max_cpus,
-                resume: self.pch.is_resume(),
-                smm_image,
-                // Microcode loads a second time after the relocation, before
-                // the model setup.
-                relocation: Relocation::BeforeSetup,
-            }
-            .run::<HaswellLynxPoint<LP>, _>(&self.system_agent, &self.pch, &cpu)?;
+        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
+            // Microcode loads a second time after the relocation, before the
+            // model setup.
+            let mp = cpus.finish::<HaswellLynxPoint<LP>>(
+                Relocation::BeforeSetup,
+                self.pch.is_resume(),
+                &self.system_agent,
+                &self.pch,
+            )?;
             self.system_agent.complete_reset()?;
-            self.pch.init_power_management()
+            self.pch.init_power_management()?;
+            Ok(mp)
         }
 
         fn init_graphics(

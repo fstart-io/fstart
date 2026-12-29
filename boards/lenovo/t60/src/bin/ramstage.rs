@@ -24,7 +24,7 @@ fn main() -> ! {
         .pin(fstart_driver_lenovo::t6::BDC_PRESENCE_GPIO);
     let console_failed = mainboard::setup_console(&mut legacy_pin);
     let rs = rs.console(&CONSOLE, mainboard::console()).memory_map();
-    let mut rs = rs.scan_bus();
+    let mut rs = rs.start_cpus().scan_bus();
     if rs.is_resume() {
         rs.fail("S3 resume");
     }
@@ -41,7 +41,7 @@ fn main() -> ! {
     let Ok(identity) = identity else {
         rs.fail("CK505 setup")
     };
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().verify_boot_media().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(
             &identity.smbios(),

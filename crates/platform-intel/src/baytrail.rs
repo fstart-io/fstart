@@ -241,10 +241,10 @@ mod stage {
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
         chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
-        mp::Relocation,
+        mp::{Cpus, Relocation},
     };
-    use alloc::boxed::Box;
-    use fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
+    use alloc::{boxed::Box, vec::Vec};
+    use fstart_arch::x86::{cpu::intel::silvermont::SilvermontCpuDriver, mp::MpHandle};
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
     use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
     use fstart_pci::PciEcam;
@@ -357,6 +357,8 @@ mod stage {
     }
 
     impl RamstageChipset for BaytrailChipset {
+        type Cpus = Cpus<SilvermontCpuDriver>;
+
         fn open(config: &'static BaytrailPlatform, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.south.set_resume(resume);
@@ -386,7 +388,15 @@ mod stage {
             self.south.set_s3_enabled(enabled);
         }
 
-        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+        unsafe fn start_cpus(
+            &mut self,
+            smm_image: Option<Vec<u8>>,
+        ) -> Result<Self::Cpus, ServiceError> {
+            let driver = SilvermontCpuDriver::new(fstart_stage::microcode_blob());
+            Cpus::start::<Baytrail, _>(driver, &self.south, self.config.max_cpus, smm_image)
+        }
+
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
             crate::pci::scan(&self.north, &self.south, &[])
         }
 
@@ -396,15 +406,13 @@ mod stage {
             self.south.init_devices()
         }
 
-        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
-            let cpu = SilvermontCpuDriver::new(fstart_stage::microcode_blob());
-            crate::mp::Start {
-                max_cpus: self.config.max_cpus,
-                resume: self.south.is_resume(),
-                smm_image,
-                relocation: Relocation::AfterSetup,
-            }
-            .run::<Baytrail, _>(&self.north, &self.south, &cpu)
+        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
+            cpus.finish::<Baytrail>(
+                Relocation::AfterSetup,
+                self.south.is_resume(),
+                &self.north,
+                &self.south,
+            )
         }
 
         fn init_graphics(
