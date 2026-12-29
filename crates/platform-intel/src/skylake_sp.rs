@@ -77,18 +77,16 @@ mod stage {
 
     use super::*;
     use crate::{
-        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
-        IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, Graphics, Parked, TrainingIdentity, detect_dram, park},
-        fsp,
+        IntelChipsetConfig, IntelStages,
+        fsp::{Fsp, FspPlatform},
         mp::{Cpus, Relocation},
     };
-    use alloc::{boxed::Box, vec::Vec};
+    use alloc::vec::Vec;
     use fstart_arch::x86::{cpu::intel::skylake_sp::SkylakeSpCpuDriver, mp::MpHandle};
-    use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
-    use fstart_driver_intel::xeon_sp::Access;
+    use fstart_core::services::ServiceError;
+    use fstart_driver_intel::xeon_sp::{self, Access};
+    use fstart_fsp::{Component, api::Silicon};
     use fstart_pci::PciEcam;
-    use fstart_store::Store;
 
     /// What the payload may do below 1 MiB. The tables there need no more
     /// writes, but a PC BIOS and its option ROMs go there: crabios, or SeaBIOS
@@ -103,207 +101,73 @@ mod stage {
     };
 
     impl IntelStages for SkylakeSpLewisburg {
-        type Chipset = SkylakeSpChipset;
+        type Chipset = Fsp<Self>;
         const CACHE_BIOS_WINDOW: bool = false;
 
         const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = None;
     }
 
-    /// The processors of every socket and the PCH of the first.
-    pub struct SkylakeSpChipset {
-        config: &'static Config,
-        processors: cpu::SkylakeSp,
-        pch: lewisburg::Lewisburg,
-        resume: bool,
-    }
+    impl FspPlatform for SkylakeSpLewisburg {
+        type Processor = cpu::SkylakeSp;
+        type Pch = lewisburg::Lewisburg;
+        type Cpus = Cpus<SkylakeSpCpuDriver>;
 
-    impl SkylakeSpChipset {
-        fn bind(config: &'static Config) -> Result<Self, ServiceError> {
-            Ok(Self {
-                config,
-                processors: cpu::SkylakeSp::new_from_config(config.northbridge)?,
-                pch: lewisburg::Lewisburg::new_from_config(config.southbridge)?,
-                resume: false,
-            })
-        }
-    }
-
-    impl Chipset for SkylakeSpChipset {
-        type Config = Config;
-        type Northbridge = cpu::SkylakeSp;
-        type Southbridge = lewisburg::Lewisburg;
-        const S3_RESUME: bool = false;
-
-        fn chips(&self) -> (&cpu::SkylakeSp, &lewisburg::Lewisburg) {
-            (&self.processors, &self.pch)
-        }
-
-        fn chips_mut(&mut self) -> (&mut cpu::SkylakeSp, &mut lewisburg::Lewisburg) {
-            (&mut self.processors, &mut self.pch)
-        }
-
-        /// The FSP keeps its own training data.
-        fn training_identity(&self) -> Option<TrainingIdentity> {
-            None
-        }
-
-        fn reset(&self) -> ! {
-            fstart_arch::x86::boot::system_reset(true)
-        }
-    }
-
-    impl BootblockChipset for SkylakeSpChipset {
-        fn open(config: &'static Config) -> Result<Self, ServiceError> {
-            let mut this = Self::bind(config)?;
-            this.processors.pre_console_init()?;
-            this.pch.bootblock_pre_console_init()?;
-            Ok(this)
-        }
-
-        fn early_init(&mut self) -> Result<(), ServiceError> {
-            Ok(())
-        }
-
-        fn boot_path(&mut self) -> BootPath {
-            BootPath::Normal
-        }
-
-        fn prepare_memory(
-            &mut self,
-            _boot_path: BootPath,
-            _windows: BootstrapWindows,
-        ) -> Result<(), ServiceError> {
-            self.pch.pre_raminit_init()
+        fn early_init(chipset: &mut Fsp<Self>) -> Result<(), ServiceError> {
+            chipset.pch.prepare_fsp()
         }
 
         unsafe fn train_memory(
-            &mut self,
-            _boot_path: BootPath,
-            _cached: Option<&[u8]>,
-            _capture: &mut [u8],
-        ) -> Result<Option<usize>, ServiceError> {
-            const BASE: u32 = SkylakeSpLewisburg::FSP.unwrap().memory_base;
-            // SAFETY: the PCH decodes the last 16 MiB below 4 GiB to the flash.
-            let fsp_m = unsafe { fsp::memory_component(BASE) }?;
+            chipset: &mut Fsp<Self>,
+            fsp_m: Component<'static>,
+        ) -> Result<(), xeon_sp::Error> {
             // SAFETY: the caller runs once on the BSP, with the bootblock's
             // data and stack linked above FSP-M's part of cache-as-RAM.
-            let trained = unsafe { self.processors.init_memory(fsp_m) };
-            fsp::finish("FSP-M", trained, |reset| self.pch.fsp_reset(reset))?;
-            Ok(None)
+            unsafe { chipset.processor.init_memory(fsp_m) }
         }
-
-        fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.processors.early_post_dram_init()
-        }
-
-        fn ram_end(&self) -> Result<u64, ServiceError> {
-            self.processors.bootstrap_ram_end()
-        }
-
-        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
-            crate::memory_info::hand_off(store, self.processors.memory_handoff())
-        }
-    }
-
-    impl RamstageChipset for SkylakeSpChipset {
-        type Cpus = Cpus<SkylakeSpCpuDriver>;
-
-        /// The decodes and pads of the PCH last from the bootblock.
-        fn open(config: &'static Config, resume: bool) -> Result<Self, ServiceError> {
-            let mut this = Self::bind(config)?;
-            this.resume = resume;
-            this.processors.pre_console_init()?;
-            Ok(this)
-        }
-
-        fn early_init(&mut self) -> Result<(), ServiceError> {
-            Ok(())
-        }
-
-        unsafe fn detect_memory(
-            &mut self,
-            e820: &mut E820State,
-            store: &mut Store,
-        ) -> Result<(), ServiceError> {
-            let handoff =
-                crate::memory_info::handed_off(store)?.ok_or(ServiceError::NotInitialized)?;
-            // SAFETY: the caller's store has the entry from the bootblock's
-            // driver, and memory kept its content since.
-            unsafe { self.processors.adopt_memory(handoff)? };
-            detect_dram(SkylakeSpLewisburg::NAME, &self.processors, e820)?;
-            self.pch.chip_init()
-        }
-
-        fn set_s3(&mut self, _enabled: bool) {}
 
         /// FSP-S needs the boot processor to itself.
         unsafe fn start_cpus(
-            &mut self,
+            chipset: &mut Fsp<Self>,
             smm_image: Option<Vec<u8>>,
-        ) -> Result<Self::Cpus, ServiceError> {
-            let fsp_s = fsp::silicon_component()?;
-            // SAFETY: the one call, on the BSP before the others start; flash
-            // stays mapped.
-            let initialized = unsafe { self.processors.init_silicon(fsp_s) };
-            fsp::finish("FSP-S", initialized, |reset| self.pch.fsp_reset(reset))?;
-            self.pch.hide_unused()?;
-            let driver =
-                SkylakeSpCpuDriver::new(fstart_stage::microcode_blob(), self.processors.sockets());
-            Cpus::start::<SkylakeSpLewisburg, _>(driver, &self.pch, self.config.max_cpus, smm_image)
+        ) -> Result<(Self::Cpus, Silicon), ServiceError> {
+            chipset.pch.disable_unused_audio()?;
+            // SAFETY: the one call, before the other processors start.
+            let silicon = unsafe { chipset.init_silicon()? };
+            chipset.pch.hide_unused()?;
+            let driver = SkylakeSpCpuDriver::new(
+                fstart_stage::microcode_blob(),
+                chipset.processor.sockets(),
+            );
+            let cpus =
+                Cpus::start::<Self, _>(driver, &chipset.pch, chipset.config.max_cpus, smm_image)?;
+            Ok((cpus, silicon))
         }
 
-        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-            let pci = crate::pci::scan(&self.processors, &self.pch, &[])?;
-            fsp::finish(
-                "FSP-S after PCI enumeration",
-                self.processors.pci_enumerated(),
-                |reset| self.pch.fsp_reset(reset),
-            )?;
-            Ok(pci)
+        fn init_devices(chipset: &mut Fsp<Self>, pci: &PciEcam) -> Result<(), ServiceError> {
+            let Fsp { processor, pch, .. } = chipset;
+            processor.prepare_sockets()?;
+            pch.initialize(pci, processor.uboxes()?, |slot, pin| {
+                processor.bus0_gsi(slot, pin)
+            })
         }
 
-        fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
-            self.processors.post_dram_init()?;
-            self.pch
-                .initialize(pci, self.processors.uboxes()?, |slot, pin| {
-                    self.processors.bus0_gsi(slot, pin)
-                })
-        }
-
-        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
-            let mp = cpus.finish::<SkylakeSpLewisburg>(
+        fn finish_cpus(
+            chipset: &mut Fsp<Self>,
+            cpus: Self::Cpus,
+        ) -> Result<MpHandle, ServiceError> {
+            let mp = cpus.finish::<Self>(
                 Relocation::AfterSetup,
-                self.resume,
-                &self.processors,
-                &self.pch,
+                false,
+                &chipset.processor,
+                &chipset.pch,
             )?;
-            self.processors.post_mp_init()?;
+            chipset.processor.complete_sockets()?;
             Ok(mp)
         }
 
-        fn init_graphics(
-            &mut self,
-            _boot: Graphics<'_>,
-        ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            Ok(None)
-        }
-
-        fn lock_memory(&mut self) -> Result<(), ServiceError> {
-            Ok(())
-        }
-
-        /// The processors lock their decoders and the FSP ends with the others
-        /// parked.
-        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
-            self.pch.finalize_init()?;
-            let parked = park(self, mp);
-            // SAFETY: the caller's contract; `init_devices` ran `post_dram_init`,
-            // and the others are parked.
-            let left = unsafe { self.processors.leave_firmware(PAYLOAD_ACCESS) };
-            fsp::finish("FSP-S before the payload", left, |reset| {
-                self.pch.fsp_reset(reset)
-            })?;
-            Ok(parked)
+        unsafe fn lock(processor: &mut cpu::SkylakeSp) -> Result<(), xeon_sp::Error> {
+            // SAFETY: the caller's contract; `init_devices` ran `prepare_sockets`.
+            unsafe { processor.lock(PAYLOAD_ACCESS) }
         }
     }
 

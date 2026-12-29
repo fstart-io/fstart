@@ -8,7 +8,9 @@ mod memory;
 mod smram;
 mod topology;
 
-use crate::{IntelNorthbridgeDriver, MemoryInventory, southbridge::pirq::PciPin};
+use crate::{
+    IntelNorthbridgeDriver, MemoryInventory, fsp::FspProcessor, southbridge::pirq::PciPin,
+};
 pub use acpi::{CStates, StackIoApic};
 pub(crate) use acpi::{PCH_IO_APIC_ID, PCH_IO_APIC_PINS};
 use alloc::vec::Vec;
@@ -16,7 +18,6 @@ use fstart_acpi::platform::x86::IoApicConfig;
 use fstart_arch::x86::ioapic::IoApic;
 use fstart_core::{
     memory_info::{ECC_SINGLE_BIT, MemoryDevice},
-    mmio::MmioRegister,
     services::{
         ServiceError,
         memory_detect::{E820Entry, E820Kind, MemoryDetector},
@@ -32,10 +33,7 @@ use fstart_pci::{
 };
 pub(crate) use memory::{MEMORY_UNIT, RESERVED, SYSTEM_MEMORY_MAP, VOLATILE, bytes};
 pub use memory::{MemoryRange, Ranges, SystemMemory};
-use tock_registers::{
-    interfaces::{Readable, Writeable},
-    register_bitfields,
-};
+use tock_registers::{interfaces::Readable, register_bitfields};
 pub use topology::{Bridge, IioStack, MAX_SOCKETS, MAX_STACKS, Socket, SocketId, Stacks, Topology};
 
 /// Cache-as-RAM that FSP-T sets up.
@@ -229,7 +227,6 @@ impl<U> Memory<U> {
 pub struct XeonSp<G: Generation> {
     config: &'static G::Config,
     memory: Option<Memory<G::Uncore>>,
-    silicon: api::Progress,
     #[cfg(not(target_os = "none"))]
     host_baseline: bool,
 }
@@ -266,34 +263,15 @@ impl<G: Generation> XeonSp<G> {
         Ok(())
     }
 
-    /// Initialize the silicon with FSP-S, which runs in place in the flash.
+    /// Lock the decoders right before the payload, which gets `access` to
+    /// 0xc0000-0xfffff.
     ///
     /// # Safety
-    /// `fsp_s` must be this platform's FSP-S and stay in place for the stage.
-    /// The BSP must run alone, on a DRAM stack, and call this once, before PCI
-    /// is enumerated.
-    pub unsafe fn init_silicon(&mut self, fsp_s: Component<'static>) -> Result<(), Error> {
-        // SAFETY: the caller's contract.
-        let silicon = unsafe { G::init_silicon(self.config, &fsp_s) }?;
-        self.silicon = api::Progress::Initialized(silicon);
-        Ok(())
-    }
-
-    /// Tell FSP-S that PCI is enumerated.
-    pub fn pci_enumerated(&mut self) -> Result<(), Error> {
-        Ok(self.silicon.pci_enumerated()?)
-    }
-
-    /// Let FSP-S finish and lock what it owns, right before the payload, which
-    /// gets `access` to 0xc0000-0xfffff.
-    ///
-    /// # Safety
-    /// `post_dram_init` succeeded, and the other processors are parked.
-    pub unsafe fn leave_firmware(&mut self, access: Access) -> Result<(), Error> {
+    /// [`Self::prepare_sockets`] succeeded, and the other processors are parked.
+    pub unsafe fn lock(&mut self, access: Access) -> Result<(), Error> {
         let memory = self.memory.as_ref().ok_or(Error::NoMemoryMap)?;
         // SAFETY: the caller's contract.
-        unsafe { G::lock(&memory.topology, access) }?;
-        Ok(self.silicon.finish()?)
+        unsafe { G::lock(&memory.topology, access) }
     }
 
     /// The hand-off blocks at `address`.
@@ -398,28 +376,6 @@ impl<G: Generation> XeonSp<G> {
             hobs: hobs.address(),
         })
     }
-
-    /// Write distinct values across low DRAM and read them all back, which
-    /// finds dead and aliased memory before a stage is loaded there.
-    fn check_memory(&self) -> Result<(), ServiceError> {
-        let end = self.memory()?.low_end;
-        let cells = || {
-            core::iter::successors(Some(FIRST_MIB), |at| at.checked_mul(2))
-                .take_while(move |at| *at < end)
-                .chain([end - 64])
-        };
-        // SAFETY: DRAM the FSP reported as free, and nothing is in it yet.
-        let cell = |at: u32| unsafe { MmioRegister::<u32>::new(at as usize) };
-        for seed in [0x5555_5555, 0xaaaa_aaaa] {
-            cells().for_each(|at| cell(at).set(at ^ seed));
-            if let Some(bad) = cells().find(|at| cell(*at).get() != at ^ seed) {
-                fstart_log::error!("DRAM test failed at {:#x}", bad);
-                return Err(ServiceError::HardwareError);
-            }
-        }
-        fstart_log::info!("DRAM test passed up to {:#x}", end);
-        Ok(())
-    }
 }
 
 impl<G: Generation> MemoryDetector for XeonSp<G> {
@@ -520,7 +476,6 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
         Ok(Self {
             config,
             memory: None,
-            silicon: api::Progress::Off,
             #[cfg(not(target_os = "none"))]
             host_baseline: false,
         })
@@ -543,19 +498,18 @@ impl<G: Generation> IntelNorthbridgeDriver for XeonSp<G> {
     }
 }
 
-impl<G: Generation> XeonSp<G> {
-    /// The address of the FSP's hand-off blocks, in memory it reserved.
-    pub fn memory_handoff(&self) -> Option<u64> {
+impl<G: Generation> FspProcessor for XeonSp<G> {
+    type Error = Error;
+
+    fn bootstrap_ram_end(&self) -> Result<u32, ServiceError> {
+        Ok(self.memory()?.low_end)
+    }
+
+    fn memory_handoff(&self) -> Option<u64> {
         self.memory.as_ref().map(|memory| memory.hobs as u64)
     }
 
-    /// Take over in the ramstage what [`Self::memory_handoff`] returned in the
-    /// bootblock, before memory is detected.
-    ///
-    /// # Safety
-    /// `handoff` must come from the same platform's driver earlier in this boot,
-    /// and what it refers to must still be in place.
-    pub unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
+    unsafe fn adopt_memory(&mut self, handoff: u64) -> Result<(), ServiceError> {
         let address = usize::try_from(handoff).map_err(|_| ServiceError::InvalidParam)?;
         // SAFETY: the caller passes what the bootblock's driver got from the FSP.
         let memory = unsafe { Self::hobs(address) }
@@ -566,18 +520,15 @@ impl<G: Generation> XeonSp<G> {
         Ok(())
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        if let Some((base, size)) = self.tseg() {
-            fstart_log::info!("TSEG: {:#x}+{:#x}", base, size);
-        }
-        self.check_memory()
+    unsafe fn init_silicon(&mut self, fsp_s: Component<'static>) -> Result<api::Silicon, Error> {
+        // SAFETY: the caller's contract.
+        unsafe { G::init_silicon(self.config, &fsp_s) }
     }
+}
 
-    pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
-        Ok(self.memory()?.low_end.into())
-    }
-
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+impl<G: Generation> XeonSp<G> {
+    /// Set up every socket and its I/O APICs, before the processors are set up.
+    pub fn prepare_sockets(&mut self) -> Result<(), ServiceError> {
         let topology = &self.memory()?.topology;
         for StackIoApic { config, .. } in
             (topology.bridges()).filter_map(|bridge| G::io_apic(&bridge))
@@ -590,7 +541,9 @@ impl<G: Generation> XeonSp<G> {
         G::prepare(topology).map_err(|_| ServiceError::HardwareError)
     }
 
-    pub fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    /// Limit the packages to their design power and end their initialization,
+    /// once the processors are set up.
+    pub fn complete_sockets(&mut self) -> Result<(), ServiceError> {
         use crate::skylake::package_power::{SKU, Sku};
         use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
         // SAFETY: every Xeon Scalable processor has this MSR.
