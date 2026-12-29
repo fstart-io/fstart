@@ -219,7 +219,7 @@ opt-level = 2
 [profile.release.package.sha1]
 opt-level = 2
 
-# Keep the graphical payload below the bootblock on 1 MiB flash (D510MO).
+# CrabEFI is the largest part of a stage, and flash can be as small as 1 MiB.
 # Leave the storage drivers and hash implementations at their own settings.
 [profile.release.package.crabefi-core]
 opt-level = "z"

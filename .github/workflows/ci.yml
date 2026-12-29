@@ -75,7 +75,7 @@ jobs:
           fbuild=target/release/fbuild
           node ci/test-web.mjs "$smoke/bundles" "$bindings" "$fbuild"
           # Exercise the actual nightly payload on a stock 1 MiB flash.
-          "$fbuild" bundle --board intel-d510mo --payload uefi-ui \
+          "$fbuild" bundle --board intel-d510mo --payload uefi \
             --out "$smoke/d510mo" --revision "$(git rev-parse HEAD)"
           node ci/test-web.mjs "$smoke/d510mo" "$bindings" "$fbuild"
           FSTART_REQUIRE_INPUT_CASE=1 node ci/test-web.mjs "$smoke/input" \
