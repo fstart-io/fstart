@@ -363,15 +363,24 @@ fn mismatches(model: &ResourceModel, devices: &[Device]) -> Vec<String> {
     };
 
     // The fixed decodes of the platform itself.
-    let decodes: Vec<(&str, &AddressRange)> = [
-        ("chipset range", &model.motherboard),
-        ("chipset I/O block", &model.chipset_io),
-        ("fixed BAR", &model.fixed_bars),
-        ("LPC window", &model.lpc_windows),
-    ]
-    .into_iter()
-    .flat_map(|(what, ranges)| ranges.iter().map(move |range| (what, range)))
-    .collect();
+    let decodes: Vec<(&str, &AddressRange)> = model
+        .roots
+        .iter()
+        .flat_map(|root| {
+            root.motherboard
+                .iter()
+                .map(|range| ("chipset range", range))
+        })
+        .chain(
+            [
+                ("chipset I/O block", &model.chipset_io),
+                ("fixed BAR", &model.fixed_bars),
+                ("LPC window", &model.lpc_windows),
+            ]
+            .into_iter()
+            .flat_map(|(what, ranges)| ranges.iter().map(move |range| (what, range))),
+        )
+        .collect();
     for (index, (what, range)) in decodes.iter().enumerate() {
         for (other, taken) in &decodes[index + 1..] {
             // Lynx Point-H's GPIO block is in the chipset's list too.
@@ -380,70 +389,72 @@ fn mismatches(model: &ResourceModel, devices: &[Device]) -> Vec<String> {
                 found.push(format!("{what} {range} overlaps {other} {taken}"));
             }
         }
-        for free in model.free.iter().filter(|free| free.overlaps(range)) {
+        for free in model.free().filter(|free| free.overlaps(range)) {
             found.push(format!(
                 "the PCI allocator may place a BAR of {free} on {what} {range}"
             ));
         }
     }
 
-    // The host bridge: all it forwards and nothing else. It may consume part
+    // Each host bridge: all it forwards and nothing else. It may consume part
     // of that itself (the configuration ports), but not also forward it.
-    match of(&model.host_bridge) {
-        None => found.push(format!("no {} with a _CRS", model.host_bridge)),
-        Some(bridge) => {
-            let resources = &bridge.resources;
-            let (first, last) = model.buses;
-            if resources.buses != [(first.into(), last.into())] {
-                found.push(format!(
-                    "{} has buses {:x?}, the platform {first:#x}-{last:#x}",
-                    model.host_bridge, resources.buses
-                ));
-            }
-            let emitted = merged(resources.windows.iter().chain(&resources.claims).copied());
-            let forwarded = merged(model.forwarded.iter().copied());
-            if emitted != forwarded {
-                found.push(format!(
-                    "{} describes {}, the platform forwards {}",
-                    model.host_bridge,
-                    list(&emitted),
-                    list(&forwarded)
-                ));
-            }
-            for (claim, window) in pairs(&resources.claims, &resources.windows) {
-                if claim.overlaps(window) {
+    for root in &model.roots {
+        match of(&root.host_bridge) {
+            None => found.push(format!("no {} with a _CRS", root.host_bridge)),
+            Some(bridge) => {
+                let resources = &bridge.resources;
+                let (first, last) = root.buses;
+                if resources.buses != [(first.into(), last.into())] {
                     found.push(format!(
-                        "{} both consumes and forwards {claim}",
-                        model.host_bridge
+                        "{} has buses {:x?}, the platform {first:#x}-{last:#x}",
+                        root.host_bridge, resources.buses
                     ));
                 }
-            }
-            let windows = merged(resources.windows.iter().copied());
-            for free in &model.free {
-                if !windows.iter().any(|window| window.contains(free)) {
+                let emitted = merged(resources.windows.iter().chain(&resources.claims).copied());
+                let forwarded = merged(root.forwarded.iter().copied());
+                if emitted != forwarded {
                     found.push(format!(
-                        "the PCI allocator may use {free}, outside the windows of {}",
-                        model.host_bridge
+                        "{} describes {}, the platform forwards {}",
+                        root.host_bridge,
+                        list(&emitted),
+                        list(&forwarded)
                     ));
+                }
+                for (claim, window) in pairs(&resources.claims, &resources.windows) {
+                    if claim.overlaps(window) {
+                        found.push(format!(
+                            "{} both consumes and forwards {claim}",
+                            root.host_bridge
+                        ));
+                    }
+                }
+                let windows = merged(resources.windows.iter().copied());
+                for free in &root.free {
+                    if !windows.iter().any(|window| window.contains(free)) {
+                        found.push(format!(
+                            "the PCI allocator may use {free}, outside the windows of {}",
+                            root.host_bridge
+                        ));
+                    }
                 }
             }
         }
-    }
 
-    // The motherboard device: the platform's list, range by range.
-    let mut emitted = of(&model.motherboard_device)
-        .map(|device| device.resources.claims.clone())
-        .unwrap_or_default();
-    let mut owned = model.motherboard.clone();
-    emitted.sort_unstable();
-    owned.sort_unstable();
-    if emitted != owned {
-        found.push(format!(
-            "{} claims {}, the platform keeps {}",
-            model.motherboard_device,
-            list(&emitted),
-            list(&owned)
-        ));
+        // The paired motherboard device: the platform's list, range by range.
+        let mut emitted = of(&root.motherboard_device)
+            .map(|device| device.resources.claims.clone())
+            .unwrap_or_default();
+        let mut owned = root.motherboard.clone();
+        emitted.sort_unstable();
+        owned.sort_unstable();
+        if emitted != owned {
+            found.push(format!(
+                "{} claims {}, the platform keeps {}",
+                root.motherboard_device,
+                list(&emitted),
+                list(&owned)
+            ));
+        }
     }
 
     // No device where the allocator may place a BAR, and every I/O decode of
@@ -456,7 +467,7 @@ fn mismatches(model: &ResourceModel, devices: &[Device]) -> Vec<String> {
         })
     };
     for (path, claim) in claims() {
-        for free in model.free.iter().filter(|free| free.overlaps(claim)) {
+        for free in model.free().filter(|free| free.overlaps(claim)) {
             found.push(format!(
                 "{path} claims {claim}, where the PCI allocator may place a BAR ({free})"
             ));
@@ -547,7 +558,7 @@ pub(super) fn check(
             devices: devices.len(),
             claims: devices.iter().map(|d| d.resources.claims.len()).sum(),
             regions: regions.len(),
-            free: model.map(|model| model.free.len()),
+            free: model.map(|model| model.free().count()),
         })
     } else {
         Err(format!("resource conflicts:\n  {}", found.join("\n  ")))
@@ -670,8 +681,7 @@ mod tests {
             .collect();
         let model = ResourceModel::of(
             &pci,
-            "\\_SB_.PCI0",
-            "\\_SB_.PDRC",
+            [("\\_SB_.PCI0".into(), "\\_SB_.PDRC".into())],
             Vec::new(),
             Vec::new(),
             board,

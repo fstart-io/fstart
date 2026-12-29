@@ -71,6 +71,18 @@ impl AcpiDevice for Devices {
         }
         .into();
         lpc.extend(IPMI.dsdt_aml());
+        // Reserve the unused ports of the 0xca0..0xcaf LPC decode around SPMI
+        // (0xca2-0xca3) without wrapping SPMI's own claim.
+        lpc.extend_from_slice(&acpi_dsl! {
+            Device("KCSW") {
+                Name("_HID", EisaId("PNP0C02"));
+                Name("_UID", 7u32);
+                Name("_CRS", ResourceTemplate {
+                    IO(0x0ca0u16, 0x0ca0u16, 0x01u8, 0x02u8);
+                    IO(0x0ca4u16, 0x0ca4u16, 0x01u8, 0x0cu8);
+                });
+            }
+        });
         lpc.extend(self.tpm().iter().flat_map(TpmTisAcpi::dsdt_aml));
         fstart_acpi::aml_linker::scope_vec(LPC.as_str(), &lpc).expect("LPC AML")
     }

@@ -121,22 +121,25 @@ mod host_baseline {
         )
         .map_err(|e| format!("Intel ACPI assembly: {e:?}"))?;
         image.truncate(layout.len);
-        let model = || {
-            ResourceModel::of(
-                &pci,
-                const { namespace::pci_root::<NB>() }.as_str(),
-                const { AcpiPath::SB.child(namespace::MOTHERBOARD_NAME) }.as_str(),
-                fixed_bars.iter().map(bar_range).collect::<Result<_, _>>()?,
-                (south.io_blocks().iter())
-                    .map(|block| ports(block.base, block.size))
-                    .collect::<Result<_, _>>()?,
-                (south.lpc_windows().iter())
-                    .map(|window| ports(window.base, window.size))
-                    .collect::<Result<_, _>>()?,
-            )
-        };
-        // The model describes one root bridge.
-        let resources = (pci.roots().len() == 1).then(model).transpose()?;
+        let names = namespace::root_names::<NB>(pci.roots().len())
+            .map_err(|e| format!("Intel ACPI root names: {e:?}"))?
+            .map(|(path, motherboard)| {
+                (
+                    path.as_str().into(),
+                    AcpiPath::SB.child(motherboard).as_str().into(),
+                )
+            });
+        let resources = Some(ResourceModel::of(
+            &pci,
+            names,
+            fixed_bars.iter().map(bar_range).collect::<Result<_, _>>()?,
+            (south.io_blocks().iter())
+                .map(|block| ports(block.base, block.size))
+                .collect::<Result<_, _>>()?,
+            (south.lpc_windows().iter())
+                .map(|window| ports(window.base, window.size))
+                .collect::<Result<_, _>>()?,
+        )?);
         Ok(AcpiBaseline {
             scenario: "baseline".into(),
             physical_base: base,

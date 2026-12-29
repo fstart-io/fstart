@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+tock-registers = { workspace = true }
 zerocopy = { workspace = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]

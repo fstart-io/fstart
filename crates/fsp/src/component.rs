@@ -1,10 +1,27 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! `FSP_INFO_HEADER`: what an FSP component is and where its entries are.
 
+use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::{
     FromBytes, Immutable, KnownLayout, Unaligned,
     little_endian::{U16, U32},
 };
+
+register_bitfields![u16,
+    /// `ImageAttribute` in `FSP_INFO_HEADER`, offset 0x20 (16-bit).
+    ImageAttribute [
+        /// Set on 64-bit FSP components (from header revision 7).
+        SIXTY_FOUR_BIT OFFSET(2) NUMBITS(1) []
+    ],
+    /// `ComponentAttribute` in `FSP_INFO_HEADER`, offset 0x22 (16-bit).
+    ComponentAttribute [
+        KIND OFFSET(12) NUMBITS(4) [
+            TempRam = 1,
+            Memory = 2,
+            Silicon = 3
+        ]
+    ]
+];
 
 /// Every component's header follows its firmware volume, FFS file and raw
 /// section headers.
@@ -119,14 +136,22 @@ impl<'a> Component<'a> {
             .and_then(|rest| Header::ref_from_prefix(rest).ok())
             .filter(|(header, _)| header.signature == *b"FSPH")
             .ok_or(ImageError::NoHeader)?;
-        let kind = match header.component_attribute.get() >> 12 {
-            1 => Kind::TempRam,
-            2 => Kind::Memory,
-            3 => Kind::Silicon,
-            other => return Err(ImageError::UnknownKind(other as u8)),
+        let component_attr = LocalRegisterCopy::<u16, ComponentAttribute::Register>::new(
+            header.component_attribute.get(),
+        );
+        let kind = match component_attr.read_as_enum(ComponentAttribute::KIND) {
+            Some(ComponentAttribute::KIND::Value::TempRam) => Kind::TempRam,
+            Some(ComponentAttribute::KIND::Value::Memory) => Kind::Memory,
+            Some(ComponentAttribute::KIND::Value::Silicon) => Kind::Silicon,
+            None => {
+                return Err(ImageError::UnknownKind(
+                    component_attr.read(ComponentAttribute::KIND) as u8,
+                ));
+            }
         };
-        // Image attribute bit 2, from header revision 7 on.
-        if header.revision >= 7 && header.image_attribute.get() & (1 << 2) != 0 {
+        let image_attr =
+            LocalRegisterCopy::<u16, ImageAttribute::Register>::new(header.image_attribute.get());
+        if header.revision >= 7 && image_attr.is_set(ImageAttribute::SIXTY_FOUR_BIT) {
             return Err(ImageError::SixtyFourBit);
         }
         let bytes = usize::try_from(header.image_size.get())

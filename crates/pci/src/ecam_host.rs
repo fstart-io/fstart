@@ -3454,8 +3454,15 @@ impl<R: EcamReads> PciEcam<R> {
     /// bridges let the allocator use, without the fixed BARs and the
     /// reservations made so far. Allocation leaves them as they are.
     pub fn free_windows(&self) -> impl Iterator<Item = PciWindow> + '_ {
-        self.roots.iter().flat_map(|root| {
-            [
+        self.roots_with_free().flat_map(|(_, free)| free)
+    }
+
+    /// Each root bridge paired with its current free windows.
+    pub fn roots_with_free(
+        &self,
+    ) -> impl Iterator<Item = (&PciRoot, impl Iterator<Item = PciWindow> + '_)> + '_ {
+        self.roots.iter().zip(&self.described).map(|(root, info)| {
+            let free = [
                 (PciWindowKind::Io, &root.io_pool),
                 (PciWindowKind::Mmio, &root.mmio32),
                 (PciWindowKind::Mmio, &root.mmio64),
@@ -3469,7 +3476,8 @@ impl<R: EcamReads> PciEcam<R> {
                         base: range.base,
                         size: range.end - range.base,
                     })
-            })
+            });
+            (info, free)
         })
     }
 
