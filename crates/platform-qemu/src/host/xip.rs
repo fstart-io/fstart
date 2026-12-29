@@ -299,6 +299,7 @@ pub(super) fn sbsa() -> Machine {
 /// QEMU loads the image to the start of DRAM.
 pub(super) fn sifive_u() -> Machine {
     let image = span(0x8000_0000, 0x0100_0000);
+    let dtb = span(0x8f00_0000, DTB_SIZE);
     Machine {
         platform: Platform::Riscv64,
         bundle: "bundle-riscv64",
@@ -331,9 +332,9 @@ pub(super) fn sifive_u() -> Machine {
             kernel: span(0x8400_0000, 0x0b00_0000),
             file: "Image-riscv64",
             bootargs: Some("console=ttySIF0 earlycon=sbi"),
-            dtb: span(0x8f00_0000, DTB_SIZE),
+            dtb,
         }),
-        uefi: Some(Uefi { dtb: None }),
+        uefi: Some(Uefi { dtb: Some(dtb) }),
         run: RunRecipe {
             memory: Some("1G".into()),
             devices: vec![],

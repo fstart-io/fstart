@@ -77,7 +77,8 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
     }
 
     pub fn scan_pci(self) -> Self {
-        let pci = step("PCI", || enumerate_pci(&self.config.pci));
+        let config = self.config.pci.as_ref().unwrap_or_else(|| fail("PCI"));
+        let pci = step("PCI", || enumerate_pci(config));
         fstart_log::info!(
             "{}: {} ({} devices)",
             self.config.name,
@@ -124,8 +125,9 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
         );
         description.console = Some(self.console);
         description.device_tree = Some(self.dtb);
-        // The AArch64 stage runs from RAM, so its UEFI payload keeps the
-        // flash out of its allocations. RISC-V executes from that flash.
+        // The AArch64 stage relocates from flash into RAM, so its UEFI payload
+        // keeps the flash out of its allocations. Other machines execute from
+        // flash or keep their image in DRAM.
         #[cfg(target_arch = "aarch64")]
         let reserved = [self.range(RegionKind::Flash)];
         #[cfg(target_arch = "aarch64")]
@@ -133,8 +135,10 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
             description.reserved = &reserved;
         }
         description.mmio = config.mmio;
-        let pci_roots = [config.pci.root_info()];
-        description.pci_roots = &pci_roots;
+        let pci_roots = config.pci.map(|pci| [pci.root_info()]);
+        if let Some(roots) = &pci_roots {
+            description.pci_roots = roots;
+        }
         let placement = Placement {
             kernel: self.range(RegionKind::Payload).base,
             device_tree: self.range(RegionKind::DeviceTree).base,

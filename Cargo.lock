@@ -1664,6 +1664,7 @@ version = "0.1.0"
 dependencies = [
  "fstart-core",
  "fstart-driver-uart",
+ "fstart-log",
  "fstart-platform-qemu",
 ]
 

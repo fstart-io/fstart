@@ -96,6 +96,20 @@ impl SifiveUart {
     }
 }
 
+impl fstart_core::services::ConsoleDevice for SifiveUart {
+    type Config = &'static SifiveUartConfig;
+
+    const NAME: &'static str = "sifive-uart";
+
+    fn new(config: Self::Config) -> Result<Self, ServiceError> {
+        Self::new(config).map_err(Into::into)
+    }
+
+    fn init(&mut self) -> Result<(), ServiceError> {
+        Self::init(self).map_err(Into::into)
+    }
+}
+
 impl Console for SifiveUart {
     fn write_byte(&self, byte: u8) -> Result<(), ServiceError> {
         while LocalRegisterCopy::<u32, TXDATA::Register>::new(self.read(REG_TXDATA))

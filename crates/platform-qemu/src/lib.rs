@@ -89,11 +89,9 @@ macro_rules! entry {
 
 pub mod fw_cfg;
 pub mod sbsa;
-pub mod sifive_u;
 pub mod virt;
 
 pub use sbsa::QemuSbsaConfig;
-pub use sifive_u::QemuSifiveUConfig;
 pub use virt::qemu_virt_security_config;
 pub use virt::{QemuPciRootConfig, QemuVirtConfig};
 #[cfg(all(
@@ -117,8 +115,6 @@ pub use virt_stage::Virt;
 
 #[cfg(all(feature = "stage", feature = "aarch64", target_arch = "aarch64"))]
 pub use sbsa::QemuSbsaMainstage;
-#[cfg(all(feature = "stage", feature = "riscv64", target_arch = "riscv64"))]
-pub use sifive_u::QemuSifiveUMainstage;
 #[cfg(all(feature = "bundle-q35", target_arch = "x86_64"))]
 mod pflash;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
