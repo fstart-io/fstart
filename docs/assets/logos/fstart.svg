@@ -10,9 +10,9 @@
     <!-- Claw feeds and open, forked pincers, routed at 45 degrees. -->
     <path d="M36 60H30L18 48V36M100 60H106L118 48V36"/>
     <path d="M8 16V26L18 36L28 26V16M108 16V26L118 36L128 26V16"/>
-    <!-- Three separately routed legs on each side. -->
-    <path d="M36 70H22L12 80M42 84L26 100H20M54 88V98L44 108"/>
-    <path d="M100 70H114L124 80M94 84L110 100H116M82 88V98L92 108"/>
+    <!-- Four separately routed legs on each side. -->
+    <path d="M36 68H18L10 76M36 78L18 96M46 88L31 103M54 88V102L50 106"/>
+    <path d="M100 68H118L126 76M100 78L118 96M90 88L105 103M82 88V102L86 106"/>
   </g>
   <!-- A small f-shaped route inside the shell. -->
   <path d="M57 78V64L63 58H78M57 69H74" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
@@ -24,12 +24,14 @@
     <circle cx="28" cy="11" r="4.5"/>
     <circle cx="108" cy="11" r="4.5"/>
     <circle cx="128" cy="11" r="4.5"/>
-    <circle cx="9" cy="83" r="4.5"/>
-    <circle cx="15" cy="100" r="4.5"/>
-    <circle cx="41" cy="111" r="4.5"/>
-    <circle cx="127" cy="83" r="4.5"/>
-    <circle cx="121" cy="100" r="4.5"/>
-    <circle cx="95" cy="111" r="4.5"/>
+    <circle cx="7" cy="79" r="4.5"/>
+    <circle cx="15" cy="99" r="4.5"/>
+    <circle cx="28" cy="106" r="4.5"/>
+    <circle cx="47" cy="109" r="4.5"/>
+    <circle cx="129" cy="79" r="4.5"/>
+    <circle cx="121" cy="99" r="4.5"/>
+    <circle cx="108" cy="106" r="4.5"/>
+    <circle cx="89" cy="109" r="4.5"/>
   </g>
 </g><g transform="translate(149 44)"><g fill="none" stroke-linecap="square" stroke-linejoin="round" stroke-width="8.5"><path transform="translate(0 0)" stroke="#17252b" d="M9 63V20Q9 5 25 5H31M0 29H28"/><path transform="translate(40 0)" stroke="#17252b" d="M31 23H13Q3 23 3 33Q3 43 15 43H20Q32 43 32 53Q32 63 21 63H2"/><path transform="translate(81 0)" stroke="#17252b" d="M10 10V50Q10 63 23 63H30M0 24H29"/><path transform="translate(120 0)" stroke="#17252b" d="M3 25H20Q32 25 32 37V63M32 42H15Q2 42 2 53Q2 63 15 63Q32 63 32 50"/><path transform="translate(164 0)" stroke="#17252b" d="M4 63V25M4 39Q9 23 29 25"/><path transform="translate(199 0)" stroke="#17252b" d="M10 10V50Q10 63 23 63H30M0 24H29"/></g></g>
 </svg>
