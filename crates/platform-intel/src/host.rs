@@ -287,6 +287,11 @@ fn resolve_for<P: IntelPlatform>(
             "UEFI payloads do not fit in the {bios_size:#x}-byte BIOS window"
         )));
     }
+    if payload == X86Payload::UefiUi && bios_size <= 0x10_0000 {
+        return Err(PlanError::unsupported_payload(format!(
+            "the graphical menu would all but fill the {bios_size:#x}-byte BIOS window, use uefi"
+        )));
+    }
     if payload == X86Payload::Crabios && bios_size <= 0x8_0000 {
         return Err(PlanError::unsupported_payload(format!(
             "crabios does not fit in the {bios_size:#x}-byte BIOS window"
@@ -928,7 +933,9 @@ mod tests {
             let error = select(0x8_0000, payload).unwrap_err();
             assert!(error.contains("0x80000-byte BIOS window"), "{error}");
         }
-        let dense = select(0x10_0000, "uefi-ui").unwrap();
+        let error = select(0x10_0000, "uefi-ui").unwrap_err();
+        assert!(error.contains("graphical menu"), "{error}");
+        let dense = select(0x10_0000, "uefi").unwrap();
         assert_eq!(
             dense.ffs_assembly().unwrap().stages[2].compression,
             fstart_core::Compression::Lzma
