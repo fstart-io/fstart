@@ -1,5 +1,3 @@
-//! PCH port presence and hotplug (libgfxinit `ironlake/hw-gfx-gma-port_detect`).
-
 use super::{DP_CTL_A, PchDigital};
 use crate::gma::mmio::Mmio;
 use crate::gma::port_detect::PortDetectState;
@@ -31,7 +29,6 @@ const fn hpd_status(port: PchDigital) -> u32 {
     SHOTPLUG_CTL::PORTB_HPD_STATUS.val(3).value << shift(port)
 }
 
-/// The long-pulse bit of a port's status.
 const fn long_detect(port: PchDigital) -> u32 {
     SHOTPLUG_CTL::PORTB_HPD_STATUS.val(2).value << shift(port)
 }
@@ -60,7 +57,6 @@ const fn dp_port(port: PchDigital) -> Port {
     }
 }
 
-/// The PCH digital port carrying `port`'s hotplug, if any.
 const fn digital(port: Port) -> Option<PchDigital> {
     match port {
         Port::HdmiA | Port::DpA => Some(PchDigital::B),
@@ -70,10 +66,6 @@ const fn digital(port: Port) -> Option<PchDigital> {
     }
 }
 
-/// libgfxinit `Port_Detect.Initialize`: VGA always, the others by their
-/// presence straps. With `initialize`, the hotplug input of detected digital
-/// ports is enabled and pending events cleared; undetected ports are
-/// disabled.
 pub(crate) fn detect(mmio: &Mmio, initialize: bool) -> PortDetectState {
     let mut state = PortDetectState::empty().push(Port::Vga);
     if mmio.read32(PCH_LVDS_REG) & PCH_LVDS::PORT_DETECTED::SET.value != 0 {
@@ -107,8 +99,6 @@ pub(crate) fn detect(mmio: &Mmio, initialize: bool) -> PortDetectState {
     state
 }
 
-/// libgfxinit `Port_Detect.Hotplug_Detect`: report a long pulse on the
-/// port's pins and clear its pending status. Other ports never report.
 pub(crate) fn hotplug_detect(mmio: &Mmio, port: Port) -> bool {
     let Some(port) = digital(port) else {
         return false;
@@ -146,7 +136,6 @@ mod tests {
         assert!(state.is_valid(Port::DpB));
         assert!(!state.is_valid(Port::HdmiB));
         assert!(!state.is_valid(Port::Edp));
-        // Port C enabled and its status written back; port B disabled.
         let shotplug = regs[SHOTPLUG_CTL_REG / 4];
         assert_eq!(shotplug & (1 << 12), 1 << 12);
         assert_eq!(shotplug & 0x30, 0);

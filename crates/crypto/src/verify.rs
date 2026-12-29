@@ -1,36 +1,16 @@
-//! Signature verification for root authentication: ECDSA P-384 with SHA-384.
-//!
-//! Field and scalar arithmetic, the complete point formulas, the on-curve key
-//! check and the reductions mod n are RustCrypto's `p384`. Only the
-//! `u1·G + u2·Q` sum is ours: verification handles public data alone, so a
-//! plain variable-time Shamir ladder replaces the precomputed wNAF tables of
-//! `p384::ecdsa::VerifyingKey::verify`. That roughly halves the code and
-//! stack an early stage pays for the check.
+//! ECDSA P-384 (SHA-384) signature verification using a variable-time Shamir
+//! ladder instead of `p384`'s precomputed wNAF tables to save early-stage code/stack.
 
 use fstart_core::ffs::{Signature, SignatureKind, VerificationKey};
 
-/// Error returned by signature verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
-    /// Signature is invalid (verification failed).
     InvalidSignature,
-    /// The key algorithm doesn't match the signature algorithm.
     AlgorithmMismatch,
-    /// The requested algorithm feature is not compiled in.
     UnsupportedAlgorithm,
-    /// The key material is malformed.
     InvalidKey,
 }
 
-/// Verify a signature over `message` using the given key.
-///
-/// # Errors
-///
-/// - `UnsupportedAlgorithm` if the key names no algorithm, or the algorithm's
-///   feature isn't enabled.
-/// - `AlgorithmMismatch` if the key and signature algorithms differ.
-/// - `InvalidKey` if the key is not a point on the curve.
-/// - `InvalidSignature` if the cryptographic verification fails.
 pub fn verify_signature(
     message: &[u8],
     signature: &Signature,

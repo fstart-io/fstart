@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Phoenix's EXT_ATTRIBUTES stream: per wrapper an ANC_LIST record, the
-//! all-port, controller and per-port strap lists MPIO applies itself. RS
-//! sends PHY and speed records instead
-//! ([`super::super::mpio::ancillary`]); Phoenix boards have none, so this
-//! stream has the strap lists only.
-//!
-//! Record indices are dwords from the stream's start, its one-dword header
-//! included. The first port of a wrapper points at the wrapper's ANC_LIST,
-//! which points at the all-port, controller and first per-port lists; every
-//! other port points at its own per-port list.
+//! Phoenix EXT_ATTRIBUTES stream (strap lists; record indices are dwords from stream start).
 use super::{Engine, strap};
 use crate::dxio::mpio::ancillary::{MAX_DWORDS, Offsets, header};
 use heapless::Vec;
@@ -27,7 +18,6 @@ register_bitfields![u32,
     ]
 ];
 
-/// Record types.
 const ANCILLARY: u8 = 1;
 const ANC_LIST: u8 = 2;
 const PERPORT: u8 = 4;
@@ -37,7 +27,6 @@ const CONTROLLER: u8 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Capacity;
 
-/// A short strap: its index and its data in one dword.
 fn short(index: u16, data: u32) -> u32 {
     (Strap::KIND::Short + Strap::INDEX.val(index.into()) + Strap::DATA.val(data)).value
 }
@@ -60,11 +49,8 @@ impl Stream {
     }
 }
 
-/// The straps of every port of a wrapper: the L0s exit latency, no
-/// 32 GT/s, the Data Link Feature's local data and its exchange, 10-bit
-/// tags as completer and as requester, and the L1 exit latency. A board
-/// port's own strap turns the exchange off again before configure
-/// ([`super::pcie::dlf_straps`]); the ports without one keep it.
+/// A board port's own strap turns DLF exchange off again before configure
+/// ([`super::pcie::dlf_straps`]); ports without one keep it.
 const ALL_PORTS: [(u16, u32); 7] = [
     (strap::L0S_EXIT_LATENCY, 7),
     (strap::KILL_GEN5, 1),
@@ -77,10 +63,6 @@ const ALL_PORTS: [(u16, u32); 7] = [
     (strap::L1_EXIT_LATENCY, 0),
 ];
 
-/// The controller straps of wrapper `wrapper`, short ones first: the
-/// capabilities every root port of the die has. AER with completer-abort
-/// reporting and ECRC generation and check, TPH, ACS, LTR, the Data Link
-/// Feature, link up-configure, the atomic operations; no DPC and no OBFF.
 const fn controller(wrapper: u8) -> [(u16, u32); 26] {
     [
         (strap::SDP_POOL_CR, 0),
@@ -113,8 +95,6 @@ const fn controller(wrapper: u8) -> [(u16, u32); 26] {
     ]
 }
 
-/// The subsystem vendor and device of every root port, 1022:1453: long
-/// straps, after the short ones of the controller list.
 const SUBSYSTEM: [(u16, u32); 2] = [
     (strap::SUBSYS_DEVICE, 0x1453),
     (strap::SUBSYS_VENDOR, 0x1022),
@@ -153,8 +133,6 @@ fn usb4_controller(router: u8) -> [(u16, u32); 26] {
     ]
 }
 
-/// The per-port straps of `engine`: its ASPM L1 support and optional L1.1/L1.2
-/// substates.
 fn per_port(engine: &Engine) -> Vec<(u16, u32), 11> {
     /// The ASPM states a port's link capabilities name: L1, not L0s.
     const L1: u32 = 0b10;
@@ -177,8 +155,6 @@ fn per_port(engine: &Engine) -> Vec<(u16, u32), 11> {
     straps
 }
 
-/// What [`build`] makes: the stream, each engine's record index, and the
-/// record index of each router's USB4-over-PCIe controller strap list.
 pub(super) type Built = (
     Vec<u32, MAX_DWORDS>,
     Vec<u16, { super::MAX_PORTS }>,
@@ -206,7 +182,6 @@ pub(super) fn build(usb4_pcie: [bool; 2], engines: &[Engine]) -> Result<Built, C
         for (index, data) in straps {
             stream.push(short(index, data))?;
         }
-        // A long strap is type 1, its data in the next dword.
         for (index, data) in SUBSYSTEM {
             stream.push((Strap::KIND::Long + Strap::INDEX.val(index.into())).value)?;
             stream.push(data)?;

@@ -1,18 +1,4 @@
-//! The slot format of the S3 stage cache.
-//!
-//! On cold boot a stage is verified from flash and its compressed FFS body
-//! copied into a reserved DRAM slot. On S3 resume the stage is re-loaded
-//! from that slot instead of flash, through the same verified
-//! [`fstart_load::load_bootstrap`] path with the descriptor's
-//! `offset` re-pointed at the slot. Resume therefore re-authenticates the
-//! stage bytes (stored digest, LZ4, loaded digest) against the freshly
-//! authenticated descriptor, and a flash update while suspended fails the
-//! stored digest instead of silently resuming a mixed-revision image.
-//!
-//! The cache is an optimization and a coherence anchor, never a trust bypass:
-//! the digests in the authenticated descriptor are what bind a slot to the
-//! image. Callers treat "no valid slot" on resume as fatal and reset to a
-//! clean cold boot.
+//! S3 stage cache slot format.
 
 use fstart_core::services::BootMedia;
 use fstart_core::services::boot_media::SubRegion;
@@ -25,9 +11,7 @@ use fstart_load::{
     Codec, Measurement, MemoryPolicy, VerifiedExecutable, load_bootstrap, load_bootstrap_into,
 };
 
-/// Slot header magic, the bytes `FSCC` read little-endian.
 pub const STAGE_CACHE_MAGIC: u32 = u32::from_le_bytes(*b"FSCC");
-/// Wire version of the slot header.
 pub const STAGE_CACHE_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
@@ -41,12 +25,10 @@ struct CacheHeader {
     reserved: [u8; 7],
 }
 
-/// Header size preceding the cached compressed body.
 pub const STAGE_CACHE_HEADER_LEN: usize = core::mem::size_of::<CacheHeader>();
 
 const _: () = assert!(STAGE_CACHE_HEADER_LEN == 32);
 
-/// Which stage a slot holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CachedStage {
     Postcar,
@@ -55,7 +37,6 @@ pub enum CachedStage {
 }
 
 impl CachedStage {
-    /// The firmware store entry holding this stage's slot.
     pub const fn tag(self) -> fstart_store::Tag {
         match self {
             Self::Postcar => fstart_store::tag::STAGE_CACHE_POSTCAR,
@@ -64,7 +45,6 @@ impl CachedStage {
         }
     }
 
-    /// Role byte stored in the slot header.
     pub const fn role_byte(self) -> u8 {
         match self {
             Self::Postcar => 1,
@@ -73,7 +53,6 @@ impl CachedStage {
         }
     }
 
-    /// Human-readable name for logs.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Postcar => "postcar",
@@ -83,16 +62,12 @@ impl CachedStage {
     }
 }
 
-/// Why a slot could not be stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheError {
-    /// The slot is smaller than the header plus the stage body.
     SlotTooSmall,
-    /// The source media could not supply the declared body.
     Media,
 }
 
-/// Validate a slot header against `stage`; returns the typed header.
 fn valid_header(bytes: &[u8], stage: CachedStage) -> Option<CacheHeader> {
     let (header, _) = CacheHeader::read_from_prefix(bytes).ok()?;
     (header.magic.get() == STAGE_CACHE_MAGIC
@@ -103,17 +78,6 @@ fn valid_header(bytes: &[u8], stage: CachedStage) -> Option<CacheHeader> {
         .then_some(header)
 }
 
-/// Copy the compressed stage body from `source` into `slot` and seal the
-/// header. On any error the slot is left invalid (magic cleared).
-///
-/// The caller guarantees `slot` is writable reserved RAM of at least
-/// [`STAGE_CACHE_HEADER_LEN`] + `descriptor.stored_size` bytes. The bootblock
-/// calls this while DRAM writes are uncached, so the copy survives the CAR
-/// teardown `INVD`; the postcar calls it with caching already enabled.
-///
-/// No digest is checked here: the body is only consumed through
-/// [`load_from_slot`], which re-verifies it against the same authenticated
-/// descriptor.
 pub fn store(
     slot: &mut [u8],
     stage: CachedStage,
@@ -163,8 +127,6 @@ pub fn store(
     Ok(())
 }
 
-/// A complete cold-boot publication, used only to gate S3 advertisement. The
-/// resume loader still authenticates the full cached body against the root.
 pub fn has_complete_slot(slot: &impl BootMedia, stage: CachedStage) -> bool {
     let mut bytes = [0; STAGE_CACHE_HEADER_LEN];
     if slot.read_at(0, &mut bytes).ok() != Some(bytes.len()) {
@@ -178,11 +140,6 @@ pub fn has_complete_slot(slot: &impl BootMedia, stage: CachedStage) -> bool {
         .is_some_and(|end| end <= slot.size() as u64)
 }
 
-/// Load a stage from a validated slot through the standard verified loader.
-///
-/// `slot_media` spans the whole slot (header included). Returns `None` when
-/// the slot holds no usable body or the cached bytes fail verification; the
-/// resume path treats that as fatal.
 pub fn load_from_slot(
     slot_media: &impl BootMedia,
     stage: CachedStage,
@@ -196,16 +153,12 @@ pub fn load_from_slot(
     }
     let header = valid_header(&header, stage)?;
     let stored = usize::try_from(header.stored_size.get()).ok()?;
-    // The slot must hold exactly the body the authenticated descriptor names:
-    // this is what makes a flash update while suspended fail closed.
     if header.stored_size.get() != descriptor.stored_size
         || header.loaded_size.get() != descriptor.loaded_size
     {
         return None;
     }
     let body = SubRegion::new(slot_media, STAGE_CACHE_HEADER_LEN, stored)?;
-    // The cached body lives at slot offset zero; every other descriptor field
-    // (digests, sizes, load address) still comes from the authenticated root.
     let mut cached = *descriptor;
     cached.offset = 0;
     // SAFETY: the caller supplies trusted slot geometry and the same memory
@@ -215,8 +168,6 @@ pub fn load_from_slot(
     unsafe { load_bootstrap(&body, &cached, policy, codec, &Measurement::NONE) }.ok()
 }
 
-/// Load a cached data blob (such as `smm.bin`) from a validated slot into
-/// `output`, re-authenticating its digests against `descriptor`.
 pub fn load_into_slot(
     slot_media: &impl BootMedia,
     stage: CachedStage,

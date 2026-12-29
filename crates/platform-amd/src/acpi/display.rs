@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A display function's outputs and its panel's brightness levels for the
-//! OS.
 extern crate alloc;
 use alloc::{vec, vec::Vec};
 use fstart_acpi::{
@@ -9,11 +7,7 @@ use fstart_acpi::{
     aml_linker::{device_vec, scope_vec},
 };
 
-/// For the display function at the ACPI path `gpu`: `_DOD` with the IDs
-/// of its `outputs`, and the built-in panel `LCD_` at the output address
-/// `panel` with its `_BCL`: the brightness on external power (`ac`) and on
-/// battery (`dc`), then every one of the `levels` the panel takes, in
-/// percent.
+/// Emit `_DOD` and `LCD_._BCL` (`ac`, `dc`, `levels` in percent) under `gpu`.
 pub fn panel(
     gpu: &str,
     outputs: &[u32],

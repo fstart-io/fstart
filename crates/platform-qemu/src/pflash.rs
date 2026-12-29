@@ -113,7 +113,6 @@ unsafe fn ram_probe_cfi(base: usize) -> usize {
     write_buf_size
 }
 
-/// RAM-resident 4 KiB sector erase leaf.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".ramcode"))]
 #[inline(never)]
 unsafe fn ram_erase_sector(base: usize, offset: u32) -> RamOpStatus {
@@ -166,7 +165,6 @@ unsafe fn ram_program_buffered(
     }
 }
 
-/// RAM-resident single-byte program leaf.
 #[cfg_attr(target_os = "none", unsafe(link_section = ".ramcode"))]
 #[inline(never)]
 unsafe fn ram_program_byte(base: usize, offset: u32, byte: u8) -> RamOpStatus {
@@ -178,7 +176,6 @@ unsafe fn ram_program_byte(base: usize, offset: u32, byte: u8) -> RamOpStatus {
     }
 }
 
-/// QEMU `pflash_cfi01` memory-mapped CFI NOR flash.
 pub struct Pflash {
     base: usize,
     size: u32,
@@ -217,7 +214,6 @@ impl Pflash {
         unsafe { read8((self.base + offset as usize) as *const u8) }
     }
 
-    /// Read-only [`BootMedia`] handle over this pflash window.
     #[must_use]
     pub const fn reader(&self) -> PflashReader {
         PflashReader {
@@ -227,7 +223,6 @@ impl Pflash {
     }
 }
 
-/// Read-only [`BootMedia`] view of a `pflash_cfi01` window.
 #[derive(Clone, Copy)]
 pub struct PflashReader {
     base: usize,

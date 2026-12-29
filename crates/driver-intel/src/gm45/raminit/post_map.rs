@@ -1,6 +1,3 @@
-//! Cold DDR3 post-map programming from coreboot gm45/raminit.c, thermal.c and igd.c.
-//! This does not attest DRAM integrity or initialize a display pipeline/VBT.
-
 use super::super::regs::{
     CapidHigh, Channel, Deven, Drc1, FsbClock, FsbThermalCtrl, Ggc, Gm49Ctrl, GmchVariant, IgdGate,
     IgdIndex, MchBar, PegGate, ThermCtrl0, ThermalCfg, ThermalCtrl, vco_table_index,
@@ -89,7 +86,6 @@ register_structs! {
     }
 }
 
-/// Validated post-map graphics plan computed during preflight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GraphicsPlan {
     Discrete {
@@ -125,7 +121,6 @@ fn validate_variant(
     Ok(variant)
 }
 
-// thermal.c: four words per populated channel, indexed by width, density and speed.
 fn thermal_words(clock: MemClock, width: ChipWidth, density: u8) -> Option<[u32; 4]> {
     let words = match (clock, width, density) {
         (MemClock::Mhz533, ChipWidth::X16, _) => [0x0d0b0403, 0x060d, 0x2d0b221a, 0xc779956e],

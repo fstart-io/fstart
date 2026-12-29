@@ -91,7 +91,6 @@ pub fn engines(
         .collect())
 }
 
-/// The descriptor of a returned engine.
 fn descriptor<'a>(
     engine: &FwEngine,
     descriptors: &'a [Descriptor],

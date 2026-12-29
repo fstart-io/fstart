@@ -1,14 +1,7 @@
-//! Intel GM45 (Cantiga) domain types, host-bridge PCI layout, and typed BAR
-//! register descriptors (`MchBar`, `DmiBar`, `EpBar`).
-
 use fstart_core::mmio::{BarReg, MmioReadWrite, MmioRegister, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_pci::pci_type0_config;
 use tock_registers::register_bitfields;
-
-// ---------------------------------------------------------------------------
-// Chipset domain types
-// ---------------------------------------------------------------------------
 
 /// Supported GM45 silicon steppings (host bridge PCI revision ID, offset 0x08).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,7 +37,6 @@ impl Stepping {
     }
 }
 
-/// Supported GM45 FSB clock speeds (MHz).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum FsbClock {
     Mhz667,
@@ -80,7 +72,6 @@ impl FsbClock {
     }
 }
 
-/// Supported Penryn/Core2 package core counts on GM45.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CpuCores {
     Single,
@@ -104,7 +95,6 @@ impl CpuCores {
     }
 }
 
-/// Memory controller channel selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum Channel {
@@ -124,7 +114,6 @@ impl Channel {
     }
 }
 
-/// GM45 family chipset variant decoded from CAPID0+4 (`capid_high`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum GmchVariant {
@@ -187,10 +176,6 @@ pub(crate) fn vco_table_index(hpll_vco: u8) -> Result<usize, ServiceError> {
         _ => Err(ServiceError::HardwareError),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Host bridge PCI config (00:00.0)
-// ---------------------------------------------------------------------------
 
 register_bitfields![u8,
     /// TPM locality-0 access register (0xfed4_0000, 8-bit).
@@ -281,10 +266,6 @@ pci_type0_config! {
         (0xf1 => @END),
     }
 }
-
-// ---------------------------------------------------------------------------
-// MCHBAR bitfields and typed window (16 KiB)
-// ---------------------------------------------------------------------------
 
 register_bitfields![u16,
     /// SDVO control (MCHBAR 0x0040, 16-bit).
@@ -804,8 +785,6 @@ register_bitfields![u32,
     ]
 ];
 
-/// Where the DMA remapping units are mapped: `post_dram_iommu` programs these
-/// bases and the DMAR table reports them.
 pub(crate) mod remap {
     /// HD Audio (00:1b.0).
     pub(crate) const VC1: u32 = 0xfed9_0000;
@@ -817,7 +796,6 @@ pub(crate) mod remap {
     pub(crate) const VC0: u32 = 0xfed9_3000;
 }
 
-/// Bounded 16 KiB GM45 MCHBAR accessor with typed register descriptors.
 #[derive(Clone, Copy)]
 pub(crate) struct MchBar(MmioWindow);
 
@@ -837,7 +815,6 @@ impl MchBar {
         self.0.reg(reg)
     }
 
-    // Singleton MCHBAR registers.
     pub(crate) const IOMMU_ME: BarReg<u32, RemapBar::Register> = BarReg::new(0x0010);
     pub(crate) const IOMMU_GFX: BarReg<u32, RemapBar::Register> = BarReg::new(0x0018);
     pub(crate) const IOMMU_VC0: BarReg<u32, RemapBar::Register> = BarReg::new(0x0020);
@@ -949,7 +926,6 @@ impl MchBar {
     pub(crate) const WRITE_IO2: BarReg<u32> = BarReg::new(0x1590);
     pub(crate) const WRITE_IO3: BarReg<u32> = BarReg::new(0x1594);
 
-    // Indexed per-channel register descriptors.
     pub(crate) const fn drb(ch: Channel, pair: usize) -> BarReg<u32> {
         assert!(pair < 2);
         BarReg::new(0x1200 + ch.stride() + (pair as u32) * 4)
@@ -1079,10 +1055,6 @@ impl MchBar {
     }
 }
 
-// ---------------------------------------------------------------------------
-// DMIBAR / EPBAR bitfields and typed windows (4 KiB each)
-// ---------------------------------------------------------------------------
-
 register_bitfields![u16,
     /// DMIBAR link control 2 (DMIBAR 0x0204, 16-bit).
     pub DmiLinkCtl2 [
@@ -1182,7 +1154,6 @@ register_bitfields![u32,
     ]
 ];
 
-/// Bounded 4 KiB GM45 DMIBAR accessor.
 #[derive(Clone, Copy)]
 pub(crate) struct DmiBar(MmioWindow);
 
@@ -1239,7 +1210,6 @@ impl DmiBar {
     pub(crate) const F14: BarReg<u32, DmiF14::Register> = BarReg::new(0x0f14);
 }
 
-/// Bounded 4 KiB GM45 EPBAR accessor.
 #[derive(Clone, Copy)]
 pub(crate) struct EpBar(MmioWindow);
 

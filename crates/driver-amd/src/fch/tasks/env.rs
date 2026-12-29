@@ -29,7 +29,6 @@ impl PowerFailState {
         fstart_options::Choice::new(2, "Last state"),
     ];
 
-    /// The option value ([`Self::CHOICES`]).
     pub const fn option(self) -> u32 {
         match self {
             Self::Off => 0,
@@ -63,7 +62,6 @@ pub fn restore_ac_power(hw: &impl FchHw, state: PowerFailState) {
     );
 }
 
-/// Policy of [`hw_acpi`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EnvPolicy {
     pub power_fail: PowerFailState,
@@ -182,7 +180,6 @@ pub(crate) fn smbus_function(hw: &impl FchHw, b10: u8, b11: u8) {
 
 pub(crate) fn uart_and_mux(hw: &impl FchHw) {
     uart::env(hw);
-    // IOMUX 59h = 1 (pin 89 function 1).
     hw.acpi().write8(IOMUX + 0x59, 1);
 }
 
@@ -228,8 +225,6 @@ mod tests {
         assert_eq!(hw.acpi.get(PM + 0x3c, 2), 0, "Rome only");
     }
 
-    /// Rome's af5f: the board's spread with the internal clock, none with
-    /// an external one.
     #[test]
     fn rome_spread_follows_policy_and_strap() {
         let on = EnvPolicy {

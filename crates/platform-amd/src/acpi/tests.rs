@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The tables of the die SoCs as their flow fills the inputs
-//! ([`crate::noncar::acpi`]): routing, MADT, IVRS, NUMA, the DSDT through
-//! `iasl` and `acpiexec` when they are installed. SP3's are
-//! `crate::sp3::acpi`'s tests; a board pins its own table set.
 extern crate std;
 
 use core::ops::RangeInclusive;
@@ -19,7 +15,6 @@ use crate::zeppelin::acpi::ACPI;
 
 static IO: RangeInclusive<u16> = 0..=0xffff;
 
-/// A root bridge with the I/O window `io` and the MMIO windows `mmio`.
 pub(crate) fn pci_root(
     buses: RangeInclusive<u8>,
     io: &RangeInclusive<u16>,
@@ -30,7 +25,6 @@ pub(crate) fn pci_root(
     let size = |range: &RangeInclusive<u64>| range.end() - range.start() + 1;
     let (ports, ecam) = (u64::from(*io.start())..=u64::from(*io.end()), 0xf000_0000);
     let primary = |size: u64| if *buses.start() == 0 { size } else { 0 };
-    // PCI devices get the ports above the legacy ones.
     let pci = (*ports.start()).max(0x1000);
     let root = PciRoot::new(
         PciRootInfo {
@@ -39,8 +33,6 @@ pub(crate) fn pci_root(
             bus_start: *buses.start(),
             bus_end: *buses.end(),
         },
-        // The die with bus 0 has the legacy I/O and VGA memory routed
-        // to it and owns the ECAM window of its 128 buses.
         [Forwarded.io(0, primary(0x1000))]
             .into_iter()
             .chain([Window.io(pci, (ports.end() + 1).saturating_sub(pci))])
@@ -58,7 +50,6 @@ pub(crate) fn pci_root(
 const MMIO: [RangeInclusive<u64>; 2] =
     [0xe000_0000..=0xefff_ffff, 0x100_0000_0000..=0x1ff_ffff_ffff];
 
-/// An IOMMU with an EFR.
 const IOMMU: Iommu = Iommu {
     base: 0,
     capability: 1 << 27 | 0x0003_000f,
@@ -77,7 +68,6 @@ const PCI: PciRootInfo = PciRootInfo {
     bus_end: 127,
 };
 
-/// The two dies of an SP4.
 fn dies(numa: bool) -> [RootBridgeAcpi<'static>; 2] {
     [0u8, 1].map(|die| {
         let iommu = Iommu {
@@ -94,7 +84,6 @@ fn dies(numa: bool) -> [RootBridgeAcpi<'static>; 2] {
     })
 }
 
-/// EPYC 3151 P-states: 2.7, 1.9 and 1.2 GHz.
 fn power() -> power::Power<'static> {
     static PSTATES: std::sync::LazyLock<[power::Pstate; 3]> = std::sync::LazyLock::new(|| {
         [(0, 0x6c, 8), (1, 0x98, 0x10), (2, 0x60, 0x10)].map(|(i, fid, did)| {
@@ -113,7 +102,6 @@ fn power() -> power::Power<'static> {
     }
 }
 
-/// The inputs as [`crate::noncar::acpi::install`] fills them.
 pub(crate) fn inputs<'a>(
     soc: &'a SocAcpi,
     cpus: &'a [Cpu],
@@ -146,13 +134,11 @@ pub(crate) fn inputs<'a>(
     }
 }
 
-/// The tables of an SP4 with `board`'s part.
 fn tables(board: &Board) -> Tables {
     let (dies, cpus) = (dies(false), cpus(&[0, 1, 8, 9, 2, 3], false));
     build(&inputs(&ACPI, &cpus, &dies, board)).unwrap()
 }
 
-/// The `_PRT` packages after `name`: (address, pin, GSI).
 fn prt_of(aml: &[u8], name: &[u8; 4]) -> Vec<(u64, u64, u64)> {
     let start = aml.windows(4).position(|w| w == name).unwrap();
     let prt = start + aml[start..].windows(4).position(|w| w == b"_PRT").unwrap();
@@ -191,7 +177,6 @@ fn prt_of(aml: &[u8], name: &[u8; 4]) -> Vec<(u64, u64, u64)> {
         .collect()
 }
 
-/// The (pin, GSI) of a bridge `_PRT`.
 fn bridge_prt(aml: &[u8], name: &[u8; 4]) -> Vec<(u64, u64)> {
     prt_of(aml, name)
         .into_iter()
@@ -199,8 +184,6 @@ fn bridge_prt(aml: &[u8], name: &[u8; 4]) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Where the device `PCIn` starts: its last occurrence (the first ones
-/// are `\_PIC`'s and the wake GPE's paths).
 fn device(aml: &[u8], name: &[u8; 4]) -> usize {
     aml.windows(4).rposition(|w| w == name).unwrap()
 }
@@ -301,9 +284,6 @@ fn root_prt_has_the_fch_interrupts_on_die_0_and_the_bridges_own() {
     assert_eq!(root1[10..], [(0x7_ffff, 0, 76), (0x8_ffff, 0, 64)]);
 }
 
-/// The RS root complex's event collector (00.3, INTA) on pin 1 of its
-/// IOS's IOAPIC, first in the `_PRT` of every root bridge, as in Genoa's,
-/// Siena's and Turin's vendor DSDTs.
 #[test]
 fn the_rs_event_collector_interrupts_on_pin_1_of_every_root_bridge() {
     let (dies, cpus) = (dies(false), cpus(&[0, 1], false));
@@ -345,9 +325,6 @@ fn bridge_prts_route_through_the_nbio_ioapic_of_their_die() {
     );
 }
 
-/// The I/O an eSPI EC owns is its own devices', not the FCH's: SYSR
-/// leaves out the ranges it forwards there (Vilboz: the ACPI EC ports and
-/// the memory map at 0x900), and keeps the rest.
 #[test]
 fn the_fch_reserves_no_io_a_board_peripheral_owns() {
     let root = [root_bridge(
@@ -382,7 +359,6 @@ fn the_fch_reserves_no_io_a_board_peripheral_owns() {
     assert!(vilboz.contains(&0x67) && vilboz.contains(&0x80));
 }
 
-/// Picasso has one root bridge with the bridges of its routing table.
 #[test]
 fn picasso_routes_its_internal_bridges() {
     let root = [root_bridge(
@@ -547,7 +523,6 @@ fn ivrs_has_both_dies_with_their_buses_and_the_madt_ioapic_ids() {
     assert_eq!(blocks(&table), [(0x10, 0x0002), (0x11, 0x0002)]);
 }
 
-/// The ACPI-only eMMC of a Picasso board gets an IVHD 40h entry.
 #[test]
 fn an_acpi_only_emmc_has_its_ivhd_entry() {
     let root = [root_bridge(
@@ -587,8 +562,6 @@ fn an_acpi_only_emmc_has_its_ivhd_entry() {
     assert!(build(&with).unwrap().dsdt.windows(4).any(|w| w == b"MMC0"));
 }
 
-/// A SoC's ACPI-only requester goes to the IOMMU of the die with the FCH
-/// as it was given: the builder knows no HID and infers no PCI address.
 #[test]
 fn soc_requesters_go_to_the_fch_die() {
     let requester = DeviceEntry::AcpiHid {
@@ -649,9 +622,6 @@ fn fixed_device_irq_polarity_survives_platform_assembly() {
     );
 }
 
-/// The FCH GPIO controller and I2C controller 2 with a touchpad and
-/// a HID-over-I2C alternative, as a Picasso board describes them, and a
-/// device that wakes the system with its interrupt.
 fn fch_devices() -> Vec<u8> {
     use crate::board::i2c::{Bus, Device, GpioInterrupt};
     use fstart_driver_amd::fch::{aml, gpio::Trigger, i2c};
@@ -697,7 +667,6 @@ fn fch_devices() -> Vec<u8> {
     aml
 }
 
-/// Assemble the table set and disassemble the DSDT with `iasl`.
 #[test]
 fn dsdt_disassembles() {
     let board = Board {
@@ -813,8 +782,6 @@ fn dsdt_disassembles() {
     );
 }
 
-/// Two dies as NUMA nodes: SRAT, MSCT, SLIT and the root bridges'
-/// proximity.
 #[test]
 fn two_dies_are_two_domains() {
     let (dies, cpus) = (dies(true), cpus(&[0, 1, 0x10, 0x11], true));
@@ -849,8 +816,6 @@ fn two_dies_are_two_domains() {
     assert_eq!(tables.dsdt.windows(4).filter(|w| w == b"_PXM").count(), 2);
 }
 
-/// A hexadecimal digit names sixteen root bridges and their motherboard
-/// resources; the DSDT takes no more than it can name.
 #[test]
 fn a_hex_digit_names_sixteen_root_bridges() {
     use fstart_pci::PciRole::{Own, Window};
@@ -891,8 +856,6 @@ fn a_hex_digit_names_sixteen_root_bridges() {
     assert!(build(&inputs(&ACPI, &cpus, &seventeen, &board)).is_err());
 }
 
-/// A root bridge on segment 1 gets `_SEG` 1 and its own MCFG allocation,
-/// and a root bridge past `MAX_PCI_SEGMENTS` is refused.
 #[test]
 fn a_root_bridge_names_its_pci_segment() {
     let pci = PciRootInfo { segment: 1, ..PCI };
@@ -940,8 +903,6 @@ fn a_root_bridge_names_its_pci_segment() {
     assert!(build(&self::inputs(&ACPI, &cpus, &bad, &board)).is_err());
 }
 
-/// The table with `signature`: the first match whose length and
-/// checksum hold (the DSDT names devices like tables).
 fn signature<'a>(tables: &'a [u8], signature: &[u8; 4]) -> &'a [u8] {
     (0..tables.len().saturating_sub(8))
         .filter(|&at| &tables[at..at + 4] == signature)

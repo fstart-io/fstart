@@ -1,4 +1,3 @@
-//! DDR3 mode registers, JEDEC reset sequencing and exit from self-refresh.
 use super::{
     Error, MchBar, mc,
     reut::{self, Calibration},
@@ -24,7 +23,6 @@ pub const fn rtt_nom(ohms: u16) -> Option<u16> {
 /// RTT_NOM values in order of rising power. RTT_WR has the first three.
 pub(super) const RTT_OHMS: [u16; 6] = [0, 120, 60, 40, 30, 20];
 
-/// Values by MR number, channel and physical slot; reused after training.
 #[derive(Default, Clone, Copy)]
 pub struct ModeRegisters(pub [[[u16; 2]; 2]; 4]);
 impl ModeRegisters {

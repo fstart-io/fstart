@@ -62,17 +62,14 @@ fn log_macros_frame_plain_escaped_and_formatted_records() {
     assert_eq!(console.take_output(), "[WARN ] line1\r\nline2\r\n");
     assert_eq!(console.take_flushes(), 1);
 
-    // Single literal containing escaped braces must still go through ufmt.
     fstart_log::error!("{{braced}}");
     assert_eq!(console.take_output(), "[ERROR] {braced}\r\n");
     assert_eq!(console.take_flushes(), 1);
 
-    // Formatted records emit tag, formatted body, CRLF, and flush once.
     fstart_log::info!("n={} addr={}", 42u32, Hex(0x1a));
     assert_eq!(console.take_output(), "[INFO ] n=42 addr=0x1a\r\n");
     assert_eq!(console.take_flushes(), 1);
 
-    // Filtered levels emit nothing and do not evaluate arguments.
     unsafe { fstart_log::set_max_level(Level::Warn) };
     let mut evaluated = false;
     fstart_log::info!("skipped {}", {

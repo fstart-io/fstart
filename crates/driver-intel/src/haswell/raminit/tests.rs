@@ -238,7 +238,6 @@ fn mpll_checks_idle_and_existing_lock_before_any_request() {
     m.write32(0x5e00, req | (1 << 31));
     assert_eq!(init(Some(saved)), Err(Error::PllBusy));
     assert_eq!(m.read32(0x5e00), req | (1 << 31));
-    // An initially idle request that never completes is not a rejected bin.
     m.write32(0x5e00, 0);
     m.write32(0x5e04, 0);
     assert_eq!(init(Some(saved)), Err(Error::PllBusy));
@@ -334,7 +333,6 @@ fn command_rejection_is_channel_local_and_exit_zq_errors_are_tolerated() {
         assert_eq!(u32::from(bad), failed);
         for ch in 0..2 {
             let word = reut::read_qword(m, mc(0x41c0, ch));
-            // Good channel reached ZQ_INIT; rejected channel stopped at MR2.
             assert_eq!(
                 REUT_PAT_CADB_PROG::CMD.read(word),
                 if failed & (1 << ch) == 0 { 6 } else { 0 }
@@ -342,14 +340,12 @@ fn command_rejection_is_channel_local_and_exit_zq_errors_are_tolerated() {
         }
         assert_eq!(ddr3::exit_selfrefresh(m, &t, false), Ok(()));
     }
-    // An error ends the wait as in coreboot; exit ZQ_LONG errors only warn.
     m.write32(0x4804, 3);
     assert_eq!(
         reut::zq(m, &t, 1, reut::Calibration::Long),
         Err(Error::Reut)
     );
     assert_eq!(ddr3::exit_selfrefresh(m, &t, false), Ok(()));
-    // Neither done nor error: the controller is stuck.
     m.write32(0x4804, 0);
     assert_eq!(ddr3::exit_selfrefresh(m, &t, false), Err(Error::Timeout));
 }
@@ -461,9 +457,7 @@ fn gdxc_clear_and_lock_clears_trace_regs_and_locks_ocla() {
     for off in [0x10u32, 0x14, 0x18, 0x20, 0x28] {
         assert_eq!(win.read32(off), 0, "GDXC offset {off:#x} should be cleared");
     }
-    // MPCOHTRK_GDXC_OCLA_ADDRESS_HI has only LOCK (bit 2) set.
     assert_eq!(win.read32(0x24), 1 << 2);
-    // Unrelated GDXC registers remain untouched.
     assert_eq!(win.read32(0x00), 0xffff_ffff);
     assert_eq!(win.read32(0x2c), 0xffff_ffff);
 }
@@ -484,7 +478,6 @@ fn memory_map_without_igd_and_invalid_inputs() {
     );
     assert_eq!(m.remap, Some((4096, 6143)));
     assert_eq!(m.touud, 6144);
-    // Non-power-of-two TSEG, DPR > 255, ME > TOM, and TOM > 512 GiB fail cleanly.
     assert_eq!(
         MemoryMap::compute(4096, Reservations { tseg: 6, ..r }, false),
         Err(Error::InvalidMap)
@@ -509,7 +502,6 @@ fn mchbar_accessors_rcomp_and_io_reset_on_host_buffer() {
     let m = host_mch(&mut aperture);
     assert_eq!(m.window().size() as usize, crate::haswell::MCHBAR_SIZE);
 
-    // 8/16/32/64-bit accessors and RMW helpers.
     m.write8(0x10, 0x5a);
     assert_eq!(m.read8(0x10), 0x5a);
     m.write16(0x12, 0xcafe);
@@ -524,18 +516,15 @@ fn mchbar_accessors_rcomp_and_io_reset_on_host_buffer() {
     m.write64(0x20, 0x0123_4567_89ab_cdef);
     assert_eq!(m.read64(0x20), 0x0123_4567_89ab_cdef);
 
-    // wait_for_first_rcomp: times out when bit 16 is clear, succeeds when set.
     assert_eq!(wait_for_first_rcomp_timeout(m, 1), Err(Error::Timeout));
     m.write32(0x5084, 1 << 16);
     assert_eq!(wait_for_first_rcomp(m), Ok(()));
 
-    // io_reset: sets RESET_IO preserving other bits in 0x5030, succeeds once cleared.
     let reset = MC_INIT_STATE_G::RESET_IO::SET.value;
     m.write32(0x5030, 0x0000_0081);
     let res = io_reset_with(m, |done| {
         assert!(!done());
         assert_eq!(m.read32(0x5030), 0x0000_0081 | reset);
-        // Simulate hardware self-clearing RESET_IO.
         m.clrbits32(0x5030, reset);
         assert!(done());
         Ok(())
@@ -543,7 +532,6 @@ fn mchbar_accessors_rcomp_and_io_reset_on_host_buffer() {
     assert_eq!(res, Ok(()));
     assert_eq!(m.read32(0x5030), 0x0000_0081);
 
-    // io_reset timeout path when RESET_IO remains stuck.
     assert_eq!(io_reset_with(m, |done| poll(done, 1)), Err(Error::Timeout));
     assert_eq!(m.read32(0x5030), 0x0000_0081 | reset);
 }
@@ -555,19 +543,16 @@ fn save_restore_round_trips_every_training_register() {
         let m = host_mch(&mut aperture);
         let offsets = save_restore::offsets(bdw);
 
-        // Seed every saved register with a unique deterministic pattern.
         for (i, off) in offsets.iter().enumerate() {
             if let Some(off) = *off {
                 m.write32(off, 0xa500_0000 | (i as u32) | (off << 12));
             }
         }
-        // Also mark a non-saved register (0x4298 is regenerated, not saved).
         m.write32(0x4298, 0x1122_3344);
 
         let mut saved = save_restore::TrainingRegisters::EMPTY;
         saved.capture(m, bdw);
 
-        // Corrupt every saved register and update the non-saved register.
         for off in offsets.iter().flatten() {
             m.write32(*off, 0xdead_beef);
         }
@@ -597,7 +582,6 @@ fn wdb_and_reut_program_host_mchbar_registers() {
     let mut aperture = [0u64; crate::haswell::MCHBAR_SIZE / 8];
     let m = host_mch(&mut aperture);
 
-    // WDB setup programs LFSR seeds, LMN mux config, and clears LDAT SDAT.
     wdb::setup(m, &t);
     let expected_lmn = (REUT_PAT_CL_MUX_LMN::EN_SWEEP_FREQ::SET
         + REUT_PAT_CL_MUX_LMN::L_COUNTER.val(1)
@@ -613,7 +597,6 @@ fn wdb_and_reut_program_host_mchbar_registers() {
         assert_eq!(m.read32(mc(0x4048, ch)), 0xa10ca1);
     }
 
-    // Cleanup LFSR uses fixed cleanup seeds; fixed_pattern writes LDAT line.
     wdb::program_lfsr(m, &t, true);
     assert_eq!(m.read32(mc(0x4054, 0)), 0xaaaaaa);
     assert_eq!(m.read32(mc(0x4058, 0)), 0xcccccc);
@@ -626,7 +609,6 @@ fn wdb_and_reut_program_host_mchbar_registers() {
         (LDAT_PDAT::FAST_ADDR.val(3) + LDAT_PDAT::CMD_B.val(8)).value
     );
 
-    // REUT MRS with address mirroring on channel 1 rank 0, plus bitlane_errors.
     t.mirrored[1] = 1;
     m.write32(0x4804, 3 << 16);
     reut::mrs(m, &t, 0, 1, 1, 0x00a8).unwrap();
@@ -648,7 +630,6 @@ fn wdb_and_reut_program_host_mchbar_registers() {
 fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
     use zerocopy::IntoBytes;
 
-    // 1. BootMode selection matrix: S3 vs Warm vs Fast vs Cold.
     let s3_ready = BootState::from_pmcon(0xa0, true, false);
     assert_eq!(s3_ready.select(true, false), Ok(BootMode::S3));
     assert_eq!(s3_ready.select(true, true), Ok(BootMode::S3));
@@ -665,7 +646,6 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
         Err(Error::ResumeRequiresReset)
     );
 
-    // Non-S3 with self-refresh: Warm if cache valid & not early_reset/cpu_replaced.
     let warm = BootState::from_pmcon(0xa0, false, false);
     assert_eq!(warm.select(true, false), Ok(BootMode::Warm));
     assert_eq!(warm.select(true, true), Ok(BootMode::Cold));
@@ -675,7 +655,6 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
         Ok(BootMode::Cold)
     );
 
-    // Non-S3 without self-refresh: Fast if cache valid, Cold otherwise.
     let fast = BootState::from_pmcon(0x00, false, false);
     assert_eq!(fast.select(true, false), Ok(BootMode::Fast));
     assert_eq!(fast.select(true, true), Ok(BootMode::Fast));
@@ -685,7 +664,6 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
         Ok(BootMode::Cold)
     );
 
-    // 2. Cache frame serialization and invalidation checks.
     let d = fixture(HYNIX);
     let mut frame = flow::Frame::EMPTY;
     let t = collect(
@@ -713,7 +691,6 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
     assert_eq!(mrs.0[2][0][0], 0x0408);
     assert_eq!(regs_bytes.len(), save_restore::WORDS * 4);
 
-    // Restoring serialized register payload recovers captured MMIO state.
     let mut replayed = save_restore::TrainingRegisters::EMPTY;
     replayed.as_mut_bytes().copy_from_slice(regs_bytes);
     m.write32(0x4000, 0);
@@ -721,13 +698,11 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
     unsafe { replayed.restore(m, false) };
     assert_eq!(m.read32(0x4000), 0x1986_716b);
 
-    // Wrong length (truncated or oversized) is rejected.
     assert!(frame.accept(&blob[..CACHE_BYTES - 1], &t, 0).is_none());
     let mut oversized = [0u8; CACHE_BYTES + 1];
     oversized[..CACHE_BYTES].copy_from_slice(&blob);
     assert!(frame.accept(&oversized, &t, 0).is_none());
 
-    // Mutating magic, key, SPD, or tCK invalidates the cache.
     for off in [
         core::mem::offset_of!(flow::Frame, magic),
         core::mem::offset_of!(flow::Frame, key) + 15,
@@ -741,7 +716,5 @@ fn mrc_cache_serialization_invalidation_and_boot_mode_matrix() {
         );
         blob[off] ^= 0x01;
     }
-    // Mutating saved register bytes alone stays structurally accepted (payload integrity
-    // is verified by the persistent store's MAC/checksum layer before raminit).
     assert!(frame.accept(&blob, &t, 0).is_some());
 }

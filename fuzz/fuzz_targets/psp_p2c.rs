@@ -6,7 +6,6 @@ use fstart_driver_amd::psp::command::P2C_BUFFER_SIZE;
 use fstart_driver_amd::psp::p2c::{self, SpiNv, SpiTarget};
 use libfuzzer_sys::fuzz_target;
 
-/// The mailbox's dwords, and the canary behind them.
 const DWORDS: usize = P2C_BUFFER_SIZE as usize / 4;
 const CANARY: u32 = 0x5afe_c0de;
 /// Where a request has its data, from its size on.
@@ -14,7 +13,6 @@ const DATA: usize = 40;
 
 struct Flash {
     bytes: Vec<u8>,
-    /// Longest transfer the mailbox has room for.
     limit: usize,
 }
 

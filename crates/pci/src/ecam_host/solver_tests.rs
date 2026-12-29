@@ -673,10 +673,6 @@ fn packing_a_dense_bus_is_linear() {
     assert!(many < 4 * few && many < 64 * 720, "{few} {many}");
 }
 
-// -----------------------------------------------------------------------
-// Against a brute-force oracle
-// -----------------------------------------------------------------------
-
 /// A tiny topology: the pools, the bridges (parent, prefetchable window)
 /// in parents-first order, and memory BARs (bus: `None` the root bus,
 /// 64-bit, prefetchable, size).

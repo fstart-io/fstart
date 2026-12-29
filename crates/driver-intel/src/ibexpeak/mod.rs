@@ -1,17 +1,3 @@
-//! Intel 5 Series / 3400 Series chipset (Ibex Peak) PCH.
-//!
-//! A port of coreboot `southbridge/intel/ibexpeak` plus the
-//! `southbridge/intel/common` pieces it selects. The PCH pairs with the
-//! Ironlake uncore of Arrandale/Clarkdale CPUs over DMI; its register model
-//! is the ICH9/ICH10 one with the rate-matching USB hubs, the ME interface
-//! and the PCH display link added, so the shared ICH helpers
-//! ([`gpio_ich`](crate::southbridge::gpio_ich), [`pmio_ich`],
-//! [`smbus`](crate::southbridge::smbus), [`hda`](crate::southbridge::hda),
-//! [`smi`](crate::southbridge::smi)) carry over unchanged.
-//!
-//! Board wiring (GPIOs, USB port currents, decodes, codec verbs, the
-//! disabled functions) is configuration; nothing here is board-specific.
-
 mod acpi;
 mod early;
 pub mod me;
@@ -31,7 +17,6 @@ use fstart_core::services::ServiceError;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, ecam};
 use regs::{IbexPeakLpcConfig, RcbaRegs};
 
-/// Fixed southbridge resources (coreboot `pch.h` and Kconfig defaults).
 pub const DEFAULT_RCBA: u64 = 0xfed1_c000;
 pub const DEFAULT_PMBASE: u16 = 0x0500;
 /// Behind the 128 bytes at [`DEFAULT_PMBASE`]. The 128 bytes at ICH7's 0x480
@@ -39,13 +24,10 @@ pub const DEFAULT_PMBASE: u16 = 0x0500;
 pub const DEFAULT_GPIOBASE: u16 = 0x0580;
 pub const DEFAULT_SMBUS_BASE: u16 = 0x0400;
 pub const DEFAULT_HECIBAR: u32 = 0xfed1_7000;
-/// coreboot `SMBUS_SLAVE_ADDR`.
 pub const SMBUS_SLAVE_ADDR: u8 = 0x24;
 pub(crate) const HPET_BASE: usize = 0xfed0_0000;
 pub(crate) const IOAPIC_BASE: usize = 0xfec0_0000;
 
-/// USB port drive strength, an index into the EDS current table
-/// (coreboot `enum current_lookup_idx`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsbCurrent {
     F57,
@@ -61,7 +43,6 @@ pub enum UsbCurrent {
 }
 
 impl UsbCurrent {
-    /// The USBIRx current setting (coreboot `early_usb_init()` table).
     #[must_use]
     pub const fn setting(self) -> u32 {
         match self {
@@ -79,7 +60,6 @@ impl UsbCurrent {
     }
 }
 
-/// One of the 14 USB 2.0 ports (coreboot `struct southbridge_usb_port`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbPort {
     pub enabled: bool,
@@ -110,7 +90,6 @@ impl UsbPort {
 
 pub use crate::southbridge::options::SataMode;
 
-/// SATA 1 policy (coreboot `sata_port_map`, `sata_interface_speed_support`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataConfig {
     pub mode: SataMode,
@@ -121,8 +100,6 @@ pub struct SataConfig {
     pub interface_speed: u8,
 }
 
-/// PCH PCI functions a board can disable (coreboot devicetree `off`),
-/// hidden through the function-disable registers (`pch_disable_devfn()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PchFunction {
     Mei1,
@@ -143,7 +120,6 @@ pub enum PchFunction {
 }
 
 impl PchFunction {
-    /// Bus-0 device and function.
     #[must_use]
     pub const fn devfn(self) -> u8 {
         use regs::dev;
@@ -166,7 +142,6 @@ impl PchFunction {
     }
 }
 
-/// Ibex Peak policy: chipset defaults plus the board's wiring.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelIbexPeakConfig {
     pub rcba: u64,
@@ -179,38 +154,26 @@ pub struct IntelIbexPeakConfig {
     /// Desktop (Clarkdale/Lynnfield) rather than mobile CIR programming
     /// (coreboot `IRONLAKE_DESKTOP` passed to `pch_setup_cir()`).
     pub desktop: bool,
-    /// GPIO pad configuration (coreboot `mainboard_gpio_map`).
     pub gpio: GpioConfig,
     pub gpi_routing: [GpiRoute; 16],
     /// GPE0_EN (PMBASE+0x28).
     pub gpe0_en: u32,
     pub alt_gp_smi_en: u16,
-    /// LPC generic I/O decodes (GEN1..4_DEC).
     pub lpc_generic_io: ConstVec<LpcGenericIoDecode, 4>,
     pub sata: Option<SataConfig>,
-    /// The 14 USB ports' enable, drive current and over-current pin.
     pub usb_ports: [UsbPort; 14],
     pub hda: Option<HdaConfig>,
-    /// PCIe root ports with an ExpressCard-style hot-plug slot.
     pub pcie_hotplug: [bool; 8],
-    /// Devicetree-disabled functions.
     pub disabled: ConstVec<PchFunction, 24>,
-    /// Docking station support (FADT `DCK_CAP`).
     pub docking_supported: bool,
-    /// Mobile ACPI PM profile.
     pub laptop: bool,
     /// After G3: 0 = stay off, 1 = power on, 2 = previous state.
     pub power_on_after_fail: u8,
-    /// Unmask NMI sources.
     pub nmi: bool,
-    /// Hide the MEI when the ME reports an error (coreboot
-    /// `HIDE_MEI_ON_ERROR`).
     pub hide_mei_on_error: bool,
     /// GPIO that gates the DIMM reset across S3 (coreboot
     /// `DRAM_RESET_GATE_GPIO`), driven low by SMM on S3 entry.
     pub dram_reset_gate_gpio: Option<u8>,
-    /// The EHCI controller wired to the board's debug connector, if not the
-    /// default ([`EhciController::select`]).
     pub ehci_debug_controller: Option<EhciController>,
 }
 
@@ -244,13 +207,11 @@ impl IntelIbexPeakConfig {
         }
     }
 
-    /// Whether the board left `function` enabled.
     #[must_use]
     pub fn enabled(&self, function: PchFunction) -> bool {
         !self.disabled.as_slice().contains(&function)
     }
 
-    /// The EHCI debug console if the platform selects USB debug.
     pub fn ehci_debug(&self, ecam_base: usize) -> Option<fstart_driver_usbdebug::Config> {
         let function = EhciController::select(self.ehci_debug_controller, |controller| {
             self.enabled(controller.into())
@@ -278,15 +239,12 @@ impl Default for IntelIbexPeakConfig {
     }
 }
 
-/// Intel 5 Series PCH driver.
 pub struct IntelIbexPeak {
     config: &'static IntelIbexPeakConfig,
-    /// The user options over the board config.
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
     /// Advertise `_S3_`; set once training and stage caches persisted.
     s3_enabled: bool,
-    /// This boot resumes from S3.
     resume: bool,
 }
 
@@ -311,7 +269,6 @@ impl IntelIbexPeak {
         unsafe { &*(self.config.rcba as usize as *const RcbaRegs) }
     }
 
-    /// Raw RCBA access for undocumented chipset-initialization values.
     pub(crate) fn rcba_raw(&self) -> fstart_core::mmio::MmioWindow {
         // SAFETY: RCBA is enabled at this validated 16 KiB base in pre-console init.
         unsafe { fstart_core::mmio::MmioWindow::new(self.config.rcba as usize, 0x4000) }
@@ -321,13 +278,11 @@ impl IntelIbexPeak {
         PmIo::new(self.config.pmbase)
     }
 
-    /// The GPIO controller, for board code to take the pins it wires.
     #[must_use]
     pub const fn gpio(&self) -> IchGpio {
         IchGpio::pch(self.config.gpiobase)
     }
 
-    /// SMI routing view of this PCH for SMM installation.
     #[must_use]
     pub const fn smi(&self) -> crate::southbridge::smi::IchSmi {
         let smi = crate::southbridge::smi::IchSmi::new(
@@ -347,7 +302,6 @@ impl IntelIbexPeak {
         self.config
     }
 
-    /// The board's SATA config in the user's mode.
     pub(crate) fn sata(&self) -> Option<SataConfig> {
         self.config.sata.map(|sata| SataConfig {
             mode: self.options.sata_mode.unwrap_or(sata.mode),
@@ -357,7 +311,6 @@ impl IntelIbexPeak {
 }
 
 impl IntelIbexPeakConfig {
-    /// The board's values of the user options.
     pub const fn options(&self) -> crate::southbridge::options::Options {
         let mut options = crate::southbridge::options::Options::from_config(
             self.power_on_after_fail,
@@ -392,7 +345,6 @@ impl crate::southbridge::smi::SmiControl for IntelIbexPeak {
     }
 }
 
-/// Reject board policy the PCH cannot express before touching hardware.
 fn validate(config: &IntelIbexPeakConfig) -> Result<(), ServiceError> {
     let aligned = |base: u64, size: u64| {
         base != 0 && base <= u64::from(u32::MAX) && base.is_multiple_of(size)
@@ -492,10 +444,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         self.config
     }
 
-    /// coreboot `bootblock_early_southbridge_init()` and
-    /// `ibexpeak_setup_bars()`, plus the USB rate-matching hub switch the
-    /// EHCI debug console's function number depends on. Every write is
-    /// idempotent: the DRAM mainstage repeats this phase.
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.bootblock_init();
         self.setup_bars();
@@ -504,7 +452,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
-    /// SMBus for the SPDs and board devices, in both stages.
     fn early_init(&mut self) -> Result<(), ServiceError> {
         self.smbus = Some(I801SmBus::enable_on_i801(
             regs::dev::SMBUS,
@@ -562,8 +509,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         bars
     }
 
-    /// coreboot `pch_enable()` for every function and the LPC and SATA
-    /// `.enable` hooks: device enables before resource allocation.
     fn chip_init(&mut self) -> Result<(), ServiceError> {
         self.enable_functions();
         if let Some(sata) = self.sata() {
@@ -572,7 +517,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
-    /// Device `.init` in devicetree order, then `lpc_init()`.
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         self.me_init();
         if self.config.enabled(PchFunction::Ehci2) {
@@ -598,8 +542,6 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
         Ok(())
     }
 
-    /// coreboot `lpc_final()`: SPI opcode menu, then the chipset lockdown
-    /// the SMM `APM_CNT_FINALIZE` handler performs.
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         self.spi_finalize();
         self.finalize();
@@ -652,8 +594,6 @@ mod tests {
         config.ehci_debug_controller = Some(EhciController::Ehci2);
         config.disabled = config.disabled.push(PchFunction::Ehci2);
         assert!(matches!(validate(&config), Err(ServiceError::InvalidParam)));
-        // The BAR is fixed only by an EHCI debug build (the platform's
-        // ramstage); the driver leaves it to the PCI allocator.
         let driver = IntelIbexPeak::new_from_config(&CONFIG).unwrap();
         let bars = driver.fixed_pci_bars();
         assert_eq!(bars.len(), 1);
@@ -687,7 +627,6 @@ mod tests {
             };
             assert_eq!(pch.smm_handler_config(), expected.smm_handler_config());
         }
-        // The user's choice, not the board's, reaches SMM.
         let mut pch = IntelIbexPeak::new_from_config(&CONFIGS[0]).unwrap();
         let board = pch.smm_handler_config();
         let mut options = pch.options();

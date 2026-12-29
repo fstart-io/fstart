@@ -86,7 +86,6 @@ impl Pin {
     pub const fn is_valid(self) -> bool {
         self.0 < REMOTE_FIRST + REMOTE_PINS
     }
-    /// The pin of bank 0, if it is one.
     const fn local(self) -> Option<u8> {
         if self.0 < REMOTE_FIRST {
             Some(self.0 as u8)
@@ -108,12 +107,10 @@ const fn control(pin: u8) -> At<u32, Control::Register> {
 }
 const MASTER: At<u32, Master::Register> = gpio_bank::at(0xfc);
 
-/// The bit of GEVENT `event` in a per-GEVENT register.
 fn gevent_bit<R: tock_registers::RegisterLongName>(event: u8, set: bool) -> FieldValue<u32, R> {
     Field::<u32, R>::new(1, event.into()).val(set.into())
 }
 
-/// Field values combined in const context, where `+` isn't available.
 const fn fields(values: &[FieldValue<u32, Control::Register>]) -> u32 {
     let mut value = 0;
     let mut i = 0;
@@ -176,7 +173,6 @@ pub enum Event {
     Sci(Trigger),
     Smi(Trigger),
 }
-/// The IOMUX function of a pad.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Function {
     /// The bank's GPIO function of the pin.
@@ -219,7 +215,6 @@ impl Pad {
         }
     }
 
-    /// Also set the pull to `pull`.
     pub const fn pull(self, pull: Pull) -> Self {
         let bits = Control::PULL_UP::SET.value | Control::PULL_DOWN::SET.value;
         let value = match pull {
@@ -230,18 +225,15 @@ impl Pad {
         self.set(bits, value)
     }
 
-    /// Also make the pad an input.
     pub const fn as_input(self) -> Self {
         self.set(Control::OUTPUT_ENABLE::SET.value, 0)
     }
 
-    /// Also drive the pad `high` or low.
     pub const fn driving(self, high: bool) -> Self {
         let bits = Control::OUTPUT_ENABLE::SET.value | Control::OUTPUT::SET.value;
         self.set(bits, Self::output_fields(high))
     }
 
-    /// Replace the control `bits` with `value`.
     const fn set(self, bits: u32, value: u32) -> Self {
         Self {
             control: (self.control & !bits) | (value & bits),
@@ -426,7 +418,6 @@ pub enum Error {
     DuplicatePad,
 }
 
-/// A GPIO bank of one FCH, in its ACPI-MMIO block `acpi`.
 pub struct Gpio<W> {
     acpi: W,
     bank: &'static Bank,
@@ -528,7 +519,6 @@ impl<W: Window> Gpio<W> {
         }
     }
 
-    /// Select IOMUX `function` for `pin`, nothing else.
     pub fn set_function(&self, pin: u8, function: u8) -> Result<(), Error> {
         if !self.bank.exists(pin) || function > 3 {
             return Err(Error::InvalidPad);
@@ -536,7 +526,6 @@ impl<W: Window> Gpio<W> {
         self.acpi.at(iomux::at::<u8, ()>(pin.into())).set(function);
         Ok(())
     }
-    /// The IOMUX function `pin` has selected.
     pub fn function(&self, pin: u8) -> Result<u8, Error> {
         if !self.bank.exists(pin) {
             return Err(Error::InvalidPad);
@@ -554,7 +543,6 @@ impl<W: Window> Gpio<W> {
         }
         Ok(self.acpi.at(control(pin)))
     }
-    /// The level of `pin`.
     pub fn get(&self, pin: u8) -> Result<bool, Error> {
         if !self.bank.exists(pin) {
             return Err(Error::InvalidPad);
@@ -658,8 +646,6 @@ impl<W: Window> embedded_hal::digital::InputPin for Input<W> {
     }
 }
 
-// ---- Any FCH's pads through its ACPI-MMIO window ----
-
 /// Apply `pad` to the FCH whose ACPI-MMIO block is `acpi`: the control
 /// bits of the pad in one read-modify-write, then the IOMUX (the order of
 /// AMD CPM). A pad for this path names its function
@@ -678,18 +664,15 @@ pub fn configure<W: Window>(acpi: &W, pad: &Pad) {
     }
 }
 
-/// Apply a pad table in order.
 pub fn configure_all<W: Window>(acpi: &W, pads: &[Pad]) {
     pads.iter().for_each(|pad| configure(acpi, pad));
 }
 
-/// The level of `pin` (`PinSts`).
 pub fn read<W: Window>(acpi: &W, pin: Pin) -> bool {
     acpi.reg::<u32, Control::Register>(pin.control())
         .is_set(Control::PIN)
 }
 
-/// Drive output `pin`.
 pub fn write<W: Window>(acpi: &W, pin: Pin, high: bool) {
     acpi.reg::<u32, Control::Register>(pin.control())
         .modify(Control::OUTPUT.val(high.into()));
@@ -704,8 +687,6 @@ pub struct Perst {
 }
 
 impl Perst {
-    /// Whether the pad number is valid for the FCH and `drive_strength` fits
-    /// in the 2-bit control field (`0..=3`).
     pub const fn is_valid(self) -> bool {
         self.pin.is_valid() && self.drive_strength <= 3
     }

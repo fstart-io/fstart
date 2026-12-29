@@ -121,7 +121,6 @@ const fn bridge_control_raw(rb: u8, logical: u8) -> SmnReg<IohcBridgeCntl::Regis
 /// their buses renumbered the NVMe ports).
 pub const PCIE6: core::ops::RangeInclusive<u8> = 17..=19;
 
-/// Hide [`PCIE6`] on large IOHC `rb`.
 pub fn hide_pcie6(smn: &impl SmnAccess, rb: u8) -> Result<(), Error> {
     if rb >= 4 {
         return Err(Error::Slot);

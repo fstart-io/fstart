@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! FCH SMI block (FCH::SMI, ACPI-MMIO `0x200`) of every FCH: source status
-//! and routing, EOS, SCI map, I/O traps and the SMI command port; and the
-//! ACPI mode handshake of the die SoCs, in normal mode and in the SMM
-//! handler.
-//!
-//! Status registers SmiStat0..4 are at `0x80..0x90`; each source bit `b` of
-//! status register `k` has a 2-bit control at SmiCtl `0xA0 + 8k + 4(b/16)`,
-//! bits `2(b%16)` (PPR 55570 FCH::SMI::SmiCtl0..9).
+//! FCH SMI block (ACPI-MMIO 0x200): SmiStat0..4 at 0x80..0x90, 2-bit SmiCtl at 0xA0 + 8k + 4(b/16) bits 2(b%16) (PPR 55570).
 use super::acpimmio::{
     AcpiPorts, PM_ACPI_SMI_CMD, PM_PCI_CONTROL, PM_RESET_CONTROL1, PciControl, Pm1Control,
     ResetControl1, misc, smi_bank,
@@ -176,12 +169,10 @@ pub fn is_pending<W: Window>(acpi: &W, source: Source) -> bool {
     acpi.at(source.status()).get() & source.mask() != 0
 }
 
-/// Clear a source's status (write-1-to-clear).
 pub fn clear<W: Window>(acpi: &W, source: Source) {
     acpi.at(source.status()).set(source.mask());
 }
 
-/// The five status registers.
 pub fn statuses<W: Window>(acpi: &W) -> [u32; STATUS_COUNT] {
     core::array::from_fn(|k| acpi.at(status(k)).get())
 }
@@ -211,7 +202,6 @@ pub fn enable_boot_sources<W: Window>(acpi: &W) {
     init(acpi);
 }
 
-/// Map GEVENT/source `index` to SCI (GPE) bit `gpe`.
 pub fn map_sci<W: Window>(acpi: &W, index: u8, gpe: u8) {
     acpi.at(sci_map(index)).set(gpe);
 }
@@ -282,7 +272,6 @@ pub fn periodic<W: Window>(acpi: &W, ms: Option<u16>) {
     }
 }
 
-/// Raise a software SMI by writing `value` to the SMI command port.
 pub fn software_smi<I: Window>(io: &I, value: u8) {
     io.write8(APM_CNT.into(), value);
 }
@@ -394,7 +383,6 @@ impl Pending {
         }
     }
 
-    /// Whether `source` raised this SMI.
     pub fn has(&self, source: Source) -> bool {
         self.status
             .get(usize::from(source.reg))
@@ -430,7 +418,6 @@ impl Pending {
     }
 }
 
-/// A SoC's SMM handler: what [`dispatch`] does with the FCH's sources.
 pub trait Handler {
     /// The SMI command port value `command` (the FADT's ACPI enable and
     /// disable included).
@@ -444,9 +431,6 @@ pub trait Handler {
     fn sleep(&self, slp_typ: u8);
 }
 
-/// The FCH SMI dispatcher of every SoC: read the sources, hand the SMI
-/// command written to port `command`, the SoC's sources, the power button
-/// and the sleep request to `handler`, then clear them and end the SMI.
 #[inline(always)]
 pub fn dispatch<A: Window, I: Window>(
     acpi: &A,
@@ -528,14 +512,10 @@ mod model_tests {
     use super::*;
     use crate::fch::model::Mem;
 
-    /// A source the handler acknowledged itself is not cleared again at
-    /// the end of the SMI: the PSP's next request, latched after the
-    /// handler cleared the first, survives.
     #[test]
     fn an_acknowledged_source_is_the_handlers_to_clear() {
         let acpi = Mem::default();
         let (psp, slp) = (source::PSP, source::SLP_TYP);
-        // SMI pointer: the status registers of both pending.
         acpi.put(POINTER.offset, 2, (1 << psp.reg | 1 << slp.reg) << 1);
         acpi.put(psp.status().offset, 4, psp.mask());
         acpi.put(slp.status().offset, 4, slp.mask());

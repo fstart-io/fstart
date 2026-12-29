@@ -32,10 +32,8 @@ pub const HOB: Range = Range::new(0x9000_0000, 0x8_0000);
 /// Where TF-A loads BL33, up to the variable store of the vendor's BL33. The
 /// stage's image, heap, stack and page tables all stay inside it.
 pub const BL33: Range = Range::new(0x9200_0000, 0x74_0000);
-/// UART0, the console.
 pub const UART0_BASE: u64 = 0x1000_0260_0000;
 
-/// What a board with an Altra decides.
 pub trait Ac01Board {
     const NAME: &'static str;
     const CONSOLE: Pl011Config;
@@ -45,7 +43,6 @@ pub trait Ac01Board {
     const PCI_MAX_GENERATION: pcie::LinkSpeed;
 }
 
-/// Lines of the stage a boot test or a person at the console looks for.
 pub mod messages {
     pub const ENTERED: &str = "BL33 entered at EL2";
     pub const HANDOFF_VALID: &str = "TF-A hand-off valid";

@@ -1,6 +1,3 @@
-//! AST2500 stages: the bootblock, which the ARM1176 executes from SPI flash
-//! in place from the reset vector, and the main stage it loads into DRAM.
-
 use crate::layout::AST2500 as LAYOUT;
 use crate::stage::{self, SCU_UNLOCK_KEY, Soc};
 pub use aspeed_hal::ast2500::mac::{Mac, MacConfig};
@@ -19,15 +16,6 @@ const SOC: Soc = Soc {
     layout: &LAYOUT,
 };
 
-/// Stop what fires without us, protect the flash, bring up the console,
-/// stop the coprocessor, take the first reset of a cold boot, switch CE0
-/// to the fastest calibrated read up to `flash_max_hz`, set up the MAC
-/// clocks and pins for `macs`, train DRAM, test it if `memtest` and it
-/// was just trained, then load the main stage into DRAM and enter it.
-/// With `timestamps`, the stages time their milestones and report them at
-/// the payload jump. Boards pass their flash, MAC and DRAM choices; their
-/// bootblock `main` calls this.
-///
 /// WDT3 resets the SoC about one second after power-on to retry the SPI
 /// address mode, and the strap may arm WDT2 to switch to the alternate boot
 /// flash, so both are stopped first. CE0 is made read-only before any
@@ -118,10 +106,6 @@ pub fn bootblock(
     stage::enter_main_stage(&SOC, u64::from(dram.usable_bytes))
 }
 
-/// The DRAM main stage: take over the bootblock's locator and DRAM size,
-/// mount and verify the FFS, then boot the build's payload. The board's
-/// main stage `main` calls this with the handoff address and the same
-/// `timestamps` choice as its bootblock.
 pub fn main_stage(
     slot: &'static StaticConsole<Ns16550>,
     console: Ns16550Config,

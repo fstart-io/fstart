@@ -1,10 +1,3 @@
-//! G45/GM965 Intel GMA generation support.
-//!
-//! This is the first real hardware modeset path, modeled after libgfxinit's
-//! G45 GMCH PLL, pipe, plane, and connector sequencing. The live path covers
-//! legacy GMCH VGA/LVDS/HDMI/DP flows, including DP AUX training with
-//! libgfxinit-style link-setting retry and rollback.
-
 use crate::gma::dp_training::train_gmch_dp_with_retry;
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::{SurfaceConfig, TilingMode};
@@ -34,7 +27,6 @@ use crate::gma::regs::{
 use crate::gma::scaler;
 use crate::gma::types::{Cpu, Generation, Pipe, Plane, Port};
 
-/// G45 generation marker.
 pub struct G45;
 
 impl sealed::Sealed for G45 {}
@@ -451,7 +443,6 @@ pub(crate) fn program_vbt_panel_registers(mmio: &Mmio, panel: LfpPanelMetadata) 
     write_vbt_panel_register(mmio, timing.pp_on_reg, timing.pp_on_reg_val);
     write_vbt_panel_register(mmio, timing.pp_off_reg, timing.pp_off_reg_val);
     write_vbt_panel_register(mmio, timing.pp_cycle_reg, timing.pp_cycle_reg_val);
-    // Fitter state belongs to the resolved output set, not a VBT snapshot.
 }
 
 fn write_vbt_panel_register(mmio: &Mmio, register: u32, value: u32) {
@@ -469,9 +460,6 @@ const fn is_safe_vbt_panel_register(register: u32) -> bool {
     )
 }
 
-/// Best-effort rollback used when a configured output candidate fails during
-/// bring-up. This mirrors the legacy clean-state off path without surfacing
-/// secondary cleanup errors over the original failure.
 fn disable_legacy_path(mmio: &Mmio, cpu: Cpu) {
     for port in [
         Port::Vga,
@@ -489,7 +477,6 @@ fn disable_legacy_path(mmio: &Mmio, cpu: Cpu) {
     gtt::clear_legacy_fences(mmio, cpu);
 }
 
-/// Disable one legacy GMCH output port without touching its pipe or PLL.
 pub(crate) fn disable_port(mmio: &Mmio, port: Port) {
     match port {
         Port::Lvds => lvds_disable_op().apply(mmio),
@@ -518,7 +505,6 @@ fn disable_legacy_display_state(mmio: &Mmio, cpu: Cpu) {
     }
 }
 
-/// Disable one legacy GMCH pipe: its plane, panel fitter and PIPECONF enable.
 fn disable_pipe_state(mmio: &Mmio, cpu: Cpu, pipe: Pipe) {
     let Ok(regs) = PipeRegs::for_pipe(pipe) else {
         return;
@@ -705,7 +691,6 @@ fn panel_backlight_on(mmio: &Mmio, panel: Option<LfpPanelMetadata>) {
     }
 }
 
-/// Disable the panel power-sequencer backlight gate (libgfxinit `Panel.Backlight_Off`).
 pub(crate) fn panel_backlight_off(mmio: &Mmio) {
     let panel_regs = gmch_panel_regs(mmio);
     let control = panel_regs.pp_control.get();
@@ -715,8 +700,6 @@ pub(crate) fn panel_backlight_off(mmio: &Mmio) {
     let _ = panel_regs.pp_control.get();
 }
 
-/// Clear panel target power/VDD override and wait for the sequencer to settle
-/// (libgfxinit `Panel.Off`).
 pub(crate) fn panel_power_off(mmio: &Mmio) {
     let panel_regs = gmch_panel_regs(mmio);
     let was_on = panel_regs.pp_control.is_set(PP_CONTROL::TARGET_ON);
@@ -838,20 +821,16 @@ mod tests {
             tps3_supported: false,
             aux_rd_interval: 0,
         };
-        // 1920x1080@60 (148.5 MHz) at 24 bpp on two HBR lanes.
         let mode = Mode {
             pixel_clock_khz: 148_500,
             ..Mode::XGA_1024X768_60
         };
         let m_n = config.m_n(mode, 8);
-        // Data: 3 * 8 * 148.5 MHz over 8 * 270 MHz * 2; N above the
-        // maximum takes the maximum and M scales with it.
         assert_eq!(m_n.data_n, 0x80_0000);
         assert_eq!(
             u64::from(m_n.data_m),
             3 * 8 * 148_500_000u64 * 0x80_0000 / (8 * 270_000_000 * 2)
         );
-        // Link: 148.5 MHz over 270 MHz.
         assert_eq!(m_n.link_n, 0x10_0000);
         assert_eq!(
             u64::from(m_n.link_m),
@@ -961,8 +940,6 @@ mod tests {
         use fstart_core::typed::mmio32;
         use fstart_pci::PciAddress;
 
-        // Owned aligned backing for the register blocks only; no physical
-        // framebuffer or privileged clock/power operations run in this test.
         let mut backing = alloc::vec![0u32; 0x80000 / 4];
         let resources = GmaResources {
             pci_bdf: PciAddress::new(0, 0, 2, 0),
@@ -1009,7 +986,6 @@ mod tests {
         let control = panel.pfit_control.get();
         let ratios = panel.pfit_pgm_ratios.get();
         assert!(panel.pfit_control.is_set(PFIT_CONTROL::ENABLE));
-        // Native XGA totals, but the fitter receives the shared 800x600 image.
         assert_eq!(
             mmio.read32(0x6001c),
             crate::gma::pipe::PipeConfig::encode_range(600, 800)

@@ -1,10 +1,4 @@
 //! ACPI fragments shared by the ICH southbridges.
-//!
-//! The LPC bridge's ISA children, the PIRQ link devices and the PCIe root-port
-//! INTx convention are the same on every ICH, and copying them per chipset had
-//! already let them drift: different PIC/LDRC I/O ranges, link `_CRS` values
-//! that disagreed with the programmed routing, a missing EHCI root hub. Each
-//! chipset adds only what is genuinely its own.
 
 extern crate alloc;
 
@@ -302,13 +296,11 @@ pub fn pci_irq_links(pirq_routing: &[u8; 8]) -> Vec<u8> {
     links
 }
 
-/// HD Audio controller node.
 #[must_use]
 pub fn hda_node(devfn: u8) -> Vec<u8> {
     hda_wake_node(devfn, 5, 4)
 }
 
-/// HD Audio controller node with chipset-specific `_PRW` GPE and deepest state.
 #[must_use]
 pub fn hda_wake_node(devfn: u8, gpe: u32, deepest: u32) -> Vec<u8> {
     let adr = adr(devfn);
@@ -321,10 +313,6 @@ pub fn hda_wake_node(devfn: u8, gpe: u32, deepest: u32) -> Vec<u8> {
     .into()
 }
 
-/// One UHCI controller node.
-///
-/// The address, wake GPE and device name are the chipset's own layout, so the
-/// caller supplies them; what is shared is the wake and D-state policy.
 #[must_use]
 pub fn uhci_node(name: &str, devfn: u8, wake_gpe: u32) -> Vec<u8> {
     let adr = adr(devfn);
@@ -338,13 +326,11 @@ pub fn uhci_node(name: &str, devfn: u8, wake_gpe: u32) -> Vec<u8> {
     fstart_acpi::aml_linker::device_vec(name, &body).expect("UHCI device emission")
 }
 
-/// One EHCI controller node, optionally with its root hub port children.
 #[must_use]
 pub fn ehci_node(name: &str, devfn: u8, wake_gpe: u32, root_ports: u8) -> Vec<u8> {
     ehci_wake_node(name, devfn, wake_gpe, 4, root_ports)
 }
 
-/// One EHCI controller node with chipset-specific `_PRW` GPE and deepest state.
 #[must_use]
 pub fn ehci_wake_node(
     name: &str,
@@ -367,7 +353,6 @@ pub fn ehci_wake_node(
     fstart_acpi::aml_linker::device_vec(name, &body).expect("EHCI device emission")
 }
 
-/// Root hub children of an EHCI controller.
 #[must_use]
 fn root_hub_node(ports: u8) -> Vec<u8> {
     let mut body: Vec<u8> = acpi_dsl! {
@@ -388,7 +373,6 @@ fn root_hub_node(ports: u8) -> Vec<u8> {
     fstart_acpi::aml_linker::device_vec("HUB7", &body).expect("root hub emission")
 }
 
-/// SATA controller node with its port children.
 #[must_use]
 pub fn sata_node(devfn: u8) -> Vec<u8> {
     let adr = adr(devfn);
@@ -405,7 +389,6 @@ pub fn sata_node(devfn: u8) -> Vec<u8> {
     .into()
 }
 
-/// SMBus controller node.
 #[must_use]
 pub fn smbus_node(devfn: u8) -> Vec<u8> {
     let adr = adr(devfn);

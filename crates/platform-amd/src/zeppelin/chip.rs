@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Family 17h models 00h-0Fh (Zeppelin) in the SP4/SP4r2 packages (EPYC
-//! Embedded 3000).
-//!
-//! The PSP trains DRAM with the vendor ABL and reports the result in the
-//! APOB; everything x86 does after that is native: Data Fabric, NBIO, SMU,
-//! DXIO (PCIe), CCX and the Taishan FCH. Every die has its own DF, NBIO, SMU
-//! and FCH; SP4r2 has one die, SP4 two.
 pub use super::init::{FchUp, Up};
 
 use crate::soc::Soc;
@@ -15,12 +8,8 @@ use fstart_driver_amd::{
 };
 use fstart_driver_i2c::designware::{Speed, Timing};
 
-/// The Zeppelin SoC: [`fstart_driver_amd::ccx::zp`], [`fstart_driver_amd::df::zp`],
-/// [`fstart_driver_amd::nbio::zp`], [`fstart_driver_amd::dxio::zp`], [`fstart_driver_amd::smu::v9`]
-/// and the Taishan FCH [`fstart_driver_amd::fch::taishan`].
 pub enum Zeppelin {}
 impl Soc for Zeppelin {
-    /// Two dies on SP4, one on SP4r2.
     const MAX_DIES: usize = 2;
     const SMU: fstart_driver_amd::smu::Mailbox = fstart_driver_amd::smu::v9::MAILBOX;
     /// GPIO bank 0: 145 pins, but the vendor board tables also use 149-152. The
@@ -44,17 +33,14 @@ impl fstart_driver_amd::ccx::microcode::Family for Zeppelin {
 pub const MAX_DIES: usize = Zeppelin::MAX_DIES;
 pub type Die<P> = fstart_driver_amd::df::Die<Zeppelin, P>;
 
-/// A board's Zeppelin configuration, by IP block.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// Subsystem ID of the FCH, NBIO and PCIe functions.
     pub subsystem_id: u32,
     pub ccx: CcxConfig,
     pub fch: FchConfig,
     pub dxio: DxioConfig,
 }
 
-/// The cores.
 #[derive(Debug, Clone, Copy)]
 pub struct CcxConfig {
     /// SYSCFG.SMEE on every thread, as the vendor firmware sets it: the OS
@@ -75,21 +61,13 @@ impl Default for CcxConfig {
     }
 }
 
-/// The Taishan FCH.
 #[derive(Debug, Clone, Copy)]
 pub struct FchConfig {
-    /// AC power-loss policy.
     pub power_failure: PowerFailure,
-    /// FCH devices in use, per die.
     pub devices: [Devices; MAX_DIES],
-    /// The PCI interrupt router (0xc00/0xc01) table.
+    /// PCI interrupt router (`0xc00`/`0xc01`) table.
     pub irq_routes: &'static [Route],
-    /// GEVENT pins (bit n = GEVENTn) routed to the board's SMI handler
-    /// (`fstart_driver_amd::fch::smi::Pending::gevents`).
     pub smi_gevents: u32,
-    /// Spread spectrum on the CG1 PLL, which clocks the PCIe reference
-    /// clocks. On by default, as the vendor Setup default; a board whose
-    /// PCIe devices don't tolerate the spread turns it off.
     pub spread_spectrum: bool,
 }
 impl FchConfig {
@@ -110,7 +88,6 @@ impl Default for FchConfig {
     }
 }
 
-/// The DXIO engines (PCIe, SATA lanes) of each die.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DxioConfig {
     pub descriptors: [&'static [Descriptor]; MAX_DIES],
@@ -124,12 +101,10 @@ pub const NONPCI_PSP: u32 = 0;
 pub const NONPCI_IOMMU: u32 = 2 << 20;
 pub const NONPCI_IOAPIC: u32 = 7 << 20;
 
-/// PCIe ECAM: 128 buses, as the vendor firmware.
 pub const ECAM: u64 = 0xf000_0000;
 pub const ECAM_BUSES: u16 = 128;
-/// The PSP copies the APOB (BIOS directory entry 0x61) here.
+/// APOB destination (BIOS directory entry `0x61`).
 pub const APOB_BASE: u64 = 0x3000_0000;
-/// The vendor firmware's APOB_NV region is 128 KiB, so the APOB isn't larger.
 pub const APOB_SIZE: usize = 0x2_0000;
 
 /// The vendor code doesn't power the I2C controllers up through AOAC or
@@ -144,5 +119,4 @@ pub const I2C_TIMING: Timing = Timing {
     sda_hold: None,
 };
 
-/// FCH ACPI fixed I/O, the same layout as the vendor firmware.
 pub use fstart_driver_amd::fch::taishan::acpi_io;

@@ -1,7 +1,3 @@
-//! DDR3 training (coreboot `romstage/training.c`): receive enable, fine and
-//! coarse write leveling, and the read and write eye centering, on channel
-//! 0 through the shared delay elements.
-
 use super::cpgc::{Cpgc, Test};
 use super::ddrio_regs::{
     CLKCTL_DDR3RESETCTL, CMPCTRL, DQ_B0RXIOBUFCTL, DQ_NUM_MODULES, DQ_OVRCTL_B0, DQ_OVRCTL_B1,
@@ -81,7 +77,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
         }
     }
 
-    /// Run the programmed test until it completes.
     fn run_sampling_test(&self) -> Result<(), ServiceError> {
         self.cpgc.clear_errors();
         self.cpgc.start();
@@ -96,7 +91,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
         done
     }
 
-    /// Majority vote of the sample status over three tests per strobe.
     fn sample(&self, d: Delay) -> Result<Strobes<bool>, ServiceError> {
         let mut votes = [0i32; STROBES];
         for _ in 0..NUM_SAMPLES {
@@ -120,7 +114,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
         self.jedec(JEDEC::COMMAND::Precharge + JEDEC::ADDRESS.val(1 << 10) + JEDEC::RANK.val(rank));
     }
 
-    /// MCH ODT off and differential amplifiers forced on.
     fn override_odt_and_diffamp(&self) {
         for m in 0..DQ_NUM_MODULES {
             self.iosf.reg(dq_ovrctl_b0(0, m)).modify(
@@ -154,9 +147,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
         }
     }
 
-    /// Probe one `step` to choose each strobe's search direction: up while
-    /// it samples 0, down once it samples 1. A strobe still at 0 after the
-    /// step keeps the step.
     fn fine_search(&self, d: Delay, step: i32) -> Result<Strobes<bool>, ServiceError> {
         let before = self.sample(d)?;
         let delays: Strobes<i32> = core::array::from_fn(|s| self.delay(d, s));
@@ -174,8 +164,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
         Ok(up)
     }
 
-    /// Step each strobe in its direction until it samples its direction's
-    /// target (1 going up, 0 going down) or leaves the delay range.
     fn direction_step(&self, d: Delay, up: &Strobes<bool>, step: i32) -> Result<(), ServiceError> {
         let mut done = [false; STROBES];
         for _ in 0..256 {
@@ -203,8 +191,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
         Ok(())
     }
 
-    /// Coarse probe, medium search, then a single-step search back over the
-    /// edge.
     fn find_edge(&self, d: Delay) -> Result<(), ServiceError> {
         let mut up = self.fine_search(d, HALF_CLK / 2)?;
         self.direction_step(d, &up, HALF_CLK / 4)?;
@@ -221,7 +207,6 @@ impl<'a, P: ConfigRegionAccess> Trainer<'a, P> {
     }
 }
 
-/// Receive enable: find the DQS preamble of each strobe.
 pub fn receive_enable<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     p: &mut Params,
@@ -246,14 +231,12 @@ pub fn receive_enable<P: ConfigRegionAccess>(
     t.assert_fifo_reset();
 
     t.find_edge(Delay::Rcvn)?;
-    // Centre on the preamble.
     t.add_to_all(Delay::Rcvn, QTR_CLK);
     let samples = t.sample(Delay::Rcvn)?;
     if let Some(s) = samples.iter().position(|&high| !high) {
         fstart_log::error!("baytrail: RCVN strobe {} did not converge", s);
         return Err(ServiceError::HardwareError);
     }
-    // Back one clock, then whole clocks back until the strobe samples 0.
     t.add_to_all(Delay::Rcvn, -FULL_CLK);
     let mut done = [false; STROBES];
     for _ in 0..16 {
@@ -295,10 +278,8 @@ fn fine_write_leveling<P: ConfigRegionAccess>(
     fstart_log::info!("baytrail: fine write leveling");
     let iosf = t.iosf;
     let rank = 0;
-    // No periodic RCOMP during training.
     iosf.reg(cmpctrl()).modify(CMPCTRL::RCOMP_EN::CLEAR);
     t.override_odt_and_diffamp();
-    // ODT on for rank 0.
     iosf.reg(DRMC_REG)
         .modify(DRMC::ODT_VAL.val(1) + DRMC::ODT_MODE::SET);
     for s in 0..STROBES {
@@ -401,7 +382,6 @@ pub fn write_leveling<P: ConfigRegionAccess>(
     coarse_write_leveling(&t, p)
 }
 
-/// The passing window of one strobe over `values`, by write/read tests.
 fn window<P: ConfigRegionAccess>(
     t: &Trainer<'_, P>,
     strobe: usize,
@@ -427,7 +407,6 @@ fn window<P: ConfigRegionAccess>(
     best
 }
 
-/// Centre the read DQS PI of each strobe in its passing window.
 pub fn read_training<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     p: &mut Params,
@@ -451,7 +430,6 @@ pub fn read_training<P: ConfigRegionAccess>(
     Ok(())
 }
 
-/// Centre the write DQ delay of each strobe within two clocks of its DQS.
 pub fn write_training<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     p: &mut Params,
@@ -487,8 +465,6 @@ pub fn write_training<P: ConfigRegionAccess>(
     Ok(())
 }
 
-/// Replay trained PHY state from `p` for S3 resume without issuing CPGC
-/// traffic against self-refreshing DRAM.
 pub fn restore_for_s3<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) {
     let t = Trainer::new(iosf);
     for m in 0..DQ_NUM_MODULES {

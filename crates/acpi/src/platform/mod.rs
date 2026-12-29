@@ -1,15 +1,4 @@
-//! Platform-level ACPI table assembly.
-//!
-//! The generic assembler ([`assemble`] / [`assemble_and_write`])
-//! combines platform tables, per-device DSDT AML, and extra tables
-//! into a complete, contiguous ACPI table set.  It is
-//! architecture-neutral — RSDP, XSDT, DSDT, and FADT are the same
-//! on ARM and x86.
-//!
-//! Architecture-specific modules provide the platform tables:
-//!
-//! - [`arm`] — MADT (GICv3), GTDT, ARM FADT flags.  Gated behind
-//!   the `arm` feature.
+//! Platform-level ACPI table assembly (RSDP, XSDT, DSDT, FADT, and platform tables).
 
 extern crate alloc;
 
@@ -30,31 +19,19 @@ use acpi_tables::xsdt::XSDT;
 
 use crate::{copy_at, serialize};
 
-/// Size of a standard ACPI SDT header (signature + length + revision +
-/// checksum + OEMID + OEM table ID + OEM revision + creator ID + creator
-/// revision).
 const ACPI_SDT_HEADER_SIZE: usize = 36;
-
-/// Size of each XSDT entry (64-bit physical address pointer).
 const XSDT_ENTRY_SIZE: usize = 8;
 
-// Re-export ARM types when available, for convenience.
 #[cfg(feature = "arm")]
 pub use arm::{ArmConfig, IortConfig, WatchdogConfig};
 
-// Re-export x86 types when available.
 #[cfg(feature = "x86")]
 pub use x86::{HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt, X86PlatformProvider};
 
-/// Platform-specific ACPI configuration enum.
-///
-/// Each variant carries the parameters for platform-level tables.
 pub enum PlatformConfig {
-    /// ARM platform (GICv3, generic timers, HW-reduced ACPI + PSCI).
     #[cfg(feature = "arm")]
     Arm(ArmConfig),
 
-    /// x86 platform (Local APIC + I/O APIC, optional HPET).
     #[cfg(feature = "x86")]
     X86(X86Config),
 }
@@ -75,14 +52,12 @@ impl ResetReg {
         value: 0x06,
     };
 
-    /// Value written to trigger the reset.
     pub const fn value(self) -> u8 {
         match self {
             Self::Io { value, .. } | Self::Mmio { value, .. } => value,
         }
     }
 
-    /// ACPI Generic Address Structure for this reset register.
     pub fn gas(self) -> acpi_tables::gas::GAS {
         use acpi_tables::gas::{AccessSize, AddressSpace, GAS};
         match self {
@@ -261,8 +236,6 @@ fn assemble_for_platform(
     device_dsdt_aml: &[u8],
     device_extra_tables: &[Vec<u8>],
 ) -> (Vec<u8>, Vec<usize>) {
-    // Delegate to the platform module to build platform-specific
-    // tables (MADT, GTDT/HPET) and FADT configuration.
     let (platform_tables, fadt_config) = match platform {
         #[cfg(feature = "arm")]
         PlatformConfig::Arm(cfg) => arm::build_platform_tables(cfg),
@@ -314,11 +287,8 @@ fn assemble_with_offsets(
     device_dsdt_aml: &[u8],
     device_extra_tables: &[Vec<u8>],
 ) -> (Vec<u8>, Vec<usize>) {
-    // Build DSDT: header + device AML inside \_SB scope.
     let dsdt_bytes = build_dsdt(device_dsdt_aml);
 
-    // Phase 1: Calculate layout with 16-byte alignment.
-    // XSDT entries: FADT + each platform table + each extra table
     let num_xsdt_entries = 1 + platform_tables.len() + device_extra_tables.len();
     let rsdp_size = Rsdp::len();
     let xsdt_estimate = ACPI_SDT_HEADER_SIZE + XSDT_ENTRY_SIZE * num_xsdt_entries;
@@ -350,14 +320,12 @@ fn assemble_with_offsets(
     let facs_off = offset;
     offset += facs_size.next_multiple_of(64);
 
-    // Platform tables (MADT, GTDT, etc.)
     let mut platform_offsets = Vec::new();
     for pt in platform_tables {
         platform_offsets.push(offset);
         offset += pt.len().next_multiple_of(16);
     }
 
-    // Device extra tables (SPCR, MCFG, etc.)
     let mut extra_offsets = Vec::new();
     for et in device_extra_tables {
         extra_offsets.push(offset);
@@ -366,7 +334,6 @@ fn assemble_with_offsets(
 
     let total_size = offset;
 
-    // Phase 2: Build cross-referencing tables.
     let dsdt_addr = base_addr + dsdt_off as u64;
     let fadt_addr = base_addr + fadt_off as u64;
     let facs_addr = if facs_size != 0 {
@@ -376,7 +343,6 @@ fn assemble_with_offsets(
     };
     let xsdt_addr = base_addr + xsdt_off as u64;
 
-    // Build FADT with DSDT and optional FACS references.
     let fadt_bytes = build_fadt(dsdt_addr, facs_addr, fadt_config);
     let facs_bytes = if facs_size != 0 {
         Some(serialize(&FACS::new()))
@@ -384,7 +350,6 @@ fn assemble_with_offsets(
         None
     };
 
-    // Build XSDT referencing FADT + platform tables + extra tables.
     let mut xsdt = XSDT::new(crate::OEM_ID, crate::OEM_TABLE_ID, crate::OEM_REVISION);
     xsdt.add_entry(fadt_addr);
     for (i, _) in platform_tables.iter().enumerate() {
@@ -401,11 +366,9 @@ fn assemble_with_offsets(
         xsdt_estimate,
     );
 
-    // Build RSDP pointing to XSDT.
     let rsdp = Rsdp::new(crate::OEM_ID, xsdt_addr);
     let rsdp_bytes = serialize(&rsdp);
 
-    // Phase 3: Assemble into contiguous buffer.
     let mut buffer = vec![0u8; total_size];
 
     copy_at(&mut buffer, rsdp_off, &rsdp_bytes);
@@ -432,23 +395,15 @@ const RTC_DAY_ALRM: u8 = 0x0d;
 /// This mc146818-compatible RTC has no month-alarm register.
 const RTC_MON_ALRM: u8 = 0;
 fn build_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8> {
-    // ARM platform has its own build_fadt that handles arm_boot_arch.
     #[cfg(feature = "arm")]
     if config.arm_psci {
         return arm::build_fadt(dsdt_addr, config);
     }
 
-    // x86-style FADT with PM block addresses.
-    //
-    // If PM block addresses are set (non-zero), we build a full FADT
-    // with legacy PM register pointers (pm1a_evt_blk, pm1a_cnt_blk,
-    // pm_tmr_blk, gpe0_blk). Otherwise fall back to the builder for
-    // HW-reduced platforms.
     if config.pm1a_evt_blk != 0 {
         return build_x86_fadt(dsdt_addr, facs_addr, config);
     }
 
-    // HW-reduced path (no PM registers).
     let mut fadt_builder =
         FADTBuilder::new(crate::OEM_ID, crate::OEM_TABLE_ID, crate::OEM_REVISION)
             .dsdt_64(dsdt_addr)
@@ -472,18 +427,11 @@ fn build_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8> {
     bytes
 }
 
-/// Build an x86 FADT with full PM block addresses.
-///
-/// Uses `acpi_tables::fadt::FADTBuilder` with typed struct fields
-/// instead of raw byte-offset writes. Matches coreboot's `acpi_fill_fadt`
-/// for ICH7: PM1a event/control blocks, PM timer, GPE0, SCI interrupt,
-/// IAPC boot arch flags, and the standard ACPI flags.
 fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8> {
     use acpi_tables::Aml;
     use acpi_tables::fadt::{FADTBuilder, Flags};
     use acpi_tables::gas::{AccessSize, AddressSpace, GAS};
 
-    /// Helper: build a GAS for a System I/O port.
     fn gas_io(port: u32, bit_width: u8) -> GAS {
         GAS::new(
             AddressSpace::SystemIo,
@@ -504,26 +452,20 @@ fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8
 
     let mut b = FADTBuilder::new(crate::OEM_ID, crate::OEM_TABLE_ID, crate::OEM_REVISION);
 
-    // DSDT and FACS pointers (64-bit).
     b = b.dsdt_64(dsdt_addr).firmware_ctrl_64(facs_addr);
-
-    // PM profile.
     b = b.preferred_pm_profile(config.pm_profile);
 
-    // SCI interrupt and optional ACPI mode switching.  Only platforms with
-    // a real SMI handler should advertise SMI_CMD/ACPI_ENABLE here.
+    // Only platforms with a real SMI handler should advertise SMI_CMD/ACPI_ENABLE here.
     b.sci_int = (config.sci_int).into();
     b.smi_cmd = config.smi_cmd.into();
     b.acpi_enable = config.acpi_enable;
     b.acpi_disable = config.acpi_disable;
 
-    // Legacy PM block addresses (32-bit I/O port).
     b.pm1a_evt_blk = config.pm1a_evt_blk.into();
     b.pm1a_cnt_blk = config.pm1a_cnt_blk.into();
     b.pm_tmr_blk = config.pm_tmr_blk.into();
     b.gpe0_blk = config.gpe0_blk.into();
 
-    // PM block lengths.
     b.pm1_evt_len = 4;
     b.pm1_cnt_len = 2;
     b.pm_tmr_len = 4;
@@ -533,11 +475,9 @@ fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8
         b.pm2_cnt_len = 1;
     }
 
-    // C-state latencies.
     b.p_lvl2_lat = config.p_lvl2_lat.into();
     b.p_lvl3_lat = config.p_lvl3_lat.into();
 
-    // Duty cycle.
     b.duty_offset = config.duty_offset;
     b.duty_width = config.duty_width;
 
@@ -549,7 +489,6 @@ fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8
     b.day_alrm = RTC_DAY_ALRM;
     b.mon_alrm = RTC_MON_ALRM;
 
-    // IAPC boot architecture flags.
     b.iapc_boot_arch = config.iapc_boot_arch.into();
 
     let masked_flags =
@@ -559,14 +498,12 @@ fn build_x86_fadt(dsdt_addr: u64, facs_addr: u64, config: &FadtConfig) -> Vec<u8
         b = b.flag(Flags::LowPowerS0IdleCapable);
     }
 
-    // Platform reset register, when the chipset implements one.
     if let Some(reset) = config.reset_reg {
         b.reset_reg = reset.gas();
         b.reset_value = reset.value();
         b = b.flag(Flags::ResetRegSup);
     }
 
-    // Extended PM block addresses (GAS).
     b.x_pm1a_evt_blk = if config.pm1_evt_word_access {
         GAS::new(
             AddressSpace::SystemIo,

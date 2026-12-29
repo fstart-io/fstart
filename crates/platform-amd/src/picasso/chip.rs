@@ -14,10 +14,6 @@ use fstart_driver_amd::{
 
 pub use super::init::{Chipset, FchUp, Runtime, State, Trained};
 
-/// The Raven/Picasso SoC, one die: [`fstart_driver_amd::ccx::rv`],
-/// [`fstart_driver_amd::df::rv`], [`fstart_driver_amd::nbio::rv`], [`fstart_driver_amd::dxio::rv`],
-/// [`fstart_driver_amd::smu::v10`], the Sandstone FCH [`fstart_driver_amd::fch::sandstone`] and the
-/// ACP 3.x [`fstart_driver_amd::acp`].
 pub enum Picasso {}
 impl Soc for Picasso {
     const MAX_DIES: usize = 1;
@@ -44,23 +40,17 @@ pub const UART_BASES: [usize; 4] = [0xfedc9000, 0xfedca000, 0xfedce000, 0xfedcf0
 pub const UART_AOAC: [u8; 4] = [11, 12, 16, 26];
 pub const EARLY_AOAC: &[u8] = &[17, 7, 8, 9, 27];
 
-/// A board's Picasso configuration: how the board wires the SoC's blocks.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
     pub fch: FchConfig,
     pub pcie: &'static [Descriptor],
     pub usb: usb::Config,
-    /// The eMMC controller, if the board can have eMMC fitted.
     pub emmc: Option<emmc::Config>,
     pub graphics: nbio::gfx::Config,
-    /// The FCH I2C buses and their devices, for the UEFI payload to drive
-    /// and the OS to find in ACPI.
     pub i2c: I2cBuses,
 }
 
 impl Config {
-    /// The IOAPIC inputs of the FCH's internal sources: one of its own for
-    /// the console UART and each I2C controller.
     pub fn routes(&self) -> Result<legacy::Routes, legacy::TooManyControllers> {
         legacy::Routes::new(
             [self.fch.console_uart],
@@ -69,17 +59,11 @@ impl Config {
     }
 }
 
-/// The bus of each FCH I2C controller, by the controller's number: `None`
-/// for one the board doesn't use.
 pub type I2cBuses = [Option<i2c::Bus>; fstart_driver_amd::fch::sandstone::I2C.len()];
 
-/// The Sandstone FCH setup before and right after the console.
 #[derive(Debug, Clone, Copy)]
 pub struct FchConfig {
-    /// The FCH UART of the console (0-3).
     pub console_uart: u8,
-    /// SPI ROM read mode and speeds.
     pub spi: SpiConfig,
-    /// eSPI link to the EC and its pads.
     pub espi: Option<(espi::Config, &'static [Pad])>,
 }

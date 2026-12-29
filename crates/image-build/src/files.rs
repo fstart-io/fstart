@@ -1,13 +1,4 @@
-//! Where image assembly reads its inputs and writes its outputs. `fbuild`
-//! uses the disk ([`HostFiles`]); a bundle assembled without a compiler,
-//! in a browser among others, uses an isolated in-memory tree
-//! ([`MemoryFiles`]) and never opens a host path.
-//!
-//! A plan names the vendor blobs it packs under [`BLOBS_DIR`], never by
-//! where they are on a host: the plan, and the units compiled from it,
-//! are the same for every blob directory with the same files. Only a path
-//! the plan names there is a blob ([`Blob`]), read from the blob directory
-//! and nowhere else; every other path is the host's, as is.
+//! File I/O abstraction (`HostFiles` and in-memory `MemoryFiles`) for image assembly.
 use std::{
     cell::RefCell,
     collections::BTreeMap,

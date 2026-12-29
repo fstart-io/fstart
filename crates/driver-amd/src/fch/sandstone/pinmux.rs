@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Picasso pin function selectors.
-//! Keep native selector names so board wiring can be compared to the PPR.
 #![expect(
     non_upper_case_globals,
     reason = "selector names as the PPR spells them"

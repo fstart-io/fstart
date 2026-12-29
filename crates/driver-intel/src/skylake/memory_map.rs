@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native controller address map, NOT training, activation, or usable RAM.
-//!
-//! Port of memory_map_native.c (480 lines), SHA256
-//! 35cfbf6cebeffd5c2e9cd4f886585d1753bc339f6f18fddcd4a1550e6e554a1b.
 //! Intel 332688-003EN pp34–35 distinguishes physical ME backing from logical
 //! reclaim: the numeric ME range is NOT another hole in reclaimed CPU RAM.
 //! Corrections: checked arithmetic/geometry; TOUUD >=4GiB (p78); no-reclaim

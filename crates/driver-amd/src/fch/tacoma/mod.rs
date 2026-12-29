@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FCH of the Phoenix die, Tacoma. Its ACPI MMIO, GPIO,
-//! IOMUX, AOAC, LPC/SPI and SMBus register layer is the common one of
-//! [`crate::fch`]. Unlike the Family 17h FCHs it has no PM index at
-//! CD6/CD7: the ACPI MMIO decode (PMx04) is on from reset.
+//! Tacoma FCH (Phoenix). Unlike Family 17h FCHs it has no PM index at CD6/CD7:
+//! the ACPI MMIO decode (PMx04) is on from reset.
 pub mod late;
 pub mod pinmux;
 pub mod reset;
@@ -13,7 +11,6 @@ use crate::fch::gpio::{Perst, Pin};
 use crate::window::Window;
 use embedded_hal::delay::DelayNs;
 
-/// GPIO bank 0: 81 pads among pins 0-157.
 pub const GPIO_BANK: &crate::fch::gpio::Bank = &crate::fch::gpio::Bank {
     pins: 158,
     reserved: pinmux::RESERVED,
@@ -53,8 +50,6 @@ const EVENTS: &[(u8, u8)] = &[
     (91, 6),
 ];
 
-/// An FCH UART: its MMIO, AOAC device and (TX, RX) pads with their IOMUX
-/// function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Uart {
     pub base: usize,
@@ -63,7 +58,6 @@ pub struct Uart {
     pub rx: (u8, u8),
 }
 
-/// UART0-4.
 pub const UARTS: [Uart; 5] = [
     Uart {
         base: 0xfedc_9000,
@@ -97,8 +91,6 @@ pub const UARTS: [Uart; 5] = [
     },
 ];
 
-/// Each UART pad is a pad of the bank, and its UART function is not the
-/// one that makes the pad a GPIO.
 const _: () = {
     let mut uart = 0;
     while uart < UARTS.len() {
@@ -113,7 +105,6 @@ const _: () = {
     }
 };
 
-/// AOAC devices.
 pub mod aoac {
     use crate::fch::{acpimmio::AoacDevice, smbus};
 
@@ -133,8 +124,6 @@ pub mod aoac {
     }
 }
 
-/// Whether `device` is one this FCH powers on: a UART, an I2C or I3C
-/// controller of the four shared pad pairs, the AMBA bus or eSPI.
 fn powers(device: AoacDevice) -> bool {
     device == aoac::AMBA
         || device == AoacDevice::ESPI

@@ -1,23 +1,4 @@
-//! x86 stage runtime for fstart.
-//!
-//! Provides the entry point (reset vector through 16-bit real mode to 32-bit
-//! protected mode), CAR, GDT/IDT setup and the Linux boot protocol handoff.
-//! Long-mode targets (`x86_64`) then build identity page tables and switch
-//! to 64-bit mode ([`long_mode`]); the opt-in 32-bit target (`x86`) stays in
-//! flat protected mode without paging ([`protected_mode`]).
-//!
-//! # Entry Flow
-//!
-//! 1. Reset vector at `0xFFFFFFF0`: `jmp _start16bit`
-//! 2. 16-bit real mode: load GDT, enable protected mode
-//! 3. 32-bit protected mode: CAR, BSS; on `x86_64` page tables and long mode
-//! 4. Set stack, set up the IDT, call `fstart_main(0)`
-//!
-//! # QEMU Q35
-//!
-//! On QEMU Q35, RAM works immediately without Cache-as-RAM setup.
-//! MTRRs are no-ops. The firmware runs XIP from pflash mapped at the
-//! top of the 4 GiB address space.
+//! x86 stage runtime: reset vector, CAR, GDT/IDT, mode transitions, and Linux boot handoff.
 
 /// Reset the system through the architected x86 CF9 reset register.
 ///
@@ -304,13 +285,6 @@ pub fn disable_boot_media_rom_cache_for_handoff() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Entry point — 16-bit real mode → 32-bit protected mode → 64-bit long mode
-// ---------------------------------------------------------------------------
-
-// Where the shared 32-bit entry continues once CAR and BSS are live: build
-// or select the identity page tables and enter long mode, or stay in 32-bit
-// protected mode and call Rust directly.
 #[cfg(target_arch = "x86_64")]
 #[doc(hidden)]
 #[macro_export]
@@ -740,8 +714,6 @@ pub use mode::{jump_to, jump_to_with_handoff, protected_mode_call};
 #[cfg(target_arch = "x86")]
 use protected_mode as mode;
 
-// Make sure the linker pulls in the entry code. This symbol is called from
-// `global_asm!`, which Rust's dead-code analysis cannot see.
 #[cfg(all(not(test), target_os = "none"))]
 #[expect(
     dead_code,
@@ -750,13 +722,6 @@ use protected_mode as mode;
 unsafe extern "Rust" {
     fn fstart_main(handoff_ptr: usize) -> !;
 }
-
-// Cache-as-RAM (NEM) setup has moved to car.rs.
-// See car::car_setup() and car_teardown::_car_teardown.
-
-// ---------------------------------------------------------------------------
-// Exception handler — called from the IDT stub with register state
-// ---------------------------------------------------------------------------
 
 fn x86_raw_serial_byte(byte: u8) {
     unsafe { fstart_core::pio::outb(0x3F8, byte) };
@@ -789,18 +754,7 @@ fn x86_raw_serial_hex(mut value: u64) {
 }
 
 /// Rust exception handler called from the assembly IDT stub.
-///
-/// First prints a minimal raw COM1 diagnostic that does not depend on the log
-/// infrastructure, then prints the same data through fstart_log when possible.
-///
-/// # Arguments
-/// - `vector`: exception vector number, or 255 for non-exception vectors
-/// - `error_code`: x86 exception error code, or 0 for vectors without one
-/// - `rip`: instruction pointer at the time of the exception
-/// - `cs`: code segment selector at the time of the exception
-/// - `rflags`: flags at the time of the exception
-/// - `rsp`: approximate stack pointer at the time of the exception
-/// - `cr2`: CR2 register (faulting address for page faults)
+/// Prints a raw COM1 diagnostic first before using `fstart_log`.
 #[unsafe(no_mangle)]
 pub extern "C" fn x86_exception_handler(
     vector: u64,
@@ -837,14 +791,8 @@ pub extern "C" fn x86_exception_handler(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Public API — consumed by selected stage code via fstart_platform:: alias
-// ---------------------------------------------------------------------------
-
-/// TSC value the reset vector saved in MM0/MM1.
-///
-/// Only meaningful in the bootblock, before anything else touches MMX
-/// state. Encoded as raw bytes: firmware Rust is built without MMX.
+/// TSC value the reset vector saved in MM0/MM1 (bootblock only; raw opcodes
+/// because firmware Rust is built without MMX).
 #[cfg(target_os = "none")]
 pub fn reset_tsc() -> u64 {
     let (low, high): (u32, u32);
@@ -861,7 +809,6 @@ pub fn reset_tsc() -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
-/// Halt the processor in a low-power wait state (never returns).
 pub fn halt() -> ! {
     loop {
         // SAFETY: `hlt` puts the CPU in halt state until next interrupt.
@@ -949,28 +896,8 @@ fn log_bsp_x86_cache_state(label: &str) {
     }
 }
 
-/// Boot a Linux kernel using the x86 boot protocol.
-///
-/// Long-mode builds use the 64-bit entry at `code32_start + 0x200` (boot
-/// protocol 2.12, `XLF_KERNEL_64`) and stay in long mode; protected-mode
-/// builds use the 32-bit entry at `code32_start` itself.
-///
-/// Constructs the zero page (boot_params), fills e820 entries and ACPI
-/// RSDP address, then jumps to the kernel.
-///
-/// # Arguments
-/// - `kernel_addr`: physical address of the loaded kernel (typically `0x100000`)
-/// - `rsdp_addr`: physical address of the ACPI RSDP (from AcpiLoad)
-/// - `e820_entries`: slice of e820 memory map entries (from MemoryDetect)
-/// - `bootargs`: kernel command line string
-/// - `zero_page_addr`: physical address for boot_params (0x90000 on QEMU,
-///   should be in e820-reported free conventional memory on real hardware)
-///
-/// Unified Linux boot entry point.
-///
-/// All fields are used: `kernel_addr`, `rsdp_addr`, `e820_entries`,
-/// `bootargs`, `zero_page_addr`.
-/// Ignored fields: `dtb_addr`, `fw_addr`, `hart_id`.
+/// Boot a Linux bzImage (64-bit entry `code32_start + 0x200` on x86_64,
+/// 32-bit `code32_start` on x86).
 pub fn boot_linux(params: &fstart_core::services::boot::BootLinuxParams<'_>) -> ! {
     boot_linux_with_handoff(params, || {})
 }

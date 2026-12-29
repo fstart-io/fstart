@@ -1,6 +1,3 @@
-//! Haswell native raminit (`reg_structs.h`). Indexed offsets are for
-//! channel, rank and byte zero. Signed fields use two’s-complement encoding.
-
 use tock_registers::register_bitfields;
 
 register_bitfields![u32,

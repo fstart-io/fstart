@@ -237,7 +237,6 @@ fn stages_verified_assets_as_a_draft_without_exposing_them() {
     assert_eq!(staged["source_run_id"], 42);
     assert_eq!(staged["expires_at"], "2026-05-01T12:00:00Z");
     assert_eq!(staged["extra_catalog_metadata"], "preserved");
-    // The build's own directory is left as it was.
     assert!(!build.path().join("release.json").exists());
 }
 #[test]

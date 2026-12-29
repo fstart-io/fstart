@@ -30,7 +30,6 @@ pub struct Policy {
     pub ssid: u32,
 }
 
-/// The no-drive action belongs to the controller, not a parallel array.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Enabled {
     pub ports: Ports,
@@ -70,7 +69,6 @@ pub(super) fn reset(
     Ok(())
 }
 
-/// Errors surfaced by the client DXE SATA task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     SgpioTimeout,

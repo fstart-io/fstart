@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD mobile power policy in ACPI, from the profile package the board
-//! supplies.
 extern crate alloc;
 use alloc::vec::Vec;
 use fstart_acpi::{

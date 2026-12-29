@@ -1,10 +1,3 @@
-//! GMBUS/DDC helpers for Intel GMA display initialization.
-//!
-//! libgfxinit probes EDID over GMBUS/DDC before choosing EDID-backed modes.
-//! fstart performs the legacy GMCH/PCH GMBUS transaction needed to read an EDID
-//! base block for VGA/LVDS/HDMI-style DDC pins. DisplayPort/eDP AUX probing is
-//! handled by the DP AUX path.
-
 use heapless::Vec;
 
 use crate::gma::edid::{self, EDID_BLOCK_LEN, Edid, MAX_EDID_MODES, MAX_EXTENSION_BLOCKS};
@@ -17,13 +10,10 @@ use fstart_core::mmio::{MmioReadWrite, MmioWindow};
 use tock_registers::register_bitfields;
 use tock_registers::register_structs;
 
-/// Standard 7-bit DDC EDID I2C address.
 pub const DDC_EDID_ADDRESS: u8 = 0x50;
 
-/// GMCH GMBUS register base offset in the display MMIO BAR.
 pub const GMCH_GMBUS_BASE_OFFSET: usize = 0x5100;
 
-/// PCH GMBUS register base offset in the display MMIO BAR for split-PCH generations.
 pub const PCH_GMBUS_BASE_OFFSET: usize = 0x0c_5100;
 
 register_bitfields! [u32,
@@ -143,16 +133,12 @@ pub const PCH_GMBUSUNIT_CLOCK_GATE_DISABLE: u32 = 1 << 31;
 /// every DDC read time out, which surfaces as "no EDID" rather than an error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GmbusClockGate {
-    /// The unit is always clocked.
     None,
-    /// Pineview: `DSPCLK_GATE_D` bit 24.
     Pineview,
-    /// PCH platforms: `SOUTH_DSPCLK_GATE_D` bit 31.
     PchSouth,
 }
 
 impl GmbusClockGate {
-    /// Register offset and bit to toggle, if this platform needs un-gating.
     pub const fn register_bits(self) -> Option<(usize, u32)> {
         match self {
             Self::None => None,
@@ -162,23 +148,16 @@ impl GmbusClockGate {
     }
 }
 
-/// Logical GMBUS pin pair used for DDC on a connector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GmbusPin {
-    /// Analog/VGA DDC pins.
     Analog,
-    /// LVDS panel DDC pins.
     Panel,
-    /// HDMI B DDC pins.
     DigitalB,
-    /// HDMI C DDC pins.
     DigitalC,
-    /// HDMI D DDC pins.
     DigitalD,
 }
 
 impl GmbusPin {
-    /// Linux/libgfxinit-compatible legacy GMBUS0 pin-pair select value.
     pub const fn legacy_select(self) -> u8 {
         match self {
             Self::Analog => 2,
@@ -190,7 +169,6 @@ impl GmbusPin {
         }
     }
 
-    /// Convert a legacy VBT/Linux GMBUS pin-select value to a modeled pin.
     pub const fn from_legacy_select(select: u8) -> Option<Self> {
         match select {
             2 => Some(Self::Analog),
@@ -203,21 +181,15 @@ impl GmbusPin {
     }
 }
 
-/// GMBUS clock rate selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GmbusRate {
-    /// 100 kHz, Linux's conservative default.
     Khz100,
-    /// 50 kHz.
     Khz50,
-    /// 400 kHz; reserved on Pineview.
     Khz400,
-    /// 1 MHz; reserved on Pineview.
     Mhz1,
 }
 
 impl GmbusRate {
-    /// Raw GMBUS0 rate selector value.
     pub const fn select(self) -> u8 {
         match self {
             Self::Khz100 => 0,
@@ -228,21 +200,15 @@ impl GmbusRate {
     }
 }
 
-/// GMBUS command cycle selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GmbusCycle {
-    /// Stop cycle.
     Stop,
-    /// Indexed transfer cycle.
     Index,
-    /// Wait/data cycle.
     Wait,
-    /// Combined indexed wait/data cycle used by Linux/libgfxinit for one-byte-indexed reads.
     IndexWait,
 }
 
 impl GmbusCycle {
-    /// Raw GMBUS1 cycle selector value.
     pub const fn select(self) -> u8 {
         match self {
             Self::Stop => 0b100,
@@ -253,17 +219,13 @@ impl GmbusCycle {
     }
 }
 
-/// GMBUS transfer direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GmbusDirection {
-    /// Write to the I2C slave.
     Write,
-    /// Read from the I2C slave.
     Read,
 }
 
 impl GmbusDirection {
-    /// Raw GMBUS1 direction bit.
     pub const fn bit(self) -> u8 {
         match self {
             Self::Write => 0,
@@ -272,21 +234,15 @@ impl GmbusDirection {
     }
 }
 
-/// Data-only GMBUS0 programming value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gmbus0Config {
-    /// Selected pin pair.
     pub pin: GmbusPin,
-    /// Bus clock rate.
     pub rate: GmbusRate,
-    /// Enable extended hold timing; reserved on Pineview.
     pub hold_ext: bool,
-    /// Enable byte-count override for long transfers.
     pub byte_count_override: bool,
 }
 
 impl Gmbus0Config {
-    /// Conservative 100 kHz pin selection used by Linux and libgfxinit.
     pub const fn conservative(pin: GmbusPin) -> Self {
         Self {
             pin,
@@ -296,7 +252,6 @@ impl Gmbus0Config {
         }
     }
 
-    /// Encode the value to write to GMBUS0 using the typed bitfields.
     pub const fn encode(self) -> u32 {
         let hold = if self.hold_ext {
             GMBUS0_REG::HOLD_EXT::SET.value
@@ -317,7 +272,6 @@ impl Gmbus0Config {
     }
 }
 
-/// Data-only GMBUS1 command encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmbusCommand {
     // Keep fields private so safe callers cannot bypass `new()` and create
@@ -332,7 +286,6 @@ pub struct GmbusCommand {
 }
 
 impl GmbusCommand {
-    /// Build a checked command model.
     pub const fn new(
         cycle: GmbusCycle,
         byte_count: u16,
@@ -354,7 +307,6 @@ impl GmbusCommand {
         })
     }
 
-    /// Bus cycle selector.
     pub const fn cycle(self) -> GmbusCycle {
         self.cycle
     }
@@ -367,32 +319,26 @@ impl GmbusCommand {
         self.byte_count
     }
 
-    /// 7-bit I2C slave address.
     pub const fn slave_address(self) -> u8 {
         self.slave_address
     }
 
-    /// Optional 8-bit register/index value.
     pub const fn index(self) -> u8 {
         self.index
     }
 
-    /// Transfer direction.
     pub const fn direction(self) -> GmbusDirection {
         self.direction
     }
 
-    /// Hardware timeout handling state.
     pub const fn timeout_enabled(self) -> bool {
         self.enable_timeout
     }
 
-    /// Software-ready bit state.
     pub const fn software_ready(self) -> bool {
         self.software_ready
     }
 
-    /// Encode the value to write to GMBUS1 using the typed bitfields.
     pub const fn encode(self) -> u32 {
         let timeout = if self.enable_timeout {
             GMBUS1_REG::TIMEOUT_EN::SET.value
@@ -413,7 +359,6 @@ impl GmbusCommand {
             | GMBUS1_REG::DIRECTION.val(self.direction.bit() as u32).value
     }
 
-    /// Linux-style STOP command used to terminate a transaction.
     pub const fn stop() -> Self {
         Self {
             cycle: GmbusCycle::Stop,
@@ -427,29 +372,19 @@ impl GmbusCommand {
     }
 }
 
-/// Decoded GMBUS2 status bits used by a future transaction state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmbusStatus {
-    /// Hardware reports bus ownership/in-use.
     pub in_use: bool,
-    /// Hardware wait phase is active.
     pub wait_phase: bool,
-    /// Slave stall timeout was reported.
     pub stall_timeout: bool,
-    /// Interrupt status is pending.
     pub interrupt: bool,
-    /// Hardware data ready.
     pub hardware_ready: bool,
-    /// Target NAK was reported.
     pub nak: bool,
-    /// Bus transaction is active.
     pub active: bool,
-    /// Current byte count.
     pub byte_count: u16,
 }
 
 impl GmbusStatus {
-    /// Decode raw GMBUS2 bits using the typed bitfields.
     pub const fn from_bits(bits: u32) -> Self {
         Self {
             in_use: bits & GMBUS2_REG::INUSE::SET.value != 0,
@@ -463,7 +398,6 @@ impl GmbusStatus {
         }
     }
 
-    /// Status has an error that requires clearing/reset before retry.
     pub const fn has_error(self) -> bool {
         self.stall_timeout || self.nak
     }
@@ -478,7 +412,6 @@ impl GmbusStatus {
         self.wait_phase || self.has_error()
     }
 
-    /// Status reports a 4-byte word available in GMBUS3.
     pub const fn is_data_ready(self) -> bool {
         self.hardware_ready || self.has_error()
     }
@@ -494,7 +427,6 @@ impl GmbusStatus {
     }
 }
 
-/// Resolve the conventional GMBUS DDC pin group for ports that use GMBUS today.
 pub const fn ddc_pin_for_port(port: Port) -> Option<GmbusPin> {
     match port {
         Port::Vga => Some(GmbusPin::Analog),
@@ -506,9 +438,7 @@ pub const fn ddc_pin_for_port(port: Port) -> Option<GmbusPin> {
     }
 }
 
-/// Abstract DDC reader for future generation-specific GMBUS implementations.
 pub trait DdcBus {
-    /// Read one EDID block from the connector DDC address.
     fn read_edid_block(
         &mut self,
         address: u8,
@@ -517,7 +447,6 @@ pub trait DdcBus {
     ) -> Result<(), GmaError>;
 }
 
-/// Hardware GMBUS DDC reader for legacy MMIO-backed Intel display engines.
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareGmbus {
     mmio: Mmio,
@@ -527,7 +456,6 @@ pub struct HardwareGmbus {
 }
 
 impl HardwareGmbus {
-    /// Create a GMCH GMBUS reader over an already-validated [`Mmio`] window.
     pub(crate) const fn gmch_mmio(mmio: Mmio, pin: GmbusPin) -> Self {
         Self {
             mmio,
@@ -537,12 +465,10 @@ impl HardwareGmbus {
         }
     }
 
-    /// Create a GMCH GMBUS reader over an already-validated [`MmioWindow`].
     pub(crate) const fn gmch_window(window: MmioWindow, pin: GmbusPin) -> Self {
         Self::gmch_mmio(Mmio::from_window(window), pin)
     }
 
-    /// Create a split-PCH GMBUS reader over an already-validated [`Mmio`] window.
     pub(crate) const fn pch_mmio(mmio: Mmio, pin: GmbusPin) -> Self {
         Self {
             mmio,
@@ -552,7 +478,6 @@ impl HardwareGmbus {
         }
     }
 
-    /// Un-gate this platform's GMBUS unit clock for the duration of a transfer.
     #[must_use]
     pub const fn with_clock_gate(mut self, gate: GmbusClockGate) -> Self {
         self.gate = gate;
@@ -688,7 +613,6 @@ impl HardwareGmbus {
         }
     }
 
-    /// Wait for the 4-byte word in GMBUS3 to become valid.
     fn wait_data_ready(&self) -> Result<(), GmaError> {
         let mut timeout = 100_000;
         while timeout != 0 {
@@ -705,7 +629,6 @@ impl HardwareGmbus {
         Err(GmaError::Timeout)
     }
 
-    /// Write one byte to a slave register (E-DDC segment pointer).
     fn write_byte(&self, address: u8, value: u8) -> Result<(), GmaError> {
         // Plain 1-byte message: an INDEX cycle would transmit the index byte
         // before the payload, which a segment register latches instead.
@@ -786,7 +709,6 @@ pub const fn edid_block_address(block_index: u8) -> (u8, u8) {
     (block_index >> 1, (block_index & 1) * EDID_BLOCK_LEN as u8)
 }
 
-/// Read, sanitize, and validate the EDID preferred mode source over DDC.
 pub fn read_base_edid<'a, B: DdcBus>(
     bus: &mut B,
     storage: &'a mut [u8; EDID_BLOCK_LEN],
@@ -804,7 +726,6 @@ pub fn read_base_edid<'a, B: DdcBus>(
     Edid::parse(storage)
 }
 
-/// Read EDID base and advertised extension blocks, then return ranked modes.
 pub fn read_edid_modes<B: DdcBus>(
     bus: &mut B,
     port: Port,
@@ -887,7 +808,6 @@ mod tests {
         assert!(nak.is_wait_complete());
         assert!(nak.is_data_ready());
 
-        // A busy transfer (ACTIVE) is not complete yet.
         let busy = GmbusStatus::from_bits(1 << 9);
         assert!(!busy.is_wait_complete());
         assert!(!busy.is_data_ready());

@@ -1,8 +1,4 @@
-//! x86/x86_64 architecture helpers.
-//!
-//! This crate contains concrete x86 CPU primitives. Cross-architecture traits
-//! and generic firmware interfaces belong in `fstart-arch` / `fstart-core::services`;
-//! x86-only implementation details such as MSRs and MTRRs live here.
+//! x86/x86_64 architecture primitives.
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub use crate::x86_crate::*;
@@ -17,7 +13,6 @@ pub mod legacy_pc;
 pub mod mp;
 pub mod psp_reset;
 
-/// Read the x86 Time Stamp Counter.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 pub fn rdtsc() -> u64 {
@@ -25,7 +20,6 @@ pub fn rdtsc() -> u64 {
     unsafe { x86::time::rdtsc() }
 }
 
-/// Delay for approximately `us` microseconds using the x86 TSC.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub fn udelay_tsc(us: u32, tsc_hz: u64) {
     let ticks = ((tsc_hz / 1_000_000).max(1)).saturating_mul(us as u64);
@@ -332,14 +326,12 @@ pub fn bus_clock() -> Option<BusClock> {
     (clock.fsb_mhz != 0 && clock.max_ratio != 0).then_some(clock)
 }
 
-/// Execute CPUID with ECX=0.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub fn cpuid(leaf: u32) -> (u32, u32, u32, u32) {
     cpuid_count(leaf, 0)
 }
 
-/// Execute CPUID with an explicit ECX subleaf.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub fn cpuid_count(leaf: u32, subleaf: u32) -> (u32, u32, u32, u32) {
@@ -452,9 +444,5 @@ pub unsafe fn writeback_cache_range(addr: *const u8, len: usize) {
 pub unsafe fn writeback_invalidate_caches() {
     unsafe { core::arch::asm!("wbinvd", options(nostack, preserves_flags)) };
 }
-
-// ---------------------------------------------------------------------------
-// x86 MTRR helpers
-// ---------------------------------------------------------------------------
 
 pub mod mtrr;

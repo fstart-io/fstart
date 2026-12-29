@@ -1,26 +1,12 @@
-//! Build-generated coreboot payload asset: launch policy plus the files
-//! handed to the payload.
-//!
-//! fbuild flattens the payload ELF into one FFS payload file and packs
-//! everything else into the verified data asset [`ASSET`]: the entry point
-//! from the ELF header, then the files given on the command line. One asset
-//! keeps the FFS file count fixed however many files there are.
-//!
-//! Wire format, all little-endian: [`Header`], `file_count` [`FileEntry`]
-//! records, then the file bytes each record points at.
+//! Build-generated coreboot payload manifest (`Header`, `FileEntry` records, then file bytes).
 
 use zerocopy::little_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-/// Verified FFS asset holding the manifest and the files.
 pub const ASSET: &str = "coreboot-payload";
-/// Longest file name.
 pub const MAX_NAME: usize = 56;
-/// Most files one payload can be given.
 pub const MAX_FILES: usize = 16;
-/// Room for the coreboot table itself beside the files.
 pub const TABLE_CAPACITY: usize = 0x4000;
-/// Files are placed on this boundary when handed over.
 pub const FILE_ALIGN: usize = 16;
 
 const MAGIC: [u8; 8] = *b"FSCBP001";
@@ -47,7 +33,6 @@ struct FileEntry {
 const HEADER_LEN: usize = core::mem::size_of::<Header>();
 const ENTRY_LEN: usize = core::mem::size_of::<FileEntry>();
 
-/// Decoded asset, borrowing its bytes.
 #[derive(Clone, Copy)]
 pub struct Manifest<'a> {
     /// 32-bit protected-mode entry point.
@@ -81,7 +66,6 @@ impl<'a> Manifest<'a> {
         valid.then_some(manifest)
     }
 
-    /// The handed-over files: name and contents.
     pub fn files(&self) -> impl Iterator<Item = (&'a str, &'a [u8])> + 'a {
         let bytes = self.bytes;
         self.entries.iter().map(move |entry| {
@@ -93,7 +77,6 @@ impl<'a> Manifest<'a> {
         })
     }
 
-    /// Bytes of RAM the files and the table need together.
     #[must_use]
     pub fn window_size(&self) -> usize {
         self.files()
@@ -108,13 +91,11 @@ fn name(entry: &FileEntry) -> &str {
     core::str::from_utf8(&entry.name[..len]).unwrap_or("")
 }
 
-/// Encoded size of an asset holding `files`.
 #[must_use]
 pub fn encoded_len(files: &[(&str, &[u8])]) -> usize {
     HEADER_LEN + files.len() * ENTRY_LEN + files.iter().map(|(_, data)| data.len()).sum::<usize>()
 }
 
-/// Encode into `out`, which must be exactly [`encoded_len`] bytes.
 pub fn encode(entry: u64, files: &[(&str, &[u8])], out: &mut [u8]) -> Result<(), &'static str> {
     if files.len() > MAX_FILES {
         return Err("too many coreboot payload files");

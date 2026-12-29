@@ -114,7 +114,6 @@ const TIMEOUT_B: u32 = 2_000_000;
 const TIMEOUT_C: u32 = 200_000;
 const TIMEOUT_COMMAND: u32 = 120_000_000;
 
-/// A TPM 2.0 CRB transport at a locality.
 pub struct Crb<D> {
     base: usize,
     locality: u8,
@@ -163,7 +162,6 @@ impl<D: DelayNs> Crb<D> {
         .is_some()
     }
 
-    /// Identify a CRB TPM at locality 0, or `None` if absent or non-CRB.
     pub fn probe(&self) -> Option<Identity> {
         let regs = self.regs(0);
         let loc = regs.loc_state.extract();
@@ -193,7 +191,6 @@ impl<D: DelayNs> Crb<D> {
             && st.read(LocState::ACTIVE_LOCALITY) == u32::from(locality)
     }
 
-    /// Claim the current locality.
     pub fn request_locality(&mut self) -> Result<(), Error> {
         let loc = self.locality;
         if Self::locality_active(self.regs(loc), loc) {
@@ -380,7 +377,6 @@ mod tests {
         fn delay_ns(&mut self, _: u32) {}
     }
 
-    /// Aligned 4 KiB backing page for a mock CRB locality 0.
     #[repr(align(4096))]
     struct MockPage([u8; 0x1000]);
 
@@ -391,15 +387,10 @@ mod tests {
             let write_u32 = |buf: &mut [u8], off: usize, val: u32| {
                 buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
             };
-            // LocState: valid + assigned + activeLocality=0
             write_u32(&mut self.0, 0x000, (1 << 7) | (1 << 1));
-            // InterfaceId: CRB (1), RID = 0x02
             write_u32(&mut self.0, 0x030, 1 | (0x02 << 24));
-            // DID/VID: discrete CRB TPM example
             write_u32(&mut self.0, 0x034, (0x0001 << 16) | 0x15D1);
-            // Start in Idle (TPM_IDLE = 1)
             write_u32(&mut self.0, 0x044, 1 << 1);
-            // Cmd/Rsp buffer at offset 0x80, size 0xF80
             write_u32(&mut self.0, 0x058, 0xF80);
             write_u32(&mut self.0, 0x05C, data as u32);
             write_u32(&mut self.0, 0x060, (data >> 32) as u32);
@@ -428,14 +419,12 @@ mod tests {
                 let start = (self.base + 0x04C) as *mut u32;
                 let req_val = fstart_core::mmio::read32(req);
                 if req_val & 1 != 0 {
-                    // CMD_READY: only honoured from Idle when CapCRBIdleBypass=0.
                     if self.in_idle {
                         self.in_idle = false;
                         fstart_core::mmio::write32(sts, 0);
                         fstart_core::mmio::write32(req, 0);
                     }
                 } else if req_val & 2 != 0 {
-                    // GO_IDLE
                     self.in_idle = true;
                     fstart_core::mmio::write32(sts, 1 << 1);
                     fstart_core::mmio::write32(req, 0);
@@ -470,10 +459,8 @@ mod tests {
                 revision: 2,
             })
         );
-        // Clear TPM_REG_VALID_STS -> probe returns None.
         unsafe { fstart_core::mmio::write32(base as *mut u32, 0) };
         assert_eq!(crb.probe(), None);
-        // Restore valid loc_state, switch InterfaceType to FIFO (0) -> None.
         unsafe {
             fstart_core::mmio::write32(base as *mut u32, (1 << 7) | (1 << 1));
             fstart_core::mmio::write32((base + 0x030) as *mut u32, 0);
@@ -519,7 +506,6 @@ mod tests {
         ];
         let mut rsp = [0u8; 32];
 
-        // Two consecutive commands on a no-Idle-Bypass TPM must both succeed.
         assert_eq!(crb.transmit(&cmd, &mut rsp), Ok(12));
         assert_eq!(&rsp[..12], &expected_rsp);
         assert_eq!(crb.transmit(&cmd, &mut rsp), Ok(12));
@@ -529,8 +515,6 @@ mod tests {
         if cfg!(miri) {
             return;
         }
-        // Simulate a timeout: CANCEL is asserted, START clears, CANCEL is cleared,
-        // and the following command still succeeds.
         crb.delay.timeout_next = true;
         assert_eq!(crb.transmit(&cmd, &mut rsp), Err(Error::Timeout));
         assert!(crb.delay.cancel_seen);
@@ -546,7 +530,6 @@ mod tests {
         let mut page = MockPage([0; 0x1000]);
         page.init();
         let base = page.0.as_mut_ptr() as usize;
-        // Point cmd_addr outside the locality page.
         let bad_addr = (base + LOCALITY_SIZE) as u64;
         unsafe {
             fstart_core::mmio::write32((base + 0x05C) as *mut u32, bad_addr as u32);
@@ -566,7 +549,6 @@ mod tests {
         let cmd = [0x80, 0x01, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x01, 0x44];
         let mut rsp = [0u8; 32];
         assert_eq!(crb.transmit(&cmd, &mut rsp), Err(Error::Protocol));
-        // Even on error after cmd_ready, the TPM was returned to Idle.
         assert!(crb.delay.in_idle);
     }
 }

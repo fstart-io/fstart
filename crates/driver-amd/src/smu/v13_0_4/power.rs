@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Board inputs to PMFW. The boot table and the post-CCX messages use the
-//! same limits. The table offsets and mailbox layout are not board data.
 use super::{Error, SmuMessages, pptable::PpTable};
 use core::num::NonZeroU32;
 
@@ -11,14 +9,12 @@ pub struct Limits {
     pub slow_mw: u32,
 }
 
-/// VRM current limits (mA) for a single rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RailLimit {
     pub sustained_ma: NonZeroU32,
     pub maximum_ma: NonZeroU32,
 }
 
-/// Optional per-rail VRM current limits across VDD, SoC and SR rails.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Vrm {
     pub vdd: Option<RailLimit>,
@@ -46,7 +42,6 @@ pub struct RailTelemetry {
     pub offset: i32,
 }
 
-/// Optional per-rail telemetry calibration across VDD, SoC and SR rails.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Telemetry {
     pub vdd: Option<RailTelemetry>,
@@ -88,7 +83,6 @@ pub struct Tracking {
 }
 
 impl Tracking {
-    /// All fields zeroed, for boards to override the ones they set.
     pub const DEFAULT: Self = Self {
         pcb_sensors: 0,
         min_power_mw: 0,
@@ -136,13 +130,9 @@ pub struct Config {
     /// Used only when the image's PMFW cannot report its BIOS interface.
     pub fallback_version: u32,
     pub limits: Option<Limits>,
-    /// Optional slow PPT time constant; `None` leaves the PMFW default.
     pub slow_time_constant_s: Option<NonZeroU32>,
-    /// Optional thermal control limit in °C; `None` leaves the PMFW default.
     pub thermal_limit_c: Option<NonZeroU32>,
-    /// Optional per-rail VRM current limits; `None` entries keep PMFW defaults.
     pub vrm: Vrm,
-    /// Optional per-rail telemetry calibration; `None` entries keep PMFW defaults.
     pub telemetry: Telemetry,
     pub tracking: Option<Tracking>,
     pub aa_mode: bool,
@@ -152,7 +142,6 @@ pub struct Config {
 }
 
 impl Config {
-    /// PMFW defaults for every optional knob, no GPIO table entries.
     pub const DEFAULT: Self = Self {
         fallback_version: 0,
         limits: None,

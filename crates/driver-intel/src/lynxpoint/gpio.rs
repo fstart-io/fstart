@@ -1,7 +1,4 @@
 //! Lynx Point-LP pad configuration (`lp_gpio.[ch]`).
-//!
-//! Unlike PCH-H (which uses the shared ICH GPIO layout), each LP pad has two
-//! 32-bit configuration registers and an independent ownership bit.
 
 use super::regs::{LP_GPIO_CONF0, LP_GPIO_CONF1, lp_gpio};
 use fstart_core::pio::PioRegister;
@@ -118,22 +115,18 @@ impl Banks {
 pub struct LpGpio(u16);
 
 impl LpGpio {
-    /// Default LP `GPIOBASE` I/O port address.
     pub const DEFAULT_BASE: u16 = 0x1400;
 
-    /// Bind to the configured LP `GPIOBASE` I/O port address.
     #[must_use]
     pub const fn new(base: u16) -> Self {
         Self(base)
     }
 
-    /// Bind to the default LP `GPIOBASE` (`0x1400`).
     #[must_use]
     pub const fn default_base() -> Self {
         Self(Self::DEFAULT_BASE)
     }
 
-    /// Configured `GPIOBASE` I/O port address.
     #[must_use]
     pub const fn base(self) -> u16 {
         self.0
@@ -161,12 +154,10 @@ impl LpGpio {
         Self::try_conf0(base, pin).is_some_and(|reg| !reg.is_set(LP_GPIO_CONF0::GPIO))
     }
 
-    /// Sample the input level of `pin` at the given `GPIOBASE`.
     pub fn get_at(base: u16, pin: u8) -> bool {
         Self::try_conf0(base, pin).is_some_and(|reg| reg.is_set(LP_GPIO_CONF0::RX))
     }
 
-    /// Drive output `pin` at the given `GPIOBASE`.
     #[inline]
     pub fn set_at(base: u16, pin: u8, high: bool) {
         if let Some(reg) = Self::try_conf0(base, pin) {
@@ -174,12 +165,10 @@ impl LpGpio {
         }
     }
 
-    /// Sample the input level of `pin` at this controller's `GPIOBASE`.
     pub fn get(self, pin: u8) -> bool {
         Self::get_at(self.0, pin)
     }
 
-    /// Drive output `pin` at this controller's `GPIOBASE`.
     #[inline]
     pub fn set(self, pin: u8, high: bool) {
         Self::set_at(self.0, pin, high);

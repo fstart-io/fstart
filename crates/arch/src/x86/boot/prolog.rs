@@ -1,14 +1,4 @@
 //! Generic x86_64 split prolog/body boot runtime.
-//!
-//! Used by stages linked as one ELF with two address ranges:
-//! - an RO-only `PROLOG` below 4 GiB (reset vector, 16/32-bit startup,
-//!   prolog page-table setup and long-mode switch), and
-//! - a 64-bit body entered at `_start_body(handoff_ptr: usize)` in `%rdi`,
-//!   linked either at a fixed DRAM address (load-and-jump) or at a 2 MiB-aligned
-//!   virtual alias above 4 GiB (XIP-alias).
-//!
-//! Stages that keep the legacy monolithic reset entry do not reference these
-//! sections, so `--gc-sections` drops them with zero size cost.
 
 pub use fstart_core::prolog::{
     HANDOFF_OFFSET, HANDOFF_SIZE, PROLOG_CONFIG_SIZE, PROLOG_CONFIG_VERSION, PROLOG_RAM_MIN_SIZE,

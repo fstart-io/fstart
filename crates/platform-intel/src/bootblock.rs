@@ -1,23 +1,3 @@
-//! Intel CAR bootblock phases: console, memory training/recovery, DMI/PM,
-//! authenticated bootstrap and retained stage publication.
-//!
-//! The board's bootblock `main` calls the phases in order and does its own
-//! work between them. Each phase is a state transition, so a phase cannot
-//! run before the one it depends on:
-//!
-//! ```ignore
-//! let bb = Bootblock::<Board>::enter();
-//! // board: decode/route the console
-//! let bb = bb.console(&CONSOLE, console_config());
-//! // board: make the SPDs reachable
-//! let mut bb = bb.train_memory().post_dram();
-//! // board: devices that need trained DRAM or the SPD branch
-//! bb.load_postcar()
-//! ```
-//!
-//! A phase that fails halts, or on an S3 resume resets cleanly instead of
-//! booting over retained state.
-
 use crate::{
     IntelBoard, IntelChipsetConfig, IntelEarlyPlatform, IntelPlatform, IntelPlatformConfig,
 };
@@ -38,14 +18,9 @@ const TIMESTAMP_CAPACITY: usize = 96;
 type Nb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::Northbridge;
 type Sb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::Southbridge;
 
-/// Chipset decode only: no console, no DRAM.
 pub struct Early;
-/// The console is up and the boot path is known.
 pub struct Console;
-/// DRAM is trained or recovered; DMI and the post-DRAM chipset setup have
-/// not run.
 pub struct Trained;
-/// DRAM and the chipset are ready for the next stage.
 pub struct Dram;
 
 /// Memory-cache state carried from training to the store. The captured
@@ -55,7 +30,6 @@ struct Training {
     captured: Option<&'static [u8]>,
 }
 
-/// The bootblock of an Intel CAR board, in phase `S`.
 pub struct Bootblock<B: IntelBoard, S = Early> {
     northbridge: Nb<B>,
     southbridge: Sb<B>,
@@ -194,8 +168,6 @@ fn fail<B: IntelBoard>(northbridge: &Nb<B>, southbridge: &Sb<B>, path: BootPath,
 }
 
 impl<B: IntelBoard> Bootblock<B, Early> {
-    /// Start the boot timestamps in CAR, bind the chipset from the board's
-    /// configuration and open the decode windows the console needs.
     pub fn enter() -> Self {
         fstart_stage::anchor::initial_stage();
         let entry = fstart_timestamp::now();
@@ -244,8 +216,6 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         }
     }
 
-    /// Bring up the console, finish the chipset's early init and consume the
-    /// boot path indication.
     pub fn console<C: ConsoleDevice + 'static>(
         mut self,
         slot: &'static StaticConsole<C>,
@@ -321,8 +291,6 @@ impl<B: IntelBoard> Bootblock<B, Early> {
 }
 
 impl<B: IntelBoard> Bootblock<B, Console> {
-    /// Train DRAM, or replay the cached training. The SPDs must be
-    /// reachable on the southbridge's SMBus.
     pub fn train_memory(mut self) -> Bootblock<B, Trained> {
         fstart_timestamp::add(fstart_timestamp::id::INITRAM_START);
         let prepared = self
@@ -384,7 +352,6 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         Ok(())
     }
 
-    /// Train without a cache; a resume needs one.
     fn train_uncached(&mut self) -> Result<(), ServiceError> {
         if self.boot_path == BootPath::S3Resume {
             return Err(ServiceError::NotSupported);
@@ -392,7 +359,6 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         self.bring_up(None, &mut []).map(drop)
     }
 
-    /// The platform's [`IntelEarlyPlatform::train_memory`].
     fn bring_up(
         &mut self,
         cached: Option<&[u8]>,
@@ -429,8 +395,6 @@ impl<B: IntelBoard> Bootblock<B, Trained> {
 }
 
 impl<B: IntelBoard> Bootblock<B, Dram> {
-    /// Open the store in DRAM, authenticate the boot root, load postcar and
-    /// jump to it.
     pub fn load_postcar(mut self) -> ! {
         let result = self.load_postcar_inner();
         match result {

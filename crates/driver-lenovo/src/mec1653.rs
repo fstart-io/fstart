@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Microchip MEC1653 embedded controller early initialization and debug UART.
-//!
-//! Ported from coreboot `ec/lenovo/mec1653`. ThinkPads of the Skylake/Kaby Lake
-//! generation (such as the T470s/T480/T580/X280) pair the H8 runtime interface
-//! with a MEC1653 EC that requires early BIOS-alive signalling on debug port 1
-//! (0x86), EC1 interface enablement, and LED power-on reset in the bootblock.
 
 use crate::ec::{Ec, EcPorts};
 use crate::h8::{CONFIG0, H8, H8Led, H8LedMode};
@@ -63,7 +58,6 @@ pub fn early_init(ports: EcPorts) -> bool {
     ok
 }
 
-/// Parse a 16-character hexadecimal MEC1653 debug unlock key into 8 bytes.
 #[must_use]
 pub const fn parse_unlock_key(hex: &str) -> Option<[u8; 8]> {
     let bytes = hex.as_bytes();
@@ -149,24 +143,19 @@ fn debug_write_dword(addr: u32, val: u32) -> bool {
 /// TX/RX GPIOs using the board's RW debug unlock key (coreboot
 /// `mec1653_configure_uart`).
 pub fn configure_uart(ports: EcPorts, unlock_key: [u8; 8]) -> bool {
-    // Enter PnP configuration mode.
     // SAFETY: 0x4e is decoded to the MEC1653 configuration port.
     unsafe { outb(CFG_PORT, MEC_CFG_ENTRY_KEY) };
 
-    // Configure LPC interface UART BAR and SIRQ4 routing.
     pnp_write(PNP_LDN_SELECT, LDN_LPCIF);
     pnp_write32(LPCIF_BAR_UART, (u32::from(UART_PORT) << 16) | 0x8707);
     pnp_write(LPCIF_SIRQ_BASE + UART_IRQ, LDN_UART);
 
-    // Enable UART LDN.
     pnp_write(PNP_LDN_SELECT, LDN_UART);
     pnp_write(UART_ACTIVATE, 1);
     pnp_write(UART_CONFIG_SELECT, 0);
 
-    // Exit PnP configuration mode.
     unsafe { outb(CFG_PORT, MEC_CFG_EXIT_KEY) };
 
-    // Supply RW debug unlock key on EC0 and wait for command completion.
     let ec = Ec::new(ports);
     for (j, byte) in unlock_key.into_iter().enumerate() {
         if !ec.write(EC_DEBUG_KEY_BASE + j as u8, byte) {
@@ -191,7 +180,6 @@ pub fn configure_uart(ports: EcPorts, unlock_key: [u8; 8]) -> bool {
         return false;
     }
 
-    // Route UART TX and RX pins inside the MEC1653 GPIO controller.
     debug_write_dword(MEC1653_CFG_REG + MEC1653_CFG_TX_GPIO_OFFSET, 0x1000)
         && debug_write_dword(MEC1653_CFG_REG + MEC1653_CFG_RX_GPIO_OFFSET, 0x1000)
 }

@@ -1,16 +1,4 @@
-//! Build-generated payload policy consumed by runtime launchers.
-//!
-//! Bare ELF ([`ElfManifest`]): the 8-byte magic `FSELF001`, then the entry
-//! address little-endian; exactly [`ElfManifest::LEN`] bytes.
-//!
-//! x86 Linux ([`X86LinuxManifest`]): an 8-byte magic (`FSLNX001`, trailing `001` is the version),
-//! then the [`Header`] fields little-endian (kernel load address, zero-page
-//! address, flags, bootargs length, two reserved zero bytes), then the raw
-//! UTF-8 bootargs with no NUL terminator. Total length must equal exactly
-//! [`HEADER_LEN`] plus the declared bootargs length; trailing bytes are
-//! rejected so two different manifests can never decode from the same prefix.
-//! Unknown flag bits and nonzero reserved bytes fail closed to `None` so a
-//! newer writer cannot silently change launch semantics.
+//! Build-generated payload policy manifests (`FSELF001` / `FSLNX001`).
 
 use zerocopy::byteorder::{LE, U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};

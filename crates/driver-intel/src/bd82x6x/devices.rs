@@ -1,6 +1,3 @@
-//! PCH function enable/hide and the per-device ramstage init (coreboot
-//! `pch.c`, `pcie.c`, `sata.c`, `usb_ehci.c`, `usb_xhci.c`, `azalia.c`).
-
 use super::regs::{EHCI_HCSPARAMS, FD, SIR_54, SIR_68, SIR_78, VCTL};
 use super::*;
 use crate::southbridge::ahci;
@@ -14,7 +11,6 @@ use fstart_pci::{
     PCI_EXP_SLTCAP, PCI_EXP_SLTSTA, PCI_INTERRUPT_LINE, PCI_INTERRUPT_PIN,
 };
 
-/// SERR# enable.
 const CMD_SERR: u16 = 1 << 8;
 const PCI_EXP_FLAGS_SLOT: u16 = 1 << 8;
 const PCI_EXP_LNKCTL_LD: u32 = 1 << 4;
@@ -60,7 +56,6 @@ impl Rpfn {
 }
 
 impl IntelBd82x6x {
-    /// coreboot `pch_hide_devfn`.
     fn hide(&self, dev: u8, func: u8) {
         let r = self.rcba();
         match (dev, func) {
@@ -88,7 +83,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `pch_enable` for a function outside the root ports.
     fn enable_function(&self, dev: u8, func: u8, enabled: bool) {
         let pci = EcamDevice::new(0, dev, func);
         if !enabled {
@@ -106,9 +100,6 @@ impl IntelBd82x6x {
         self.enable_function(dev, func, self.config.enabled(function));
     }
 
-    /// coreboot `check_device_present`: in-band presence through the slot
-    /// status; empty fixed ports are parked and disabled. Returns whether
-    /// `port` remains enabled.
     fn pcie_check_present(&self, port: RootPort, initially_enabled: bool) -> bool {
         let pci = EcamDevice::new(0, 0x1c, port.number());
         let Some(cap) = pci.find_capability(PCI_CAP_ID_PCIE) else {
@@ -134,8 +125,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `pch_pcie_pm_early`. Returns `true` if `slot_number` was
-    /// assigned to an external slot.
     fn pcie_pm_early(&self, port: RootPort, slot_number: u32) -> bool {
         let pci = EcamDevice::new(0, 0x1c, port.number());
         let rpc = self.rcba().rpc.get();
@@ -194,8 +183,6 @@ impl IntelBd82x6x {
         slot_assigned
     }
 
-    /// coreboot `pch_pcie_enable` over all root ports (devicetree order):
-    /// presence, power saving for disabled sets, coalescing and RPFN.
     fn enable_root_ports(&mut self) {
         let ports = self.root_ports();
         let mut rpfn = Rpfn(self.rcba().rpfn.get());
@@ -231,7 +218,6 @@ impl IntelBd82x6x {
                 rpfn.hide(port);
                 self.hide(0x1c, port.number());
             } else {
-                // coreboot `pch_pcie_pm_early` runs from the port's enable.
                 if self.pcie_pm_early(port, slot_number) {
                     slot_number += 1;
                 }
@@ -271,11 +257,7 @@ impl IntelBd82x6x {
         };
     }
 
-    /// coreboot chip `enable_dev` over the PCH functions, before
-    /// enumeration: function disable, root ports, SATA port map, the PCH
-    /// display BDF, and the EHCI subsystem-ID unlock.
     pub(super) fn enable_devices(&mut self) {
-        // pch_lpc_enable: PCH display port.
         let r = self.rcba();
         r.dispbdf.set(0x0010);
         r.fd2.modify(FD2::DBDF::SET);
@@ -304,7 +286,6 @@ impl IntelBd82x6x {
             self.enable_pch_function(function);
         }
         if let Some(sata) = self.config.sata {
-            // sata_enable: port map and AHCI select.
             let map = 0x0060 | u16::from(sata.ports ^ 0x3f) << 8;
             EcamDevice::from_devfn(0, dev::SATA1).write16(0x90, map);
         }
@@ -318,7 +299,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot PCIe `pci_init` and `pch_pcie_pm_late` per enabled port.
     pub(super) fn pcie_init(&self) {
         let rpfn = Rpfn(self.rcba().rpfn.get());
         for slot in RootPort::ALL {
@@ -337,7 +317,6 @@ impl IntelBd82x6x {
             if hotplug {
                 pci.or32(0xd8, 1 << 30);
             }
-            // pch_pcie_pm_late.
             pci.write32(0x314, 0x743a_361b);
             pci.modify32(0x318, 0x0000_ffff, 0x1414_0000);
             pci.or32(0x324, 1 << 5);
@@ -363,7 +342,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// coreboot `sata_init`.
     pub(super) fn sata_init(&self, sata: &SataConfig) {
         let pci = EcamDevice::from_devfn(0, dev::SATA1);
         if !pci.is_present() {
@@ -411,7 +389,6 @@ impl IntelBd82x6x {
         self.iobp_update(0xea00_4000, !0, 1 << 7);
     }
 
-    /// coreboot `usb_ehci_init` (native raminit) and `usb_xhci_init`.
     pub(super) fn usb_init(&self) {
         let r = self.rcba();
         for dev in [0x1d, 0x1a] {
@@ -472,8 +449,6 @@ impl IntelBd82x6x {
         }
     }
 
-    /// HD Audio (00:1b.0): the DMI virtual channel, the HDMI codec link,
-    /// codec discovery and the board's verb tables.
     pub(super) fn hda_init(&self) {
         let pci = EcamDevice::new(0, 0x1b, 0);
         if !pci.is_present() {
@@ -503,7 +478,6 @@ impl IntelBd82x6x {
         }
         pci.and32(0x114, !0xfe);
         pci.or32(0x120, 1 << 31);
-        // HDMI codec.
         pci.or32(0xc4, 1 << 1);
         pci.or8(0x43, 1 << 6);
         pci.or32(0xc4, 1 << 13);
@@ -544,8 +518,6 @@ impl IntelBd82x6x {
         pci.and8_or8(0x43, !0x07, 1 << 2 | 1);
     }
 
-    /// coreboot `pch_pirq_init` tail: every enabled function on bus 0 with an
-    /// interrupt pin reports IRQ 11.
     pub(super) fn write_interrupt_lines(&self) {
         // D30:F0 secondary latency timer = 0x20.
         if self.config.enabled(PchFunction::PciBridge) {
@@ -574,7 +546,6 @@ impl IntelBd82x6x {
     }
 }
 
-/// The AHCI half of `sata_init`.
 fn ahci_init(abar: usize, sata: &SataConfig) {
     use crate::southbridge::ahci::{AhciRegs, CAP, GHC, PXCMD};
     // SAFETY: ABAR is the controller's assigned and decoded MMIO window.
@@ -615,8 +586,6 @@ mod tests {
 
     #[test]
     fn coalesced_ports_are_found_at_their_rpfn_function() {
-        // X220: WLAN on port 1, ExpressCard on 3, the card reader on 4;
-        // coalescing moved them to functions 0, 1 and 2.
         let mut rpfn = Rpfn(0);
         rpfn.set_function(RootPort::Rp0, 1);
         rpfn.set_function(RootPort::Rp1, 0);

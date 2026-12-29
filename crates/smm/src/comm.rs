@@ -1,55 +1,16 @@
 //! SMM communication-buffer isolation and bounds validation.
-//!
-//! Before an SMM handler dereferences any OS-supplied buffer (such as a UEFI
-//! variable communication buffer or nested descriptor payload), it must prove
-//! that the address range:
-//!
-//! - is non-null and properly aligned;
-//! - does not wrap around `u64::MAX`;
-//! - stays within the address space mapped by SMM (e.g. the low 4 GiB
-//!   identity map);
-//! - never touches or overlaps SMRAM/TSEG or forbidden MMIO windows (SPI
-//!   flash controller, LAPIC, etc.); and
-//! - when an allowlist is configured, stays strictly within an allowed region.
-//!
-//! All operations are `no_std`, allocation-free, panic-free, and backed by
-//! Kani formal proofs against `u128` reference specifications.
-//!
-//! # TOCTOU / Double-Fetch Safety
-//!
-//! Validating a communication buffer range only proves that its physical
-//! addresses are outside SMRAM/MMIO and within the mapped window. Because the
-//! OS or DMA masters can concurrently modify non-SMRAM memory, SMM handlers
-//! MUST copy validated untrusted bytes into SMRAM once before parsing headers,
-//! lengths, or signatures, and must never re-read fields from the external
-//! buffer after validation.
-//!
-//! Likewise, [`MemoryRange::subrange`] permits a zero-length sentinel at
-//! `outer.end()` (which may equal the start of an adjacent forbidden range);
-//! callers must check `!sub.is_empty()` / `sub.len()` before dereferencing.
 
-/// Default upper exclusive bound of the SMM 4 GiB identity map.
 pub const SMM_IDENTITY_MAP_END: u64 = 1u64 << 32;
 
-/// Errors returned when validating an untrusted SMM communication buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommError {
-    /// The buffer base address is zero.
     NullBase,
-    /// `base + len` overflows `u64`.
     Overflow,
-    /// The buffer ends above the policy's addressable limit.
     AboveAddressLimit,
-    /// The alignment argument is not a power of two, or `base` is misaligned.
     Misaligned,
-    /// The buffer overlaps (or, if zero-length, points into) a forbidden range
-    /// such as SMRAM or protected MMIO.
     OverlapsForbidden,
-    /// The buffer is not contained in any allowed region.
     OutsideAllowed,
-    /// A requested sub-slice exceeds its parent validated buffer.
     SubrangeOutOfBounds,
-    /// A non-empty buffer was required, but `len == 0`.
     ZeroLength,
 }
 
@@ -62,8 +23,6 @@ pub struct MemoryRange {
 }
 
 impl MemoryRange {
-    /// Construct `[base, base + len)`, returning `None` if `base + len`
-    /// overflows `u64`.
     #[must_use]
     pub const fn new(base: u64, len: u64) -> Option<Self> {
         if base.checked_add(len).is_some() {
@@ -73,7 +32,6 @@ impl MemoryRange {
         }
     }
 
-    /// Construct `[start, end)`, returning `None` if `end < start`.
     #[must_use]
     pub const fn from_bounds(start: u64, end: u64) -> Option<Self> {
         match end.checked_sub(start) {
@@ -82,38 +40,33 @@ impl MemoryRange {
         }
     }
 
-    /// Inclusive start address.
     #[must_use]
     pub const fn base(self) -> u64 {
         self.base
     }
 
-    /// Length in bytes.
     #[must_use]
     pub const fn len(self) -> u64 {
         self.len
     }
 
-    /// Whether the range contains zero bytes.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
 
-    /// Exclusive end address (`base + len`). Cannot overflow by construction.
     #[must_use]
     pub const fn end(self) -> u64 {
         self.base.wrapping_add(self.len)
     }
 
-    /// Whether two half-open ranges share at least one byte.
     #[must_use]
     pub const fn overlaps(self, other: Self) -> bool {
         !self.is_empty() && !other.is_empty() && self.base < other.end() && other.base < self.end()
     }
 
-    /// Whether `self` overlaps `forbidden`, or (when `self` is empty) points
-    /// inside a non-empty `forbidden` range.
+    /// Also returns true when `self` is empty and its base points inside
+    /// a non-empty `forbidden` range.
     #[must_use]
     pub const fn touches_or_overlaps(self, forbidden: Self) -> bool {
         if forbidden.is_empty() {
@@ -126,15 +79,13 @@ impl MemoryRange {
         }
     }
 
-    /// Whether every byte of `inner` (and its base/end endpoints) lies within
-    /// `self`.
     #[must_use]
     pub const fn contains(self, inner: Self) -> bool {
         inner.base >= self.base && inner.end() <= self.end()
     }
 
-    /// Carve a validated sub-range `[base + offset, base + offset + len)` from
-    /// an already-validated outer buffer.
+    /// Permits a zero-length sentinel at `self.end()`; callers must check
+    /// `!sub.is_empty()` before dereferencing.
     pub const fn subrange(self, offset: u64, len: u64) -> Result<Self, CommError> {
         let Some(sub_end) = offset.checked_add(len) else {
             return Err(CommError::SubrangeOutOfBounds);
@@ -142,15 +93,11 @@ impl MemoryRange {
         if sub_end > self.len {
             return Err(CommError::SubrangeOutOfBounds);
         }
-        // `self.base + self.len <= u64::MAX` and `offset + len <= self.len`,
-        // so `self.base + offset` and `self.base + offset + len` cannot wrap.
         let base = self.base.wrapping_add(offset);
         Ok(Self { base, len })
     }
 }
 
-/// Policy describing which physical memory ranges an SMM handler may treat as
-/// untrusted communication buffers.
 #[derive(Debug, Clone, Copy)]
 pub struct SmmBufferPolicy<'a> {
     forbidden: &'a [MemoryRange],
@@ -159,8 +106,6 @@ pub struct SmmBufferPolicy<'a> {
 }
 
 impl<'a> SmmBufferPolicy<'a> {
-    /// Create a policy rejecting all `forbidden` ranges and any access ending
-    /// above `max_end`.
     #[must_use]
     pub const fn new(forbidden: &'a [MemoryRange], max_end: u64) -> Self {
         Self {
@@ -170,15 +115,13 @@ impl<'a> SmmBufferPolicy<'a> {
         }
     }
 
-    /// Additionally require every validated buffer to be contained inside one
-    /// of the `allowed` ranges. Forbidden ranges still take precedence.
+    /// Forbidden ranges still take precedence over `allowed`.
     #[must_use]
     pub const fn with_allowed(mut self, allowed: &'a [MemoryRange]) -> Self {
         self.allowed = Some(allowed);
         self
     }
 
-    /// Validate `[base, base + len)` with power-of-two `align`.
     pub fn validate(&self, base: u64, len: u64, align: u64) -> Result<MemoryRange, CommError> {
         if base == 0 {
             return Err(CommError::NullBase);
@@ -210,8 +153,6 @@ impl<'a> SmmBufferPolicy<'a> {
         Ok(range)
     }
 
-    /// Validate a non-empty buffer `[base, base + len)` with power-of-two
-    /// `align`.
     pub fn validate_non_empty(
         &self,
         base: u64,
@@ -225,12 +166,6 @@ impl<'a> SmmBufferPolicy<'a> {
     }
 }
 
-/// Validate that `[base, base + len)` is non-null, does not wrap, stays within
-/// `max_phys_end` (e.g. [`SMM_IDENTITY_MAP_END`] for the 4 GiB SMM identity
-/// map; for non-empty ranges this also prevents 32-bit `as usize` truncation on
-/// i686, whereas an empty sentinel at `base == SMM_IDENTITY_MAP_END` requires
-/// checking `!range.is_empty()` before converting), and is completely disjoint
-/// from `smram`.
 pub fn validate_outside_smram(
     base: u64,
     len: u64,

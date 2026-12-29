@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMU V9 of the ZP die (AGESA AmdNbioSmuV9; NBIO_SMU §3.8): one SMU
-//! per die, the same SMN addresses on every die, of Zeppelin (SP4) and
-//! Naples (SP3). The mailbox, the messages, the feature masks, the policy
-//! table and the DXE / CCX-done sequences.
-//!
-//! Zeppelin call order: [`name`] early; [`init`] and [`cac_weights`]
-//! before MP init; [`crate::smu::threads::launch`] to release the APs;
-//! [`aps_ready`] then [`ccx_done_all`] after every CPU ran
-//! [`crate::ccx::zp::cpu_init`].
+//! SMU v9 of the ZP die (Zeppelin/Naples, AGESA AmdNbioSmuV9; NBIO_SMU §3.8).
 use crate::smn::SmnReg;
 use crate::smu::{Error, Mailbox, SmuMessages, send1};
 use zerocopy::little_endian::{U16, U32};
@@ -288,16 +280,12 @@ pub fn after_ap_launch<M: SmuMessages + ?Sized>(smu: &M, die0: bool) -> Result<(
     send1(smu, msg::ENABLE_FEATURES, features::CORE_CSTATES).map(drop)
 }
 
-/// A failed SMU interaction of the Zeppelin flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// A message to a die's SMU didn't complete successfully.
     Message { die: u8, message: u32, error: Error },
-    /// A DMA buffer address is unaligned or missing.
     Buffer,
 }
 
-/// The SMU of a Zeppelin die, logging the message that failed.
 struct DieSmu<'a, S, P, D> {
     die: &'a Die<S, P>,
     delay: core::cell::RefCell<&'a mut D>,
@@ -322,7 +310,6 @@ impl<'a, S: Soc, P: ConfigRegionAccess + Copy, D: DelayNs> DieSmu<'a, S, P, D> {
 impl<S: Soc, P: ConfigRegionAccess + Copy, D: DelayNs> SmuMessages for DieSmu<'_, S, P, D> {
     async fn send_async(&self, id: u32, args: &mut [u32; ARGUMENT_COUNT]) -> Result<(), Error> {
         let smn = self.die.smn();
-        // The delay is borrowed per poll, not across them.
         let wait = super::Polls::new(
             |us| self.delay.borrow_mut().delay_us(us),
             super::DEFAULT_TIMEOUT_US,
@@ -341,8 +328,6 @@ impl<S: Soc, P: ConfigRegionAccess + Copy, D: DelayNs> SmuMessages for DieSmu<'_
     }
 }
 
-/// The CPU name string from die `die`'s SMU (the fallback if it has none),
-/// logged.
 pub async fn name<S: Soc, P: ConfigRegionAccess + Copy>(
     die: &Die<S, P>,
     delay: &mut impl DelayNs,
@@ -353,7 +338,6 @@ pub async fn name<S: Soc, P: ConfigRegionAccess + Copy>(
     name
 }
 
-/// The most ZP dies a system has: four per socket, two sockets.
 pub const MAX_DIES: usize = crate::df::MAX_NODES as usize;
 
 /// Physical addresses of the DRAM the SMU firmware reads its policy from

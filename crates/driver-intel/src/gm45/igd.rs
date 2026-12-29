@@ -1,9 +1,3 @@
-//! GM45 IGD function-0 init and display hand-off (coreboot `gm45/gma.c`).
-//!
-//! Mainstage-only: clears the GTT, programs the panel power sequencer and
-//! backlight PWM for the OS, publishes the OpRegion and hands the display to
-//! the shared GMA library when the board asked for a framebuffer.
-
 use super::regs::{Deven, Ggc};
 use super::{Gm45GraphicsPolicy, IntelGm45};
 use crate::gmch::panel::{
@@ -26,16 +20,12 @@ const GTTMMADR_SIZE: u32 = 4 << 20;
 const GTT_OFFSET: u32 = 2 << 20;
 const GTT_SIZE: u32 = 2 << 20;
 
-/// Backlight PWM frequency for one panel, keyed by its EDID ASCII string
-/// (coreboot `blc_pwm_t`, mainboard `blc.c`).
 #[derive(Debug, Clone, Copy)]
 pub struct BacklightPwm {
     pub panel: &'static str,
     pub hz: u16,
 }
 
-/// Board IGD policy: panel sequencing (devicetree `gpu_panel_*`), backlight
-/// table and display bring-up.
 #[derive(Debug, Clone, Copy)]
 pub struct Gm45IgdConfig {
     /// VBT for the OpRegion, chosen from the panel's table PWM frequency
@@ -51,14 +41,12 @@ pub struct Gm45IgdConfig {
     pub panel_backlight_off_delay: u16,
     /// Panel power-cycle delay in 100 ms units; zero leaves PP_DIVISOR.
     pub panel_power_cycle_delay: u8,
-    /// Known panels' backlight PWM frequencies.
     pub backlight_pwm: &'static [BacklightPwm],
     /// PWM frequency for panels missing from the table; zero keeps coreboot's
     /// fixed `0x06100610` fallback.
     pub default_pwm_freq: u16,
     /// Initial backlight duty cycle in percent; zero means 100.
     pub duty_cycle: u8,
-    /// Outputs and framebuffer for the native modeset; `None` stays headless.
     pub display: Option<IgdDisplayPolicy>,
 }
 
@@ -109,7 +97,6 @@ impl IntelGm45 {
         EcamDevice::new(0, IGD_DEV, 0)
     }
 
-    /// Coreboot runs `gma_func0_init` for a decoded IGD.
     pub(super) fn igd_enabled(&self) -> bool {
         self.graphics != Gm45GraphicsPolicy::Discrete
             && self.hostbridge().deven.is_set(Deven::IGD)
@@ -122,13 +109,10 @@ impl IntelGm45 {
         !self.hostbridge().ggc.is_set(Ggc::IVD)
     }
 
-    /// Coreboot `gm45/gma.c get_cdclk()`.
     fn cdclk(&self) -> u32 {
         crate::gma::gm45_display_clock_hz(self.mch_vco(), self.igd().read16(IGD_GCFGC))
     }
 
-    /// LVDS EDID ASCII string through GMBUS, as coreboot reads it before
-    /// the modeset to pick the backlight PWM frequency.
     fn panel_pwm_hz(&self, gtt_mmio: MmioWindow) -> Option<NonZeroU16> {
         use crate::gma::gmbus::{HardwareGmbus, read_base_edid};
         let mut raw = [0; 128];
@@ -137,13 +121,11 @@ impl IntelGm45 {
         let panel = edid.ascii_string()?;
         let hz = lookup_pwm(self.config.igd.backlight_pwm, panel);
         if hz.is_none() {
-            // Coreboot asks for the panel string and vendor BLC_PWM_CTL here.
             fstart_log::info!("gm45: panel EDID string not in the backlight PWM table");
         }
         hz
     }
 
-    /// Coreboot `gma_pm_init_post_vbios()`.
     fn panel_power_and_backlight(&self, gtt_mmio: MmioWindow, pwm_hz: Option<NonZeroU16>) {
         let conf = &self.config.igd;
         if gtt_mmio.reg(PP_ON_DELAYS).get() == 0 {
@@ -177,8 +159,6 @@ impl IntelGm45 {
         gtt_mmio.reg(BLC_PWM_CTL).set(ctl);
     }
 
-    /// Coreboot `gma_func0_init()` up to the OpRegion: bus master, clear the
-    /// 2 MiB GTT window and program the panel sequencer and backlight.
     pub(super) fn igd_func0_init(&mut self) {
         if !self.igd_enabled() {
             return;
@@ -194,7 +174,6 @@ impl IntelGm45 {
         // enabled above.
         let gtt_mmio = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
         crate::igd::clear_gtt_table(gtt_mmio.subwindow(GTT_OFFSET, GTT_SIZE));
-        // The VBT choice uses only the panel lookup; the PWM falls back further.
         self.panel_pwm_hz = self.panel_pwm_hz(gtt_mmio);
         let pwm_hz = self
             .panel_pwm_hz
@@ -202,7 +181,6 @@ impl IntelGm45 {
         self.panel_power_and_backlight(gtt_mmio, pwm_hz);
     }
 
-    /// S3 resume: re-point ASLS at the cold boot's OpRegion.
     pub(super) fn igd_restore_opregion(&self, opregion: Option<u32>) {
         if self.igd_bars.is_none() {
             return;
@@ -215,7 +193,6 @@ impl IntelGm45 {
         }
     }
 
-    /// OpRegion (VBT chosen by backlight type) and the optional modeset.
     pub(super) fn igd_publish_and_modeset(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         let Some(bars) = self.igd_bars else {
             return;
@@ -264,7 +241,6 @@ mod tests {
 
     #[test]
     fn gm45_backlight_matches_coreboot() {
-        // X200 LTD121EWVB at 165 Hz on a 320 MHz CDCLK, 100 % duty.
         assert_eq!(
             blc_pwm_ctl(320_000_000, NonZeroU16::new(165).unwrap(), 100),
             (15151 << 16) | 15151

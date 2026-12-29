@@ -1,20 +1,4 @@
-//! The MSR table engine (CCX_SP3 §3.1, instruction-checked).
-//!
-//! Naples' engine has 11 opcodes, Rome's and Milan's 13; on SP3 only the MSR
-//! opcodes appear and they differ only in their guards:
-//!
-//! | Opcode | ZP | SSP / GN |
-//! |---|---|---|
-//! | 3 | plain | plain |
-//! | 4 | CPU logical ID | CPU logical ID |
-//! | 5 | platform flags | core logical ID |
-//! | 6 | – | platform flags |
-//! | 7 | – | CPU logical ID + platform flags |
-//!
-//! so one [`Record`] with optional guards covers both. A record writes
-//! `msr = (msr & !clear) | set`. The tables run on every thread (the BSP in
-//! PEI, each AP from its start routine), scopes in order; the first scope
-//! whose predicate fails ends the run.
+//! MSR table engine for Zen–Zen 5 reset tables (CCX_SP3 §3.1).
 
 use fstart_arch::x86::cpu::msr::MsrAccess;
 
@@ -23,7 +7,6 @@ use super::topology::{Scope, Thread};
 use super::x2apic::ApicMode;
 use crate::cpu::Silicon;
 
-/// A logical-ID guard: passes if the family and the revision bits overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guard {
     pub family: u32,
@@ -51,8 +34,6 @@ impl Platform {
     }
 }
 
-/// The platform flags of one engine (bit meanings differ per generation:
-/// [`plat`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PlatformFlags(pub u32);
 
@@ -151,7 +132,6 @@ impl PlatformFlags {
     }
 }
 
-/// One table record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record {
     pub scope: Scope,
@@ -197,7 +177,6 @@ impl Record {
         }
     }
 
-    /// The guards pass for these IDs and flags (scope aside).
     pub const fn applies(&self, ids: &LogicalId, flags: PlatformFlags) -> bool {
         let cpu = match self.cpu {
             Some(g) => ids.cpu_is(g.family, g.revisions),
@@ -214,13 +193,11 @@ impl Record {
         cpu && core && platform
     }
 
-    /// `old` after this record.
     pub const fn update(&self, old: u64) -> u64 {
         (old & !self.clear) | self.set
     }
 }
 
-/// The phase-1 table of `generation`, if its feature is built.
 pub fn apply<M: MsrAccess + ?Sized>(
     cpu: &M,
     table: &[Record],
@@ -231,7 +208,6 @@ pub fn apply<M: MsrAccess + ?Sized>(
     apply_scoped(cpu, table, |scope| thread.in_scope(scope), ids, flags);
 }
 
-/// [`apply`] for a die whose threads are in a scope by `in_scope`.
 #[inline(always)]
 pub fn apply_scoped<M: MsrAccess + ?Sized>(
     cpu: &M,
@@ -279,7 +255,6 @@ mod tests {
         assert_eq!(primary.get(0x20), 0x3f);
         assert!(primary.written(0x30), "first thread of CCD 1");
 
-        // Secondary thread: scope 1 fails, so the run stops before scope 2.
         let sibling = run(Revision::GnA0, 0x11, ApicMode::X2Apic);
         assert_eq!(
             sibling.writes.iter().map(|w| w.0).collect::<Vec<_>>(),
@@ -299,8 +274,6 @@ mod tests {
         assert!(!Platform::All(0x6).matches(PlatformFlags(0x4)));
     }
 
-    /// Every generated table is in dispatch order, writes inside its clear
-    /// mask, and only guards on its own logical families.
     #[test]
     fn generated_tables_are_well_formed() {
         let gens = [

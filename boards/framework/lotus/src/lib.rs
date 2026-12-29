@@ -2,9 +2,6 @@
 //! Framework Laptop 16 with an AMD Ryzen 7040 (Phoenix, FP7r2): the
 //! "lotus" mainboard. The EC (Framework's Zephyr EC) sits on eSPI and owns
 //! the USB-C PD controllers; the console is FCH UART0 (GPIO143/141).
-//!
-//! The flow is the board's: `src/bin/stage.rs`, from the PSP's reset vector
-//! through link training ([`pcie`]) to the payload.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 pub mod acpi;
@@ -16,7 +13,6 @@ pub mod ec;
 mod fch;
 pub mod gpio;
 pub mod pcie;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 mod stt;

@@ -1,12 +1,4 @@
-//! Versioned, DEFLATE-compressed assembly bundles: what CI compiled for one
-//! board and payload, with the plan's image steps, so an image can be
-//! assembled without a compiler. ZIP members are read into memory, never
-//! extracted to host paths; `fbuild compose-bundle` and the browser
-//! assembler (wasm32) both use this API.
-//!
-//! A bundle never carries vendor firmware: an AMD build carries the blob
-//! tables, and its assembly extracts the blobs from the user's donor image
-//! into [`BLOBS_DIR`], where its plan's image steps read them.
+//! Versioned DEFLATE-compressed assembly bundles for compiler-free image composition.
 use crate::{
     StageBinary,
     build_plan::{BuildPlan, InputFile},

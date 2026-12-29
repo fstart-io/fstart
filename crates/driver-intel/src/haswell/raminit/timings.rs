@@ -1,5 +1,3 @@
-//! MPLL selection, SPD timing conversion and MCMAIN timing/refresh registers.
-
 use super::{Error, MchBar, mc, spd::Topology, wait_for_first_rcomp};
 use crate::haswell::registers::*;
 use fstart_driver_spd::ddr3::Ddr3ModuleType;
@@ -186,7 +184,6 @@ impl Timings {
         }
     }
 
-    /// Bank/rank timings during training (3N command stretch, raised tXP).
     pub fn configure(self, mch: MchBar, t: &Topology, c: Clock) {
         use TC_BANK as bank;
         use TC_BANK_RANK_A as a;

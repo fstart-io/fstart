@@ -1,8 +1,3 @@
-//! PCH display PLLs (libgfxinit `ironlake/hw-gfx-gma-plls`).
-//!
-//! The two PCH DPLLs are shared: an output whose mode (or DP link rate)
-//! matches a running PLL reuses it, otherwise it takes a free one.
-
 use super::{Display, LVDS_DUAL_THRESHOLD_KHZ, PortConfig};
 use crate::gma::dp_aux::DpLinkRate;
 use crate::gma::error::GmaError;
@@ -11,12 +6,9 @@ use crate::gma::mode::Mode;
 use crate::gma::regs::{PCH_DPLL, PCH_FP};
 use crate::gma::types::Pipe;
 
-/// One of the two PCH DPLLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PchPll {
-    /// DPLL A.
     A,
-    /// DPLL B.
     B,
 }
 
@@ -36,7 +28,6 @@ impl PchPll {
     }
 }
 
-/// libgfxinit `PLL_State`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Slot {
     use_count: u8,
@@ -45,8 +36,6 @@ struct Slot {
     mode: Option<Mode>,
 }
 
-/// PCH PLL use counts and the PLL of each pipe (libgfxinit `PLLs` and
-/// `Allocated_PLLs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DpllState {
     slots: [Slot; 2],
@@ -63,7 +52,6 @@ impl Default for DpllState {
 const MAX_USERS: u8 = 2;
 
 impl DpllState {
-    /// libgfxinit `PLLs.Initialize`: no PLL in use.
     pub(crate) const fn new() -> Self {
         const FREE: Slot = Slot {
             use_count: 0,
@@ -77,8 +65,6 @@ impl DpllState {
         }
     }
 
-    /// libgfxinit `PLLs.Alloc`: eDP needs none; otherwise share a matching
-    /// PLL or program a free one.
     pub(crate) fn alloc(
         &mut self,
         mmio: &Mmio,
@@ -115,7 +101,6 @@ impl DpllState {
         Ok(Some(pll))
     }
 
-    /// libgfxinit `PLLs.Free`: drop one user, stop the PLL with the last.
     pub(crate) fn free(&mut self, mmio: &Mmio, pll: Option<PchPll>) {
         let Some(pll) = pll else {
             return;
@@ -129,24 +114,20 @@ impl DpllState {
         }
     }
 
-    /// Outputs using `pll`.
     #[cfg(test)]
     pub(crate) const fn users(&self, pll: PchPll) -> u8 {
         self.slots[pll as usize].use_count
     }
 
-    /// Record the PLL a pipe's output was enabled with.
     pub(crate) fn set_pipe(&mut self, pipe: Pipe, pll: Option<PchPll>) {
         self.pipes[pipe as usize] = pll;
     }
 
-    /// Take the PLL recorded for `pipe`.
     pub(crate) fn take_pipe(&mut self, pipe: Pipe) -> Option<PchPll> {
         self.pipes[pipe as usize].take()
     }
 }
 
-/// libgfxinit `PLLs.All_Off`.
 pub(super) fn all_off(mmio: &Mmio) {
     for pll in PchPll::ALL {
         off(mmio, pll);
@@ -157,7 +138,6 @@ fn off(mmio: &Mmio, pll: PchPll) {
     mmio.update32(pll.dpll(), PCH_DPLL::VCO_ENABLE::SET.value, 0);
 }
 
-/// PLL divider tuple (libgfxinit `Clock_Type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Clock {
     n: u64,
@@ -167,7 +147,6 @@ pub(crate) struct Clock {
     p2: u64,
 }
 
-/// libgfxinit `Limits_Type`.
 struct Limits {
     n: (u64, u64),
     m: (u64, u64),
@@ -224,7 +203,6 @@ const fn within(value: u64, range: (u64, u64)) -> bool {
     range.0 <= value && value <= range.1
 }
 
-/// libgfxinit `Verify_Parameters`: the dotclock of a valid tuple.
 const fn verify(limits: &Limits, clock: Clock) -> Option<u64> {
     let m = 5 * clock.m1 + clock.m2;
     let p = clock.p1 * clock.p2;
@@ -278,7 +256,6 @@ pub(crate) fn calculate(display: Display, target_hz: u64) -> Option<Clock> {
     best
 }
 
-/// The fixed DP tuples of libgfxinit `PLLs.On`.
 const fn dp_clock(rate: DpLinkRate) -> Option<Clock> {
     match rate {
         DpLinkRate::Rbr => Some(Clock {
@@ -299,7 +276,6 @@ const fn dp_clock(rate: DpLinkRate) -> Option<Clock> {
     }
 }
 
-/// `FPx` value of a tuple.
 const fn fp(clock: Clock) -> u32 {
     PCH_FP::N.val(clock.n as u32 - 2).value
         | PCH_FP::M1.val(clock.m1 as u32 - 2).value
@@ -331,7 +307,6 @@ const fn dpll(display: Display, clock: Clock) -> u32 {
     mode | p2 | PCH_DPLL::P1_DIVIDER.val(p1).value | p1
 }
 
-/// libgfxinit `PLLs.On`: program and start `pll`, then wait 150 µs.
 fn on(mmio: &Mmio, pll: PchPll, cfg: &PortConfig) -> Result<(), GmaError> {
     let display = cfg.route.display;
     let target_hz = u64::from(cfg.mode.pixel_clock_khz) * 1000;
@@ -362,13 +337,10 @@ mod tests {
 
     #[test]
     fn lvds_and_hdmi_tuples_respect_the_limits() {
-        // X220 panel: 1366x768 at 69.3 MHz, single channel.
         let lvds = calculate(Display::Lvds, 69_300_000).unwrap();
         assert_eq!(lvds.p2, 14);
         assert!(dotclock(lvds).abs_diff(69_300_000) < 300_000);
-        // Dual channel above 95 MHz.
         assert_eq!(calculate(Display::Lvds, 148_500_000).unwrap().p2, 7);
-        // Other outputs: P2 10 up to 225 MHz, else 5.
         let hdmi = calculate(Display::Hdmi, 148_500_000).unwrap();
         assert_eq!(hdmi.p2, 10);
         assert_eq!(dotclock(hdmi), 148_500_000);

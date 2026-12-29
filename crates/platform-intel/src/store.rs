@@ -1,12 +1,3 @@
-//! Intel placement of the firmware store ([`fstart_store`]).
-//!
-//! The platform links a store window into every stage's layout. The
-//! bootblock creates the store at its base once DRAM is trained, or reopens
-//! it on S3 resume; postcar and the ramstage reopen it. On a normal boot the
-//! ramstage seals it after the tables: the used part stays reserved and the
-//! rest of the window goes back to the OS. A resume never adds entries, so
-//! it never grows into memory the OS owns.
-
 use crate::layout::IntelBootLayout;
 use core::ptr::NonNull;
 use fstart_core::layout::{Region, RegionKind};
@@ -58,7 +49,6 @@ fn open_window(region: Region, create: bool) -> Result<Store, ServiceError> {
     })
 }
 
-/// Create the store, or reopen it when resuming from S3.
 pub(crate) fn bootblock(
     geometry: IntelBootLayout<'static>,
     ram_end: u64,
@@ -70,7 +60,6 @@ pub(crate) fn bootblock(
     )
 }
 
-/// Reopen the store the bootblock published.
 pub(crate) fn open(geometry: IntelBootLayout<'static>) -> Result<Store, ServiceError> {
     open_window(geometry.region(RegionKind::FirmwareStore)?, false)
 }
@@ -90,7 +79,6 @@ pub(crate) fn move_timestamps(store: &mut Store, capacity: usize) {
     }
 }
 
-/// Attach to the timestamp table the bootblock moved into the store.
 pub(crate) fn attach_timestamps(store: &Store) {
     if let Some(entry) = store.find(fstart_store::tag::TIMESTAMPS) {
         // SAFETY: the store entry holds the bootblock's table.
@@ -120,7 +108,6 @@ pub(crate) fn move_console(store: &mut Store, capacity: usize, resume: bool) {
     }
 }
 
-/// Attach to the in-memory console log the bootblock published in the store.
 pub(crate) fn attach_console(store: &Store) {
     if let Some(entry) = store.find(fstart_store::tag::CONSOLE) {
         // SAFETY: the store entry holds the bootblock's memory log.

@@ -1,8 +1,3 @@
-//! Minimal zero-copy Intel VBT/BDB parser.
-//!
-//! The on-disk records are declared as `zerocopy` mirrors so decoding is a
-//! checked cast over the VBT bytes instead of hand-rolled little-endian reads.
-
 use zerocopy::byteorder::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
@@ -84,13 +79,11 @@ struct LvdsOptionsPrefix {
     ssc_freq: U16,
 }
 
-/// Read a little-endian `u16` at `offset` if the slice contains it.
 fn read_u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
     let (value, _) = U16::ref_from_prefix(bytes.get(offset..)?).ok()?;
     Some(value.get())
 }
 
-/// Read a little-endian `u32` at `offset` if the slice contains it.
 fn read_u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
     let (value, _) = U32::ref_from_prefix(bytes.get(offset..)?).ok()?;
     Some(value.get())
@@ -135,7 +128,6 @@ struct LfpBacklightRaw {
     i2c_command: u8,
 }
 
-/// Parsed VBT header and borrowed byte slice.
 #[derive(Debug, Clone, Copy)]
 pub struct Vbt<'a> {
     bytes: &'a [u8],
@@ -144,14 +136,10 @@ pub struct Vbt<'a> {
     bdb_header_size: usize,
 }
 
-/// Borrowed BDB block.
 #[derive(Debug, Clone, Copy)]
 pub struct BdbBlock<'a> {
-    /// BDB block id.
     pub id: u8,
-    /// BDB-relative offset of this block's payload.
     pub payload_offset: usize,
-    /// BDB block payload bytes.
     pub data: &'a [u8],
 }
 
@@ -168,23 +156,15 @@ pub enum LvdsSsc {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GeneralDefinitionsMetadata {
-    /// Raw `crt_ddc_gmbus_pin` byte from the VBT.
     pub raw_crt_ddc_gmbus_pin: u8,
-    /// Modeled legacy GMBUS pin, when the raw VBT value names one fstart models.
     pub crt_ddc_pin: Option<GmbusPin>,
-    /// DPMS non-ACPI support bit.
     pub dpms_non_acpi: bool,
-    /// VBT asks firmware to skip boot CRT detection.
     pub skip_boot_crt_detect: bool,
-    /// DPMS AIM bit.
     pub dpms_aim: bool,
-    /// Raw boot display bitfield bytes.
     pub boot_display: [u8; 2],
-    /// Child-device entry size declared by the VBT.
     pub child_device_size: u8,
 }
 
-/// Iterator over BDB blocks.
 pub struct BdbBlocks<'a> {
     bytes: &'a [u8],
     base_offset: usize,
@@ -213,7 +193,6 @@ impl<'a> Iterator for BdbBlocks<'a> {
 }
 
 impl<'a> Vbt<'a> {
-    /// Parse and validate VBT/BDB headers.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, GmaError> {
         let (header, _) = VbtHeader::ref_from_prefix(bytes).map_err(|_| GmaError::VbtInvalid)?;
         if !header.signature.starts_with(VBT_SIGNATURE) {
@@ -257,14 +236,11 @@ impl<'a> Vbt<'a> {
         })
     }
 
-    /// Return the VBT byte slice.
     pub const fn bytes(&self) -> &'a [u8] {
         self.bytes
     }
 
-    /// Iterate over BDB blocks.
     pub fn blocks(&self) -> BdbBlocks<'a> {
-        // Skip the BDB header. Bounds were validated by `parse()`.
         let start = self.bdb_offset + self.bdb_header_size;
         let end = self.bdb_offset + self.bdb_size;
         BdbBlocks {
@@ -274,7 +250,6 @@ impl<'a> Vbt<'a> {
         }
     }
 
-    /// Find a BDB block by id.
     pub fn block(&self, id: u8) -> Option<BdbBlock<'a>> {
         self.blocks().find(|block| block.id == id)
     }
@@ -331,10 +306,6 @@ impl<'a> Vbt<'a> {
         ))
     }
 
-    /// Parse metadata from the BDB general definitions block.
-    ///
-    /// This exposes Linux's `crt_ddc_gmbus_pin` source for DDC probing and
-    /// does not enable live DDC probing or change connector policy.
     pub fn general_definitions_metadata(&self) -> Option<GeneralDefinitionsMetadata> {
         self.block(BDB_GENERAL_DEFINITIONS)
             .and_then(parse_general_definitions)
@@ -369,17 +340,11 @@ impl<'a> Vbt<'a> {
                 .unwrap_or(false)
     }
 
-    /// Try to extract the selected LFP fixed panel mode.
     pub fn lfp_fixed_mode(&self) -> Result<Mode, GmaError> {
         self.lfp_panel_metadata()
             .map(|metadata| metadata.fixed_mode)
     }
 
-    /// Parse safe selected LFP panel metadata from VBT blocks 40-44.
-    ///
-    /// This mirrors the data dependencies Linux/libgfxinit use to identify the
-    /// fixed LVDS panel and collect power/backlight policy, but it does not
-    /// program or otherwise apply any of the embedded register values.
     pub fn lfp_panel_metadata(&self) -> Result<LfpPanelMetadata, GmaError> {
         let options_block = self
             .block(BDB_LVDS_OPTIONS)
@@ -572,7 +537,6 @@ fn parse_lfp_power_features(block: BdbBlock<'_>) -> Option<LfpPowerFeatures> {
     })
 }
 
-/// Return VBT total size when the header is present.
 pub fn declared_vbt_size(bytes: &[u8]) -> Option<u32> {
     let (header, _) = VbtHeader::ref_from_prefix(bytes).ok()?;
     if !header.signature.starts_with(VBT_SIGNATURE) {
@@ -585,9 +549,7 @@ pub fn declared_vbt_size(bytes: &[u8]) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// A GM965 VBT for a single 1024x768 LVDS panel.
     const GM965_VBT: &[u8] = include_bytes!("fixtures/gm965-1024x768.vbt");
-    /// A Pineview VBT for the same panel, with more blocks (VGA/HDMI).
     const PINEVIEW_VBT: &[u8] = include_bytes!("fixtures/pineview-1024x768.vbt");
 
     fn panel_entry(bytes: &[u8]) -> LfpDataPtrEntry {

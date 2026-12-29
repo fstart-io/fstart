@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the FCHs whose xHCIs the SMU sets up share ([`super::songshan`]
-//! and [`super::tacoma`]): the register that tells the host to leave the
-//! controllers alone, the SMU's configuration update, which writes a
-//! field of a controller's register or runs an operation on a controller,
-//! and the controller registers both FCHs program.
-//!
-//! The number of the message, the hosts an FCH has beside the two xHCIs,
-//! the operations only it runs, the ports of each host and its PHYs'
-//! tuning registers are the FCH's own.
+//! Shared SMU USB configuration updates for FCHs whose xHCIs the SMU sets up.
 use crate::{smn::SmnReg, smu::ARGUMENT_COUNT};
 use core::marker::PhantomData;
 use tock_registers::{
@@ -92,12 +84,9 @@ register_bitfields![u32,
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Host(u8);
 impl Host {
-    /// The two xHCIs every FCH with these updates has.
     pub const XHCI0: Self = Self(0);
     pub const XHCI1: Self = Self(1);
 
-    /// Host `number` of an FCH that has more than the two xHCIs. Panics
-    /// above 15, which in a constant is a compile error.
     pub const fn new(number: u8) -> Self {
         assert!(number < 16, "the selector has four bits for the host");
         Self(number)
@@ -114,8 +103,6 @@ impl Operation {
     /// Load the firmware of the PHY the operand names.
     pub const PHY_FIRMWARE: Self = Self(0xc0);
 
-    /// The operation with `code`, which one FCH has or which each gives
-    /// its own meaning.
     pub const fn new(code: u8) -> Self {
         Self(code)
     }
@@ -123,8 +110,6 @@ impl Operation {
 
 pub const GUARD: SmnReg<Guard::Register> = SmnReg::new(0x0381_0a84);
 
-/// A register a configuration update writes: its space and its offset in
-/// a host.
 #[derive(Clone, Copy)]
 pub struct UsbReg<R: RegisterLongName> {
     space: u32,
@@ -139,7 +124,6 @@ impl<R: RegisterLongName> UsbReg<R> {
             _register: PhantomData,
         }
     }
-    /// The `index`th of a register array `stride` bytes apart.
     pub const fn at(self, index: usize, stride: u32) -> Self {
         Self::new(self.space, self.offset + index as u32 * stride)
     }
@@ -163,8 +147,6 @@ pub const fn over_current(port: usize) -> Field<u32, OverCurrent::Register> {
     );
     Field::new(0xf, 4 * port)
 }
-/// SuperSpeed port `port`'s bit of [`PortControl::FORCE_GEN1`]. Panics
-/// above port 1, the last bit.
 pub const fn force_gen1(port: usize) -> Field<u32, PortControl::Register> {
     assert!(port < 2, "the field has a bit for each of two ports");
     Field::new(1, 16 + port)
@@ -181,8 +163,6 @@ pub fn write<R: RegisterLongName>(
     [reg.offset, field.mask(), field.value, selector, 0, 0]
 }
 
-/// The arguments of the configuration update that runs `operation` on
-/// `host`.
 pub fn operation(host: Host, operation: Operation, operand: u32) -> [u32; ARGUMENT_COUNT] {
     [0, 0, 0, selector(host, operation, operand), 0, 0]
 }

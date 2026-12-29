@@ -1,9 +1,4 @@
-//! fstart's measured boot continued by CrabEFI (see `fstart-tcg`).
-//!
-//! CrabEFI appends to the event log fstart started, in place, so the log
-//! area the ACPI `TPM2`/`TCPA` table points to holds the whole boot. A
-//! TPM 2.0 is driven through fstart's driver; CrabEFI's own TIS driver
-//! takes a TPM 1.2.
+//! Hand off fstart's TPM and event log to CrabEFI.
 
 use crabefi::{
     PlatformEventLog, Tpm2Device, Tpm2DeviceConfig, TpmDigest, TpmError, TpmEventLogConfig,
@@ -13,7 +8,6 @@ use fstart_driver_tpm::{Error, Transport, tpm20};
 use fstart_tcg::Family;
 use spin::mutex::{SpinMutex, SpinMutexGuard};
 
-/// fstart's TPM 2.0 as CrabEFI's platform TPM.
 struct Tpm2 {
     transport: &'static mut (dyn Transport + Send),
     banks: TpmPcrBanks,
@@ -44,12 +38,8 @@ impl Tpm2Device for Tpm2 {
     }
 }
 
-/// Taken for good by the one TPM CrabEFI gets ([`fstart_tcg::take_for_payload`]
-/// hands it out once).
 static TPM2: SpinMutex<Option<Tpm2>> = SpinMutex::new(None);
 
-/// Take fstart's TPM and event log for CrabEFI; `None` without measured
-/// boot.
 pub(super) fn event_log_config() -> Option<TpmEventLogConfig<'static>> {
     let tpm = fstart_tcg::take_for_payload()?;
     let banks = TpmPcrBanks::new(tpm.banks());

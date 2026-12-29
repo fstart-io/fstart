@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Per-socket Brh cold PCIe: discover the actual NBIO/wrappers through
-//! DF's routed PCI buses, then drive the retained MPIO controller. Board
-//! wiring and FCH PERST policy are supplied by the caller.
 use core::num::NonZeroU32;
 use fstart_arch::x86::writeback_cache_range;
 use fstart_core::services::Timer;
@@ -107,7 +104,6 @@ pub async fn train(
         inherited[usize::from(root.rb)] =
             ports::read_map(&smn, root.rb).map_err(|_| "Brh inherited devfn map")?;
     }
-    // No request if the board's fixed ports do not fit the live wrappers.
     let fixed = lanes.fixed;
     Prepared::new_brh(0, &wrappers, fixed).map_err(|_| "Brh fixed PCIe layout")?;
     let poll = crate::rs::mpio::UBM_POLL;
@@ -160,8 +156,6 @@ pub async fn train(
         ports::bind(&wrappers, &board, asks, &inherited).map_err(|_| "Brh ASK/bridge binding")
     };
     let mapped = bind(session.asks())?;
-    // Preflight all plans before the first hardware change. Keep roots
-    // with no submitted ports (e.g. a PSP-only bridge) untouched.
     let mut programmed = Vec::<_, 8>::new();
     for n in &nbios {
         if mapped.iter().any(|b| b.ios == n.rb) {
@@ -261,7 +255,6 @@ pub async fn train(
                 .any(|b| b.ios == n.rb && b.logical_bridge == logical)
         })?;
     }
-    // Apply visibility, requester IDs, and core SDP unit IDs to submitted links.
     let mut sdp_done = 0u16;
     for (binding, link) in trained.iter().zip(&links) {
         // SAFETY: bus from a validated root, BSP still owns its SMN pair.

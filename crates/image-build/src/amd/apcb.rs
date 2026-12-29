@@ -1,31 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Unified APCB v2 and v3 overlay and patching for all AMD platforms.
-//!
-//! - **v2 (Picasso, Zeppelin)**: walker-based GPIO RAM-ID (`PSP / 0x60`) and
-//!   SPD (`MEMORY / 0x30`) editing ([`inject`], [`ApcbOverlay::v2_gpio_id`]).
-//!   Works on both sentinel templates and real donor APCBs.
-//! - **v3 (Rome, Milan, Genoa, Siena, Venice)**: token overlays
-//!   ([`ApcbOverlay::tokens`]) and DF CXL region descriptors
-//!   ([`ApcbOverlay::cxl_regions`]).
-//!
-//! Safety and reproducibility rules:
-//! - An empty overlay (or one whose values match the base APCBs) leaves every
-//!   APCB byte-identical.
-//! - A token present in the base APCBs is updated in every occurrence across
-//!   all instances, board masks, and priorities (so no board-masked or
-//!   higher-priority entry shadows the edit).
-//! - A token absent from every base APCB requires an explicit `kind` (never
-//!   silently assumed to be `Dword`, which would be ignored on Rome/Milan/
-//!   Genoa/Siena where bool/byte/word entries exist) and is added to the
-//!   override layer (`0x60/0` and its backup `0x68/8`) when present, else any
-//!   APCB carrying a token entry of that kind.
-//! - Fusing tokens ([`fstart_amdfw_format::apcb::names::IN_PLACE_ONLY`], such
-//!   as `PspPsbAutoFuse` and `PspOpnPlatformComptFusing`) can only be updated
-//!   in place to `0`, never added and never set nonzero by an overlay. Base
-//!   APCBs that carry none are left as they are.
-//! - Every APCB whose bytes changed is sealed via
-//!   [`fstart_amdfw_format::apcb::commit`] (`unique_instance + 1`, checksum,
-//!   and v3 HMAC tail erased to `0xFF`) and verified.
+//! APCB v2 and v3 overlay patching (v2 GPIO/SPD, v3 tokens and DF CXL regions).
 
 use fstart_amdfw_format::apcb::{
     self, CxlRegion,

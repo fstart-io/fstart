@@ -1,5 +1,3 @@
-//! Initial DDRIO impedances, PI codes, scheduler and DRAM decode. DDR3
-//! (including 1.35 V DDR3L) only; ULT is not synonymous with LPDDR3.
 use super::{
     Error, MchBar, mc,
     spd::Topology,
@@ -42,7 +40,6 @@ impl DdrioReg {
     }
 }
 
-/// Write `RX_OFFSET_VDQ` across all channels/bytes (and all 4 ranks on Broadwell).
 pub(super) fn write_rx_offset_vdq_bcast(m: MchBar, bdw: bool, value: u32) {
     if bdw {
         for rank in 0..4 {
@@ -53,7 +50,6 @@ pub(super) fn write_rx_offset_vdq_bcast(m: MchBar, bdw: bool, value: u32) {
     }
 }
 
-/// Write `RX_OFFSET_VDQ` for one `(ch, byte)` (and all 4 ranks on Broadwell).
 pub(super) fn write_rx_offset_vdq(m: MchBar, bdw: bool, ch: usize, byte: usize, value: u32) {
     if bdw {
         for rank in 0..4 {
@@ -100,7 +96,6 @@ impl TrainingState {
         vref_bit: Self::EMPTY_RANKS,
     };
 
-    /// Zero all mutable training registers while pinning the silicon generation.
     pub(super) fn reset(&mut self, bdw: bool) {
         zerocopy::FromZeros::zero(self);
         self.bdw = bdw;
@@ -163,7 +158,6 @@ fn bias(c: Clock, ult: bool, cb: u32) -> u32 {
         ][f.min(4)][cb as usize]
     }
 }
-/// Default Rx bias current for the frequency, voltage and current source trim.
 pub(super) fn rx_bias_code(m: MchBar, c: Clock, ult: bool, bdw: bool) -> u32 {
     if bdw {
         4

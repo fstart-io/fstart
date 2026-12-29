@@ -1,5 +1,3 @@
-//! CPU eDP port A (libgfxinit `Connectors.EDP`).
-
 use super::{Caps, PortConfig};
 use crate::gma::dp_aux::{DpLinkRate, PreEmphasis, TrainSet, TrainingPattern, VoltageSwing};
 use crate::gma::dp_training::{DpLinkConfig, DpSource, train_dp};
@@ -91,7 +89,6 @@ pub(super) const fn pre_on_value(caps: Caps, pipe: Pipe, cfg: &PortConfig) -> u3
         }
 }
 
-/// libgfxinit `EDP.Pre_On`: configure the port, then start its PLL.
 pub(super) fn pre_on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig) {
     let value = pre_on_value(caps, pipe, cfg);
     mmio.write32(DP_CTL_A, value);
@@ -100,7 +97,6 @@ pub(super) fn pre_on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig) {
     delay_us(20);
 }
 
-/// libgfxinit `EDP.Pre_Training`.
 pub(super) fn pre_training(mmio: &Mmio) {
     mmio.update32(
         DP_CTL_A,
@@ -109,7 +105,6 @@ pub(super) fn pre_training(mmio: &Mmio) {
     );
 }
 
-/// The eDP source for [`train_dp`].
 struct EdpSource<'a> {
     mmio: &'a Mmio,
 }
@@ -145,7 +140,6 @@ impl DpSource for EdpSource<'_> {
     }
 }
 
-/// libgfxinit `EDP.Post_On`: train, then switch to normal operation.
 pub(super) fn post_on(mmio: &Mmio, caps: Caps, link: DpLinkConfig) -> Result<(), GmaError> {
     let aux = super::aux_regs(caps.cpu, Port::Edp)?;
     train_dp(mmio, aux, &mut EdpSource { mmio }, link)?;
@@ -157,8 +151,6 @@ pub(super) fn post_on(mmio: &Mmio, caps: Caps, link: DpLinkConfig) -> Result<(),
     Ok(())
 }
 
-/// libgfxinit `EDP.Off`: idle, disable, then clear the register and let the
-/// PLL wind down.
 pub(super) fn off(mmio: &Mmio) {
     mmio.update32(
         DP_CTL_A,

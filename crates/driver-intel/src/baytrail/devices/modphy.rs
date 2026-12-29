@@ -1,15 +1,9 @@
-//! ModPHY (SATA, PCIe and USB 2 PHY) programming, the native replacement
-//! for the Chromebook reference code blob (coreboot `refcode_native.c` and
-//! `modphy_table.c`), plus the SD card pad workaround and the SSA safe
-//! configuration that follow it.
-
 use super::Rmw;
 use crate::baytrail::IO_BASE;
 use crate::baytrail::iosf::{AUNIT, BUNIT, CPU_BUS, CUNIT, Iosf, PCIEPHY, SATAPHY, USBPHY};
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ConfigRegionAccess;
 
-/// ModPHY table for A0/A1 steppings.
 #[rustfmt::skip]
 const REV_A0: &[Rmw] = &[
     Rmw::new(PCIEPHY, 0x0804c, 0x0000ffff, 0xebeb0000),
@@ -232,7 +226,6 @@ const REV_A0: &[Rmw] = &[
     Rmw::new(USBPHY, 0x04800, 0xffff7fff, 0x00000000),
 ];
 
-/// ModPHY table for B0 and later steppings.
 #[rustfmt::skip]
 const REV_B0: &[Rmw] = &[
     Rmw::new(PCIEPHY, 0x08014, 0xf8ffffff, 0x05000000),
@@ -576,7 +569,6 @@ const REV_B0: &[Rmw] = &[
 /// MTPMC1: ModPHY power management handshake.
 const MTPMC1: u32 = 0xb0;
 
-/// SD card pad workaround in the south core community.
 fn sdcard_pad_workaround() {
     // SAFETY: Baytrail SCORE GPIO IO_BASE is a mapped 4 KiB MMIO window.
     let io = unsafe { MmioWindow::new(IO_BASE as usize, 0x1000) };
@@ -597,10 +589,7 @@ fn sdcard_pad_workaround() {
     io.clrsetbits32(0x690, 7, 1 << 0);
 }
 
-/// Safe SoC system agent settings.
 fn ssa_safe_config<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
-    // B-unit BALIMIT0, A-unit AVCCTL and ACFCACV, C-unit access control
-    // violation and regional trunk gating, T-unit control and misc control.
     for rmw in [
         Rmw::new(BUNIT, 0x0b, 0xc0d0_d0d0, 0x1f2f_2f2f),
         Rmw::new(AUNIT, 0x21, 0xffff_ffff, 0x8000_0100),
@@ -614,8 +603,6 @@ fn ssa_safe_config<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     }
 }
 
-/// Program the high-speed PHYs for this stepping, then the workarounds
-/// (coreboot `baytrail_run_reference_code`).
 pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     let table = if crate::baytrail::stepping() < crate::baytrail::Stepping::B0 {
         fstart_log::debug!("baytrail: ModPHY table for A0/A1");

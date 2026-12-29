@@ -1,5 +1,3 @@
-//! Optional legacy SpeedStep voltage policy, shared by AML and Penryn EMTTM.
-
 use fstart_options::{Kind, Knob, Meta};
 
 #[derive(Clone, Copy, Default)]
@@ -9,7 +7,6 @@ pub struct Options {
 }
 
 impl Options {
-    /// Stock voltage: what a board offers before any override.
     pub const STOCK: Self = Self { undervolt_steps: 0 };
 
     /// Apply before AP startup and before emitting CPU ACPI tables.

@@ -1,12 +1,4 @@
 //! Kani formal verification proof runner (`fbuild kani`).
-//!
-//! Harnesses are listed explicitly with `--exact` so a broken `cfg` gate or
-//! accidental rename can never silently drop a proof. Harnesses are grouped by
-//! `(package, features, flags)` so `kani-compiler` and `goto-cc` run once per
-//! group, and the two heavy `fstart-ffs` streams run concurrently in separate
-//! `--target-dir`s so the long single-harness tail in `fstart-ffs` digest
-//! proofs overlaps with the main `fstart-ffs` suite instead of leaving cores
-//! idle.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

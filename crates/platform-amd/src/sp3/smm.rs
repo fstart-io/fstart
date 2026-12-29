@@ -1,30 +1,9 @@
-//! SMM on SP3: TSEG size, the SoC's part of the SMM configuration and its
-//! handler (ACPI_SMM §4, FCH_SP3 §5, PSP_APOB §3.3) around the FCH SMI
-//! dispatcher every SoC uses ([`crate::smm`]).
-//!
-//! Installation is `crate::tseg` with `crate::smm::Smi`: SMIs off while
-//! TSEG moves, then the FCH's sources and Rome's CF9 trap.
-//!
-//! The handler ([`handle`], feature `smm`; the board binds it as its SMI
-//! handler) adds to the FCH's ACPI mode, sleep and power button the NBIO
-//! USB SMI, Milan's PSP FCH lock (SW SMI D2), the PSP's SMM side
-//! (`crate::smm::psp`: SmmInfo on [`crate::smm::sw::PSP_SMM_INFO`], the P2C
-//! answers), Rome's EINJ and the machine-check handler every SoC with
-//! PFEH shares ([`crate::smm::ras`], per the board's [`Policy`], with
-//! [`enter_cpu`] and the board's BMC hook). There is no DXE or UEFI
-//! dependency.
-//!
-//! The image is built by the host plan's `smm` unit from the board crate
-//! (`smm_bin!`, feature `bundle-smm`); `build.rs` checks that it fits
-//! [`TSEG_SIZE`] for the board's thread count.
-
 use crate::sp3::silicon::Generation;
 
 /// TSEG size: 8 MiB, as the donors' SMM_MASK (PSP_APOB §3.3 example
 /// `0xffff_ff80_0000`-style masks); a power of two the MSR pair describes.
 pub const TSEG_SIZE: u64 = 8 << 20;
 
-/// The SP3 part of the SMM configuration ([`crate::smm::SmmConfig`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct Sp3 {
@@ -55,8 +34,6 @@ impl Sp3 {
     }
 }
 
-/// The FCH SMI setup of `generation`'s handler: the ACPI blocks ResetHwAcpi
-/// programs and the donors' ACPI enable and disable values.
 pub const fn fch_smi(generation: Generation) -> fstart_driver_amd::fch::smi::Config {
     use fstart_driver_amd::fch::{acpimmio, smi};
     smi::Config {
@@ -101,9 +78,6 @@ pub fn sources(fch: &crate::silicon::hw::PrimaryFch, config: &crate::smm::SmmCon
     }
 }
 
-/// A board's SMM policy on SP3: its RAS ([`crate::board::Board::RAS`])
-/// and Rome's restricted correctable-memory EINJ in platform-owned
-/// scratch RAM.
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
     pub ras: crate::smm::ras::Policy,
@@ -111,7 +85,6 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// OS-first: no MCA observation, EINJ or SEL reporting.
     pub const OS_FIRST: Self = Self {
         ras: crate::smm::ras::Policy::OS_FIRST,
         memory_einj: false,
@@ -141,19 +114,11 @@ mod handler {
     use super::{Policy, Sp3};
     use crate::silicon::hw::Tsc;
 
-    /// CPU-local work on every CPU that enters SMM, before the rendezvous:
-    /// the MCA work of `policy`, which the owner reports ([`handle`]). Bind
-    /// it as the board's `enter_cpu`.
     #[inline(always)]
     pub fn enter_cpu(ctx: &mut SmmContext<'_>, config: &SmmConfig<Sp3>, policy: &Policy) {
         ras::enter(&policy.ras, ctx.cpu(), config.soc.generation.silicon());
     }
 
-    /// The SP3 SMI handler on the rendezvous owner: the owner's RAS work
-    /// (`ras::own`: the storm's periodic SMI, the journal sent to the
-    /// board's BMC through `bmc`), the FCH's sources ([`crate::smm`]), the
-    /// SMI commands of the PSP's SMM info and EINJ, and the USB and PSP
-    /// SMIs.
     #[inline(always)]
     pub fn handle(
         ctx: &mut SmmContext<'_>,

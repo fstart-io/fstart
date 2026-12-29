@@ -1,23 +1,4 @@
 //! PCI ECAM host bridge driver with bus enumeration and resource allocation.
-//!
-//! This driver implements a PCIe root complex that uses the Enhanced
-//! Configuration Access Mechanism (ECAM) for config-space access.  On
-//! `init()` it performs a full bus walk, sizes every BAR, allocates
-//! resources from what its root bridges say it may use ([`PciRoot`]), programs
-//! the BARs and bridge forwarding windows, and enables memory/IO decode.
-//!
-//! The allocation algorithm follows coreboot's key domain-level rules:
-//! chipset-owned resources are explicit and removed from free space, and
-//! movable BARs are placed largest-alignment-first. Like coreboot's, it
-//! sizes each bridge's windows from its subtree, bottom up, then places
-//! them top down, everything behind a bridge inside its windows. Where
-//! that finds no layout, a bounded search over the windows does.
-//!
-//! One allocator can own several root bridges (PCI domains):
-//! each has its own bus range and windows, and the devices below it get
-//! their bus numbers and resources from those alone.
-//!
-//! Compatible: `"pci-host-ecam-generic"`.
 
 // The production allocator uses bounded heapless storage. Only host tests
 // need alloc; importing it in firmware would unnecessarily require a heap.
@@ -40,10 +21,6 @@ use crate::{
     PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow, PciWindowKind,
     is_crs_vendor_device,
 };
-
-// -----------------------------------------------------------------------
-// Internal types
-// -----------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum PciEcamError {
@@ -603,10 +580,6 @@ fn faces_downstream(flags: PcieFlags) -> bool {
         Some(Value::RootPort | Value::DownstreamPort)
     )
 }
-
-// -----------------------------------------------------------------------
-// Driver struct
-// -----------------------------------------------------------------------
 
 /// The option ROM's base address registers of an endpoint and of a bridge.
 const PCI_ENDPOINT_ROM: u16 = 0x30;
@@ -2916,10 +2889,6 @@ impl<R: EcamReads> PciEcam<R> {
         }
     }
 }
-
-// -----------------------------------------------------------------------
-// Device trait
-// -----------------------------------------------------------------------
 
 impl<R: EcamReads> PciEcam<R> {
     /// Inspect config identities below explicit root-port functions using

@@ -1,8 +1,3 @@
-//! Shared GTT aperture layout helpers.
-//!
-//! Mirrors libgfxinit's `Setup_Default_GTT`, `Valid_FB`/`Validate_FB` and the
-//! fence routines in `common/hw-gfx-gma-registers.adb`.
-
 use tock_registers::interfaces::{Readable, Writeable};
 
 use crate::gma::error::GmaError;
@@ -12,7 +7,6 @@ use crate::gma::pci::GmaResources;
 use crate::gma::regs::{FENCE_LOWER, FENCE_UPPER, GFX_FLSH_CNTL, GfxFlushRegs, LegacyFenceRegs};
 use crate::gma::types::Cpu;
 
-/// Intel GTT page size.
 pub const GTT_PAGE_SIZE: u32 = 4096;
 
 /// GTT page index of the rotated scanout alias.
@@ -21,7 +15,6 @@ pub const GTT_PAGE_SIZE: u32 = 4096;
 /// 0x80000-page GTT address space, i.e. 262144. On a 512 KiB GTT this is beyond
 /// the table, so `Validate_FB` rejects 90/270 rotation there, which is correct.
 pub const GTT_ROTATION_OFFSET: u32 = 262_144;
-/// Byte offset of the rotated alias inside the GTT address space.
 pub const GTT_ROTATION_OFFSET_BYTES: u32 = GTT_ROTATION_OFFSET * GTT_PAGE_SIZE;
 
 const FENCE_LEGACY_BASE: usize = 0x3000;
@@ -30,7 +23,6 @@ const FENCE_SNB_BASE: usize = 0x10_0000;
 const FENCE_GEN3_BASE: usize = 0x2000;
 const FENCE_COUNT_LEGACY: usize = 16;
 
-/// libgfxinit `Fence_Base` for 64-bit fences.
 const fn fence_base(cpu: Cpu) -> usize {
     if matches!(cpu, Cpu::Sandybridge | Cpu::Ivybridge) {
         FENCE_SNB_BASE
@@ -39,7 +31,6 @@ const fn fence_base(cpu: Cpu) -> usize {
     }
 }
 
-/// libgfxinit `Fence_Count`: Ivy Bridge has 32.
 const fn fence_count(cpu: Cpu) -> usize {
     if matches!(cpu, Cpu::Ivybridge) {
         32
@@ -54,7 +45,6 @@ const fn fence_count(cpu: Cpu) -> usize {
 /// pointers to the GTT aperture; PTE bit layout lives in [`encode_gtt_pte`].
 pub type GttPte = fstart_core::mmio::MmioReadWrite<u32>;
 
-/// GTT page-table entry encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GttPteEncoding {
     /// i945 (not Pineview): 32-bit PTE carrying only physical bits 31:12.
@@ -65,7 +55,6 @@ pub(crate) enum GttPteEncoding {
     Gen9,
 }
 
-/// PTE encoding implemented for a CPU.
 pub(crate) const fn gtt_pte_encoding(cpu: Cpu) -> Option<GttPteEncoding> {
     match cpu {
         Cpu::I945G | Cpu::I945GM => Some(GttPteEncoding::I945Simple),
@@ -113,7 +102,6 @@ pub(crate) const fn gtt_pte_offset(cpu: Cpu) -> Option<usize> {
     }
 }
 
-/// PTE size in bytes for an encoding.
 pub(crate) const fn gtt_pte_size(encoding: GttPteEncoding) -> usize {
     match encoding {
         GttPteEncoding::I945Simple | GttPteEncoding::Bits32 => 4,
@@ -121,7 +109,6 @@ pub(crate) const fn gtt_pte_size(encoding: GttPteEncoding) -> usize {
     }
 }
 
-/// Encode one GTT page-table entry as a (low, high) word pair.
 pub(crate) const fn encode_gtt_pte(phys: u64, encoding: GttPteEncoding) -> (u32, u32) {
     let base = (phys & 0x000f_ffff_f000) as u32;
     match encoding {
@@ -150,7 +137,6 @@ pub(crate) fn physical_offset(surface: &SurfaceConfig) -> Result<u64, GmaError> 
     }
 }
 
-/// Choose and validate the initial framebuffer surface.
 pub fn choose_framebuffer_surface(
     resources: &GmaResources,
     config: &FramebufferConfig,
@@ -179,7 +165,6 @@ pub fn choose_framebuffer_surface(
     Ok(surface)
 }
 
-/// Return the number of GTT PTEs required for `bytes`.
 pub const fn ptes_for_bytes(bytes: u32) -> u32 {
     bytes.div_ceil(GTT_PAGE_SIZE)
 }
@@ -239,7 +224,6 @@ pub(crate) unsafe fn map_framebuffer_to_stolen(
         0
     };
 
-    // libgfxinit `Validate_FB`.
     let table_entries = gtt_entries / pte_words;
     if last_page + 1 + GTT_DUMMY_PAGES_AFTER_FB + rotation_pages > table_entries {
         return Err(GmaError::GttSetupFailed);
@@ -346,7 +330,6 @@ unsafe fn write_gtt_run(
     }
 }
 
-/// Map the selected framebuffer surface using the resources and CPU encoding.
 pub(crate) fn map_surface_to_stolen(
     resources: &GmaResources,
     cpu: Cpu,
@@ -450,7 +433,6 @@ const fn uses_gen3_fences(cpu: Cpu) -> bool {
     )
 }
 
-/// Clear legacy fence registers for a CPU's fence layout.
 pub(crate) fn clear_legacy_fences(mmio: &Mmio, cpu: Cpu) {
     if uses_gen3_fences(cpu) {
         for fence in 0..FENCE_COUNT_LEGACY {
@@ -463,7 +445,6 @@ pub(crate) fn clear_legacy_fences(mmio: &Mmio, cpu: Cpu) {
     }
 }
 
-/// Program the first free legacy fence register for a tiled surface.
 pub(crate) fn add_legacy_fence(
     mmio: &Mmio,
     cpu: Cpu,
@@ -557,12 +538,9 @@ fn legacy_fence_regs(mmio: &Mmio, cpu: Cpu, fence: usize) -> &'static LegacyFenc
     unsafe { mmio.reg_block::<LegacyFenceRegs>(fence_base(cpu) + fence * 8) }
 }
 
-/// Gen6+ graphics/GTT flush control register offset (`GFX_FLSH_CNTL_GEN6`).
 pub(crate) const GFX_FLSH_CNTL_GEN6: usize = 0x10_1008;
-/// Gen6+ `GFX_FLSH_CNTL_EN` bit.
 pub(crate) const GFX_FLSH_CNTL_GEN6_EN: u32 = 1 << 0;
 
-/// Flush legacy graphics/GTT writes through GFX_FLSH_CNTL.
 pub(crate) fn flush_gfx(mmio: &Mmio) {
     // SAFETY: GFX_FLSH_CNTL is a fixed register in the decoded display MMIO BAR.
     let regs = unsafe { mmio.reg_block::<GfxFlushRegs>(GfxFlushRegs::OFFSET) };
@@ -570,7 +548,6 @@ pub(crate) fn flush_gfx(mmio: &Mmio) {
     let _ = regs.control.get();
 }
 
-/// Flush graphics/GTT writes for `cpu`, using `GFX_FLSH_CNTL_GEN6` on Haswell+.
 pub(crate) fn flush_gfx_for_cpu(mmio: &Mmio, cpu: Cpu) {
     if cpu.is_haswell_family() {
         mmio.write32(GFX_FLSH_CNTL_GEN6, GFX_FLSH_CNTL_GEN6_EN);
@@ -676,7 +653,6 @@ mod tests {
         let (expected, _) = encode_gtt_pte(resources().stolen_base, GttPteEncoding::Bits32);
         assert_eq!(ptes[0], expected);
         assert_eq!(ptes[visible - 1] & 1, 1);
-        // Valid, and no memory the surface does not own.
         assert!(
             ptes[visible..total]
                 .iter()
@@ -694,7 +670,6 @@ mod tests {
 
     #[test]
     fn rejects_when_stolen_memory_cannot_hold_the_surface() {
-        // 1024x768x4 needs 3 MiB; shrink stolen to 1 MiB.
         let mut res = resources();
         res.stolen_size = 1024 * 1024;
         let surface = SurfaceConfig::packed(0xd000_0000, 1024, 768, PixelFormat::Xrgb8888);
@@ -738,7 +713,6 @@ mod tests {
             rotation: Rotation::None,
             pixel_format: PixelFormat::Xrgb8888,
         };
-        // libgfxinit `Tile_Width (X_Tiled) = 128` u32 units = 512 bytes.
         assert_eq!(surface.validate_fits(1024 * 1024), Ok(()));
         assert_eq!(surface.fence_pitch(), Ok(1));
     }

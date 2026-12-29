@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Genoa (EPYC 9004) in the SP5 socket: the RS I/O die with Zen 4
-//! CCDs ([`crate::rs`]).
 use crate::layout::{Layout, Region};
 use fstart_driver_amd::df::v4::{IOS, Ios};
 use fstart_driver_amd::smn::{SmnAccess, SmnReg};
 use tock_registers::interfaces::Readable;
 
-/// The Genoa die.
 pub enum Stones {}
 
 const EARLY: u64 = 0x0800_0000;
 const IMAGE: Region = Region::new(0x0a00_0000, 0x30_0000);
 const FLASH: Region = Region::new(0xff00_0000, 0x100_0000);
-/// The end of the PSP partition (`[package.metadata.fstart.amd.genoa]`).
 pub const PSP_PARTITION_END: u32 = 0x80_0000;
-/// Where the PSP copies the reset image from: the end of the 16 MiB the
-/// boot ROM maps.
 pub const RESET_FLASH_OFFSET: u32 = (FLASH.size - IMAGE.size) as u32;
 /// The fuse word of the Genoa parts: none has an IOS fused off. Its
 /// layout is not Siena's, and a part with any bit set is not supported.
@@ -59,5 +53,4 @@ impl crate::rs::Variant for Stones {
     }
 }
 
-/// The Genoa SoC.
 pub type Genoa = crate::rs::Rs<Stones>;

@@ -1,5 +1,3 @@
-//! Intel Haswell / Haswell-ULT / Haswell-ULX GMA display initialization.
-
 use crate::gma::config::OutputConfig;
 use crate::gma::ddi::{
     DDI_BUF_CTL_IDLE_STATUS, DdiLaneCount, DdiPort, HSW_PORT_CLK_SEL_BASE, calculate_hsw_wrpll,
@@ -27,10 +25,6 @@ use crate::gma::regs::{PP_CONTROL, PP_STATUS};
 use crate::gma::scaler::{self, IronlakePfitRegs, ScalingPolicy};
 use crate::gma::types::{Cpu, Generation, Pipe, Port};
 use crate::gma::vbt::Vbt;
-
-// ---------------------------------------------------------------------------
-// Haswell display register offsets and bit definitions
-// ---------------------------------------------------------------------------
 
 const CPU_VGACNTRL: usize = 0x41000;
 const VGA_DISPLAY_DISABLE: u32 = 1 << 31;
@@ -178,11 +172,6 @@ impl HaswellAux<'_> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Generation marker & GenerationOps implementation
-// ---------------------------------------------------------------------------
-
-/// Haswell generation marker.
 pub struct Haswell;
 
 impl sealed::Sealed for Haswell {}
@@ -241,10 +230,6 @@ impl GenerationOps for Haswell {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Clocks, power wells, and port detection
-// ---------------------------------------------------------------------------
-
 /// PCH raw clock frequency in Hz (`24 MHz` on Haswell-ULT/ULX, `125 MHz` on Traditional).
 pub(crate) const fn rawclk_hz(cpu: Cpu) -> u64 {
     if cpu.is_haswell_lp() {
@@ -281,7 +266,6 @@ const fn decode_cdclk_hz(cpu: Cpu, lcpll_ctl: u32) -> u64 {
     }
 }
 
-/// Read `LCPLL_CTL` from MMIO and decode the active Haswell CDCLK in Hz.
 pub(crate) fn detect_cdclk_hz(mmio: &Mmio, cpu: Cpu) -> u64 {
     decode_cdclk_hz(cpu, mmio.read32(LCPLL_CTL))
 }
@@ -326,7 +310,6 @@ fn pre_all_off(mmio: &Mmio, cpu: Cpu) {
     }
 }
 
-/// Request Haswell Power Down Well (PDW) on via `PWR_WELL_CTL_DRIVER`.
 fn pdw_on(mmio: &Mmio) {
     let ctl1 = mmio.read32(PWR_WELL_CTL_BIOS);
     let ctl2 = mmio.read32(PWR_WELL_CTL_DRIVER);
@@ -352,7 +335,6 @@ fn pdw_on(mmio: &Mmio) {
     }
 }
 
-/// Release BIOS and driver requests on the Haswell Power Down Well (PDW).
 fn pdw_off(mmio: &Mmio) {
     let ctl1 = mmio.read32(PWR_WELL_CTL_BIOS);
     let ctl2 = mmio.read32(PWR_WELL_CTL_DRIVER);
@@ -375,10 +357,6 @@ fn pdw_off(mmio: &Mmio) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Panel power & backlight helpers (no write-protect key on Haswell)
-// ---------------------------------------------------------------------------
-
 fn apply_panel_op(mmio: &Mmio, op: PanelRegisterOp) {
     match op {
         PanelRegisterOp::Write { register, value } => mmio.write32(register, value),
@@ -392,8 +370,6 @@ fn apply_panel_op(mmio: &Mmio, op: PanelRegisterOp) {
     }
 }
 
-/// Configure PCH panel power sequencer delays for Haswell eDP without any
-/// pre-Haswell write-protect key.
 fn setup_edp_panel_sequencer(mmio: &Mmio, cpu: Cpu) {
     let regs = PanelPowerRegs::PCH;
     let delays = PanelPowerDelays::from_registers(
@@ -423,7 +399,6 @@ fn setup_edp_panel_sequencer(mmio: &Mmio, cpu: Cpu) {
     }
 }
 
-/// Turn on Haswell eDP panel power without writing the pre-Haswell `0xabcd` key.
 fn panel_power_on(mmio: &Mmio) -> Result<(), GmaError> {
     let regs = PanelPowerRegs::PCH;
     let control = mmio.read32(regs.control);
@@ -443,7 +418,6 @@ fn panel_power_on(mmio: &Mmio) -> Result<(), GmaError> {
     }
 }
 
-/// Turn off Haswell eDP backlight and panel power (no write-protect key).
 fn panel_off(mmio: &Mmio) {
     let ctrl = panel_power_control_plan(PanelPowerRegs::PCH);
     apply_panel_op(mmio, ctrl.backlight_off);
@@ -454,7 +428,6 @@ fn panel_off(mmio: &Mmio) {
     mmio.posting_read(PanelPowerRegs::PCH.control);
 }
 
-/// Configure Haswell PCH backlight PWM and enable panel backlight gate.
 fn backlight_on(mmio: &Mmio, cpu: Cpu, vbt: Option<&[u8]>) {
     let (pwm_hz, active_low) = vbt
         .and_then(|bytes| Vbt::parse(bytes).ok())
@@ -478,10 +451,6 @@ fn backlight_on(mmio: &Mmio, cpu: Cpu, vbt: Option<&[u8]>) {
     apply_panel_op(mmio, ctrl.backlight_on);
     mmio.posting_read(PanelPowerRegs::PCH.control);
 }
-
-// ---------------------------------------------------------------------------
-// Transcoder, pipe, plane, scaler, and DDI register helpers
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Transcoder {
@@ -628,7 +597,6 @@ const fn port_clk_sel_for_dp_rate(rate: DpLinkRate) -> u32 {
     }
 }
 
-/// Program the 20-dword `DDI_BUF_TRANS` table for one Haswell DDI port.
 fn init_ddi_buf_trans(mmio: &Mmio, cpu: Cpu, ddi: DdiPort) -> Result<(), GmaError> {
     let hdmi_index = if cpu.is_broadwell() {
         DEFAULT_BROADWELL_HDMI_TRANSLATION
@@ -706,22 +674,16 @@ fn disable_pipe_transcoders(mmio: &Mmio, cpu: Cpu, pipe: Pipe) {
 
 fn disable_pipe_planes_and_pfit(mmio: &Mmio, pipe: Pipe) {
     let base = pipe_base(pipe);
-    // Disable cursor and primary plane.
     mmio.write32(base + 0x80, 0); // CUR_CTL
     mmio.write32(base + 0xa0, 0); // CUR_FBC_CTL
     if (mmio.read32(base + 0x180) & DSPCNTR_ENABLE) != 0 {
         mmio.update32(base + 0x180, DSPCNTR_ENABLE, 0);
         mmio.write32(base + 0x19c, 0); // DSPSURF arm
     }
-    // Disable panel fitter.
     let pfit = IronlakePfitRegs::for_pipe(pipe);
     mmio.update32(pfit.control, 1 << 31, 0);
     mmio.write32(pfit.win_size, 0);
 }
-
-// ---------------------------------------------------------------------------
-// Haswell DP / eDP link training (End_EDP_Training_Late)
-// ---------------------------------------------------------------------------
 
 const fn haswell_max_voltage_swing() -> VoltageSwing {
     VoltageSwing::Level2
@@ -887,7 +849,6 @@ fn train_haswell_dp_once(
         &[writes.downspread_ctrl, writes.main_link_channel_coding],
     )?;
 
-    // Stage 1: Clock recovery (Training Pattern 1).
     let mut train_set = TrainSet {
         voltage_swing: VoltageSwing::Level0,
         pre_emphasis: PreEmphasis::Level0,
@@ -934,7 +895,6 @@ fn train_haswell_dp_once(
         return Err(GmaError::HardwareError);
     }
 
-    // Stage 2: Channel equalization (TPS3 when supported, else TPS2).
     let eq_pattern = if link.tps3_supported {
         TrainingPattern::Pattern3
     } else {
@@ -966,7 +926,6 @@ fn train_haswell_dp_once(
         return Err(GmaError::HardwareError);
     }
 
-    // Stage 3: End training on sink first, then send IDLE on source.
     let mut end_payload = [0u8; 5];
     let end_len = haswell_sink_training_payload(
         TrainingPattern::None,
@@ -1034,12 +993,6 @@ fn train_haswell_dp(
     Err(last_error)
 }
 
-// ---------------------------------------------------------------------------
-// Top-level Haswell sequences (clean, probe, init_output, disable_output)
-// ---------------------------------------------------------------------------
-
-/// Return Haswell display hardware to libgfxinit's `Clean_State` and initialize
-/// PCH rawclk, reset handshake, and DDI buffer translation tables.
 fn clean_state(mmio: &Mmio, cpu: Cpu) {
     pre_all_off(mmio, cpu);
     panel_off(mmio);
@@ -1059,26 +1012,20 @@ fn clean_state(mmio: &Mmio, cpu: Cpu) {
         digital_off(mmio, ddi);
     }
 
-    // Disable WRPLLs and SPLL.
     mmio.update32(WRPLL_CTL_1, WRPLL_CTL_ENABLE, 0);
     mmio.update32(WRPLL_CTL_2, WRPLL_CTL_ENABLE, 0);
     mmio.update32(SPLL_CTL, SPLL_CTL_ENABLE, 0);
 
     pdw_off(mmio);
 
-    // Initialize PCH rawclk and display/PCH reset handshake.
     mmio.write32(PCH_RAWCLK_FREQ, (rawclk_hz(cpu) / 1_000_000) as u32);
     mmio.update32(NDE_RSTWRN_OPT, 0, RST_PCH_HANDSHAKE_EN);
 
-    // Program DDI buffer translation tables for all available DDI ports.
     for &ddi in ddis {
         let _ = init_ddi_buf_trans(mmio, cpu, ddi);
     }
 }
 
-/// Prepare Haswell connectors before probing EDID/AUX: enable PDW if any
-/// non-eDP connector is enabled, and power on the eDP panel (without the
-/// pre-Haswell write-protect key) if `Port::Edp` is enabled.
 fn prepare_port_probe_on(mmio: &Mmio, cpu: Cpu, outputs: &[OutputConfig], _vbt: Option<&[u8]>) {
     if !cpu.is_haswell_family() {
         return;
@@ -1098,8 +1045,6 @@ fn prepare_port_probe_on(mmio: &Mmio, cpu: Cpu, outputs: &[OutputConfig], _vbt: 
     }
 }
 
-/// Tear down probe-only panel power if `Port::Edp` was enabled for probing but
-/// not selected for output, and power down PDW if no outputs were resolved.
 fn cleanup_unused_panel_probe_on(
     mmio: &Mmio,
     cpu: Cpu,
@@ -1135,7 +1080,6 @@ fn allocate_wrpll(mmio: &Mmio, pipe: Pipe) -> (usize, u32) {
     }
 }
 
-/// Execute a full Haswell modeset for one output (`eDP`, `DP`, or `HDMI/DVI`).
 #[expect(
     clippy::too_many_arguments,
     reason = "one output's port, pipe, mode and plane"
@@ -1179,7 +1123,6 @@ fn init_output(
         return Err(GmaError::UnsupportedPort);
     }
 
-    // 1. Pre_On: clock & link bring-up.
     let trained_link = if is_dp {
         if port == Port::Edp {
             setup_edp_panel_sequencer(mmio, cpu);
@@ -1197,7 +1140,6 @@ fn init_output(
         None
     };
 
-    // 2. Pipe / transcoder / primary plane / panel fitter setup.
     mmio.write32(CPU_VGACNTRL, VGA_DISPLAY_DISABLE);
     let base = pipe_base(pipe);
     mmio.write32(base + 0x80, 0); // CUR_CTL
@@ -1271,7 +1213,6 @@ fn init_output(
         mmio.write32(base + 0x30, 0);
     }
 
-    // Configure & enable TRANS_DDI_FUNC_CTL, then TRANS_CONF (no BPC in PIPECONF).
     let ddi_select = match ddi {
         DdiPort::A => 0,
         DdiPort::B => DDI_FUNC_CTL_DDI_SELECT_B,
@@ -1310,7 +1251,6 @@ fn init_output(
     mmio.write32(tregs.conf, TRANS_CONF_ENABLE);
     mmio.posting_read(tregs.conf);
 
-    // 3. Post_On: late eDP NORMAL transition, HDMI buffer enable, eDP backlight.
     if ddi == DdiPort::A {
         let (_, dp_tp_ctl_reg, _, _) = ddi_regs_offsets(DdiPort::A);
         mmio.update32(
@@ -1332,8 +1272,6 @@ fn init_output(
     Ok(())
 }
 
-/// Disable one Haswell output (plane, scaler, transcoder, DDI port, and any
-/// unused WRPLL / panel power).
 fn disable_output_on(mmio: &Mmio, cpu: Cpu, pipe: Pipe, port: Port) -> Result<(), GmaError> {
     let ddi = DdiPort::from_port(port)?;
     if port == Port::Edp {
@@ -1343,7 +1281,6 @@ fn disable_output_on(mmio: &Mmio, cpu: Cpu, pipe: Pipe, port: Port) -> Result<()
     disable_pipe_transcoders(mmio, cpu, pipe);
     digital_off(mmio, ddi);
 
-    // Disable WRPLLs that are no longer referenced by any active DDI port.
     if matches!(port, Port::HdmiA | Port::HdmiB | Port::HdmiC) {
         let ddis: &[DdiPort] = if cpu.is_haswell_lp() {
             &[DdiPort::A, DdiPort::B, DdiPort::C]
@@ -1394,11 +1331,9 @@ mod tests {
 
     #[test]
     fn haswell_cdclk_rawclk_and_aux_dividers_match_libgfxinit() {
-        // Default selector (0 << 26) -> 450 MHz on all Haswell variants.
         assert_eq!(decode_cdclk_hz(Cpu::Haswell, 0), 450_000_000);
         assert_eq!(decode_cdclk_hz(Cpu::HaswellUlt, 0), 450_000_000);
         assert_eq!(decode_cdclk_hz(Cpu::HaswellUlx, 0), 450_000_000);
-        // Alternate selector (1 << 26) -> 540 MHz Trad, 450 MHz ULT, 337.5 MHz ULX.
         assert_eq!(
             decode_cdclk_hz(Cpu::Haswell, LCPLL_CTL_CD_FREQ_SEL_HSW_ALT),
             540_000_000
@@ -1415,14 +1350,11 @@ mod tests {
         assert_eq!(rawclk_hz(Cpu::HaswellUlt), 24_000_000);
         assert_eq!(rawclk_hz(Cpu::HaswellUlx), 24_000_000);
 
-        // Haswell AUX register offsets: eDP/DP-A on CPU (0x64010), DP-B/C/D on PCH (0xe4110/210/310).
         assert_eq!(AuxRegs::haswell_for_port(Port::Edp).unwrap().ctl, 0x64010);
         assert_eq!(AuxRegs::haswell_for_port(Port::DpB).unwrap().ctl, 0xe4110);
         assert_eq!(AuxRegs::haswell_for_port(Port::DpC).unwrap().ctl, 0xe4210);
         assert_eq!(AuxRegs::haswell_for_port(Port::DpD).unwrap().ctl, 0xe4310);
 
-        // AUX clock divider: CPU AUX uses CDCLK (450 MHz -> 225, 337.5 MHz -> 169),
-        // PCH AUX uses RAWCLK (24 MHz -> 12 on LP, 125 MHz -> 63 on Trad).
         assert_eq!(
             haswell_aux_clock_div(Port::Edp, 450_000_000, 24_000_000),
             Ok(225)
@@ -1440,7 +1372,6 @@ mod tests {
             Ok(63)
         );
         let ctl = haswell_aux_ctl_start_value(4, 225).unwrap();
-        // Timeout = 3 (bits 27:26), precharge = 5 (bits 19:16), clock_div = 225 (bits 10:0).
         assert_eq!((ctl >> 26) & 3, 3);
         assert_eq!((ctl >> 16) & 0xf, 5);
         assert_eq!(ctl & 0x7ff, 225);
@@ -1448,7 +1379,6 @@ mod tests {
 
     #[test]
     fn haswell_backlight_pwm_plan_handles_lp_and_trad_granularity_and_polarity() {
-        // Lynx Point-LP (24 MHz): hz_limit = 24_000_000 / 128 / 100 = 1875 Hz.
         let lp_low = HaswellBacklightPwmPlan::new(true, 200, false, 50).unwrap();
         assert!(!lp_low.use_16_granularity);
         assert_eq!(lp_low.pwm_period, 937);
@@ -1461,7 +1391,6 @@ mod tests {
             }
         );
 
-        // Above 1875 Hz on LP -> 16-step granularity (SOUTH_CHICKEN2 bit 5 set) + active-low bit 29.
         let lp_high = HaswellBacklightPwmPlan::new(true, 2000, true, 100).unwrap();
         assert!(lp_high.use_16_granularity);
         assert_eq!(lp_high.pwm_period, 750);
@@ -1483,7 +1412,6 @@ mod tests {
             }
         );
 
-        // Traditional Lynx Point-H (135 MHz): 1000 Hz uses 128-step (135e6 / 128 / 1000 = 1054).
         let trad = HaswellBacklightPwmPlan::new(false, 1000, false, 100).unwrap();
         assert!(!trad.use_16_granularity);
         assert_eq!(trad.pwm_period, 1054);

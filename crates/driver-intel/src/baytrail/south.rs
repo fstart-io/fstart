@@ -1,7 +1,3 @@
-//! The south cluster: the PCU (LPC, PMC, SMBus, SPI, GPIO, legacy block)
-//! and the PCI functions behind it (coreboot bootblock, `southcluster.c`,
-//! `ramstage.c` and the device drivers).
-
 use super::devices::lpe::LpeConfig;
 use super::devices::pcie::{PcieConfig, PcieState};
 use super::devices::sata::SataConfig;
@@ -21,35 +17,24 @@ use fstart_pci::ecam::GlobalEcam;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars};
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 
-/// South cluster policy (coreboot `soc_intel_baytrail_config` and the
-/// devicetree's south cluster functions).
 #[derive(Debug, Clone, Copy)]
 pub struct SouthConfig {
-    /// The PCU's legacy COM1 at 0x3f8.
     pub com1: bool,
     pub gpio: GpioConfig,
-    /// Per-device INTx to PIRQ routing.
     pub pirq: PirqRouting,
-    /// PIC IRQ of each PIRQ in legacy mode; 0 leaves it unrouted.
     pub pic_routes: [u8; 8],
-    /// Functions the board does not use.
     pub disabled: Functions,
     pub sata: SataConfig,
     pub usb: UsbConfig,
     pub pcie: PcieConfig,
-    /// PCIe devices may wake the system from sleep.
     pub pcie_wake: bool,
     pub scc: SccConfig,
-    /// LPSS functions in ACPI mode.
     pub lpss_acpi_mode: bool,
     pub lpe: LpeConfig,
-    /// Disable SLP_X stretching after suspend well power loss.
     pub disable_slp_x_stretch_sus_fail: bool,
-    /// SPI opcode menu locked at the end of the boot.
     pub spi_lockdown: Option<SpiLockdown>,
 }
 
-/// Bay Trail per-device routing: every device's INTA-D on PIRQA-D.
 pub const DEFAULT_PIRQ: PirqRouting = super::irq::IDENTITY_ROUTING;
 
 impl SouthConfig {
@@ -93,10 +78,8 @@ impl Default for SouthConfig {
     }
 }
 
-/// ACPI-mode functions, for the DSDT.
 pub type AcpiModeDevices = heapless::Vec<AcpiModeDevice, 20>;
 
-/// The south cluster driver.
 pub struct BaytrailSouth {
     config: &'static SouthConfig,
     smbus: Option<I801SmBus>,
@@ -111,12 +94,10 @@ impl BaytrailSouth {
         self.config
     }
 
-    /// Whether the platform has enabled ACPI S3 advertisement.
     pub fn s3_enabled(&self) -> bool {
         self.s3_enabled
     }
 
-    /// Functions firmware switched to ACPI mode.
     pub fn acpi_devices(&self) -> &[AcpiModeDevice] {
         &self.acpi_devices
     }
@@ -137,8 +118,6 @@ impl BaytrailSouth {
         fstart_arch::x86::boot::system_reset(true)
     }
 
-    /// PIRQ PIC routes, per-device routes, SCI on IRQ 9, the 8259s, the
-    /// RTC and SLP_X stretching (coreboot `sc_init`).
     fn sc_init(&self) {
         let ilb = lpc::ilb();
         for (pirq, irq) in ilb.pirq.iter().zip(self.config.pic_routes) {
@@ -197,8 +176,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
     type Config = SouthConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
 
-    /// Bay Trail has no chipset options yet: the board's policy is all in
-    /// [`SouthConfig`].
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
 
@@ -223,8 +200,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.config
     }
 
-    /// Decode the fixed blocks, halt the TCO watchdog, bring out COM1 and
-    /// cache the boot flash (coreboot bootblock).
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         lpc::program_bases(&GlobalEcam);
         lpc::tco_disable();
@@ -235,7 +210,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    /// The SMBus host and its pads.
     fn early_init(&mut self) -> Result<(), ServiceError> {
         if self.smbus.is_none() {
             let (dev, func) = Function::Smbus.devfn();
@@ -271,8 +245,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         }))
     }
 
-    /// Log the boot's power state, clear a latched sleep type, and report
-    /// whether this boot is an S3 resume (coreboot `chipset_prev_sleep_state`).
     fn detect_s3_resume(&self) -> bool {
         let ps = PowerState::read();
         fstart_log::debug!(
@@ -314,9 +286,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.smbus.as_mut()
     }
 
-    /// Chip init and the device enables before enumeration (coreboot
-    /// `baytrail_init_pre_device` and the south cluster `enable` hooks):
-    /// ModPHY, GPIOs, SCC sideband, then each function on or off.
     fn chip_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
@@ -328,7 +297,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
                 Function::Sata if self.config.enabled(function) => {
                     devices::sata::enable(&self.config.sata);
                 }
-                // The ports are handled together below.
                 Function::PciePort(_) => {}
                 _ => devices::set_enabled(function, self.config.enabled(function)),
             }
@@ -342,7 +310,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    /// Device init after PCI allocation.
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
@@ -366,8 +333,6 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    /// Perf/power settings and the locks (coreboot `perf_power` and
-    /// `finalize_chipset`, before the payload or the OS wake vector).
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };

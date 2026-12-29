@@ -1,11 +1,3 @@
-//! GM45 DDR3 discovery and early controller programming.
-//!
-//! JEDEC, ZQ, receive-enable and high-rate read/write calibration, final
-//! physical mapping and post-map register setup are implemented. The caller
-//! checks sparse DRAM readback before exposing usable memory.
-//! Register sequences follow coreboot gm45/raminit.c
-//! and raminit_rcomp_calibration.c (DDR3, non-SFF, cold boot only).
-
 use super::regs::{
     Channel, ClkCfg, ClkGate, ClkGate2, CpuCores, Dcc, DclkDis, Dra, DramCtrl, Drc0, Drc1, Drc2,
     Drt0, Drt1, Drt2, Drt3, Drt4, Drt5, Drt6, EpBar, FsbClock, GmchVariant, IgdCtrl, IgdGate, Io0,
@@ -66,7 +58,6 @@ impl MemClock {
     }
 }
 
-/// The five legal `(FsbClock, MemClock)` pairings on GM45 DDR3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClockPair {
     Fsb1067Ddr1067,
@@ -97,7 +88,6 @@ impl ClockPair {
     }
 
     const fn crossing_values(self) -> CrossingValues {
-        // raminit.c clock_crossing_setup(): [0x20c, 0x208, 0x210, Cx1258].
         match self {
             Self::Fsb1067Ddr1067 => CrossingValues {
                 cross1: 0x0018_0006,
@@ -127,7 +117,6 @@ impl ClockPair {
     }
 }
 
-/// DDR3 selection inputs; both channels must agree on the same clock and CAS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ddr3Timing {
     pub clock: MemClock,
@@ -154,13 +143,11 @@ pub struct Ddr3Channels {
     pub spd: [[u8; 128]; 2],
 }
 
-/// Cold boot or validated S3 resume record.
 pub(super) enum BootMode<'a> {
     Cold,
     Resume(&'a TrainingRecord),
 }
 
-/// All validated inputs for one GM45 DDR3 raminit run.
 pub(super) struct RaminitInputs<'a> {
     pub mch: MchBar,
     pub ep: EpBar,
@@ -235,8 +222,6 @@ impl RankLayout {
     }
 }
 
-/// The SMBIOS inventory of the wired slots (coreboot
-/// `setup_sdram_meminfo()`): one DIMM per channel in slot 0.
 pub fn memory_info(
     channels: &Ddr3Channels,
     spd_addresses: &[u8; 4],
@@ -248,7 +233,6 @@ pub fn memory_info(
         MemClock::Mhz400 => 800,
         MemClock::Mhz533 => 1067,
     };
-    // coreboot setup_sdram_meminfo(): 4 GiB per channel.
     let mut info = MemoryInfo::new(8192);
     for (slot, &address) in spd_addresses.iter().enumerate() {
         if address == 0 {
@@ -474,7 +458,6 @@ fn set_igd_memory_frequencies(mch: MchBar, variant: GmchVariant) -> Result<(), S
     Ok(())
 }
 
-/// Channel rank enable/not-populated bits, 7.8us refresh, DDR3-1067 bit.
 fn configure_dram_control(mch: MchBar, dimms: &Ddr3Channels, clock: MemClock) {
     for ch in Channel::ALL {
         let ranks = dimms.dimms[ch.index()].map_or(0, |d| d.ranks);
@@ -677,7 +660,6 @@ fn initialize_rcomp(mch: MchBar, stepping: Stepping) -> Result<(), ServiceError>
     Ok(())
 }
 
-/// Reject timings that would silently truncate in GM45's DDR3 fields.
 fn validate_register_timings(t: &Ddr3Timing) -> Result<(), ServiceError> {
     let cas = u32::from(t.cas);
     let cas_max = if t.clock == MemClock::Mhz533 { 10 } else { 9 };
@@ -704,7 +686,6 @@ fn program_timings(mch: MchBar, t: &Ddr3Timing) {
     let cas = u32::from(t.cas);
     let is_1067 = t.clock == MemClock::Mhz533;
     let clock_index = t.clock.drt4_index();
-    // coreboot dram_program_timings(), DDR3 path, CxDRT0..6.
     const DRT4: [[u32; 3]; 4] = [
         [0x07, 0x0a, 0x0d],
         [0x3a, 0x46, 0x5d],
@@ -1672,7 +1653,6 @@ mod tests {
 
     #[test]
     fn gm45_igd_fuses_and_vco_tables_match_coreboot() {
-        // Variant 1, render fuse 1 => GM45. Variant 7 => PM45.
         assert_eq!(
             GmchVariant::from_capid_high((1 << 10) | (1 << 3)),
             Ok(GmchVariant::Gm45)
@@ -1815,7 +1795,6 @@ mod tests {
         both.dimms[0].as_mut().unwrap().ranks = 2;
         both.dimms[1].as_mut().unwrap().ranks = 2;
         let map = map::compute(&both, true, 32, 1 << 16, true).unwrap();
-        // No VT-d shadow GTT: 32 MiB UMA + 2 MiB GTT + 2 MiB TSEG.
         assert_eq!(map.ggc, 0x0350);
         assert_eq!(map.tolud, 2048 << 4);
         assert_eq!(map.remap_base, 4096 >> 6);
@@ -1849,8 +1828,6 @@ mod tests {
         };
         let mut both = probe_ddr3(&mut bus, &[0x50, 0, 0x51, 0]).unwrap();
         both.dimms[1].as_mut().unwrap().ranks = 2;
-        // Coreboot: 1 GiB + 2 GiB stays interleaved, each channel from zero,
-        // and an active ME takes 32 MiB rather than 64 when sizes differ.
         let map = map::compute(&both, false, 32, 0, true).unwrap();
         assert!(map.interleaved);
         assert_eq!(map.bounds[0], [(1024 >> 5) | ((1024 >> 5) << 16); 2]);
@@ -1858,7 +1835,6 @@ mod tests {
         assert_eq!(map.tom, 3072 >> 7);
         assert_eq!(map.tolud, 2048 << 4);
         assert_eq!(map.remap_base, 4096 >> 6);
-        // 3072 - 32 MiB ME, aligned down to 3008; 960 MiB reclaimed above 4G.
         assert_eq!(map.touud, 4096 + (3008 - 2048));
         both.dimms[1].as_mut().unwrap().ranks = 1;
         both.dimms[0].as_mut().unwrap().rank_capacity_mb = 33;
@@ -1895,7 +1871,6 @@ mod tests {
     impl SmBus for FakeBus {
         fn read_byte(&mut self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
             if addr != 0x50 && !(addr == 0x51 && self.extra_slot) {
-                // An empty slot NAKs its address, as on the ICH9 SMBus.
                 return Err(ServiceError::NoDevice);
             }
             Ok(self.spd[cmd as usize])
@@ -1905,7 +1880,6 @@ mod tests {
         }
     }
 
-    /// A bus whose transactions time out: a stuck controller, not an empty slot.
     struct StuckBus;
     impl SmBus for StuckBus {
         fn read_byte(&mut self, _: u8, _: u8) -> Result<u8, ServiceError> {

@@ -1,11 +1,3 @@
-//! 5 Series PCH ACPI: coreboot `ibexpeak/fadt.c`, `lpc.c`'s generated
-//! `_PRT` and hot-plug methods, and `bd82x6x/acpi/pch.asl` with the common
-//! ICH fragments.
-//!
-//! Not emitted: the xHCI node and `_OSC` branch (no xHCI on this PCH), the
-//! GNVS-backed `GLVL`/`SLVL` GPIO methods (nothing references them) and the
-//! PIC-mode `_PRT` alternatives (the OS runs the I/O APIC).
-
 extern crate alloc;
 
 use super::{IntelIbexPeak, PchFunction};
@@ -25,7 +17,6 @@ use fstart_pci::ecam::EcamDevice;
 
 const LAPIC_BASE: u64 = 0xfee0_0000;
 const HPET_ID: u32 = 0x8086_a201;
-/// coreboot `HPET_MIN_TICKS` for this PCH.
 const HPET_MIN_TICKS: u16 = 0x80;
 const SCI_IRQ: u8 = 9;
 const APM_CNT: u32 = 0xb2;
@@ -37,14 +28,12 @@ static IOAPICS: [IoApicConfig; 1] = [IoApicConfig {
 }];
 
 static ISOS: [IsoConfig; 2] = [
-    // IRQ0 -> GSI2, edge, active high.
     IsoConfig {
         bus: 0,
         source: 0,
         gsi: 2,
         flags: 0x0005,
     },
-    // SCI: IRQ9, level, active high.
     IsoConfig {
         bus: 0,
         source: SCI_IRQ,
@@ -54,7 +43,6 @@ static ISOS: [IsoConfig; 2] = [
 ];
 
 impl X86PlatformProvider for IntelIbexPeak {
-    /// coreboot `acpi_fill_fadt()` and the common MADT/HPET writers.
     fn x86_platform_config(&self, online_cpus: u32) -> X86Config {
         let mut flags = Flags::Wbinvd as u32
             | Flags::ProcC1 as u32
@@ -119,8 +107,6 @@ fn dxx_ir(rcba: &super::regs::RcbaRegs, slot: u8) -> Option<u16> {
 }
 
 impl IntelIbexPeak {
-    /// coreboot `intel_acpi_gen_def_acpi_pirq()`: one APIC route per
-    /// (slot, pin) of the bus-0 functions that use an interrupt.
     fn root_bus_routes(&self) -> Vec<(u8, u8, u8)> {
         #[cfg(not(target_os = "none"))]
         {
@@ -199,7 +185,6 @@ impl SouthbridgeAcpi for IntelIbexPeak {
 
         let rcba = config.rcba as u32;
         let mut body: Vec<u8> = acpi_dsl! {
-            // pch.asl: the Root Complex fields OSPM reads.
             OperationRegion("RCRB", SystemMemory, #{dword rcba}, 0x4000u32);
             Field("RCRB", DWordAcc, Lock, Preserve) {
                 Offset(0x3404),
@@ -235,7 +220,6 @@ impl SouthbridgeAcpi for IntelIbexPeak {
             }
             Method("_OSC", 4, NotSerialized) {
                 If (Arg0 == ToUUID("33DB4D5B-1FF7-401C-9657-7441C03DD766")) {
-                    // Let the OS control every PCIe feature.
                     Return(Arg3);
                 }
                 CreateDwordField(Arg3, 0u32, "CDW1");
@@ -282,7 +266,6 @@ impl SouthbridgeAcpi for IntelIbexPeak {
             Device("SBUS") { Name("_ADR", #{dword smbus_adr}); }
         }));
 
-        // lpc.asl.
         let lpc_adr = adr(dev::LPC);
         let mut lpcb: Vec<u8> = acpi_dsl! {
             Name("_ADR", #{dword lpc_adr});

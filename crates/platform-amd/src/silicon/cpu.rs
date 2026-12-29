@@ -1,30 +1,19 @@
-//! MP bring-up: the SMU releases each thread once into the reset vector,
-//! which the reset image routes to the arch crate's SIPI trampoline
-//! (`entry::ApRoute`); every thread then runs the CCX per-thread steps
-//! (CCX §3.7, CCX_SP3 §2 steps 5–7) through the driver's CPU driver
-//! (`ccx::mp::Fam17hCpu::ccx_sequence`). This module supplies the release
-//! ([`release_all`]).
-
 use fstart_driver_amd::ccx::release::{Launch, ReleaseError};
 use fstart_driver_amd::ccx::topology::Thread;
 use fstart_driver_amd::cpu::Silicon;
 
 use super::hw::msr;
 
-/// The executing thread as the CCX code sees it.
 pub fn this_thread(generation: Silicon) -> Thread {
     Thread::current(generation, &msr())
 }
 
-/// The executing thread's (extended) APIC ID, valid in xAPIC and x2APIC.
+/// Extended APIC ID, valid in xAPIC and x2APIC.
 pub fn apic_id() -> u32 {
     fstart_arch::x86::cpuid(0x8000_001e).0
 }
 
-/// Release every thread of `order` (one SMU THREAD_ENABLE bit + apply
-/// message each). `launch` sends one; the arch MP core waits for the
-/// check-ins (bounded: 50 ms per AP; AGESA waits forever, CCX §3.7).
-/// The error is the failing launch's index in `order` + 1.
+/// Release every thread in `order`; error is 1-based failing index (CCX §3.7).
 pub fn release_all(
     order: &[Launch],
     mut launch: impl FnMut(&Launch) -> Result<(), ReleaseError>,

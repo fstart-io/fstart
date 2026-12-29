@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Native FCH legacy/RTC/internal IRQ/LPC policy; no PCI enumeration or SMM.
 use crate::fch::acpimmio::{
     PM_0A, PM_S5_RESET_STATUS, Pm0a, Pm1StatusHigh, PmIo, S5ResetStatus, legacy_sd_off, pm,
     smi_bank,
@@ -45,8 +44,6 @@ const PM_ESPI_INTR_MASK: crate::window::At<u32, EspiInterruptMask::Register> = p
 /// The PM1 status high byte of Picasso's ACPI block at 0x400.
 const PM1_STATUS_HIGH: u16 = 0x401;
 
-/// The routes of the sources every board has: INTA-D, the SCI, SD, SDIO,
-/// eMMC and the GPIO controller.
 const FIXED_IRQS: [(u8, u8); 9] = [
     (irq::A, 0x10),
     (irq::B, 0x11),
@@ -75,7 +72,6 @@ pub struct Routes {
     controllers: heapless::Vec<(u8, u8), 10>,
 }
 
-/// More controllers are enabled than there are free ISA IRQs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooManyControllers;
 
@@ -109,7 +105,6 @@ impl Routes {
         Ok(Self { controllers })
     }
 
-    /// The ISA IRQ of the source with PCI_INTR index `index`, if routed.
     pub fn irq(&self, index: u8) -> Option<u8> {
         FIXED_IRQS
             .iter()
@@ -118,7 +113,6 @@ impl Routes {
             .map(|&(_, irq)| irq)
     }
 
-    /// Every route [`initialize`] programs, unrouted sources included.
     fn all(&self) -> impl Iterator<Item = (u8, u8)> + '_ {
         let controller = |source: u8| (source, self.irq(source).unwrap_or(irq::NC));
         FIXED_IRQS

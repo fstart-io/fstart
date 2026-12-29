@@ -1,13 +1,4 @@
-//! 32-bit protected-mode half of the x86 stage runtime, for CPUs without
-//! long mode (Core Duo and older).
-//!
-//! Every stage runs flat (4 GiB code/data segments from the entry GDT) with
-//! paging off, so physical and linear addresses are identical without any
-//! page tables. This module supplies what long mode does in
-//! [`super::long_mode`]: the bootblock runtime start, the 32-bit IDT, the
-//! DRAM-stage and postcar entries, and the jumps out of firmware.
-//!
-//! Entry GDT selectors: 0x08 flat 32-bit code, 0x10 flat data.
+//! 32-bit protected-mode x86 stage runtime (flat 4 GiB segments, paging off; GDT 0x08 code, 0x10 data).
 
 // `fstart_main(0)` with the stack 16-byte aligned at the call, as the i386
 // psABI and the target data layout (S128) require. Never returns.

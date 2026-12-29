@@ -1,22 +1,16 @@
 //! ICH PATA/IDE function (0:1f.1), shared by ICH7 and ICH8.
-//!
-//! Ported from coreboot `southbridge/intel/i82801{g,h}x/ide.c`.
 
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{PCI_COMMAND_BITS, PciType0Config};
 use tock_registers::interfaces::{ReadWriteable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
-/// PATA/IDE controller configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IdeConfig {
-    /// Enable the primary PATA channel.
     pub enable_primary: bool,
-    /// Enable the secondary PATA channel.
     pub enable_secondary: bool,
 }
 
-/// PATA function location on the root bus.
 pub const IDE_DEV: u8 = 0x1f;
 pub const IDE_FUNC: u8 = 1;
 

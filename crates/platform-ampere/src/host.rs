@@ -1,6 +1,3 @@
-//! The build plan: one stage, loaded by TF-A at a fixed address, and a flash
-//! image of the machine's own firmware with that stage as its BL33.
-
 extern crate std;
 
 use crate::ac01::{

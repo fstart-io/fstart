@@ -7,12 +7,8 @@ use alloc::vec::Vec;
 use fstart_acpi::PcNamespace;
 use fstart_acpi_macros::acpi_dsl;
 
-/// Board DSDT: sleep/wake hooks, the UltraBase dock, the EC wake GPE and
-/// the H8 EC surface, with hotkey brightness through the IGD. `tco_base` is
-/// the TCO mailbox the dock's `_DCK` asks the SMI handler through.
+/// `tco_base` is the TCO mailbox the dock's `_DCK` uses.
 pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, tco_base: u16) -> Vec<u8> {
-    // Dock commands use the TCO mailbox, not an unbacked AML SMIF variable
-    // or an I/O trap/GNVS channel.
     let mut out: Vec<u8> = acpi_dsl! {
         Scope("\\") {
             Method("_PTS", 1, NotSerialized) {

@@ -1,5 +1,3 @@
-//! GM965/ICH8 platform defaults and fixed handwritten flow.
-
 use fstart_driver_intel::gm965;
 pub use fstart_driver_intel::gm965::{Gm965IgdConfig, IntelGm965Config};
 use fstart_driver_intel::ich8;
@@ -22,10 +20,6 @@ pub const ICH8_RCBA: u64 = 0xFED1_C000;
 pub const ICH8_PMBASE: u32 = 0x0500;
 pub const ICH8_SMBUS_BASE: u16 = 0x0400;
 
-/// Closed GM965/ICH8 chipset policy consumed by fixed stage code.
-///
-/// Board-attached devices stay in board hooks/code; fixed chipset windows
-/// (MCHBAR/DMIBAR/EPBAR/RCBA/SMBus base) are platform constants.
 #[derive(Debug, Clone, Copy)]
 pub struct Gm965Ich8Config {
     pub igd: gm965::Gm965IgdConfig,
@@ -33,7 +27,6 @@ pub struct Gm965Ich8Config {
     southbridge: IntelIch8Config,
     /// Channel 0 slot 0/1, then channel 1 slot 0/1; zero means absent.
     pub spd_addresses: [u8; 4],
-    /// Maximum logical CPU count (BSP + APs) the board populates.
     pub max_cpus: u16,
 }
 
@@ -55,7 +48,6 @@ impl Gm965Ich8Config {
         self
     }
 
-    /// coreboot `mainboard_get_spd_map()`.
     #[must_use]
     pub const fn spd_addresses(mut self, addresses: [u8; 4]) -> Self {
         self.spd_addresses = addresses;
@@ -105,7 +97,6 @@ impl Gm965Ich8Config {
         self
     }
 
-    /// Integrated graphics and display policy.
     #[must_use]
     pub const fn igd(mut self, igd: gm965::Gm965IgdConfig) -> Self {
         self.igd = igd;
@@ -255,15 +246,10 @@ const fn validate_io_traps(traps: &fstart_core::ConstVec<IoTrapConfig, 4>) {
     }
 }
 
-/// Built GM965/ICH8 policy: the derived driver configs the fixed flow binds.
-///
-/// Produced by [`Gm965Ich8Config::build`]; boards point their
-/// `IntelBoard::CONFIG` at a `static` of this type.
 #[derive(Debug, Clone, Copy)]
 pub struct Gm965Ich8Platform {
     pub northbridge: IntelGm965Config,
     pub southbridge: IntelIch8Config,
-    /// Maximum logical CPU count (BSP + APs) the board populates.
     pub max_cpus: u16,
 }
 
@@ -273,10 +259,8 @@ impl Default for Gm965Ich8Config {
     }
 }
 
-/// GM965/ICH8 identity shared by host planning and the runtime flow.
 pub struct Gm965Ich8<C>(core::marker::PhantomData<C>);
 
-/// The GM965/ICH8 devices boards attach to, from the names the drivers give them.
 impl<C> fstart_acpi::PcNamespace for Gm965Ich8<C> {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         fstart_driver_intel::gm965::IntelGm965,

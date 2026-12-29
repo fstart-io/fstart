@@ -1,15 +1,4 @@
-//! APOB memory records: inputs for SMBIOS types 16/17/19/20 and the APCB
-//! recovery flag (PSP_APOB §3.5, §3.8).
-//!
-//! | G/T | Instance | Use |
-//! |---|---|---|
-//! | 1/2 | `s << 8 \| d` | memory clock, populated channels |
-//! | 1/0xf | any | PIE power flag (ZP) |
-//! | 1/0x10 | 0 | APCB boot info (recovery flag) |
-//! | 1/0x11 | `s << 8 \| d` | per-DIMM SPD copies |
-//! | 8/8 | 0 | SMBIOS 17/20 seeds |
-//!
-//! Field names beyond those the report gives are left raw.
+//! APOB memory records (1/2, 1/0xf, 1/0x10, 1/0x11, 8/8; PSP_APOB §3.5, §3.8).
 
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::little_endian::{U16, U32};
@@ -23,7 +12,6 @@ const APCB_BOOT_INFO: u32 = 0x10;
 const SPD: u32 = 0x11;
 const SMBIOS: u32 = 8;
 
-/// 1/2: memory configuration of one socket/die.
 pub struct MemConfig<'a> {
     entry: Entry<'a>,
 }
@@ -66,7 +54,6 @@ pub fn pie_power<'a>(apob: &Apob<'a>) -> Result<PiePower<'a>, ApobError> {
     })
 }
 
-/// 1/0x10 instance 0.
 pub struct ApcbBootInfo<'a> {
     entry: Entry<'a>,
 }
@@ -101,9 +88,7 @@ pub struct SpdRecord {
     present: u8,
     /// Copied into the AGESA memory-info PPI; meaning not traced.
     pub info: [u8; 3],
-    /// As `info`.
     pub dword4: U32,
-    /// As `info`.
     pub dword8: U32,
     _c: U32,
     /// The DIMM's SPD bytes as the ABL keeps them, see [`Self::jedec_spd`].
@@ -227,7 +212,6 @@ register_bitfields![u8,
 pub struct Type17Seed {
     location: u8,
     _b1: u8,
-    /// SMBIOS handle.
     pub handle: U16,
     /// Copied into the type-17 record (Rome MemSmbiosV2SspPei); meaning not
     /// traced.
@@ -240,12 +224,10 @@ pub struct Type17Seed {
 pub struct Type20Seed {
     location: u8,
     flags: u8,
-    /// SMBIOS handle.
     pub handle: U16,
     /// Copied into the type-20 record; meaning not traced.
     pub dwords: [U32; 2],
     _c: U32,
-    /// As `dwords`.
     pub dwords_hi: [U32; 4],
 }
 
@@ -258,12 +240,9 @@ impl Type20Seed {
     }
 }
 
-/// A DIMM position of the type-17 seeds, decoded for the APOB's
-/// generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DimmPosition {
     pub socket: u8,
-    /// The channel of the socket.
     pub channel: u8,
     pub dimm: u8,
     pub present: bool,
@@ -315,7 +294,6 @@ impl SmbiosInfo<'_> {
         self.flags & 0x80 != 0
     }
 
-    /// The DIMM positions the seeds list.
     pub fn positions(&self) -> impl Iterator<Item = DimmPosition> + '_ {
         self.type17
             .iter()
@@ -398,7 +376,6 @@ mod tests {
         assert_eq!(dimms, [(0, 0, 0x11), (5, 1, 0x22), (7, 1, 0x33)]);
         assert_eq!(table.slots().count(), 16);
         assert!(table.dimms().all(|(_, _, r)| r.spd[0] == r.spd[511]));
-        // Counts larger than the entry fail.
         let body = Body::default().at(0x30, &[2, 9]).at(0x34, &records);
         let data = Builder::new(0x18).entry(1, 0x11, 0, &body.0).build();
         assert!(spd(&Apob::new(&data, Variant::Ssp).unwrap(), 0, 0).is_err());
@@ -501,9 +478,9 @@ mod tests {
 
     #[test]
     fn smbios_seeds() {
-        let t17 = [0b0100_0101u8, 0, 0x10, 0, 0, 0, 0, 0]; // present, socket 1, channel 2
+        let t17 = [0b0100_0101u8, 0, 0x10, 0, 0, 0, 0, 0];
         let mut t20 = vec![0u8; 0x20];
-        t20[0] = 0x80 | 2 << 2 | 1; // valid, socket 1, channel 2
+        t20[0] = 0x80 | 2 << 2 | 1;
         t20[2] = 0x20;
         let body = Body::default()
             .at(0x30, &[0x80, 1, 1])

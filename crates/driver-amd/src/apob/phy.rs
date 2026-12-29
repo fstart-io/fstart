@@ -1,9 +1,4 @@
-//! Milan APOB 9/0x15: optional global DXIO PHY overrides.
-//!
-//! RXM100CB AmdNbioPciePei `ffd2244c` reads instance 0: payload byte count
-//! at entry +0x30, up to 0x100 bytes at +0x34 (record size 0x134). Its
-//! builder `ffd264b4` forwards these bytes as ancillary type 5, format 1.
-//! The payload is opaque; it is not the board's per-engine PHY tuning.
+//! Milan APOB 9/0x15 global DXIO PHY overrides (RXM100CB AmdNbioPciePei `ffd2244c`).
 
 use zerocopy::little_endian::U32;
 
@@ -101,7 +96,6 @@ mod tests {
         ));
         let valid = Builder::new(0x18).entry(9, 0x15, 0, &body).build();
         let mut data = valid.clone();
-        // Corrupt the entry size, not the APOB header.
         data[0x1c..0x20].copy_from_slice(&0u32.to_le_bytes());
         assert!(matches!(
             Apob::new(&data, Variant::Gn),

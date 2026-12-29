@@ -1,21 +1,10 @@
-//! DBG2 (Debug Port Table 2) builder.
-//!
-//! Microsoft Debug Port Table 2 specification.  Describes the debug
-//! port hardware available for early boot debugging.  Paired with
-//! SPCR for the console port; DBG2 adds structured device info with
-//! ACPI namespace linkage and port type/subtype classification.
-//!
-//! Required by SBSA for ARM server platforms.
+//! DBG2 (Microsoft Debug Port Table 2) builder.
 
 use acpi_tables::sdt::Sdt;
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::WireGas;
-
-// ---------------------------------------------------------------------------
-// Wire-format structs — alignment-one LE zerocopy mirrors of the DBG2 spec.
-// ---------------------------------------------------------------------------
 
 /// DBG2 fields after the 36-byte ACPI SDT header.
 #[repr(C)]
@@ -85,9 +74,8 @@ pub fn build_dbg2_16550_mmio32(config: &Dbg2MmioConfig<'_>) -> Sdt {
 
 fn build_mmio(config: &Dbg2MmioConfig<'_>, subtype: u16) -> Sdt {
     let ns_bytes = config.namespace.as_bytes();
-    let ns_len = ns_bytes.len() + 1; // include NUL terminator
+    let ns_len = ns_bytes.len() + 1;
 
-    // Device info total length: fixed struct + GAS + address_size + namespace.
     let device_info_len = DEVICE_INFO_FIXED_SIZE + GAS_SIZE + ADDR_SIZE_FIELD + ns_len;
 
     let total_size = DBG2_HEADER_SIZE + device_info_len;
@@ -95,13 +83,12 @@ fn build_mmio(config: &Dbg2MmioConfig<'_>, subtype: u16) -> Sdt {
     let mut sdt = Sdt::new(
         *b"DBG2",
         total_size as u32,
-        0, // DBG2 revision 0
+        0,
         crate::OEM_ID,
         crate::OEM_TABLE_ID,
         crate::OEM_REVISION,
     );
 
-    // DBG2 header.
     sdt.write_bytes(
         ACPI_HDR,
         Dbg2Header {
@@ -111,14 +98,12 @@ fn build_mmio(config: &Dbg2MmioConfig<'_>, subtype: u16) -> Sdt {
         .as_bytes(),
     );
 
-    // Offsets relative to the start of the device info structure.
-    let base_addr_off = DEVICE_INFO_FIXED_SIZE as u16; // 22
-    let addr_size_off = base_addr_off + GAS_SIZE as u16; // 34
-    let ns_off = addr_size_off + ADDR_SIZE_FIELD as u16; // 38
+    let base_addr_off = DEVICE_INFO_FIXED_SIZE as u16;
+    let addr_size_off = base_addr_off + GAS_SIZE as u16;
+    let ns_off = addr_size_off + ADDR_SIZE_FIELD as u16;
 
     let dev_off = DBG2_HEADER_SIZE;
 
-    // Debug device info (fixed portion).
     sdt.write_bytes(
         dev_off,
         DeviceInfoFixed {
@@ -138,7 +123,6 @@ fn build_mmio(config: &Dbg2MmioConfig<'_>, subtype: u16) -> Sdt {
         .as_bytes(),
     );
 
-    // GAS (Generic Address Structure) for the MMIO base address.
     sdt.write_bytes(
         dev_off + base_addr_off as usize,
         WireGas::new(
@@ -151,13 +135,11 @@ fn build_mmio(config: &Dbg2MmioConfig<'_>, subtype: u16) -> Sdt {
         .as_bytes(),
     );
 
-    // Address size (u32).
     sdt.write_bytes(
         dev_off + addr_size_off as usize,
         U32::new(config.addr_size).as_bytes(),
     );
 
-    // Namespace string (NUL-terminated; trailing zero is already initialized).
     sdt.write_bytes(dev_off + ns_off as usize, ns_bytes);
 
     sdt.update_checksum();

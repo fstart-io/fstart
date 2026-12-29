@@ -1,10 +1,3 @@
-//! The QEMU `virt` machines (RISC-V, AArch64, ARMv7) as blocks a board's
-//! `main` calls in order:
-//!
-//! ```ignore
-//! Virt::enter(&CONFIG, &CONSOLE, console()).boot_media().scan_pci().boot()
-//! ```
-
 use fstart_core::layout::{Layout, RegionKind};
 use fstart_core::services::ConsoleDevice;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind};
@@ -14,19 +7,15 @@ use fstart_stage::{fail, step};
 
 use crate::virt::{QemuVirtConfig, enumerate_pci};
 
-/// A QEMU `virt` machine whose console is up.
 pub struct Virt<C: 'static> {
     config: &'static QemuVirtConfig,
     layout: Layout<'static>,
     console: &'static C,
-    /// The device tree QEMU passed.
     dtb: u64,
-    /// The hart the stage runs on (RISC-V).
     hart: u64,
 }
 
 impl<C: ConsoleDevice + 'static> Virt<C> {
-    /// Enter the stage and bring the console up in `slot`.
     pub fn enter(
         config: &'static QemuVirtConfig,
         slot: &'static StaticConsole<C>,
@@ -72,7 +61,6 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
         slot.install(console)
     }
 
-    /// Find RAM in the boot device tree and mount the verified boot media.
     pub fn boot_media(self) -> Self {
         let firmware = self.region(RegionKind::Firmware);
         step("boot media", || {
@@ -88,7 +76,6 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
         self
     }
 
-    /// Enumerate the ECAM root and assign its devices' resources.
     pub fn scan_pci(self) -> Self {
         let pci = step("PCI", || enumerate_pci(&self.config.pci));
         fstart_log::info!(
@@ -100,7 +87,6 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
         self
     }
 
-    /// Describe the machine to the build's payload launcher and boot it.
     pub fn boot(self) -> ! {
         // AArch64 CrabEFI patches its device tree in the workspace.
         #[cfg(all(feature = "payload-uefi", target_arch = "aarch64"))]
@@ -117,7 +103,6 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
             .unwrap_or_else(|| fail("stage layout"))
     }
 
-    /// `kind`'s range, or empty when this build's layout has none.
     fn range(&self, kind: RegionKind) -> Range {
         self.layout
             .region(kind)
@@ -174,11 +159,8 @@ fn source_dtb(config: &QemuVirtConfig) -> u64 {
     if boot != 0 { boot } else { config.dtb_fallback }
 }
 
-/// OpenSBI's return into S-mode, before CrabEFI.
 #[cfg(all(target_arch = "riscv64", feature = "payload-uefi"))]
 impl<C: ConsoleDevice + 'static> Virt<C> {
-    /// Recreate the stage's state after OpenSBI enters S-mode and launch
-    /// CrabEFI. The image stays mapped across the transition.
     pub fn resume_sbi(
         config: &'static QemuVirtConfig,
         slot: &'static StaticConsole<C>,
@@ -211,7 +193,6 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
     }
 }
 
-/// Without CrabEFI nothing returns from OpenSBI here.
 #[cfg(all(target_arch = "riscv64", not(feature = "payload-uefi")))]
 impl<C: ConsoleDevice + 'static> Virt<C> {
     pub fn resume_sbi(

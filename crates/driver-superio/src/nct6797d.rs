@@ -157,13 +157,10 @@ pub struct HwmonConfig {
 }
 
 impl Nct6797d {
-    /// Construct at the board-wired 4eh/4fh pair. Use the common `init` for
-    /// COM1, keyboard/mouse and optional parallel resources.
     pub fn at_4e(config: SuperIoConfig) -> Result<Self, DeviceError> {
         Self::new_at_base(config, CONFIG_PORT)
     }
 
-    /// Apply pin mux, ACPI or GPIO settings at the requested boot phase.
     pub fn configure_pins(&self, updates: &[PinUpdate]) -> Result<(), DeviceError> {
         if updates.iter().any(|entry| match entry {
             PinUpdate::Global(update) => {
@@ -282,7 +279,6 @@ pub enum HwmBank {
     Bank9 = 9,
 }
 
-/// One ordered same-bank group of sensor/controller configuration bytes.
 pub struct MonitorUpdate<'a> {
     pub bank: HwmBank,
     pub registers: &'a [ByteUpdate],

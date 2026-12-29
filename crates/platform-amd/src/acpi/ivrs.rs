@@ -1,15 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! IVRS: one IVHD set per NBIO IOMMU (ACPI_SMM §3.6, NBIO_SMU §3.7).
-//!
-//! Device entries as the AMD IOMMU DXE builds them: the root bridge's
-//! buses from its RCEC ([`super::SocAcpi::rcec`], e.g. `bus:00.3` after the
-//! IOMMU at `bus:00.2`) or `bus:01.0` to its last bus, the NBIO IOAPIC as a
-//! special device sourced from `bus:00.1`, and on the root bridge with the
-//! FCH the FCH IOAPIC and HPET sourced from the FCH at `00:14.0` (the IDs Linux's
-//! AMD IOMMU driver expects for the southbridge IOAPIC/HPET), and the
-//! requesters of the SoC's devices that are not PCI functions
-//! ([`Inputs::ivrs_devices`]). Types 10h and 11h on every SoC; type 40h
-//! only with ACPI-HID requesters (Picasso's eMMC, Milan's FCH UARTs).
 
 extern crate alloc;
 
@@ -43,7 +32,6 @@ pub(super) fn devices(inputs: &Inputs, index: usize, windows: &[GsiWindow]) -> V
         .collect()
 }
 
-/// The device entries of root bridge `index` itself.
 fn own_devices(inputs: &Inputs, index: usize, windows: &[GsiWindow]) -> Vec<DeviceEntry> {
     let rb = &inputs.root_bridges[index];
     let buses = rb.root.buses();
@@ -97,7 +85,6 @@ fn own_devices(inputs: &Inputs, index: usize, windows: &[GsiWindow]) -> Vec<Devi
                 },
             ]
         });
-    // The SoC's devices that are not PCI functions sit behind the FCH.
     let soc = inputs.ivrs_devices.iter().copied().filter(|_| rb.fch);
     core::iter::once(range)
         .chain(nbio_ioapic)
@@ -106,7 +93,6 @@ fn own_devices(inputs: &Inputs, index: usize, windows: &[GsiWindow]) -> Vec<Devi
         .collect()
 }
 
-/// The IVRS, or `None` without an enabled IOMMU.
 pub fn ivrs(inputs: &Inputs, windows: &[GsiWindow]) -> Option<Vec<u8>> {
     let iommus: Vec<(usize, &RootBridgeAcpi, Iommu)> = inputs
         .root_bridges

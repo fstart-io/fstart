@@ -1,23 +1,3 @@
-//! Intel i945 (Lakeport) northbridge driver.
-//!
-//! Ported from coreboot `northbridge/intel/i945/early_init.c`,
-//! `memmap.c`, `errata.c`, and the BAR/topology halves of `romstage.c`.
-//! Covers the desktop 82945G/GZ/GC/P/PL family; the mobile 945GM/PM path
-//! (PCIe x16 link training, GM errata) is ported but gated on
-//! [`I945Variant::Mobile`] since only the desktop GC has a board port.
-//!
-//! Responsibilities, in `romstage.c` order:
-//!
-//! - enable ECAM by programming PCIEXBAR through legacy CF8/CFC;
-//! - map EPBAR, MCHBAR, DMIBAR and X60BAR;
-//! - program GGC (UMA size), TSEG (ESMRAMC) and the PAM shadow ranges;
-//! - set up the egress port, DMI (both MCH and ICH7 RCBA sides) and root
-//!   complex topology;
-//! - train the mobile PCIe x16 link (mobile variant only).
-//!
-//! DRAM init lives in [`raminit`]. All PCI config access goes through ECAM
-//! MMIO once [`IntelI945::pre_console_init`] has enabled PCIEXBAR.
-
 mod fields;
 pub mod raminit;
 
@@ -41,9 +21,7 @@ use fstart_pci::{
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
 
-/// i945 host bridge (D0:F0) PCI configuration offsets.
 pub mod hostbridge {
-    /// Host bridge: bus 0, device 0, function 0.
     pub const HOST_DEV: u8 = 0;
     pub const HOST_FUNC: u8 = 0;
 
@@ -68,7 +46,6 @@ pub mod hostbridge {
     pub const TOM: u16 = 0xa0;
     pub const SKPAD: u16 = 0xdc;
 
-    /// PCI device IDs used by `early_initialization` chipset detection.
     pub const DID_DESKTOP: u32 = 0x2770_8086;
     pub const DID_MOBILE_A: u32 = 0x27a0_8086;
     pub const DID_MOBILE_B: u32 = 0x27ac_8086;
@@ -81,12 +58,9 @@ pub mod hostbridge {
     /// Graphics clock frequency and gating control.
     pub const IGD_GCFC: u16 = 0xf0;
 
-    /// PEG (D0:F1) extended offsets from `i945.h`.
     pub mod peg {
         pub const SLOTSTS: u16 = 0xba;
-        /// PCI Express capability.
         pub const PCIE_CAP: u16 = 0xa0;
-        /// Advanced Error Reporting capability.
         pub const AER_CAP: u16 = 0x1c0;
         pub const SLOTCAP: u16 = 0xb4;
         pub const PEG_CAP: u16 = 0xa2;
@@ -104,7 +78,6 @@ pub mod hostbridge {
 /// Where the driver maps `X60BAR`, a chipset block nothing here reads.
 const X60BAR_BASE: u32 = 0xfed1_3000;
 
-/// IGD PCI configuration offsets, panel registers and command bits.
 const IGD_MSAC: u16 = 0x62;
 const IGD_GDRST: u16 = 0xc0;
 /// Legacy Backlight Brightness, in the 0:2.1 configuration space.
@@ -123,18 +96,13 @@ const I945_GTTMMADR_SIZE: u32 = 512 * 1024;
 const I945_GTT_SIZE: u32 = 256 * 1024;
 const I945_GTT_256_KIB_FLAG: u32 = 2;
 
-/// Integrated graphics configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct I945IgdConfig {
-    /// Where the VBT for the OpRegion comes from.
     pub vbt: super::igd::VbtSource,
-    /// LVDS panel sequencing. Desktop boards without a panel leave this unset.
     pub panel: Option<I945PanelConfig>,
-    /// Board display policy. `None` leaves the display engine untouched.
     pub display: Option<super::igd::IgdDisplayPolicy>,
 }
 
-/// Mobile i945 LVDS panel sequencing and backlight policy.
 #[derive(Debug, Clone, Copy)]
 pub struct I945PanelConfig {
     /// Panel power-up delay in 100us units (mobile parts only).
@@ -188,7 +156,6 @@ impl Default for I945PanelConfig {
     }
 }
 
-/// i945 MCHBAR register offsets from `i945.h`.
 pub mod mchbar {
     pub const CLKCFG: u32 = 0x0c00;
     pub const UPMC1: u32 = 0x0c14;
@@ -200,7 +167,6 @@ pub mod mchbar {
     pub const MMARB1: u32 = 0x0224;
 }
 
-/// i945 EPBAR register offsets from `i945.h`.
 pub mod epbar {
     pub const EPVC0RCTL: u32 = 0x014;
     pub const EPPVCCAP1: u32 = 0x004;
@@ -219,7 +185,6 @@ pub mod epbar {
     pub const VC1_MISC: u32 = 0x02c;
 }
 
-/// i945 DMIBAR register offsets from `i945.h`.
 pub mod dmibar {
     pub const DMIVC0RCTL0: u32 = 0x014;
     pub const DMIPVCCAP1: u32 = 0x004;
@@ -245,14 +210,10 @@ pub mod dmibar {
     pub const DMIDRCCFG: u32 = 0xeb4;
 }
 
-/// i945 silicon stepping target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum I945Variant {
-    /// 82945G/GZ/P/PL desktop parts.
     Desktop,
-    /// 82945GC (D945GCLF): desktop with the extra egress-port cases.
     DesktopGc,
-    /// 945GM/PM/GMS/GU/GT mobile parts: PCIe x16 training + GM errata.
     Mobile,
 }
 
@@ -262,11 +223,6 @@ pub enum I945Variant {
 pub const I945_IGD_DESKTOP_ID: u16 = 0x2772;
 pub const I945_IGD_MOBILE_IDS: [u16; 2] = [0x27a2, 0x27ae];
 
-/// Pure policy: does `(vendor, device)` identify the IGD for `variant`?
-///
-/// No hardware access; unit-tested below. Mirrors Pineview's
-/// `igd_matches_platform` so a misconfigured board fails closed to
-/// headless instead of running the wrong Gen3 clock limits.
 #[must_use]
 pub const fn i945_igd_id_matches_variant(variant: I945Variant, vendor: u16, device: u16) -> bool {
     match variant {
@@ -277,10 +233,6 @@ pub const fn i945_igd_id_matches_variant(variant: I945Variant, vendor: u16, devi
     }
 }
 
-/// Human-readable variant name for fail-closed display logs.
-///
-/// `fstart_log` is `ufmt`-based (no `std::fmt::Debug`), so the name is
-/// matched explicitly instead of derived.
 #[must_use]
 const fn i945_variant_name(variant: I945Variant) -> &'static str {
     match variant {
@@ -290,25 +242,14 @@ const fn i945_variant_name(variant: I945Variant) -> &'static str {
     }
 }
 
-/// Closed i945 chipset policy consumed by the fixed stage flow.
-///
-/// Board-attached devices stay in board hooks/code; fixed chipset windows
-/// (MCHBAR/DMIBAR/EPBAR/RCBA/SMBus base) are platform constants.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelI945Config {
-    /// MCHBAR base address (`0xFED14000`).
     pub mchbar: u64,
-    /// DMIBAR base address (`0xFED18000`).
     pub dmibar: u64,
-    /// EPBAR base address (`0xFED19000`).
     pub epbar: u64,
-    /// ECAM (PCIEXBAR) base address. Default: `0xF0000000`.
     pub ecam_base: u64,
-    /// Number of buses decoded by PCIEXBAR (256, 128, or 64).
     pub ecam_buses: u16,
-    /// ICH7 RCBA base programmed by the southbridge driver.
     pub rcba: u64,
-    /// Chipset variant selecting GC/mobile code paths.
     pub variant: I945Variant,
     /// Graphics Mode Select: UMA size index into
     /// `{0, 1, 4, 8, 16, 32, 48, 64} MiB`. Default 4 (16 MiB).
@@ -319,7 +260,6 @@ pub struct IntelI945Config {
     /// SPD EEPROM addresses in i945 slot order: ch0 (2 slots), ch1 (2 slots).
     /// The board's wiring; `new()` wires none.
     pub spd_addresses: [u8; 4],
-    /// Integrated graphics configuration.
     pub igd: I945IgdConfig,
 }
 
@@ -416,7 +356,6 @@ register_bitfields! [u16,
     ]
 ];
 
-/// Thin MCHBAR accessor with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct MchBar(fstart_core::mmio::MmioWindow);
 
@@ -440,7 +379,6 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// Thin EPBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct EpBar(fstart_core::mmio::MmioWindow);
 
@@ -467,7 +405,6 @@ impl core::ops::Deref for EpBar {
     }
 }
 
-/// Thin DMIBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct DmiBar(fstart_core::mmio::MmioWindow);
 
@@ -498,23 +435,16 @@ impl core::ops::Deref for DmiBar {
     }
 }
 
-/// Intel i945 northbridge driver.
 pub struct IntelI945 {
     config: &'static IntelI945Config,
-    /// The user options over the board config.
     options: crate::igd::options::Options,
     detected_size: u64,
     boot_path: crate::BootPath,
-    /// PCI mmio32 window derived from the e820 map after memory detection.
-    /// Where PCI MMIO starts below 4 GiB, once memory is detected.
     low_dram_end: Option<u64>,
-    /// Framebuffer programmed by the shared GMA layer, if the board asked for it.
     display: super::igd::IgdDisplay,
-    /// Slot inventory recorded by DRAM init for SMBIOS.
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
 
-/// Full reset with a power cycle, mirroring coreboot `full_reset()`.
 pub fn cf9_full_reset() -> ! {
     fstart_arch::x86::boot::full_reset()
 }
@@ -557,7 +487,6 @@ impl IntelI945 {
         }
     }
 
-    /// i945 silicon stepping (`i945_silicon_revision`).
     #[must_use]
     pub fn silicon_revision() -> u8 {
         Self::hb().revision_id()
@@ -587,8 +516,6 @@ impl IntelI945 {
         fstart_log::info!("i945: ECAM enable (stub, non-x86)");
     }
 
-    /// Program EPBAR/MCHBAR/DMIBAR/X60BAR, GGC, TSEG and PAM
-    /// (`i945_setup_bars`).
     fn setup_bars(&self) {
         let hb = Self::hb();
 
@@ -628,7 +555,6 @@ impl IntelI945 {
         fstart_log::info!("i945: static northbridge registers done");
     }
 
-    /// Egress port VC setup (`i945_setup_egress_port`).
     fn setup_egress_port(&self) {
         let ep = self.epbar();
         let mch = self.mchbar();
@@ -667,7 +593,6 @@ impl IntelI945 {
             ep.write32(epbar::EPVC1IST_HI, v);
         }
 
-        // Internal graphics enabled: allow isochronous traffic.
         if Self::hostbridge_regs().deven.get() & (DEVEN_REG::D2F0::SET + DEVEN_REG::D2F1::SET).value
             != 0
         {
@@ -712,7 +637,6 @@ impl IntelI945 {
         }
     }
 
-    /// ICH7 side of the DMI RCRB setup (`ich7_setup_dmi_rcrb`).
     fn ich7_setup_dmi_rcrb(&self) {
         let r = self.rcba().regs();
         r.lctl.set((r.lctl.get() & !3) | 3);
@@ -733,7 +657,6 @@ impl IntelI945 {
         r.lcap.set(r.lcap.get() | (3 << 10));
     }
 
-    /// MCH side of the DMI RCRB setup (`i945_setup_dmi_rcrb`).
     fn setup_dmi_rcrb(&self) {
         let dmi = self.dmibar();
         let mch = self.mchbar();
@@ -760,7 +683,6 @@ impl IntelI945 {
             fstart_log::error!("i945: DMI VC1 negotiation timeout");
         }
 
-        // ASPM L0 exit latencies.
         dmi.reg(DmiBar::LCAP)
             .modify(DMILCAP_REG::L0S_EXIT_LAT.val(2) + DMILCAP_REG::L1_EXIT_LAT.val(2));
         let mut cc = dmi.read32(dmibar::DMICC) & 0x00ff_ffff;
@@ -774,7 +696,6 @@ impl IntelI945 {
         mch.reg(MchBar::FSBSNPCTL)
             .modify(FSBSNPCTL_REG::SNP_MODE.val(0xaa));
         dmi.write32(dmibar::DMI_MISC_2C, 0x8600_0040);
-        // x4 DMI.
         dmi.clrsetbits32(dmibar::DMI_MISC_204, 0x3ff, 0x13f);
 
         if Self::hostbridge_regs().deven.get() & (DEVEN_REG::D2F0::SET + DEVEN_REG::D2F1::SET).value
@@ -827,10 +748,6 @@ impl IntelI945 {
         }
     }
 
-    /// Mobile PCIe x16 link training (`i945_setup_pci_express_x16`).
-    ///
-    /// Desktop boards (including D945GCLF, whose devicetree disables D1:F0)
-    /// never call this.
     fn setup_pci_express_x16(&self) {
         use hostbridge::peg::*;
         let p2peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
@@ -839,7 +756,6 @@ impl IntelI945 {
         Self::hb().or16(hostbridge::DEVEN, hostbridge::DEVEN_D1F0);
         p2peg.and32(PEGCC, !(1 << 8));
 
-        // Force PCIRST# via secondary bus reset.
         p2peg.or8(PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET);
         p2peg.and8(PCI_BRIDGE_CONTROL, !PCI_BRIDGE_CTL_BUS_RESET);
 
@@ -872,7 +788,6 @@ impl IntelI945 {
         let peg_plugin = ecam::EcamDevice::new(PEG_PROBE_BUS, 0, 0);
         let mut id = peg_plugin.read32(PCI_VENDOR_ID);
         if id == 0 || id == 0xffff_ffff {
-            // Retry at x1 before giving up.
             p2peg.modify32(PEGSTS, !(0xf << 1), 1);
             p2peg.or8(PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET);
             p2peg.and8(PCI_BRIDGE_CONTROL, !PCI_BRIDGE_CTL_BUS_RESET);
@@ -965,7 +880,6 @@ impl IntelI945 {
         Self::hb().and16(hostbridge::DEVEN, !hostbridge::DEVEN_D1F0);
     }
 
-    /// Root complex topology, MCH side (`i945_setup_root_complex_topology`).
     fn setup_root_complex_topology(&self) {
         let ep = self.epbar();
         let dmi = self.dmibar();
@@ -989,7 +903,6 @@ impl IntelI945 {
         }
     }
 
-    /// Root complex topology, ICH7 side (`ich7_setup_root_complex_topology`).
     fn ich7_setup_root_complex_topology(&self) {
         let r = self.rcba().regs();
         r.esd.set(r.esd.get() | (2 << 16));
@@ -1001,7 +914,6 @@ impl IntelI945 {
         }
     }
 
-    /// ICH7 PCIe root-port clocks and slot power (`ich7_setup_pci_express`).
     fn ich7_setup_pci_express(&self) {
         let r = self.rcba().regs();
         r.cg.set(r.cg.get() | (1 << 0));
@@ -1009,14 +921,12 @@ impl IntelI945 {
         ecam::EcamDevice::new(0, 0x1c, 0).write32(0xd8, 0x0011_0000);
     }
 
-    /// Mobile GM errata fixup (`fixup_i945gm_errata` from `errata.c`).
     fn fixup_mobile_errata(&self) {
         self.mchbar()
             .reg(MchBar::FSBPMC3)
             .modify(FSBPMC3_REG::GM_ERRATA::CLEAR + FSBPMC3_REG::DIS_QPML::CLEAR);
     }
 
-    /// Early chipset init before DRAM (`i945_early_initialization`).
     fn early_initialization(&self) {
         match Self::hb().read32(PCI_VENDOR_ID) {
             hostbridge::DID_DESKTOP => fstart_log::info!("i945: Intel 82945G family chipset"),
@@ -1028,13 +938,11 @@ impl IntelI945 {
 
         self.setup_bars();
 
-        // Change port80 to LPC; set the early-RCRB misc bit.
         let r = self.rcba().regs();
         r.gcs.set(r.gcs.get() & !0x04);
         r.misc_2010.set(r.misc_2010.get() | (1 << 10));
     }
 
-    /// Post-DRAM chipset init (`i945_late_initialization`).
     fn late_initialization(&self) {
         // coreboot applies the GM errata right after raminit, ahead of the
         // egress/DMI/PEG link setup.
@@ -1057,13 +965,10 @@ impl IntelI945 {
         self.mchbar().write16(mchbar::SSKPD, 0xcafe);
     }
 
-    /// Display generation selector for the shared GMA layer.
     fn igd_present(&self) -> bool {
         self.igd().is_present()
     }
 
-    /// Fail closed to headless when the soldered IGD does not match the
-    /// configured variant (see the ID table above).
     fn igd_matches_platform(&self) -> bool {
         let igd = self.igd();
         i945_igd_id_matches_variant(self.config.variant, igd.vendor_id(), igd.device_id())
@@ -1080,7 +985,6 @@ impl IntelI945 {
         ecam::EcamDevice::new(0, hostbridge::IGD_DEV, hostbridge::IGD_FUNC)
     }
 
-    /// Core display clock in Hz, from the chipset `GCFGC` value.
     fn cdclk_hz(&self) -> u32 {
         crate::gma::gen3_display_clock_hz(
             self.display_cpu(),
@@ -1088,10 +992,6 @@ impl IntelI945 {
         )
     }
 
-    /// Panel power sequencing and backlight (coreboot i945 `panel_setup`).
-    ///
-    /// Only mobile parts drive an LVDS panel; desktop parts leave these
-    /// registers at their firmware values.
     fn igd_panel_setup(&self, gtt_mmio: MmioWindow) {
         if self.config.variant != I945Variant::Mobile {
             return;
@@ -1152,11 +1052,6 @@ impl IntelI945 {
         true
     }
 
-    /// Enable the IGD function and hand the display engine to the shared GMA
-    /// layer, mirroring coreboot's `gma_func0_init`.
-    ///
-    /// Best effort: a panel that will not come up leaves the machine booting
-    /// headless rather than failing the mainstage phase.
     fn gma_display_init(&mut self, vbt: Option<&[u8]>) {
         let igd = self.igd();
         if !self.igd_matches_platform() {
@@ -1168,7 +1063,6 @@ impl IntelI945 {
             );
             return;
         }
-        // Consume the windows PCI enumeration assigned; never re-program them.
         let Some(bars) = super::igd::assigned_bars(&igd, true) else {
             fstart_log::error!("intel-i945: IGD windows unassigned, skipping display");
             return;
@@ -1307,8 +1201,6 @@ const UMA_SIZES: &[fstart_options::Choice] = &[
 ];
 
 impl IntelI945 {
-    /// The fixed identity of the PCI root bridge, for its description and
-    /// the MCFG.
     fn root_info(&self) -> PciRootInfo {
         PciRootInfo {
             segment: 0,
@@ -1327,8 +1219,6 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
     fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError> {
         use fstart_pci::PciRole::Own;
         let config = self.config;
-        // What the chipset decodes itself, on top of what every host
-        // bridge forwards.
         let chipset = [
             Own.mmio(config.ecam_base, u64::from(config.ecam_buses) << 20),
             Own.mmio(config.rcba, 0x4000),
@@ -1410,10 +1300,6 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         Ok(())
     }
 
-    /// Ramstage: bring the IGD and, when the board asked for it, the display up.
-    ///
-    /// coreboot runs the IGD device init here, and the OpRegion needs the
-    /// mainstage heap, so neither belongs in the bootblock.
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         Ok(())
@@ -1423,8 +1309,6 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
-        // The OpRegion embeds the VBT out of the verified boot media, and the
-        // modeset reads the same bytes for its panel and DDC policy.
         if !self.igd_present() {
             return Ok(());
         }
@@ -1468,10 +1352,6 @@ impl fstart_arch::x86::cpu::intel::smm::SmramControl for IntelI945 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ACPI device implementation — i945 host bridge / PCI0
-// ---------------------------------------------------------------------------
-
 mod acpi_impl {
     extern crate alloc;
 
@@ -1485,9 +1365,6 @@ mod acpi_impl {
 
     const IGD: &str = IntelI945::ACPI_IGD_NAME;
 
-    /// Integrated graphics `GFX0`. With a panel, `LCD0` and the H8 hotkey
-    /// helpers `INCB`/`DECB` drive the legacy backlight brightness byte (LBB,
-    /// 0:2.1 config 0xf4) in coreboot's 16 steps (`igd.asl`, `common.asl`).
     fn gfx_aml(panel: bool) -> Vec<u8> {
         let mut gfx: Vec<u8> = acpi_dsl! { Name("_ADR", 0x00020000u32); }.into();
         gfx.extend(crate::gmch::acpi::gfx_power_methods());
@@ -1495,9 +1372,7 @@ mod acpi_impl {
             return fstart_acpi::aml_linker::device_vec(IGD, &gfx).expect("GFX0 device emission");
         }
         gfx.extend_from_slice(&acpi_dsl! {
-            // _BCL has been read: the OS owns brightness and hotkeys only notify.
             Name("BRCT", 0u32);
-            // AC and battery defaults, then the selectable levels.
             Name("BRIG", Package(
                 15u32, 15u32, 0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32, 9u32,
                 10u32, 11u32, 12u32, 13u32, 14u32, 15u32
@@ -1557,14 +1432,6 @@ mod acpi_impl {
     impl AcpiDevice for IntelI945 {
         type Config = IntelI945Config;
 
-        /// Produce i945 PCI root-bridge DSDT content.
-        ///
-        /// Mirrors coreboot `northbridge/intel/i945/acpi/{hostbridge,peg}.asl`:
-        /// host-bridge identity, MCHC PCI config field access with the i945
-        /// BAR layout (EPBAR/MCHBAR/PCIEXBAR/DMIBAR at 0x40-0x4c), root PCI
-        /// resources, `_OSC`, and the PDRC chipset-reserved ranges.
-        /// The platform places the ICH7's devices in this root. GFX0/opregion
-        /// arrives with display support; PEGP only exists on the mobile variant.
         fn dsdt_aml(&self, config: &Self::Config) -> Vec<u8> {
             let mut aml: Vec<u8> = acpi_dsl! {
                 Device(#{const name Self::ACPI_PCI_ROOT_NAME}) {
@@ -1636,17 +1503,12 @@ mod acpi_impl {
             }
             .into();
 
-            // PEGP and the IGD (coreboot `i945.asl`: `peg.asl`, `gfx.asl`
-            // and, with an LVDS panel, the `igd.asl` backlight methods).
-            // PCI0's `_CRS` is the platform's: from the root bridge it enumerated.
             let mut pci0 = crate::gmch::acpi::peg_node();
             pci0.extend(gfx_aml(config.igd.panel.is_some()));
             aml.extend(
                 fstart_acpi::aml_linker::scope_vec(const { pci_root::<Self>() }.as_str(), &pci0)
                     .expect("i945 PCI0 scope emission"),
             );
-            // 945GM pairs with Socket M Core 2 CPUs: SpeedStep `_PSS` and
-            // MWAIT `_CST`, as the GM965 driver emits for the same CPUs.
             if config.variant == I945Variant::Mobile {
                 aml.extend(
                     fstart_acpi::aml_linker::scope_vec(
@@ -1717,7 +1579,6 @@ impl fstart_core::services::MemoryInit for IntelI945 {
     type Input<'a> = crate::SpdTraining<'a>;
     type Output = Option<usize>;
 
-    /// Train DRAM from the SPDs. The i945 keeps no training cache.
     fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
         let result = raminit::sdram_initialize(self, input.smbus);
         if let Ok(size) = self.total_ram_bytes() {

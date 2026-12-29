@@ -1,12 +1,3 @@
-//! Payload launchers: Linux, UEFI (CrabEFI), PC BIOS (crabios), coreboot and
-//! bare ELF payloads.
-//!
-//! The platform describes the machine once ([`Description`]) and adds where
-//! the launcher places the payload's pieces ([`Placement`]); [`boot`] hands
-//! the [`Handoff`] to the launcher `--payload` selected, which exports what
-//! its payload needs (e820 and zero page, coreboot tables, device tree, UEFI;
-//! a bare ELF needs nothing).
-
 #![no_std]
 
 // Only the launchers that allocate link alloc; both select the stage heap.
@@ -26,7 +17,6 @@ pub mod coreboot;
 #[cfg(feature = "elf")]
 pub mod elf;
 
-/// Where the launcher places the payload's pieces, from the platform layout.
 #[derive(Clone, Copy, Default)]
 pub struct Placement {
     /// Linux kernel load address (Arm, RISC-V).
@@ -43,11 +33,9 @@ pub struct Placement {
     pub coreboot_window: Option<crate::coreboot::Window>,
 }
 
-/// What the platform hands the payload launcher.
 pub struct Handoff<'a> {
     pub description: Description<'a>,
     pub placement: Placement,
-    /// Devices, storage and policy for CrabEFI.
     #[cfg(feature = "crabefi-basic")]
     pub uefi: crate::crabefi::UefiServices<'a>,
 }
@@ -64,7 +52,6 @@ impl<'a> Handoff<'a> {
     }
 }
 
-/// Payload launcher used when the build selects no payload.
 pub struct HaltPayload;
 
 impl HaltPayload {
@@ -76,7 +63,6 @@ impl HaltPayload {
     }
 }
 
-/// Common Linux payload launcher.
 #[cfg(feature = "linux")]
 pub struct LinuxPayload;
 
@@ -151,7 +137,6 @@ fn launch_linux(params: &fstart_core::services::BootLinuxParams<'_>) -> ! {
     }
 }
 
-/// AArch64 UEFI launcher: BL31 from the mounted FFS, then CrabEFI.
 #[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
 pub struct Aarch64UefiPayload;
 
@@ -208,8 +193,6 @@ impl Aarch64UefiPayload {
     }
 }
 
-/// The description's reserved and MMIO ranges as UEFI memory regions, and
-/// `extra` ahead of them.
 #[cfg(all(
     feature = "crabefi-basic",
     any(target_arch = "aarch64", target_arch = "riscv64")
@@ -229,13 +212,11 @@ fn static_regions(description: &Description<'_>) -> heap::vec::Vec<crate::crabef
         .collect()
 }
 
-/// RISC-V UEFI launcher using OpenSBI for the S-mode transition.
 #[cfg(all(feature = "crabefi-basic", target_arch = "riscv64"))]
 pub struct Riscv64UefiPayload;
 
 #[cfg(all(feature = "crabefi-basic", target_arch = "riscv64"))]
 impl Riscv64UefiPayload {
-    /// Load OpenSBI, then ask it to resume the board-selected S-mode entry.
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
         use fstart_stage::fixed_helpers::PayloadBoot;
@@ -282,7 +263,6 @@ impl Riscv64UefiPayload {
         )
     }
 
-    /// Enter CrabEFI after OpenSBI has switched the processor to S-mode.
     pub fn resume_sbi(handoff: Handoff<'_>, hart_id: u64, dtb_addr: u64) -> ! {
         use crate::crabefi::{MemoryType, UefiLaunchConfig};
 
@@ -331,12 +311,6 @@ impl Riscv64UefiPayload {
     }
 }
 
-/// Direct x86 Linux payload launcher.
-///
-/// x86 has no device tree: the launcher loads the bzImage payload, hands the
-/// kernel the description's memory map, ACPI RSDP and command line through
-/// the zero page, and jumps to the kernel's 64-bit entry point. Launch policy
-/// (load address, zero page, bootargs) arrives via the verified FFS manifest.
 #[cfg(all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
 pub struct X86LinuxPayload;
 
@@ -463,7 +437,6 @@ const _: () = assert!(
     "crabios is an x86 BIOS"
 );
 
-/// The launcher this stage was built with.
 pub const SELECTED: Selected = if cfg!(feature = "crabefi-basic") {
     Selected::Uefi
 } else if cfg!(feature = "linux") {
@@ -551,7 +524,6 @@ where
     }
 }
 
-/// Common x86 CrabEFI payload launcher.
 #[cfg(all(
     feature = "crabefi-basic",
     any(target_arch = "x86", target_arch = "x86_64")

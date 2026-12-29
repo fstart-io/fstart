@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native src/soc/intel/skylake/sata.c: cold PCH-H AHCI without RST remapping.
-//! Source SHA256: 5bb1cdea8d9d29f5b8e2201b646012d5f70abb5ff93124efaf38d81e22ea76a7.
 //! No LP, RAID, retained resume or electrical test-mode path is advertised.
 //! Ordinary SATA lanes are observed through the existing HSIO/FIA transport;
 //! no lane-owner overrides, DMA rings, disk writes or fabricated link success.

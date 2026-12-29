@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The lotus DSDT as the stage builds it: Phoenix's FCH devices with the
-//! I2C HID devices, AOAC power methods, native `\_SB.ALIB`, the PEP, the
-//! Framework EC (thermal zones, AC/DC + STT hooks), UCSI, xHCI `_UPC`/`_PLD`,
-//! NVMe `StorageD3Enable`, expansion bay modes, iGPU `_DOD`/`LCD_`, and GPIO
-//! `_AEI`/`_EVT`. Disassembles with `iasl` and executes in `acpiexec`.
 extern crate std;
 
 use crate::bay::Prepared;

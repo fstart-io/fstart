@@ -1,5 +1,3 @@
-//! The LPC bridge's ramstage init (coreboot `lpc.c` `lpc_init`).
-
 use super::regs::{
     DMC, DMI_LCAP, DMI_LCTL, DMIC, GEN_PMCON_1, GEN_PMCON_2, GEN_PMCON_3, HPTC, SERIRQ_CNTL,
 };
@@ -14,9 +12,6 @@ impl IntelBd82x6x {
             self.device_id(),
             self.pch_revision()
         );
-        // pch_enable_ioapic: unique requester ID for the I/O APIC, then the
-        // ID MADT and DMAR describe, the entry count locked, the table masked
-        // and the i8259 virtual wire on GSI0.
         lpc.ibdf
             .set(u16::from(IOAPIC_BUS) << 8 | u16::from(IOAPIC_DEV) << 3);
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -40,7 +35,6 @@ impl IntelBd82x6x {
             lpc.serirq_cntl
                 .write(SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::NUM_FRAMES.val(21 - 17));
         }
-        // pch_pirq_init: IRQ 11 for every PIRQ.
         for pirq in lpc.pirq_abcd.iter().chain(lpc.pirq_efgh.iter()) {
             pirq.set(11);
         }
@@ -77,7 +71,6 @@ impl IntelBd82x6x {
             .set_vscc(self.config.spi_uvscc, self.config.spi_lvscc);
     }
 
-    /// coreboot `pch_power_options`.
     fn power_options(&self) {
         let lpc = self.lpc_regs();
         let mut pmcon3 = lpc.gen_pmcon_3.extract();
@@ -122,7 +115,6 @@ impl IntelBd82x6x {
         r.cir_3f02.set(r.cir_3f02.get() & !0xf);
     }
 
-    /// coreboot `cpt_pm_init` / `ppt_pm_init`.
     fn pm_init(&self, pch: PchType) {
         let ppt = pch == PchType::PantherPoint;
         let r = self.rcba();
@@ -172,7 +164,6 @@ impl IntelBd82x6x {
         r.dlctl2.set(r.dlctl2.get() | 0xf);
     }
 
-    /// coreboot `enable_hpet`.
     fn enable_hpet(&self) {
         let lpc = self.lpc_regs();
         for (index, bdf) in lpc.hpet_bdf.iter().enumerate() {
@@ -183,7 +174,6 @@ impl IntelBd82x6x {
             .modify(HPTC::ENABLE::SET + HPTC::ADDRESS_SELECT.val(0));
     }
 
-    /// coreboot `enable_clock_gating`.
     fn enable_clock_gating(&self) {
         let r = self.rcba();
         r.dmic.modify(DMIC::CLOCK_GATE.val(0xf));
@@ -218,12 +208,9 @@ impl IntelBd82x6x {
         r.usb_3564.set(r.usb_3564.get() | 0x3);
     }
 
-    /// coreboot `pch_fixups`.
     fn fixups(&self) {
-        // DRAM init done, for the S3 path.
         let lpc = self.lpc_regs();
         lpc.gen_pmcon_2.modify(GEN_PMCON_2::DRAM_INIT_BIT::SET);
-        // DMI ASPM in the PCH.
         let r = self.rcba();
         r.dmc.modify(DMC::ASPM_DISABLE::CLEAR);
         r.lcap.modify(DMI_LCAP::ASPM::L0sAndL1);

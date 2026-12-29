@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! MP init with the architectural MP engine, for every AMD flow: the SoC
-//! releases the APs into the reset vector, which the flow routes to the
-//! engine's SIPI trampoline; every CPU then runs the SoC's CPU driver.
 use core::sync::atomic::{AtomicU32, Ordering};
 use fstart_arch::x86::{
     mp::{self, CpuDriver, MpConfig, MpError, MpHandle},
     psp_reset::ApRoute,
 };
 
-/// Arm (or park) the AP path of the shared reset entry, which the SoC
-/// releases the APs into.
 fn route_aps(route: ApRoute) {
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fstart_arch::x86::psp_reset::set_ap_route(route);
@@ -39,17 +34,12 @@ pub(crate) fn release_serial<Slot: Copy>(
     Ok(())
 }
 
-/// The CPUs MP init brought up.
 pub struct Cpus {
     pub mp: MpHandle,
     /// APIC IDs, BSP first.
     pub apic_ids: alloc::vec::Vec<u32>,
 }
 
-/// Bring up `threads` CPUs (the BSP included, `max_cpus` at most) with the
-/// SoC's driver `cpu`; `release` lets the SoC release that many APs, and
-/// `errors` counts the threads whose init failed. `name` is the log
-/// prefix.
 pub fn start(
     name: &'static str,
     cpu: &dyn CpuDriver,
@@ -70,8 +60,6 @@ pub fn start(
     } else {
         let route = ApRoute::to(mp::AP_BOOTSTRAP_ADDRESS).map_err(|_| "AP route")?;
         let mut launch = |aps: u16| {
-            // The APs leave the reset entry for the SIPI trampoline the MP
-            // engine installed before calling this.
             route_aps(route);
             release(aps)
         };

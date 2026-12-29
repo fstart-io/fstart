@@ -1,8 +1,3 @@
-//! Native DDR3/DDR3L controller initialization, following coreboot's
-//! `northbridge/intel/haswell/native_raminit`.
-
-// Training loops use a common lane index for the DDRIO address, register
-// shadow and REUT feedback, as in the GM45/Ironlake implementations.
 #![expect(
     clippy::needless_range_loop,
     reason = "index loops walk the per-channel and per-lane arrays in step"
@@ -68,7 +63,6 @@ pub enum Error {
     InvalidMap,
 }
 
-/// Address in the channel-local MCMAIN register bank.
 const fn mc(offset: u32, channel: usize) -> u32 {
     offset + 0x400 * channel as u32
 }

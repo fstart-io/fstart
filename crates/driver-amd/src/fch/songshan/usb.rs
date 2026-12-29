@@ -54,7 +54,6 @@ register_bitfields![u32,
     ]
 ];
 
-/// The hosts of the configuration updates: the two controllers.
 const HOSTS: [Host; 2] = [Host::XHCI0, Host::XHCI1];
 /// The operation that sets the debug pipe switch, the operand's bit 0.
 const DEBUG_PIPE_SWITCH: Operation = Operation::new(0xd0);
@@ -70,7 +69,6 @@ pub const VISIBILITY: [SmnReg<Visibility::Register>; 2] =
 /// (FchSongshanMultiFchDxe) and openSIL's `FchSNXhciIohcPmeDisable` set it.
 const PME_BANKS: [u32; 2] = [0, 0x20_0000];
 
-/// Semantic tuning coefficients, not a packed vendor structure or pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usb2Tuning(pub [u8; 9]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,8 +119,6 @@ pub struct ColdBoot {
     attempted: bool,
 }
 impl ColdBoot {
-    /// Validate the complete message stream before the first hardware
-    /// access.
     pub fn new(policy: &Policy) -> Result<Self, Error> {
         if !policy.enabled.iter().any(|&e| e) || policy.device_removable & !0x000f000f != 0 {
             return Err(Error::Policy);
@@ -293,8 +289,6 @@ impl ColdBoot {
     fn phy_firmware(c: usize) -> [u32; ARGUMENT_COUNT] {
         usb::operation(HOSTS[c], Operation::PHY_FIRMWARE, 2)
     }
-    /// Write `field` of `reg` of controller `c` through the SMU. The policy
-    /// is range-checked before: `val` keeps only the field's bits.
     fn update<R: RegisterLongName>(
         &mut self,
         c: usize,

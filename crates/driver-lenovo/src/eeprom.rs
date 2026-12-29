@@ -1,7 +1,4 @@
-//! ThinkPad DMI fields in the AT24RF08C EEPROM, matching coreboot's
-//! `drivers/i2c/at24rf08c/lenovo_serials.c`. The board owns SMBus routing.
-//! Reading identity never changes EEPROM contents or its protection registers;
-//! only [`lock_rfid`] does.
+//! ThinkPad DMI fields in the AT24RF08C EEPROM.
 
 use fstart_core::services::{ServiceError, SmBus};
 
@@ -34,7 +31,6 @@ pub struct Identity {
 }
 
 impl Identity {
-    /// Read the Lenovo fields, failing rather than publishing invalid strings.
     pub fn read(bus: &mut (impl SmBus + ?Sized)) -> Result<Self, ServiceError> {
         let mut identity = Self {
             part: [0; 7],

@@ -1,8 +1,3 @@
-//! Sandy Bridge / Ivy Bridge IGD (coreboot `northbridge/intel/sandybridge/
-//! gma.c`): GT power management (RC6, turbo, power meter weights), panel
-//! power sequencing and backlight on the PCH, the OpRegion, native graphics
-//! through the shared GMA library, and the graphics SWSCI.
-
 use super::regs::{GGC, PKG_POWER_SKU, PKG_POWER_SKU_UNIT, RP_STATE_CAP};
 use super::{Generation, IntelSandybridge, powermeter};
 use crate::igd::IgdBars;
@@ -190,7 +185,6 @@ impl IntelSandybridge {
         self.generation() == Generation::SandyBridge || self.stepping() < 4
     }
 
-    /// coreboot `gma_pm_init_pre_vbios`.
     fn gma_pm_init_pre_vbios(&self, gtt: MmioWindow) {
         let generation = self.generation();
         let mch = self.mch();
@@ -292,7 +286,6 @@ impl IntelSandybridge {
         }
     }
 
-    /// coreboot `gma_pm_init_post_vbios`.
     fn gma_pm_init_post_vbios(&self, gtt: MmioWindow) {
         if self.old_force_wake() {
             gtt.reg(GTT_FORCEWAKE).modify(FORCEWAKE::REQUEST::CLEAR);
@@ -307,7 +300,6 @@ impl IntelSandybridge {
         }
         // SW RC control.
         gtt.write32(0xa094, 0x0006_0000);
-        // Hot-plug, panel power sequencing and the backlight PWMs.
         self.config.igd.init_panel(gtt);
     }
 
@@ -327,7 +319,6 @@ impl IntelSandybridge {
         // SAFETY: GTTMMADR was assigned by enumeration.
         let gtt = unsafe { MmioWindow::new(gtt_mmio as usize, GTTMMADR_SIZE) };
         self.gma_pm_init_pre_vbios(gtt);
-        // Bus master (and memory decode for the MMIO window).
         igd.or16(
             fstart_pci::PCI_COMMAND,
             fstart_pci::PCI_CMD_MEMORY | fstart_pci::PCI_CMD_BUS_MASTER,

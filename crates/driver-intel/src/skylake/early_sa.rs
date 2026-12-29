@@ -8,14 +8,6 @@
 //! BAR address masks and high address/lock fields are not specified by those
 //! sources. Only enable bit 0 is modeled; unexplained low bits reject instead
 //! of being overwritten. The supported resources are fixed below 4 GiB.
-//!
-//! Native SHA-256 anchors (unmodified source checkout):
-//! * common/block/systemagent/systemagent_early.c:
-//!   2b87db45eabbe90214abc4c37605e36b2710a684604dacade58fa87774956ab1
-//! * skylake/romstage/systemagent.c:
-//!   2550e572bb3698c38e509177d2564a4ccc24a73c89038b3dd2156ffe4a2f74b0
-//! * skylake/include/soc/iomap.h:
-//!   98fd8727754bafcb16eb48cbc6a6c8881c4ab926ec4410fd28fd51f509dc6c66
 
 use super::capabilities::CapidA;
 use super::registers::{MCHBAR_BASE, MCHBAR_SIZE, MchRegisters, SaDecode};

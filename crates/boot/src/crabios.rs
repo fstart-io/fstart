@@ -1,6 +1,4 @@
-//! Adapter between fstart and crabios, the legacy PC BIOS linked into an x86
-//! stage. Its real-mode services stay resident in the stage's memory, which
-//! the memory map it serves reports as reserved.
+//! Legacy PC BIOS adapter via crabios.
 
 use core::num::NonZeroU8;
 
@@ -18,12 +16,10 @@ const BOOT_MENU: BootMenu = BootMenu::Countdown {
     seconds: NonZeroU8::new(3).unwrap(),
 };
 
-/// crabios logs through the `log` crate; print its records as fstart's own.
 struct FstartLog;
 
 impl log::Log for FstartLog {
     fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-        // `log::max_level` is fstart's (see `launch`).
         true
     }
 
@@ -83,11 +79,9 @@ pub unsafe fn launch(description: &Description<'_>) -> ! {
         .collect();
     let ecam = machine::ecam_regions(description);
     let framebuffer = description.framebuffer.map(machine::framebuffer);
-    // The BIOS services keep the timer.
     static TIMER: spin::Once<TscTimer> = spin::Once::new();
     // crabios resets the UART's FIFOs.
     fstart_log::flush();
-    // Without a UART only the log keeps fstart's console.
     let console = description.uart().map_or(Console::None, |port| {
         Console::Uart(SerialConfig {
             mmio: !port.io_port,
@@ -95,7 +89,6 @@ pub unsafe fn launch(description: &Description<'_>) -> ! {
             baud: port.baud,
             regwidth: port.reg_stride,
             input_hertz: port.clock_hz,
-            // fstart's console driver has set it up already.
             mmio_init_policy: MmioInitPolicy::Inherit,
         })
     });

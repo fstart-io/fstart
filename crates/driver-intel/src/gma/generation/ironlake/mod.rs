@@ -1,15 +1,3 @@
-//! Ironlake, Sandy Bridge and Ivy Bridge display (libgfxinit `common/ironlake`).
-//!
-//! The CPU drives eDP itself (`DP_CTL_A`) and every other output through an
-//! FDI link to the PCH, whose transcoder feeds the VGA DAC, LVDS, HDMI or DP
-//! port. FDI links are fixed to their pipe: pipe A feeds FDI/transcoder A,
-//! pipe B feeds B and, on Ivy Bridge, pipe C feeds C.
-//!
-//! The sequence is libgfxinit's: `Initialize` (panel sequencer, clean state,
-//! reference clocks, raw clock), `Enable_Output` (link preparation, PLL
-//! allocation, two tries of `Connectors.Pre_On` / `Display_Controller.On` /
-//! `Connectors.Post_On` per link setting) and `Disable_Output`.
-
 mod edp;
 mod fdi;
 mod pch;
@@ -34,7 +22,6 @@ use crate::gma::state::GenerationState;
 use crate::gma::types::{Cpu, Generation, Pipe, Port};
 use crate::gma::{GmaContext, GmaInitConfig};
 
-/// Ironlake generation marker.
 pub struct Ironlake;
 
 impl sealed::Sealed for Ironlake {}
@@ -42,14 +29,10 @@ impl sealed::Sealed for Ironlake {}
 const PCH_DREF_CONTROL_REG: usize = 0xc6200;
 const PCH_RAWCLK_FREQ_REG: usize = 0xc6204;
 const DP_CTL_A: usize = 0x64000;
-/// libgfxinit `Default_RawClk_Freq` for the whole generation.
 const RAW_CLOCK_HZ: u64 = 125_000_000;
-/// libgfxinit `HDMI_Max_Clock_24bpp` for Ironlake.
 const HDMI_MAX_CLOCK_24BPP_KHZ: u32 = 225_000;
-/// libgfxinit `LVDS_Dual_Threshold`.
 pub(crate) const LVDS_DUAL_THRESHOLD_KHZ: u32 = 95_000;
 
-/// The panel sequencer of the generation (`Up_To_Ironlake`, `Has_PCH_Panel_Power`).
 const PANEL: PanelSequencerCaps = PanelSequencerCaps {
     regs: PanelPowerRegs::PCH,
     write_protection: true,
@@ -58,26 +41,19 @@ const PANEL: PanelSequencerCaps = PanelSequencerCaps {
     vdd_override: true,
 };
 
-/// libgfxinit `Config.FDI_Training`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FdiTraining {
-    /// Ironlake: one pass without voltage/emphasis steps.
     Simple,
-    /// Sandy Bridge: manual training over the four voltage/emphasis settings.
     Full,
-    /// Ivy Bridge: hardware auto training.
     Auto,
 }
 
-/// Per-CPU facts from libgfxinit's `Config` for this generation. The PCH
-/// follows the CPU: Ibex Peak with Ironlake, Cougar/Panther Point after.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Caps {
     cpu: Cpu,
 }
 
 impl Caps {
-    /// Caps of an Ironlake-generation CPU.
     pub(crate) const fn new(cpu: Cpu) -> Result<Self, GmaError> {
         match cpu {
             Cpu::Ironlake | Cpu::Sandybridge | Cpu::Ivybridge => Ok(Self { cpu }),
@@ -89,7 +65,6 @@ impl Caps {
         matches!(self.cpu, Cpu::Ivybridge)
     }
 
-    /// `Cougar_Point_On`.
     const fn cougar_point(self) -> bool {
         !matches!(self.cpu, Cpu::Ironlake)
     }
@@ -105,7 +80,6 @@ impl Caps {
         self.ivybridge()
     }
 
-    /// `Has_FDI_Composite_Sel`.
     pub(crate) const fn fdi_composite_sel(self) -> bool {
         self.ivybridge()
     }
@@ -115,27 +89,22 @@ impl Caps {
         self.ivybridge()
     }
 
-    /// `Has_Trans_Timing_Ovrrde`.
     pub(crate) const fn trans_timing_override(self) -> bool {
         self.cougar_point()
     }
 
-    /// `Has_Trans_DP_Ctl`.
     pub(crate) const fn trans_dp_ctl(self) -> bool {
         self.cougar_point()
     }
 
-    /// `Has_PF_Pipe_Select`.
     pub(crate) const fn pf_pipe_select(self) -> bool {
         self.ivybridge()
     }
 
-    /// `Has_Ivybridge_Cursors`.
     pub(crate) const fn ivybridge_cursors(self) -> bool {
         self.ivybridge()
     }
 
-    /// `FDI_Training`.
     pub(crate) const fn fdi_training(self) -> FdiTraining {
         match self.cpu {
             Cpu::Ironlake => FdiTraining::Simple,
@@ -144,7 +113,6 @@ impl Caps {
         }
     }
 
-    /// Pipes up to `Max_Pipe` (`Has_Tertiary_Pipe` on Ivy Bridge).
     pub(crate) const fn pipes(self) -> &'static [Pipe] {
         if self.ivybridge() {
             &[Pipe::A, Pipe::B, Pipe::C]
@@ -153,7 +121,6 @@ impl Caps {
         }
     }
 
-    /// FDI links/PCH transcoders that exist next to the pipes.
     pub(crate) const fn fdi_ports(self) -> &'static [FdiPort] {
         if self.ivybridge() {
             &[FdiPort::A, FdiPort::B, FdiPort::C]
@@ -162,7 +129,6 @@ impl Caps {
         }
     }
 
-    /// `Default_CDClk_Freq`.
     pub(crate) const fn cdclk_hz(self) -> u64 {
         match self.cpu {
             Cpu::Ironlake => 450_000_000,
@@ -171,24 +137,18 @@ impl Caps {
     }
 }
 
-/// AUX channel of an Ironlake-generation DP or eDP port.
 pub(crate) fn aux_regs(_cpu: Cpu, port: Port) -> Result<AuxRegs, GmaError> {
     AuxRegs::ironlake_for_port(port)
 }
 
-/// PCH FDI receiver and transcoder (libgfxinit `PCH.FDI_Port_Type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FdiPort {
-    /// FDI/transcoder A, fed by pipe A.
     A,
-    /// FDI/transcoder B, fed by pipe B.
     B,
-    /// FDI/transcoder C, fed by pipe C (Ivy Bridge).
     C,
 }
 
 impl FdiPort {
-    /// The FDI link fixed to `pipe` (libgfxinit `To_GPU_Port`).
     pub(crate) const fn for_pipe(pipe: Pipe) -> Self {
         match pipe {
             Pipe::A => Self::A,
@@ -197,72 +157,49 @@ impl FdiPort {
         }
     }
 
-    /// Index for per-port register strides.
     pub(crate) const fn index(self) -> usize {
         self as usize
     }
 }
 
-/// A PCH digital port (libgfxinit `PCH_HDMI_B`..`D`, `PCH_DP_B`..`D`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PchDigital {
-    /// Port B.
     B,
-    /// Port C.
     C,
-    /// Port D.
     D,
 }
 
 impl PchDigital {
-    /// Index for per-port register strides.
     pub(crate) const fn index(self) -> usize {
         self as usize
     }
 }
 
-/// PCH output of a port (libgfxinit `PCH_Port`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PchPort {
-    /// The VGA DAC.
     Dac,
-    /// LVDS.
     Lvds,
-    /// HDMI on a digital port.
     Hdmi(PchDigital),
-    /// DisplayPort on a digital port.
     Dp(PchDigital),
 }
 
-/// Kind of display behind a port (libgfxinit `Display_Type`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Display {
-    /// LVDS panel.
     Lvds,
-    /// DisplayPort or eDP.
     Dp,
-    /// HDMI/DVI.
     Hdmi,
-    /// Analog VGA.
     Vga,
 }
 
-/// Where a port's signal goes: libgfxinit's `Port`/`PCH_Port`/`Display`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Route {
-    /// Board port.
     pub port: Port,
-    /// FDI link, or `None` for the CPU eDP port (`DIGI_A`).
     pub fdi: Option<FdiPort>,
-    /// PCH output; meaningless for eDP.
     pub pch: PchPort,
-    /// Display kind.
     pub display: Display,
 }
 
 impl Route {
-    /// Route `port` driven by `pipe` (libgfxinit `To_GPU_Port`,
-    /// `To_PCH_Port`, `To_Display_Type`).
     pub(crate) fn new(caps: Caps, pipe: Pipe, port: Port) -> Result<Self, GmaError> {
         if !caps.pipes().contains(&pipe) {
             return Err(GmaError::UnsupportedPort);
@@ -292,23 +229,14 @@ impl Route {
     }
 }
 
-/// libgfxinit `Port_Config` for one enable attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PortConfig {
-    /// Signal path.
     pub route: Route,
-    /// Mode with the dotclock limits applied.
     pub mode: Mode,
-    /// Bits per colour on the link (`Mode.BPC`).
     pub bpc: u8,
-    /// FDI receiver caps (`Configure_FDI_Link`), possibly narrowed by
-    /// `Prepare` on Ivy Bridge.
     pub fdi_caps: ReceiverCaps,
-    /// FDI link setting.
     pub fdi_link: DpLinkConfig,
-    /// DP sink caps.
     pub dp_caps: ReceiverCaps,
-    /// DP link setting.
     pub dp_link: DpLinkConfig,
 }
 
@@ -331,8 +259,6 @@ const NO_LINK: DpLinkConfig = DpLinkConfig {
 };
 
 impl PortConfig {
-    /// libgfxinit `Fill_Port_Config`, with `Power_And_Clocks.Limit_Dotclocks`
-    /// applied first, as `Update_Outputs` does.
     pub(crate) fn fill(caps: Caps, pipe: Pipe, port: Port, mode: Mode) -> Result<Self, GmaError> {
         let route = Route::new(caps, pipe, port)?;
         let mut mode = mode;
@@ -391,12 +317,10 @@ fn prepare(mmio: &Mmio, caps: Caps, cfg: &mut PortConfig) -> Result<(), GmaError
     Ok(())
 }
 
-/// The panel sequencer, if `port` is the panel (libgfxinit `To_Panel`).
 fn panel_of<'a>(mmio: &'a Mmio, state: &GenerationState, port: Port) -> Option<PanelSequencer<'a>> {
     (state.panel.port == Some(port)).then(|| PanelSequencer::new(mmio, PANEL))
 }
 
-/// libgfxinit `Connectors.Pre_On`.
 fn pre_on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig) {
     match cfg.route.fdi {
         None => edp::pre_on(mmio, caps, pipe, cfg),
@@ -404,7 +328,6 @@ fn pre_on(mmio: &Mmio, caps: Caps, pipe: Pipe, cfg: &PortConfig) {
     }
 }
 
-/// libgfxinit `Connectors.Post_On`.
 fn post_on(
     mmio: &Mmio,
     caps: Caps,
@@ -445,7 +368,6 @@ fn post_on(
     Ok(())
 }
 
-/// libgfxinit `Connectors.Pre_Off`.
 fn pre_off(mmio: &Mmio, port: Port, state: &mut GenerationState) {
     if let Some(panel) = panel_of(mmio, state, port) {
         panel.backlight_off(&state.panel);
@@ -453,7 +375,6 @@ fn pre_off(mmio: &Mmio, port: Port, state: &mut GenerationState) {
     }
 }
 
-/// libgfxinit `Connectors.Post_Off`.
 fn post_off(mmio: &Mmio, caps: Caps, route: Route) {
     let Some(port) = route.fdi else {
         edp::off(mmio);
@@ -473,14 +394,11 @@ fn post_off(mmio: &Mmio, caps: Caps, route: Route) {
     fdi::off(mmio, caps, port, fdi::Off::Clock);
 }
 
-/// libgfxinit `Clean_State`: everything off, from the panel to the PLLs.
 fn all_off(mmio: &Mmio, caps: Caps, state: &mut GenerationState) {
-    // `Connectors.Pre_All_Off`.
     if let Some(port) = state.panel.port {
         pre_off(mmio, port, state);
     }
     pipe::all_off(mmio, caps);
-    // `Connectors.Post_All_Off`.
     edp::off(mmio);
     for port in caps.fdi_ports() {
         fdi::off(mmio, caps, *port, fdi::Off::Link);
@@ -524,7 +442,6 @@ fn power_and_clocks_initialize(mmio: &Mmio) {
     }
 }
 
-/// libgfxinit `Enable_Output` without the failure's `Panel.Off`.
 #[expect(
     clippy::too_many_arguments,
     reason = "one output's port, pipe, mode and plane"
@@ -541,10 +458,8 @@ fn enable_output(
 ) -> Result<(), GmaError> {
     let mut cfg = PortConfig::fill(caps, pipe, port, mode)?;
     let display = pipe::DisplayPlan::new(caps, pipe, surface, cfg.mode, scaling)?;
-    // `Connector_Info.Preferred_Link_Setting`.
     if cfg.route.display == Display::Dp {
         if let Some(panel) = panel_of(mmio, state, port) {
-            // `Use_PP_VDD_Override`.
             panel.vdd_override(&mut state.panel, true);
         }
         let aux = aux_regs(caps.cpu, port)?;
@@ -577,7 +492,6 @@ fn enable_output(
             }
             Err(err) => last_error = err,
         }
-        // `Connector_Info.Next_Link_Setting`.
         if cfg.route.display != Display::Dp {
             return Err(last_error);
         }
@@ -587,8 +501,6 @@ fn enable_output(
     }
 }
 
-/// The panel port: the first enabled LVDS or eDP output (libgfxinit
-/// `Panel_Ports (Panel_1)`).
 fn panel_port(outputs: &[OutputConfig]) -> Option<Port> {
     outputs
         .iter()
@@ -619,7 +531,6 @@ impl GenerationOps for Ironlake {
     }
 
     fn prepare_panel_probe(mmio: &Mmio, config: &GmaInitConfig<'_>, state: &mut GenerationState) {
-        // `Scan_Ports`: VDD for every listed panel before probing.
         if let Some(port) = state.panel.port
             && config
                 .outputs
@@ -631,14 +542,12 @@ impl GenerationOps for Ironlake {
     }
 
     fn before_probe(mmio: &Mmio, port: Port, state: &mut GenerationState) {
-        // `Probe_Port`: `Panel.Wait_On (To_Panel (Port), VDD_Only => True)`.
         if let Some(panel) = panel_of(mmio, state, port) {
             panel.wait_on(&state.panel, true);
         }
     }
 
     fn release_unused_panel(mmio: &Mmio, state: &mut GenerationState) {
-        // `Scan_Ports`: `Panel.Off` for a probed panel left unconfigured.
         PanelSequencer::new(mmio, PANEL).off(&mut state.panel);
     }
 
@@ -706,7 +615,6 @@ mod tests {
     #[test]
     fn port_config_picks_bpc_lanes_and_dotclock_limits() {
         let snb = Caps::new(Cpu::Sandybridge).unwrap();
-        // 1366x768 LVDS at 76.3 MHz: 6 bpc fits one 2.7 Gbit/s FDI lane.
         let panel = Mode {
             pixel_clock_khz: 76_300,
             ..Mode::XGA_1024X768_60
@@ -718,7 +626,6 @@ mod tests {
             (DpLinkRate::Hbr, 1)
         );
         assert!(lvds.fdi_link.enhanced_framing);
-        // HDMI at 8 bpc is limited to 225 MHz, every port to 90% of CDClk.
         let fast = Mode {
             pixel_clock_khz: 400_000,
             ..Mode::XGA_1024X768_60
@@ -728,7 +635,6 @@ mod tests {
         assert_eq!(hdmi.fdi_link.lane_count, 4);
         let vga = PortConfig::fill(snb, Pipe::A, Port::Vga, fast).unwrap();
         assert_eq!(vga.mode.pixel_clock_khz, 360_000);
-        // An EDID 1.4 depth overrides the default.
         let deep = PortConfig::fill(
             snb,
             Pipe::A,
@@ -747,7 +653,6 @@ mod tests {
         use crate::gma::framebuffer::PixelFormat;
         use crate::gma::mode::ModeFlags;
 
-        // Plain memory never reports FDI lock, so both tries fail.
         let mut regs = alloc::vec![0u32; 0x11_0000 / 4];
         // SAFETY: the backing vector covers every register touched here.
         let mmio = unsafe {
@@ -785,14 +690,11 @@ mod tests {
         );
         assert_eq!(result, Err(GmaError::HardwareError));
         let read = |offset: usize| regs[offset / 4];
-        // DPLL A was set up for LVDS from the SSC reference, then stopped.
         let dpll = read(0xc6014);
         assert_eq!(dpll & (1 << 31), 0);
         assert_eq!(dpll & ((3 << 26) | (3 << 13)), (2 << 26) | (3 << 13));
         assert_eq!(state.dplls.users(plls::PchPll::A), 0);
         assert_eq!(state.dplls.take_pipe(Pipe::A), None);
-        // Pipe A ran at 6 bpc with dithering and one FDI lane; everything
-        // is off again.
         assert_eq!(read(0x70008) & (1 << 31), 0);
         assert_eq!(read(0x70008) & ((7 << 5) | (1 << 4)), (2 << 5) | (1 << 4));
         assert_eq!(read(0x60100) & ((1 << 31) | (1 << 14)), 0);
@@ -800,7 +702,6 @@ mod tests {
         assert_eq!(read(0xf000c) & ((1 << 31) | (1 << 13)), 0);
         assert_eq!(read(0xf0008), 0);
         assert_eq!(read(0xe1180), 0);
-        // The plane scanned the framebuffer unscaled: no fitter.
         assert_eq!(read(0x6001c), (1365 << 16) | 767);
         assert_eq!(read(0x68080) & (1 << 31), 0);
     }

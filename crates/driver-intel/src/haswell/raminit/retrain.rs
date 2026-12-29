@@ -1,5 +1,3 @@
-//! Retrain Margin Check (`RMC`) and Rank Margin Tool (`RMT`).
-
 use super::{
     ber_margin::{LimitKind, LimitParam, MarginLimits, measure_channel},
     centering::EyeMargins,

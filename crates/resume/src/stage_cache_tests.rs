@@ -39,7 +39,6 @@ fn descriptor() -> BootstrapDescriptor {
     }
 }
 
-/// Load into a real writable buffer and return (output, policy-free result).
 fn load(
     slot: &[u8],
     stage: CachedStage,
@@ -78,7 +77,6 @@ fn store_then_load_round_trip() {
         &descriptor,
     )
     .unwrap();
-    // Header fields are the descriptor's, body follows at the fixed offset.
     let (header, _) = CacheHeader::read_from_prefix(&slot).unwrap();
     assert_eq!(header.magic.get(), STAGE_CACHE_MAGIC);
     assert_eq!(header.stored_size.get(), BODY.len() as u64);
@@ -92,7 +90,6 @@ fn store_then_load_round_trip() {
     assert_eq!(entry, Some(output.as_ptr() as u64));
     assert_eq!(&output, BODY);
 
-    // `CachedStage::Smm` round-trips through `load_into_slot` into an owned buffer.
     let mut smm_slot = [0u8; 64];
     store(
         &mut smm_slot,
@@ -180,7 +177,6 @@ fn descriptor_mismatch_is_rejected() {
         &descriptor,
     )
     .unwrap();
-    // A flash update while suspended changes the authenticated sizes/digests.
     let mut changed = descriptor;
     changed.stored_size += 1;
     changed.stored_digest = hash_sha256(b"other");
@@ -244,7 +240,6 @@ fn oversized_body_is_rejected_and_invalidates_the_slot() {
 fn short_source_read_fails_closed() {
     let descriptor = descriptor();
     let mut slot = [0u8; 64];
-    // Prime a valid slot, then re-store from a truncated source.
     store(
         &mut slot,
         CachedStage::Mainstage,
@@ -261,7 +256,6 @@ fn short_source_read_fails_closed() {
         ),
         Err(CacheError::Media)
     );
-    // The half-written body must not be usable.
     let mut output = [0u8; 5];
     assert_eq!(
         load(&slot, CachedStage::Mainstage, &descriptor, &mut output),

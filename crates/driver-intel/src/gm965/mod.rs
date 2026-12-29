@@ -1,15 +1,3 @@
-//! Intel GM965 (Crestline) northbridge driver.
-//!
-//! This is the GM965/X61 counterpart to the Pineview northbridge driver.  It
-//! performs the bootblock/romstage chipset setup that has to happen before the
-//! ICH8-M southbridge and LPC-attached console can be used:
-//!
-//! - enable ECAM by programming PCIEXBAR through legacy CF8/CFC;
-//! - map MCHBAR, DMIBAR and EPBAR;
-//! - open the PAM shadow ranges;
-//! - enable the integrated graphics functions used by the board;
-//! - apply the early MCH/DMI tweaks from coreboot's GM965 port.
-
 mod fields;
 mod peg;
 pub mod raminit;
@@ -31,9 +19,7 @@ use fstart_pci::{PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND, PciRootInfo};
 use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-/// GM965 host bridge PCI configuration register offsets and bit definitions.
 pub mod hostbridge {
-    /// Host bridge: bus 0, device 0, function 0.
     pub const HOST_DEV: u8 = 0;
     pub const HOST_FUNC: u8 = 0;
 
@@ -86,16 +72,11 @@ pub mod hostbridge {
 /// drives the primary graphics function.
 pub const GM965_IGD_ID: u16 = 0x2a02;
 
-/// Pure policy: does `(vendor, device)` identify a Crestline IGD?
-///
-/// No hardware access; unit-tested below. Mirrors the i945/Pineview
-/// platform match so a misconfigured board fails closed to headless.
 #[must_use]
 pub const fn gm965_igd_id_matches(vendor: u16, device: u16) -> bool {
     super::igd::igd_id_matches(vendor, device, &[GM965_IGD_ID])
 }
 
-/// MCHBAR register offsets used by early init and memory-size readback.
 pub mod mchbar {
     pub const FSBPMC3: u32 = 0x0040;
     pub const PM_CTRL0: u32 = 0x0040;
@@ -246,7 +227,6 @@ pub mod mchbar {
     }
 }
 
-/// DMIBAR register offsets used by DMI link init.
 pub mod dmibar {
     pub const DMIPVCCAP1: u32 = 0x004;
     pub const DMIVC0RCTL: u32 = 0x014;
@@ -264,7 +244,6 @@ pub mod dmibar {
     pub const DMILCTL2: u32 = 0x0204;
 }
 
-/// EPBAR register offsets used by DMI/egress init.
 pub mod epbar {
     pub const EPPVCCAP1: u32 = 0x004;
     pub const EPVC0RCTL: u32 = 0x014;
@@ -283,7 +262,6 @@ pub mod epbar {
     }
 }
 
-/// Thin MCHBAR accessor with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct MchBar(fstart_core::mmio::MmioWindow);
 
@@ -330,7 +308,6 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// Thin DMIBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct DmiBar(fstart_core::mmio::MmioWindow);
 
@@ -368,7 +345,6 @@ impl core::ops::Deref for DmiBar {
     }
 }
 
-/// Thin EPBAR accessor (4 KiB) with typed register descriptors.
 #[derive(Clone, Copy)]
 pub struct EpBar(fstart_core::mmio::MmioWindow);
 
@@ -396,16 +372,12 @@ impl core::ops::Deref for EpBar {
     }
 }
 
-/// Integrated graphics configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct Gm965IgdConfig {
-    /// Enable the integrated VGA function (D2:F0).
     pub enable_vga: bool,
-    /// Enable the secondary display function (D2:F1).
     pub enable_pipe_b: bool,
     /// IGD stolen memory size in MiB. GM965 supports 1, 4, 8, 16, 32, 48, or 64 MiB.
     pub stolen_memory_mb: u16,
-    /// Where the VBT for the OpRegion comes from.
     pub vbt: super::igd::VbtSource,
     /// Panel power-up delay in 100us units.
     pub panel_power_up_delay: u16,
@@ -421,10 +393,6 @@ pub struct Gm965IgdConfig {
     pub default_pwm_freq: u16,
     /// Initial duty cycle percentage.
     pub duty_cycle: u8,
-    /// Board display policy. `None` leaves the display engine untouched.
-    ///
-    /// Board code, not chipset metadata, so it is deliberately outside any
-    /// serialized form.
     pub display: Option<super::igd::IgdDisplayPolicy>,
 }
 
@@ -459,22 +427,14 @@ const IGD_GTTMMADR_SIZE: u32 = 1024 * 1024;
 /// GM965 has no configurable GGMS stolen-memory field.
 const GM965_GTT_PAGE_TABLE_OFFSET: usize = 512 * 1024;
 const GM965_GTT_PAGE_TABLE_SIZE: usize = 512 * 1024;
-/// GM965 northbridge configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct IntelGm965Config {
-    /// MCHBAR base address. X61 uses `0xfed14000`.
     pub mchbar: u64,
-    /// DMIBAR base address.
     pub dmibar: u64,
-    /// EPBAR base address.
     pub epbar: u64,
-    /// ECAM (PCIEXBAR) base address. Default: `0xe0000000`.
     pub ecam_base: u64,
-    /// Number of buses decoded by PCIEXBAR (256, 128, or 64).
     pub ecam_buses: u16,
-    /// Enable the PEG root port (D1:F0). X61 has no discrete GPU, so this is off by default.
     pub enable_peg: bool,
-    /// Optional integrated graphics function enables.
     pub igd: Gm965IgdConfig,
     /// SPD EEPROM addresses in GM965 slot order: ch0 slot0/1, ch1 slot0/1.
     /// The board's wiring; `new()` wires none.
@@ -503,33 +463,22 @@ impl Default for IntelGm965Config {
     }
 }
 
-/// Intel GM965 northbridge driver.
-///
-/// Holds its config by `&'static` reference so early stages keep the config
-/// in `.rodata` instead of copying it onto the tiny CAR stack.
 pub struct IntelGm965 {
     config: &'static IntelGm965Config,
-    /// The user options over the board config.
     options: crate::igd::options::Options,
     detected_size: u64,
     boot_path: crate::BootPath,
     s3_enabled: bool,
     /// Selected before DRAM allocation; the IGD stays visible for clock setup.
     peg_display: bool,
-    /// PCI mmio32 window derived from the e820 map after memory detection.
-    /// Where PCI MMIO starts below 4 GiB, once memory is detected.
     low_dram_end: Option<u64>,
-    /// Framebuffer programmed by the shared GMA layer, if the board asked for it.
     display: super::igd::IgdDisplay,
-    /// IGD windows as PCI enumeration assigned them; read in the mainstage.
     igd_bars: Option<super::igd::IgdBars>,
-    /// Slot inventory recorded by DRAM init for SMBIOS.
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
 
 #[cfg(not(target_os = "none"))]
 impl IntelGm965 {
-    /// Populate assigned IGD BARs for host-side ACPI checks.
     pub fn set_host_igd_bars(&mut self, igd_bars: Option<super::igd::IgdBars>) {
         self.igd_bars = igd_bars;
     }
@@ -1080,10 +1029,6 @@ impl IntelGm965 {
         super::igd::program_gtt_base(gtt_mmio, gtt_base, super::igd::PGETBL_ENABLED);
     }
 
-    /// Hand the IGD to the shared GMA layer for the actual modeset.
-    ///
-    /// Best effort: a panel that will not come up leaves the machine booting
-    /// headless rather than aborting the stage, matching coreboot.
     fn gma_display_init(&mut self, vbt: Option<&[u8]>) {
         let Some(bars) = self.igd_bars else {
             return;
@@ -1200,9 +1145,6 @@ impl IntelGm965 {
             return;
         }
 
-        // Match coreboot gm965/igd.c, which mirrors the Phoenix BIOS IGD init
-        // after GM965 PM/PEG setup. X61 normally takes the IGD-only path; keep
-        // the PEG+IGD path for completeness.
         let hb = ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC);
         let deven = hb.read32(hostbridge::DEVEN);
         let peg = ecam::EcamDevice::new(0, hostbridge::PEG_DEV, hostbridge::PEG_FUNC);
@@ -1281,7 +1223,6 @@ impl IntelGm965 {
         const IOMMU_BASE_VC0: u32 = 0xfed9_3000; // all other DMA sources
 
         let mch = self.mchbar();
-        // VC1 remap always points at the fixed IOMMU window.
         mch.write32(0x28, IOMMU_BASE_VC1 | 1);
         // The official B2-stepping workaround is an SMI every 64 ms; locking
         // the GFX remap off is the saner choice, like coreboot.
@@ -1290,7 +1231,6 @@ impl IntelGm965 {
         } else {
             mch.write32(0x18, IOMMU_BASE_GFX | 1);
         }
-        // ME remap on only when the ME device is present.
         let me_active =
             ecam::EcamDevice::new(0, 3, 0).read8(fstart_pci::PCI_CLASS_REVISION + 2) != 0xff;
         mch.write32(0x10, if me_active { IOMMU_BASE_ME | 1 } else { 0 });
@@ -1304,13 +1244,10 @@ impl IntelGm965 {
             }
         }
 
-        // Final enable.
         mch.setbits8(0x94, 1 << 3);
         fstart_log::info!("intel-gm965: DMA remap bars initialized");
     }
 
-    /// Mark the northbridge scratchpad the same way coreboot does after
-    /// GM965 romstage completion. Useful for detecting a warm path later.
     pub fn write_coreboot_scratchpad_marker(&self) {
         self.mchbar().write16(mchbar::SSKPD, 0xcafe);
     }
@@ -1328,8 +1265,6 @@ const UMA_SIZES: &[fstart_options::Choice] = &[
 ];
 
 impl IntelGm965 {
-    /// The fixed identity of the PCI root bridge, for its description and
-    /// the MCFG.
     fn root_info(&self) -> PciRootInfo {
         PciRootInfo {
             segment: 0,
@@ -1348,15 +1283,12 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
     fn pci_root(&self) -> Result<fstart_pci::PciRoot, fstart_pci::PciEcamError> {
         use fstart_pci::PciRole::Own;
         let config = self.config;
-        // What the chipset decodes itself, on top of what every host
-        // bridge forwards.
         let chipset = [
             Own.mmio(config.ecam_base, u64::from(config.ecam_buses) << 20),
             Own.mmio(0xfed1_c000, 0x4000), // RCBA
             Own.mmio(config.mchbar, 0x4000),
             Own.mmio(config.dmibar, 0x1000),
             Own.mmio(config.epbar, 0x1000),
-            // TXT, and the chipset's reserved block above the TPM.
             Own.mmio(0xfed2_0000, 0x2_0000),
             Own.mmio(0xfed4_5000, 0x4_b000),
         ];
@@ -1441,8 +1373,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         self.memory_info
     }
     fn supports_s3_replay(&self) -> bool {
-        // Enable the implemented retained-memory path for hardware testing.
-        // Training identity/frequency and retained-stage checks still apply.
         true
     }
     fn prepare_resume_reset(&self) {
@@ -1498,13 +1428,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    /// Ramstage: bring the IGD and, when the board asked for it, the display up.
-    ///
-    /// coreboot runs the IGD device init here (`gma_func0_init`), and the
-    /// OpRegion needs the mainstage heap, so neither belongs in the bootblock.
     fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.enable_ecam();
-        // Coreboot intel_gma_restore_opregion(); the OS restores the display.
         if let Some(address) = opregion.filter(|_| self.igd_enabled()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsci, address);
         }
@@ -1514,7 +1439,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
     fn stage_local_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         if self.config.igd.display.is_some() && self.igd_enabled() {
-            // Consume the windows PCI enumeration assigned; never re-program them.
             self.igd_bars = super::igd::assigned_bars(&self.igd(), false);
             match &self.igd_bars {
                 Some(bars) => {
@@ -1531,8 +1455,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
-        // The OpRegion embeds the VBT out of the verified boot media, and the
-        // modeset reads the same bytes for its panel and DDC policy.
         if !self.igd_enabled() {
             return Ok(());
         }
@@ -1674,9 +1596,6 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
     type Input<'a> = crate::SpdTraining<'a>;
     type Output = Option<usize>;
 
-    /// Read the SPDs, then train or replay a cached training the SPDs still
-    /// match. After the memory test, program the DIMM thermal sensors and
-    /// capture the training.
     fn bring_up(
         &mut self,
         crate::SpdTraining {
@@ -1716,7 +1635,6 @@ struct MemoryBounds {
 }
 
 impl IntelGm965 {
-    /// Compute memory decode bounds from hardware registers.
     fn memory_bounds(&self) -> MemoryBounds {
         let tom = self.tom();
         let tolud = self.tolud();
@@ -1776,10 +1694,6 @@ impl fstart_arch::x86::cpu::intel::smm::SmramControl for IntelGm965 {
     }
 }
 
-// ---------------------------------------------------------------------------
-// ACPI device implementation — GM965 host bridge / PCI0
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod acpi_tests;
 #[cfg(test)]
@@ -1800,16 +1714,7 @@ mod acpi_impl {
     impl AcpiDevice for IntelGm965 {
         type Config = IntelGm965Config;
 
-        /// Produce GM965/X61 PCI root-bridge DSDT content.
-        ///
-        /// The generated `PCI0` scope mirrors the coreboot GM965 namespace at
-        /// a boot-critical level: host-bridge identity, MCHC PCI config field
-        /// access, PDRC reserved chipset MMIO ranges, PEG/GFX device stubs,
-        /// root PCI resources, `_OSC`, `_PIC`, sleep states, and CPU device
-        /// objects. The platform places the ICH8's devices in this root.
         fn dsdt_aml(&self, _config: &Self::Config) -> Vec<u8> {
-            // The GTTMMADR window PCI enumeration assigned; zero while the
-            // IGD is absent or the mainstage has not resolved it.
             let gttmmio = self.igd_bars.map_or(0, |bars| bars.gtt_mmio);
 
             let mut aml: Vec<u8> = acpi_dsl! {
@@ -1892,7 +1797,6 @@ mod acpi_impl {
                         Return(Arg3);
                     }
 
-
                     Device("PEGP") {
                         Name("_ADR", 0x00010000u32);
                         Method("_STA", 0, NotSerialized) {
@@ -1917,9 +1821,6 @@ mod acpi_impl {
             }
             .into();
 
-            // PCI0's `_CRS` is the platform's: from the root bridge it enumerated.
-            // MCHBAR/DMIBAR/EPBAR/RCBA, HPET and the TPM are motherboard
-            // resources in PDRC.
             let pci0 = crate::igd::gfx0_acpi_node::<Self>(gttmmio);
             aml.extend(
                 fstart_acpi::aml_linker::scope_vec(
@@ -1938,8 +1839,6 @@ mod acpi_impl {
                     Name("_S0_", Package(0u32, 0u32, 0u32, 0u32));
                     Name("_S4_", Package(6u32, 4u32, 0u32, 0u32));
                     Name("_S5_", Package(7u32, 0u32, 0u32, 0u32));
-                    // CPU power-management objects are appended below using the
-                    // coreboot-derived SpeedStep/C-state generator.
                 }
             });
 
@@ -1960,7 +1859,6 @@ mod acpi_impl {
             aml
         }
 
-        /// Produce an MCFG table for the GM965 PCIEXBAR ECAM window.
         fn extra_tables(&self, _config: &Self::Config) -> Vec<Vec<u8>> {
             alloc::vec![crate::gmch::acpi::mcfg(self.root_info())]
         }

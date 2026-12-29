@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix die's NBIO: one IOHC on bus 0 with the IOHC0
-//! register addresses ([`super::iohc`]), its early init before PCI
-//! enumeration, in the vendor firmware's order:
-//!
-//! 1. the base configuration ([`early`]): SB location into the IOMMU, the
-//!    vendor's GNB table (`tables::BASE_INIT`), the NBIF requester IDs,
-//!    the SMU and PSP BARs, the SYSHUB USB virtual channel;
-//! 2. the IOMMU: its BAR in D0F2 and its table (`tables::IOMMU`);
-//! 3. the IOAPIC: its BAR, features, bus number and ID;
-//! 4. the DRAM tops.
-//!
-//! The BARs go to the root bridge's non-PCI MMIO ([`Bars::in_pool`]). The
-//! PCIe links (MPIO) come later.
+//! Phoenix NBIO early init (base config, NBIF ACS, USB4 PCIe, IOMMU, IOAPIC, TOM).
 use super::ioapic::{IOAPIC_FEATURES_ENABLE, IOAPIC_ID, IoapicFeatures, IoapicId};
 use super::iohc::{
     self, IOAPIC_BAR, NB_BUS_NUM_CNTL, NbBusNumCntl, PSP_BAR, PspBar, SMU_BAR, SmuBar,
@@ -170,7 +158,6 @@ impl Bars {
     }
 }
 
-/// A board's NBIO choices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     /// Decode and enable the IOMMU; off, D0F2 is hidden.
@@ -183,7 +170,6 @@ pub struct Config {
     pub ioapic_id: u8,
 }
 
-/// Why the early init stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// A PSP window was locked at another address (its low half).
@@ -195,7 +181,6 @@ pub enum Error {
 /// The DRAM tops, from MSR TOP_MEM and TOP_MEM2 if SYSCFG enables it.
 pub type DramTops = iohc::DramTops;
 
-/// The NBIO's property word: the iGPU fuse and the IOMMU choice.
 fn properties<P: ConfigRegionAccess>(smn: &Smn<P>, config: &Config) -> u32 {
     let mut live = 0;
     if smn.reg(FUSE).is_set(Fuse::GFX_DISABLED) {
@@ -310,7 +295,6 @@ pub fn early<P: ConfigRegionAccess>(
     let live = properties(smn, config);
     let bus = smn.bus();
 
-    // Base configuration.
     let sb = smn.reg(iohc::SB_LOCATION).get();
     smn.reg(l1_sb_location(L1_ZP[1])).set(sb);
     smn.reg(L2_SB_LOCATION).set(sb);
@@ -346,12 +330,10 @@ pub fn early<P: ConfigRegionAccess>(
         .map_err(Error::PspLocked)?;
     smn.reg(SYSHUB_USB_SELECT).set(SYSHUB_USB_VC5);
 
-    // IOMMU: the BAR in D0F2's capability, then its table.
     // SAFETY: the IOMMU function's capability and command registers; the
     // BSP owns them during the silicon init.
     let iommu = unsafe { iommu::Capability::on_bus(pci, smn.segment(), bus) };
     if config.iommu {
-        // The address and the enable bit in one write of the low dword.
         let base = iommu::Base::new(bars.iommu.into()).ok_or(Error::NoIommu)?;
         if !iommu.map(base, iommu::Enable::WithAddress) {
             return Err(Error::NoIommu);
@@ -370,7 +352,6 @@ pub fn early<P: ConfigRegionAccess>(
         .modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
     }
 
-    // IOAPIC: its BAR, features, bus number and ID.
     IOAPIC_BAR.map(smn, bars.ioapic);
     smn.reg(IOAPIC_FEATURES_ENABLE)
         .modify(IoapicFeatures::ID_EXT::SET + IoapicFeatures::FCH::SET);

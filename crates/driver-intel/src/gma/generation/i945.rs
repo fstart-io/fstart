@@ -1,15 +1,3 @@
-//! i945/Pineview (Gen3) Intel GMA display support.
-//!
-//! This mirrors libgfxinit's `common/i945` module: LVDS forced onto pipe B, VGA
-//! on pipe A, the Gen3 plane/pipe swap (Plane A feeds pipe B so the panel
-//! fitter and LVDS can use it), i945 or Pineview DPLL encoding, GMCH panel
-//! sequencing, and the Gen3 CDClk/port-detect rules.
-//!
-//! Cross-checked against GNU/Linux i915:
-//! - `i9xx_plane.c`: `i9xx_plane = !pipe` on gen2/3 with two pipes.
-//! - `intel_cdclk.c`: `i945gm_get_cdclk` and `pnv_get_cdclk`.
-//! - `intel_backlight.c`: `i9xx_set_backlight` (bits 15:1 on pre-i965).
-
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::interfaces::{Readable, Writeable};
 
@@ -27,7 +15,6 @@ use crate::gma::power;
 use crate::gma::regs::{DSPCNTR, GmchPipeTimingRegs, GmchPlaneRegs, PIPECONF, PP_CONTROL};
 use crate::gma::types::{Cpu, Generation, Pipe, Port};
 
-/// i945 generation marker.
 pub struct I945;
 
 impl sealed::Sealed for I945 {}
@@ -108,7 +95,6 @@ fn selected_port(ctx: &GmaContext<'_>) -> Result<Port, GmaError> {
     crate::gma::selected_enabled_port(ctx.config.outputs)
 }
 
-/// Ports implemented for the Gen3 generation.
 pub(crate) const fn pipe_for_i945_port(port: Port) -> Result<Pipe, GmaError> {
     match port {
         Port::Vga => Ok(Pipe::A),
@@ -168,7 +154,6 @@ const fn pipe_regs(pipe: Pipe) -> Result<(usize, usize), GmaError> {
     }
 }
 
-/// DSPCNTR pipe-select bit, keyed on the pipe (not the plane register letter).
 #[cfg(test)]
 const fn dspcntr_pipe_select(pipe: Pipe) -> Result<u32, GmaError> {
     match pipe {
@@ -178,7 +163,6 @@ const fn dspcntr_pipe_select(pipe: Pipe) -> Result<u32, GmaError> {
     }
 }
 
-/// DPLL reference for `port`, following the VBT's spread-spectrum policy.
 fn refclk(ctx: &GmaContext<'_>, port: Port) -> pll::RefClock {
     let ssc = ctx
         .config
@@ -330,10 +314,8 @@ mod tests {
 
     #[test]
     fn gen3_swaps_plane_blocks_and_forces_lvds_to_pipe_b() {
-        // Plane A feeds pipe B on Gen3 so the panel fitter and LVDS can use it.
         assert_eq!(plane_base_for_pipe(Pipe::A).unwrap(), PLANE_B_BASE);
         assert_eq!(plane_base_for_pipe(Pipe::B).unwrap(), PLANE_A_BASE);
-        // The DSPCNTR pipe-select bit still follows the pipe, not the plane.
         assert_eq!(
             dspcntr_pipe_select(Pipe::A).unwrap(),
             DSPCNTR::PIPE_SELECT::PipeA.value

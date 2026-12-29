@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The USB controllers behind the internal bridges and their wake
-//! targets, selected together from Tacoma policy and the root ports that
-//! PCI actually discovered.
 extern crate alloc;
 use super::d3cold_power_resource;
 use crate::acpi::{dsdt, prt::Bridge};
@@ -20,19 +17,14 @@ use fstart_driver_amd::fch::tacoma::{
     usb::Policy,
 };
 
-/// Deepest sleep state from which Phoenix USB/USB4 endpoints can wake (S4).
 const WAKE_STATE: u8 = 4;
 
-/// The host interfaces of the two USB4 routers.
 const NHI: [AcpiPath; 2] = {
     let port = AcpiPath::SB.child("PCI0").child("RP83");
     [port.child("NHI0"), port.child("NHI1")]
 };
-/// [`NHI`] as the wake targets and the PEP's constraints name them.
 const NHI_PATHS: [&str; 2] = [NHI[0].as_str(), NHI[1].as_str()];
 
-/// What ties a USB3 port or a PCIe tunnel to the USB4 port it shares a
-/// connector with: the router's host interface and the port's number.
 #[inline]
 fn usb4_port(nhi: AcpiPath, port: u8) -> [Property<'static>; 2] {
     [
@@ -56,9 +48,7 @@ fn usb4_port_dsd(nhi: AcpiPath, port: u8) -> Result<Vec<u8>, AmlError> {
 
 #[inline]
 fn usb4_root_port_dsd(nhi: AcpiPath, port: u8, ext_uid: u8) -> Result<Vec<u8>, AmlError> {
-    /// Hot plug is supported while the port is in D3.
     const HOTPLUG_IN_D3: Uuid = Uuid::new("6211e2c0-58a3-4af3-90e1-927a4e0c55a4");
-    /// The port faces a connector the user reaches.
     const EXTERNAL_PORT: Uuid = Uuid::new("efcc06cc-73ac-4bc3-bff0-76143807c389");
     dsd::aml(&[
         Section {
@@ -180,10 +170,6 @@ fn usb4_xhci_device(
     )
 }
 
-/// The xHCIs `usb` has behind the internal bridge 8.1, XHC0 and XHC1
-/// (functions 3 and 4), for the bridge's scope. Each is added to the
-/// `targets` of its wake event ([`XHCI_USB3_WAKE_GPE`]) and to the PEP's
-/// `constraints`.
 #[inline]
 pub(super) fn xhci(
     usb: &Policy,
@@ -217,11 +203,6 @@ pub(super) fn xhci(
     Ok(body)
 }
 
-/// What `usb` has behind the internal bridge 8.3: the xHCI of each USB4
-/// port (XHC3, XHC4) and, with its router, its host interface (NHI0, NHI1)
-/// and its PCIe tunnel bridge (3.1, 4.1) if `bridges` has it; then the
-/// handler of their wake event ([`XHCI_USB4_WAKE_GPE`]). Each device is
-/// added to the PEP's `constraints`.
 #[inline]
 pub(super) fn usb4(
     usb: &Policy,

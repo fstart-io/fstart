@@ -194,7 +194,6 @@ fn fabric_route_validation_is_atomic_and_programming_is_idempotent() {
     df.writes.borrow_mut().clear();
     fabric::ensure_legacy_routes(&die, 0xd0000000).unwrap();
     assert!(df.writes.borrow().is_empty());
-    // The legacy VGA ranges, once enumeration found the display.
     fabric::route_vga(&die);
     assert_eq!(*df.writes.borrow(), vec![((0, 0x80, None), 0x91)]);
 }

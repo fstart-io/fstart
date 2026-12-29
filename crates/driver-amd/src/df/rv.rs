@@ -20,7 +20,6 @@ pub enum Error {
     NoIoWindow,
 }
 
-/// The routes [`ensure_legacy_routes`] adds to the PSP-established ones.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct LegacyRoutes {
     pub mmio: Option<MmioRoute>,
@@ -90,7 +89,6 @@ pub fn ensure_legacy_routes(
     Ok(())
 }
 
-/// Route the legacy VGA ranges to the die's IOMS, its one root complex.
 pub fn route_vga(die: &Die<impl Soc, impl ConfigRegionAccess + Copy>) {
     program::vga::<Df2, _>(&[die.df()], die.ioms_fabric_id().into());
 }

@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Byte-addressed register spaces ("windows") and tock-registers on them:
-//! host MMIO, x86 ports, the SMN of a die or socket, or a PCI function's
-//! config space. Code that programs a block takes the window it lives in,
-//! so the same code runs on any FCH of any socket or die, and on a host
-//! model.
-//!
-//! A register is defined once as an [`At`]: its offset in the window, its
-//! width and its bitfields. [`Op`] tables replay recovered fixed register
-//! programs.
+//! Byte-addressed register windows with tock-registers support.
 
 use core::marker::PhantomData;
 
@@ -47,7 +39,6 @@ pub trait Window {
         self.write32(off & !3, old | u32::from(value) << shift);
     }
 
-    /// The register of width `T` at `off` with the bitfields `R`.
     fn reg<T: Width, R: RegisterLongName>(&self, off: u32) -> Reg<&Self, T, R>
     where
         Self: Sized,
@@ -55,7 +46,6 @@ pub trait Window {
         Reg::new(self, off)
     }
 
-    /// The register `at` defines.
     fn at<T: Width, R: RegisterLongName>(&self, at: At<T, R>) -> Reg<&Self, T, R>
     where
         Self: Sized,
@@ -64,8 +54,6 @@ pub trait Window {
     }
 }
 
-/// A register of width `T` with the bitfields `R` at `offset` in its
-/// window, for [`Window::at`].
 pub struct At<T, R = ()> {
     pub offset: u32,
     _type: PhantomData<fn() -> (T, R)>,
@@ -117,7 +105,6 @@ impl<W: Window + ?Sized> Window for &W {
     }
 }
 
-/// Register widths a [`Window`] supports.
 pub trait Width: UIntLike {
     const MASK: u32;
     fn read<W: Window + ?Sized>(window: &W, off: u32) -> Self;
@@ -149,9 +136,6 @@ width!(u8, read8, write8);
 width!(u16, read16, write16);
 width!(u32, read32, write32);
 
-/// The register of width `T` at `off` in `window` (a window or a
-/// reference to one), with the bitfields `R`; implements the
-/// tock-registers interfaces.
 pub struct Reg<W, T, R: RegisterLongName = ()> {
     window: W,
     off: u32,
@@ -194,8 +178,6 @@ impl<W: Window, T: Width, R: RegisterLongName> Writeable for Reg<W, T, R> {
     }
 }
 
-/// The part of `window` from `base` on: a block inside a larger window
-/// (an FCH's relocated ACPI-MMIO block in physical MMIO).
 #[derive(Clone, Copy)]
 pub struct Offset<W> {
     window: W,
@@ -260,7 +242,6 @@ impl Op {
         }
     }
 
-    /// The same step at `off + base`.
     pub const fn at(self, base: u32) -> Self {
         Self::rmw(self.off + base, self.width, self.clear, self.set)
     }
@@ -295,25 +276,20 @@ pub fn indexed<W: Window + Copy, T: Width, R: RegisterLongName>(
     Indexed::new(Reg::new(window, index), Reg::new(window, data), at)
 }
 
-/// Run `ops` in order.
 pub fn apply<W: Window + ?Sized>(window: &W, ops: &[Op]) {
     ops.iter().for_each(|op| op.apply(window));
 }
 
-/// Read-modify-write one register: `x = (x & !clear) | set`.
 pub fn update<T: Width, W: Window + ?Sized>(window: &W, off: u32, clear: T, set: T) {
     Op::rmw(off, size_of::<T>() as u8, clear.to_u32(), set.to_u32()).apply(window)
 }
 
-/// Physical memory seen through the host (x86 MMIO).
 #[derive(Clone, Copy)]
 pub struct Mmio {
     base: usize,
 }
 
 impl Mmio {
-    /// The window at physical `base`.
-    ///
     /// # Safety
     /// `base` and every offset used through the window are device MMIO
     /// mapped uncached and owned by the caller.
@@ -353,7 +329,6 @@ impl Window for Mmio {
     }
 }
 
-/// x86 I/O ports as a window: the offset is the port number.
 #[derive(Clone, Copy)]
 pub struct Ports(());
 
@@ -456,7 +431,6 @@ impl Window for fstart_pci::EcamDevice {
     }
 }
 
-/// The config space of one PCI function (dword accesses).
 #[derive(Clone, Copy)]
 pub struct ConfigWindow<P> {
     pci: P,

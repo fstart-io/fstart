@@ -13,12 +13,9 @@ pub const IOMS_COMPONENT: u16 = 4;
 pub const PIE_INSTANCE: u8 = 5;
 /// ZP CCM instances (DF_ZP §3.5).
 pub const CCM_INSTANCES: [u8; 2] = [2, 3];
-/// ZP IOMS instance.
 pub const IOMS_INSTANCE: u8 = 4;
-/// ZP CS (UMC) instances.
 pub const CS_INSTANCES: [u8; 2] = [0, 1];
 
-/// Fabric ID of `component` on `socket`/`die`.
 pub const fn fabric_id(socket: u8, die: u8, component: u16) -> u16 {
     (socket as u16) << 7 | (die as u16) << 5 | component
 }
@@ -85,7 +82,6 @@ register_bitfields![u32,
 ];
 
 pub const SYSTEM_CFG: DfReg<SYSTEM_CFG::Register> = DfReg::new(1, regs::SYSTEM_CFG_OFFSET);
-/// The DRAM rules: [`DRAM_RULES`] base/limit pairs.
 pub const DRAM_RULES: u8 = 16;
 pub const fn dram_base(rule: u8) -> DfReg<DRAM_BASE::Register> {
     DfReg::new(0, regs::DRAM_BASE_OFFSET).at(rule, regs::DRAM_STRIDE)
@@ -93,7 +89,6 @@ pub const fn dram_base(rule: u8) -> DfReg<DRAM_BASE::Register> {
 pub const fn dram_limit(rule: u8) -> DfReg<DRAM_LIMIT::Register> {
     DfReg::new(0, regs::DRAM_LIMIT_OFFSET).at(rule, regs::DRAM_STRIDE)
 }
-/// PCI bus map `map`.
 pub const fn cfg_map(map: u8) -> DfReg<CFG_MAP::Register> {
     DfReg::new(0, regs::CFG_MAP_OFFSET).at(map, regs::CFG_MAP_STRIDE)
 }
@@ -107,7 +102,6 @@ pub const fn mmio_limit(pair: u8) -> DfReg {
 pub const fn mmio_ctrl(pair: u8) -> DfReg<MMIO_CTRL::Register> {
     DfReg::new(0, regs::MMIO_CTRL_OFFSET).at(pair, regs::MMIO_STRIDE)
 }
-/// I/O rule `pair`.
 pub const fn io_base(pair: u8) -> DfReg<regs::IO_BASE::Register> {
     regs::IO_BASE.at(pair, regs::IO_STRIDE)
 }
@@ -116,7 +110,6 @@ pub const fn io_limit(pair: u8) -> DfReg<IO_LIMIT::Register> {
 }
 pub const VGA_EN: DfReg<VGA_EN::Register> = DfReg::new(0, regs::VGA_EN_OFFSET);
 
-/// The DF2 layout.
 pub enum Df2 {}
 
 impl Version for Df2 {

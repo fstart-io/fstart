@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the IP blocks need to know of the chip they are part of. The
-//! platform's SoCs implement [`Soc`]; the driver never names one.
 use crate::{fch::gpio::Bank, smu::Mailbox};
 
-/// What the IP blocks of a SoC differ in.
 pub trait Soc: 'static {
-    /// Dies of the largest package.
     const MAX_DIES: usize;
-    /// The SMU mailbox of every die.
     const SMU: Mailbox;
-    /// The FCH GPIO bank.
     const GPIO_BANK: &'static Bank;
     /// MMIO bases of the FCH I2C controllers, numbered like the vendor
     /// AmdI2CMasterPei instances ([`crate::fch::i2c`]).

@@ -1,8 +1,3 @@
-//! What each QEMU machine is booted with in its boot tests, and what it must
-//! print: the lines its stages log (`crate::messages`, the arch's), and what
-//! the guests of the boot assets print. They are part of the machine's run
-//! recipe, so a test boots the machine as `fbuild qemu` does.
-
 use crate::facts::VirtMachine;
 use crate::messages::{
     PCI_ROOT_READY, RAMSTAGE_ENTERED, READY, REGION_RO_RECOVERY, REGION_SLOT_A, REGION_SLOT_B,
@@ -41,8 +36,6 @@ fn uefi() -> BootTest {
     BootTest::new("uefi", "uefi").expect(CRABEFI_FINISHED)
 }
 
-/// Multi-processor bring-up with SMM relocation on `cpus` CPUs; `topology`
-/// completes QEMU's `-smp` value.
 fn smm(name: &str, cpus: u32, topology: &str) -> BootTest {
     BootTest::new(name, "halt")
         .smp(format!("{cpus}{topology}"))
@@ -102,7 +95,6 @@ fn q35_slot_tests() -> Vec<BootTest> {
             test
         };
 
-        // RO/A/B intact: boots slot A to the halt payload.
         let mut intact = with_mode(
             BootTest::new(&format!("ro-ab-slot-a{suffix}"), "halt")
                 .option("layout", "ro-a-b")
@@ -117,7 +109,6 @@ fn q35_slot_tests() -> Vec<BootTest> {
         }
         tests.push(intact);
 
-        // RO/A/B slot A stage corrupted (Root intact): boots slot B.
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-slot-b-stage-corrupt{suffix}"), "halt")
                 .option("layout", "ro-a-b")
@@ -128,7 +119,6 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(REGION_RO_RECOVERY),
         ));
 
-        // RO/A/B slot A Root corrupted: boots slot B.
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-slot-b-root-corrupt{suffix}"), "halt")
                 .option("layout", "ro-a-b")
@@ -139,7 +129,6 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(REGION_RO_RECOVERY),
         ));
 
-        // RO/A/B both slots damaged: continues in RO as recovery.
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-ro-recovery{suffix}"), "halt")
                 .option("layout", "ro-a-b")
@@ -152,7 +141,6 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(REGION_SLOT_B),
         ));
 
-        // RO/A slot A damaged: continues in RO as recovery.
         tests.push(with_mode(
             BootTest::new(&format!("ro-a-ro-recovery{suffix}"), "halt")
                 .option("layout", "ro-a")
@@ -204,7 +192,6 @@ fn q35_slot_tests() -> Vec<BootTest> {
             );
         }
 
-        // RO/A/B UEFI payload intact: reaches CrabEFI from slot A.
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-uefi{suffix}"), "uefi")
                 .option("layout", "ro-a-b")

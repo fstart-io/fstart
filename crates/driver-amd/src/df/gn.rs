@@ -1,16 +1,4 @@
-//! Milan (GN) fabric init: the Rome sequence with the GN deltas of
-//! AmdFabricSspPei 1.0.0.G (SOC_DF §3.6):
-//!
-//! - clock gating F0x3F0 low nibble cleared when performance tracing is off
-//!   (PCD 0x196);
-//! - no F4xC8 write (it is skipped for the GN logical family);
-//! - PIE RAS status only logged, F0x3F8 bit 3 = `!PCD 0x41`;
-//! - a multi-region scrubber (`ffd02151`, DC): the socket's DRAM rules are
-//!   merged into at most four regions and programmed into F6x40/44/48/4C
-//!   +16·k, with the sequential-scrub mode from the interleave;
-//! - Misc: F5xF8 bit 10.
-//!
-//! Order: clock gating → CS → PIE RAS → scrubber → misc.
+//! Milan (GN) fabric init (AmdFabricSspPei 1.0.0.G, SOC_DF §3.6).
 
 use fstart_pci::ConfigRegionAccess;
 use heapless::Vec;
@@ -93,7 +81,6 @@ pub fn init<P: ConfigRegionAccess + Clone>(
     }
 }
 
-/// The two regions touch, directly or across the MMIO hole.
 fn joinable(a: &DramRule, b: &DramRule, hole: Option<u64>) -> bool {
     let (lo, hi) = if b.base < a.base { (b, a) } else { (a, b) };
     lo.end == hi.base || (hi.base == 1 << 32 && hole == Some(lo.end))
@@ -223,7 +210,6 @@ pub fn interleave_mode(regions: &[DramRule]) -> u8 {
     }
 }
 
-/// SeqScrubMode from the interleave mode.
 pub const fn seq_scrub_mode(mode: u8) -> u8 {
     match mode {
         0 | 1 => 2,
@@ -232,7 +218,6 @@ pub const fn seq_scrub_mode(mode: u8) -> u8 {
     }
 }
 
-/// Register `reg` of scrubber region `k`.
 fn at<R: tock_registers::RegisterLongName>(k: usize, reg: DfReg<R>) -> DfReg<R> {
     reg.at(k as u8, v3::SCRUB_REGION_STRIDE)
 }
@@ -332,7 +317,6 @@ mod tests {
             rule(18 * GIB, 34 * GIB, 2, 0xC, false),
             rule(34 * GIB, 50 * GIB, 4, 0xC, false),
             rule(50 * GIB, 66 * GIB, 6, 0xC, false),
-            // Socket 1 and a non-CS rule are not this socket's.
             rule(66 * GIB, 82 * GIB, 0x20, 0xC, false),
         ];
         let r = scrub_regions(&rules, 0, Some(2 * GIB), None);
@@ -357,8 +341,6 @@ mod tests {
         let rules: std::vec::Vec<_> = (0..6u64)
             .map(|k| rule(k * GIB, (k + 1) * GIB, k as u16, 0x5, false))
             .collect();
-        // Pass 1 does not merge (8-channel interleave); pass 3 merges
-        // backward down to four.
         let r = scrub_regions(&rules, 0, None, None);
         assert_eq!(r.len(), 4);
         assert_eq!((r[0].base, r[0].end, r[0].channel_interleave), (0, GIB, 5));
@@ -366,7 +348,6 @@ mod tests {
             (r[3].base, r[3].end, r[3].channel_interleave),
             (3 * GIB, 6 * GIB, 0)
         );
-        // A policy count forces forward merges first.
         let r = scrub_regions(&rules, 0, None, Some(1));
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].base, r[0].end), (0, 6 * GIB));

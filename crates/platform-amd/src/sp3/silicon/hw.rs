@@ -1,5 +1,3 @@
-//! The PCIe ECAM window of the SP3 generations.
-
 use fstart_arch::x86::cpu::amd::msr::{MMIO_CFG_BASE, MmioCfgBase};
 use fstart_arch::x86::cpu::msr::MsrAccess;
 
@@ -23,8 +21,6 @@ pub fn enable_ecam(generation: Generation) -> PciRootInfo {
     pci
 }
 
-/// The PCI segment `generation`'s ECAM window decodes: what the allocator,
-/// the MCFG, the DSDT and the payload all use.
 pub fn segment(generation: Generation) -> PciRootInfo {
     let (ecam_base, buses) = generation.ecam();
     PciRootInfo {

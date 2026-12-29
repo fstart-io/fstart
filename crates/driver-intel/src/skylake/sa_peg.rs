@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native PEG pre-memory services, not PCI resource allocation or memory init.
-//!
-//! Port of coreboot soc/intel/skylake/romstage/sa_pre_mem_native.c:358–439,
-//! 690–1348,1373–1573; SHA256
-//! 27e7566c9724ee95db1b69db040a64b5211a8460eb789b1758f7ebd2cf06a372.
 //! Opaque recipes are source values, never measurements. Native silent poll
 //! exhaustion is fatal here after the source recovery attempts. No rollback of
 //! training/power transitions is claimed. Bus numbers alone are restored.

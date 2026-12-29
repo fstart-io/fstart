@@ -1,10 +1,4 @@
-//! AML Sleep and Stall operations.
-//!
-//! - [`Sleep`] -- suspends execution for the given milliseconds.
-//! - [`Stall`] -- busy-waits for the given microseconds (max 100 us).
-//!
-//! These are commonly used in firmware ACPI methods for device
-//! initialization sequences and power state transitions.
+//! AML `Sleep` (`5B 22`) and `Stall` (`5B 21`) operations.
 
 use acpi_tables::{Aml, AmlSink};
 

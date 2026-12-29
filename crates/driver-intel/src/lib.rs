@@ -43,12 +43,9 @@ pub mod xeon_sp;
 /// Boot condition selected before DRAM initialization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BootPath {
-    /// Ordinary power-on initialization.
     #[default]
     Normal,
-    /// Warm-reset recovery path.
     WarmReset,
-    /// ACPI S3 resume path.
     S3Resume,
 }
 

@@ -75,7 +75,6 @@ pub(super) mod map {
         Ok(())
     }
 
-    /// Map what the root complexes decode.
     pub fn add_pcie(mmu: &mut Mmu, roots: [RootComplex; ROOT_COUNT]) -> Result<(), MmuError> {
         for window in roots.into_iter().flat_map(RootComplex::decoded) {
             // SAFETY: nothing has touched PCIe yet.

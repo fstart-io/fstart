@@ -1,5 +1,3 @@
-//! Receive-enable training: center DQS high, walk back into preamble,
-//! find its rising edge, then distribute delay between IO latency and PI.
 use super::{
     centering::restore_dq,
     change_margin::set_rx,

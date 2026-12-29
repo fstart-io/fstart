@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD PSP firmware TPM (fTPM) Command Response Buffer (CRB) setup.
-//!
-//! The PSP exposes a CRB register block `0xA0` bytes before the C2P mailbox
-//! (`PSP_BAR + 0x104D0`, control area at `+0x40` = `PSP_BAR + 0x10510`) backed
-//! by two 16 KiB DRAM command/response buffers in reserved memory. ACPI
-//! advertises it with `TPM2` Start Method 2 (`AcpiStart`) and a `MSFT0101`
-//! device whose `_CRS` covers the DRAM buffers and whose `_DSM`
-//! (`6bbf6cab-5463-4714-b7cd-f0203c0368d4`) returns success for function 1.
+//! AMD PSP fTPM CRB driver (PSP_BAR + 0x104D0, two 16 KiB DRAM buffers).
 
 use core::sync::atomic::{Ordering, fence};
 
@@ -34,27 +27,19 @@ pub const CAP_TPM_SUPPORTED: u32 = 1 << 0;
 pub const CAP_REQ_FACTORY_RESET: u32 = 1 << 1;
 pub const CAP_NEED_RECOVER: u32 = 1 << 2;
 
-/// Initialization failures for the PSP fTPM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitError {
-    /// PSP `QueryCaps` (0x05) mailbox call failed.
     Mailbox(PspError),
-    /// Supplied DRAM buffer is smaller than `2 * BUFFER_SIZE` or does not end below 4 GiB.
     Buffer,
-    /// PSP CRB registers did not retain the programmed buffer descriptors.
     RegisterMismatch,
 }
 
-/// Where the fTPM's registers and buffers are, for ACPI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resources {
-    /// The CRB control area (ACPI `TPM2` control address).
+    /// CRB control area (ACPI `TPM2` control address).
     pub control_area: u64,
-    /// The DRAM command buffer.
     pub cmd_addr: u32,
-    /// The DRAM response buffer.
     pub rsp_addr: u32,
-    /// The size of each buffer in bytes.
     pub buf_size: u32,
 }
 
@@ -118,7 +103,6 @@ impl<T: Timer> Ftpm<T> {
         let (cmd, rsp) = buf.split_at_mut(BUFFER_SIZE);
         let resources = Resources {
             control_area: base + CONTROL_AREA_OFFSET as u64,
-            // Both end below 4 GiB.
             cmd_addr: start as u32,
             rsp_addr: start as u32 + BUFFER_SIZE as u32,
             buf_size: BUFFER_SIZE as u32,
@@ -152,7 +136,6 @@ impl<T: Timer> Ftpm<T> {
         })
     }
 
-    /// Where its registers and buffers are.
     pub const fn resources(&self) -> Resources {
         self.resources
     }
@@ -162,9 +145,7 @@ impl<T: Timer> Ftpm<T> {
         unsafe { &*(self.resources.control_area as *const ControlArea) }
     }
 
-    /// The response the PSP left for a completed command.
     fn response(&self, response: &mut [u8]) -> Result<usize, Error> {
-        // The TPM reports a command it could not process.
         if self.regs().sts.is_set(CtrlSts::TPM_STS) {
             return Err(Error::Protocol);
         }

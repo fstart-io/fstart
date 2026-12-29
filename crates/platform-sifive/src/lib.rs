@@ -1,6 +1,3 @@
-//! SiFive FU740: the single-stage flow from the reset vector to the payload,
-//! as phases a board's `main` calls, and its build plan.
-
 #![no_std]
 
 extern crate ufmt;
@@ -12,7 +9,6 @@ mod config;
 /// `codec` of the same constant, so a stage links only the decoders it uses.
 pub mod compression {
     use fstart_core::Compression;
-    /// The payload's files (kernel, OpenSBI), loaded by the stage.
     pub const PAYLOAD: Compression = Compression::Lz4;
 }
 
@@ -33,11 +29,8 @@ pub use stage::{Clocks, Console, Dram, Fu740, Ready, resume_sbi};
 #[doc(hidden)]
 pub use fstart_stage as stage_runtime;
 
-/// A board built on the FU740. Its configuration is the one both the
-/// firmware and the host build plan read.
 pub trait Fu740Board {
     const CONFIG: &'static Fu740Config;
-    /// The Linux device tree among the payload inputs.
     const DEVICE_TREE: &'static str;
 }
 

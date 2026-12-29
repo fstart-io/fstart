@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix FCH after the console, as hooks for the flow:
-//!
-//! - [`init`], in [`crate::soc::Init::init_fch`] before the board's
-//!   early GPIOs: the vendor's reset tasks, SMBus, the I2C/I3C devices,
-//!   SD, HPET and the SPI BAR; [`espi_link`] after them, the board's eSPI
-//!   link;
-//! - [`usb_before_training`], before MPIO, and [`usb_after_training`],
-//!   after it;
-//! - [`ready_to_boot`], the vendor's ReadyToBoot work (xHCI PME wake routing
-//!   and USB NBIF straps).
 use super::{I2c, Phoenix};
 use crate::soc::Ctx;
 use fstart_driver_amd::{
@@ -27,11 +17,6 @@ fn smn(ctx: &Ctx<'_, Phoenix>) -> Smn<GlobalEcam> {
     ctx.hw.dies[0].smn()
 }
 
-/// Before the board's early GPIOs, as the vendor's reset tasks run before
-/// its GPIO table (which wins a pad both set): tasks 0, 1 and 3 (PM
-/// bits, A-Link index, the board's ACPI I/O and the SMBus decode),
-/// SMBus, the I2C/I3C devices the board uses and their pads, SD off,
-/// HPET and IOAPIC decode, the SPI BAR. Logs `phoenix: SMBus at b00`.
 #[inline]
 pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     let fch = &ctx.hw.fch;
@@ -47,7 +32,6 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     let smbus = fstart_driver_amd::fch::smbus::SMBUS_IO;
     fstart_log::info!("phoenix: SMBus at {}", Hex(smbus.into()));
     if let Some(controllers) = config.i2c {
-        // I2C0-3 on, then each pad pair as the board has it.
         tacoma::power_devices(acpi, tacoma::aoac::I2C, 10000, &mut delay)
             .map_err(|_| "AOAC power")?;
         let buses = controllers.map(|controller| match controller {
@@ -60,8 +44,6 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
         tacoma::power_devices(acpi, [acpimmio::AoacDevice::ESPI], 10000, &mut delay)
             .map_err(|_| "AOAC power")?;
     }
-    // Neither board has a card reader or an eMMC on the FCH's SD
-    // controller, and no table of either vendor's firmware describes one.
     if reset::sd_off(acpi, &mut delay).is_err() {
         fstart_log::warn!("phoenix: SD didn't power off");
     }
@@ -100,9 +82,6 @@ pub fn init(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// After the board's GPIOs (its eSPI pads): the eSPI link to its EC or
-/// Super I/O, if it has one. Logs `phoenix: eSPI link up, slave config
-/// ...`.
 #[inline]
 pub fn espi_link(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     if let Some(link) = &ctx.config.fch.espi {
@@ -143,9 +122,7 @@ fn spi_bar(fch: &impl FchHw) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Before MPIO: the board's xHCIs, USB4 routers and PHYs staged in the
-/// SMU (BIOS-SMU 2Ch, `phoenix: USB staged, n updates`), the functions
-/// it turns off hidden. Its result goes to [`usb_after_training`].
+/// Stage USB controllers in SMU (BIOS-SMU `2Ch`) before MPIO training.
 #[inline]
 pub fn usb_before_training(ctx: &Ctx<'_, Phoenix>) -> Result<usb::Staged, &'static str> {
     let staged = usb::Usb::new(&ctx.config.fch.usb)
@@ -160,10 +137,7 @@ pub fn usb_before_training(ctx: &Ctx<'_, Phoenix>) -> Result<usb::Staged, &'stat
     Ok(staged)
 }
 
-/// After MPIO trained the links: BIOS-SMU 2Bh starts the controllers.
-/// Afterwards the OS finds the xHCIs (functions 3 and 4 behind the
-/// bridges 8.1 and 8.3) and the USB4 host interfaces (functions 5 and 6
-/// behind 8.3).
+/// Start staged USB controllers (BIOS-SMU `2Bh`) after MPIO training.
 #[inline]
 pub async fn usb_after_training(
     ctx: &Ctx<'_, Phoenix>,
@@ -190,10 +164,6 @@ fn usb_error(error: usb::Error) -> &'static str {
     }
 }
 
-/// The FCH's reference clock outputs (`FCH::MISC::GPPCLKCNTRL`) from the
-/// ports' clock requests: an output a port's line gates runs on request,
-/// the others are off. The register holds every output, so it is written
-/// only when the board states the line of each of `ports`.
 pub fn gpp_clocks(ctx: &Ctx<'_, Phoenix>, ports: &[fstart_driver_amd::dxio::phx::Port]) {
     use fstart_driver_amd::fch::acpimmio::{GppClkMode, set_gpp_clocks};
     let mut modes = [GppClkMode::Off; 7];
@@ -206,10 +176,6 @@ pub fn gpp_clocks(ctx: &Ctx<'_, Phoenix>, ports: &[fstart_driver_amd::dxio::phx:
     set_gpp_clocks(ctx.hw.fch.acpi(), &modes);
 }
 
-/// ReadyToBoot: the xHCIs' PME as wake events on the GPEs the tables'
-/// `\_GPE._L19`/`_L1A` and `_PRW` name (XHC0/XHC1, and XHC3/XHC4 with the
-/// tunnel bridges of a board with a USB4 port), then the USB functions'
-/// NBIF straps.
 #[inline]
 pub fn ready_to_boot(ctx: &Ctx<'_, Phoenix>) -> Result<(), &'static str> {
     late::usb_wake(ctx.hw.fch.acpi(), &ctx.config.fch.usb);

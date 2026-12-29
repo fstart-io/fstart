@@ -2,14 +2,6 @@
 //! Native client package limits, after BIOS_RESET_CPL and before MP startup.
 //! No RAPL disabling, OC mailbox, PSys/PL3/PL4 or server PL2 time programming.
 //! Limit readback is not power telemetry, cooling approval or thermal proof.
-//! Source: common/block/power_limit/power_limit.c, SHA256
-//! a7c05eefc8fa9c5e9e27ebd5985fa80a5d9ffc169d7b69a5e4d640d244ffb44d.
-//! PAIR: common/block/systemagent/systemagent.c, SHA256
-//! 7367a8a814eef9659ac1b790fc47e72a9871334764fb04358f2a5b63976d2c2d.
-//! BIOS completion: common/block/systemagent/systemagent_early.c, SHA256
-//! 2b87db45eabbe90214abc4c37605e36b2710a684604dacade58fa87774956ab1.
-//! Ordering: skylake/systemagent.c, SHA256
-//! 4a8fd0f0f8bc4900077848a9aa0fb9b68e2428f4884264cd4bcefb718d96d683.
 use super::registers::{
     BiosResetComplete, MchPowerLimit, MchRegisters, PowerAwareInterrupts, SaPmControl,
 };

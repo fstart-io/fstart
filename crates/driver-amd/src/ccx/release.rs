@@ -1,20 +1,4 @@
-//! First AP release through the SMU (CCX_SP3 §3.7).
-//!
-//! After reset only the BSP runs. Each further thread is started once by
-//! setting its bit in SMU::PWR::THREAD_ENABLE and sending SMU message 1
-//! (0xAA55AA55); later wakeups use INIT-SIPI. The thread then fetches the
-//! reset vector (BIOS directory entry 0x62's copy), which the platform has
-//! prepared, and reports to it.
-//!
-//! - Naples: one THREAD_ENABLE per die at SMN 0x5a818, on that die's SMN
-//!   and SMU (AmdNbioSmuV9 `LaunchThread`; sp4r2 CCX_ZP §3.5 lead).
-//! - Rome/Milan: one per CCD at 0x30081018 + physical CCD × 0x2000000, on
-//!   the socket's SMN and SMU (SmuV11DxeGN `0x32fc`, decompiler-only).
-//!
-//! The bit is `complex * 8 + core * threads_per_core + thread` with
-//! *logical* complex/core numbers (positions in the APOB 3/3 map; Oxide's
-//! public `ccd.h` describes THREAD_ENABLE the same way); only the CCD uses
-//! the physical ID. A bit that is already set fails (AGESA 0x80000007).
+//! First AP release via SMU::PWR::THREAD_ENABLE and SMU message 1 (CCX_SP3 §3.7).
 
 use fstart_pci::ConfigRegionAccess;
 use heapless::Vec;
@@ -33,7 +17,6 @@ pub const APPLY_KEY: u32 = 0xAA55_AA55;
 
 /// Physical CCD stride of the CCD-local SMN registers.
 pub const CCD_STRIDE: u32 = 0x0200_0000;
-/// Physical CCDs of a socket.
 const CCDS_PER_SOCKET: u8 = 8;
 
 register_bitfields![u32,
@@ -86,7 +69,6 @@ impl SmuPwr {
     }
 }
 
-/// Topology of a Naples die from THREAD_CONFIGURATION.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DieThreads {
     pub complexes: u8,
@@ -108,13 +90,11 @@ impl DieThreads {
     }
 }
 
-/// One thread to start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Launch {
     pub socket: u8,
     /// Naples die; 0 on Rome/Milan.
     pub die: u8,
-    /// THREAD_ENABLE of the die/CCD.
     pub thread_enable: SmnAddr,
     pub bit: u8,
 }
@@ -163,7 +143,6 @@ pub fn naples_order(dies: &[[Option<u32>; 4]]) -> Result<Vec<Launch, MAX_THREADS
             })
         })
     };
-    // At most 2 sockets × 4 dies × 16 threads: fits.
     Ok(topo
         .into_iter()
         .flat_map(|(s, d, t)| per_die(s, d, t))
@@ -175,7 +154,6 @@ pub fn naples_order(dies: &[[Option<u32>; 4]]) -> Result<Vec<Launch, MAX_THREADS
 /// the APOB maps (`maps[socket]`), skipping the BSP (first thread of the
 /// first CCD of socket 0).
 pub fn sp3_order(maps: &[CoreMap]) -> Result<Vec<Launch, MAX_THREADS>, ReleaseError> {
-    // The CCD's registers come from its number.
     if let Some(socket) =
         (maps.iter()).position(|map| map.ccds.iter().any(|ccd| ccd.id >= CCDS_PER_SOCKET))
     {
@@ -207,7 +185,6 @@ pub fn sp3_order(maps: &[CoreMap]) -> Result<Vec<Launch, MAX_THREADS>, ReleaseEr
             })
         })
         .skip(1)
-        // A map larger than any SP3 system is an error, not a panic.
         .try_fold(Vec::new(), |mut v, l| {
             v.push(l).map_err(|l| ReleaseError::BadTopology {
                 socket: l.socket,
@@ -237,16 +214,10 @@ pub fn am4_order(map: &CoreMap) -> Result<Vec<Launch, MAX_THREADS>, ReleaseError
     })
 }
 
-/// Why a launch failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseError {
-    /// The thread's enable bit is already set.
     AlreadyRunning,
-    /// A die reports an impossible topology, or there are too many sockets.
-    BadTopology {
-        socket: u8,
-        die: u8,
-    },
+    BadTopology { socket: u8, die: u8 },
     Smu(SmuError),
 }
 
@@ -343,7 +314,6 @@ mod tests {
                 bit: 1
             }
         );
-        // Core ids are 0, 2, 4..: the bit follows the position, not the id.
         assert_eq!(order[14].bit, 15);
         assert_eq!(order[15].thread_enable, 0x3008_1018 + 6 * CCD_STRIDE);
         assert_eq!(order.last().unwrap().socket, 1);
@@ -356,7 +326,6 @@ mod tests {
 
     #[test]
     fn naples_order_per_die() {
-        // 2 CCX × 4 cores, SMT on die 0; die 1: 2 × 3 cores without SMT.
         let dies = [[Some(0x13), Some(0x112), None, None]];
         let order = naples_order(&dies).unwrap();
         let bad = [[Some(0x13), Some(0xffff_ffff), None, None]];

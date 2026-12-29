@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The NBIO register tables of the ZP die (vendor AmdNbioBaseZPPei), which
-//! Zeppelin (AM4, SP4, SP4r2) and Naples (SP3) are both built from. The
-//! PEIMs run the same tables; what differs is the property word that
-//! selects the conditional records, and one more record on Naples
-//! ([`tables::BASE_NAPLES`]).
+//! ZP die (Zeppelin/Naples) NBIO register tables and property mask.
 use crate::smn::{self, Reg, SmnAddr};
 use crate::table::Op;
 
@@ -71,12 +67,10 @@ impl LegacyEntry {
         Self { property, ..self }
     }
 
-    /// Whether the record applies under the live `property`.
     pub const fn applies(&self, property: u32) -> bool {
         self.property == 0 || self.property & property != 0
     }
 
-    /// The record for [`crate::smn::apply`], without its property.
     pub const fn record(&self) -> Reg {
         match self.op {
             Op::Write(value) => smn::write(self.addr, value),

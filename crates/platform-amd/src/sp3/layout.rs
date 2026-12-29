@@ -1,32 +1,4 @@
-//! The DRAM layout of the reset image and the early region, and where the
-//! firmware sits in the SPI flash (FIRMWARE_IMAGE §1.2a, §2.1, §5; PSP_APOB
-//! §3.6, §3.7).
-//!
-//! The PSP copies BIOS directory entry `0x62` from flash to DRAM and
-//! releases the BSP at its last 16 bytes. On every SP3 donor the copy ends
-//! at `0x7600_0000`; only the start (and size) differs:
-//!
-//! | Donor | flash | size | destination |
-//! |---|---|---|---|
-//! | Naples S8026 v2.02, Rome S8030 v4.04/v4.00, Rome S8026, Rome S8253 | `0xdb0000` | `0x250000` | `0x75db0000` |
-//! | Naples KNPP-D32 1801 (smallest) | `0xde0000` | `0x220000` | `0x75de0000` |
-//! | Milan S8030 v4.04, Milan S8253 v2.03 | `0xce0000` | `0x320000` | `0x75ce0000` |
-//! | Milan S8030 v4.00 | `0xd00000` | `0x300000` | `0x75d00000` |
-//!
-//! fstart links one 3 MiB reset image for every generation ([`RESET`]),
-//! keeping the common image end, in the flash half of each
-//! (`fstart_image_build::amd::halves`), with the FFS and a settings store of
-//! the half's own. The ROM2 window at `0xff00_0000` shows the half the PSP
-//! booted.
-//!
-//! Everything the reset image needs besides its own bytes lives in the
-//! **early region** `[0x7500_0000, 0x75c0_0000)`, below the lowest observed
-//! destination and inside the 16 MiB write-back window the vendor SEC opens
-//! with variable MTRR 7 (`0x7500_0006` / mask `0xffff_ff00_0800`,
-//! instruction-checked in all seven donors, e.g. Rome S8030 `0x75ffefe1`).
-//! That the PSP/ABL leave this DRAM alone is inference: the vendor caches it
-//! from its first instructions, and the only PSP-written x86-visible range is
-//! the APOB at `0x3000_0000` (PSP_APOB §3.5).
+//! SP3 DRAM and SPI flash layout (BIOS directory entry `0x62` ends at `0x7600_0000`; MTRR 7 caches `0x7500_0000..0x7600_0000`).
 
 use crate::layout::{Layout, Region};
 
@@ -127,8 +99,6 @@ pub const FFS_WINDOW: Region = Region::new(
     NVRAM.base - ROM2.base - FFS_OFFSET as u64,
 );
 
-/// Firmware-owned DRAM below the reset image: the page tables, BSS,
-/// heap, stack and store of [`LAYOUT`].
 pub const EARLY_REGION: Region = Region::new(0x7500_0000, 0xc0_0000);
 
 /// Warm-reset-preserved DRAM for CrabEFI's deferred runtime variable journal:
@@ -164,12 +134,8 @@ const _: () = assert!(EARLY_REGION.contains(&LAYOUT.store.unwrap()));
 const _: () =
     assert!(LAYOUT.early.contains(&DEFERRED_BUFFER) && DEFERRED_BUFFER.end() <= RESET.destination);
 
-/// Where RO decodes the stage of a slot: the RAM between BSS and the heap,
-/// and the heap, which RO checks nothing has used yet.
 pub const SLOT_WORKSPACE: Region = Region::new(0x7530_0000, 0x70_0000);
-/// The handoff RO leaves the stage of a slot.
 pub const SLOT_HANDOFF: Region = Region::new(0x75a4_0000, 0x1000);
-/// The code that copies that stage over RO's own.
 pub const SLOT_TRAMPOLINE: Region = Region::new(0x75a4_1000, 0x1000);
 
 const _: () = {

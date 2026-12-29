@@ -1,10 +1,4 @@
-//! User options on the Intel CAR platforms (`fstart_options`). These
-//! boards have no flash settings store: the options live in CMOS RAM, by
-//! key, and every stage reads them without allocating. The chipset drivers
-//! declare their knobs ([`IntelNorthbridgeDriver::KNOBS`],
-//! [`IntelSouthbridgeDriver::KNOBS`]); each stage applies them to its
-//! drivers before their early init, so the bootblock (stolen memory, SATA
-//! mode) and the ramstage (power after a failure, NMIs) agree.
+//! CMOS-backed user options read without allocation before chipset init.
 
 use fstart_driver_intel::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 use fstart_options::Source;
@@ -12,16 +6,12 @@ use fstart_options::cmos::{Cmos, Ram};
 
 pub use crate::facts::OPTION_WINDOW as WINDOW;
 
-/// CMOS RAM bank 0.
 static RAM: fstart_driver_rtc::Cmos = fstart_driver_rtc::Cmos;
 
-/// The options in CMOS.
 pub fn store() -> Cmos<&'static (dyn Ram + Sync)> {
     Cmos::new(WINDOW, &RAM as &(dyn Ram + Sync))
 }
 
-/// The console level, then the chipset's options: what a stage does once
-/// its console is up, before the chipset's early init. Allocates nothing.
 pub fn chipset<N: IntelNorthbridgeDriver, S: IntelSouthbridgeDriver>(
     northbridge: &mut N,
     southbridge: &mut S,
@@ -37,7 +27,6 @@ pub fn chipset<N: IntelNorthbridgeDriver, S: IntelSouthbridgeDriver>(
     southbridge.set_options(options);
 }
 
-/// The console level: the bootblock hands it to postcar.
 fn level(source: &dyn Source) {
     let mut level = fstart_log::max_level();
     fstart_log::option::resolve(&fstart_log::option::KNOBS, source, &mut level, |_| Ok(()));

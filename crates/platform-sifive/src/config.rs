@@ -1,10 +1,7 @@
-//! What a board tells the FU740 flow, readable on the host too.
-
 use fstart_core::description::Range;
 use fstart_driver_sifive::fu740_ddr::{FU740_DRAM_BASE, Fu740DdrConfig};
 use fstart_driver_sifive::fu740_prci::Fu740PrciConfig;
 
-/// FU740 PCIe ECAM aperture.
 pub const FU740_ECAM_BASE: u64 = 0x3000_0000;
 
 /// FU740 device MMIO a UEFI payload maps: CLINT, PLIC, the peripheral block
@@ -17,8 +14,6 @@ pub const FU740_MMIO: [Range; 4] = [
     Range::new(0x6000_0000, 0x2000_0000),
 ];
 
-/// One FU740 board: clocks, DDR, where the FFS sits on the SPI flash and
-/// where the payload goes.
 #[derive(Debug, Clone, Copy)]
 pub struct Fu740Config {
     pub prci: Fu740PrciConfig,

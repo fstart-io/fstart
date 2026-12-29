@@ -1,71 +1,17 @@
-//! Unified Cache-as-RAM (CAR) setup for Intel CPUs.
+//! Unified Cache-as-RAM (CAR) setup for Intel CPUs (dispatched via CPUID).
 //!
-//! Replaces coreboot's four separate CAR implementations (P3, Core2,
-//! Non-Evict, P4 Netburst) with a single assembly sequence that detects
-//! the CPU variant via CPUID at runtime and dispatches accordingly.
-//!
-//! ## IMPORTANT: No stack before CAR is live
-//!
-//! This code runs BEFORE there is any writable memory.  All subroutine
-//! "calls" use `jmp` with a return address in `%esp` — never `call`/`ret`,
-//! which require a stack.  This matches coreboot's approach.
-//!
-//! Pattern:
-//! ```asm
-//!   movl $1f, %esp      // save return address
-//!   jmp  _helper         // jump to subroutine
-//! 1:                      // helper returns here via jmp *%esp
-//! ```
-//!
-//! ## Decision tree (all determined by CPUID at runtime)
-//!
-//! | Feature | P3 (Fam6 <0E) | Core2 (Fam6 0E+) | Atom/NEM | IMC cores/NEM | Netburst (FamF) |
-//! |---|---|---|---|---|---|
-//! | PHYSMASK high | PAE check | leaf 0x80000008 | leaf 0x80000008 | leaf 0x80000008 | PAE fallback |
-//! | INIT IPI | no | yes | yes | yes | yes + SIPI |
-//! | NEM MSR 0x2E0 | no | no | yes | yes | no |
-//! | L2 MSR 0x11E | no | yes | yes | no | CPUID-gated |
-//! | Fill method | rep stosl | rep stosl | per-cacheline + NEM | per-cacheline + NEM | rep stosl |
-//! | check_mtrr | no | no | yes | yes | no |
-//!
-//! "IMC cores" are the Nehalem, Westmere, Sandy Bridge and Ivy Bridge
-//! models with an integrated memory controller. coreboot runs
-//! `car/non-evict` for them (model_2065x, model_206ax) without
-//! `CPU_HAS_L2_ENABLE_MSR`: they have no `BBL_CR_CTL3`.
-//!
-//! ## How this integrates
-//!
-//! The entry asm (`_start32bit`) invokes CAR setup via:
-//! ```asm
-//!   lea 1f, %ebp          // continuation address
-//!   jmp _car_setup
-//! 1:                       // returns here, CAR + stack live
-//! ```
-//!
-//! Postcar never sets up CAR (it only tears it down); only the reset path
-//! references this block, so later stages drop it.
+//! Runs before any writable stack exists: internal helpers return via `jmp *%esp`,
+//! and `_car_setup` returns via `jmp *%ebp`.
 core::arch::global_asm!(
     ".section .text.asm._car_setup, \"ax\"",
     ".code32",
     ".global _car_setup",
-    // =====================================================================
-    // _car_setup — Unified CAR entry point
-    //
-    // Preconditions:  32-bit protected mode, flat segments, NO STACK.
-    // Postconditions: CAR live, %esp = _ecar_stack (stack in CAR).
-    //
-    // Caller must store continuation address in %ebp before jumping here.
-    //
-    // Linker symbols: _car_base, _car_size, _ecar_stack,
-    //                 _rom_mtrr_base, _rom_mtrr_mask
-    // =====================================================================
+    // Preconditions: 32-bit protected mode, flat segments, no stack; %ebp = return addr.
+    // Postconditions: CAR live, %esp = _ecar_stack.
     "_car_setup:",
     // POST 0x21: CAR setup entry.
     "movb $0x21, %al",
     "outb %al, $0x80",
-    // ------------------------------------------------------------------
-    // Phase 0: Detect CPU family/model via CPUID for variant dispatch.
-    // ------------------------------------------------------------------
     "movl $1, %eax",
     "cpuid",
     // Save CPUID signature in %ebx (preserved across all paths).
@@ -104,18 +50,7 @@ core::arch::global_asm!(
     "jge _car_core2",
     // Fall through to P3 for older family 6.
     "jmp _car_p3",
-    // ==================================================================
-    // Subroutines — all return via jmp *%esp (no stack needed).
-    //
-    // Caller convention:
-    //   movl $1f, %esp
-    //   jmp _car_<helper>
-    // 1:
-    //
-    // Clobbers: listed per subroutine.  %ebp and %ebx preserved.
-    // ==================================================================
-
-    // --- clear_fixed_mtrrs: zero all fixed MTRRs ---
+    // Subroutines return via jmp *%esp; %ebp and %ebx preserved.
     // Clobbers: %eax, %ecx, %edx, %esi
     "_car_clear_fixed_mtrrs:",
     // POST 0x50: clearing fixed MTRRs.
@@ -290,11 +225,7 @@ core::arch::global_asm!(
     "btl $12, %eax",
     "jc 1b",
     "jmp *%esp",
-    // ==================================================================
-    // Path: NEM (Non-Evict Mode) — Atom Pineview/Cedarview
-    // ==================================================================
-    // %edi selects the L2 enable MSR until the cache fill reuses it:
-    // 1 on Atom, 0 on the IMC cores that lack BBL_CR_CTL3.
+    // NEM (Non-Evict Mode): %edi = 1 enables L2 MSR 0x11E (Atom), 0 skips it (IMC cores).
     "_car_nem_imc:",
     "xorl %edi, %edi",
     "jmp _car_nem_common",
@@ -432,9 +363,7 @@ core::arch::global_asm!(
     "movb $0x6f, %al",
     "outb %al, $0x80",
     "jmp *%ebp",
-    // ==================================================================
-    // Path: Core2 (family 6, model >= 0x0E)
-    // ==================================================================
+    // Core2 (family 6, model >= 0x0E)
     "_car_core2:",
     // POST 0x65: Core2-style CAR path selected.
     "movb $0x65, %al",
@@ -488,9 +417,7 @@ core::arch::global_asm!(
     "movl $_ecar_stack, %esp",
     "andl $0xFFFFFFF0, %esp",
     "jmp _car_done",
-    // ==================================================================
-    // Path: P3 (family 6, model < 0x0E)
-    // ==================================================================
+    // P3 (family 6, model < 0x0E)
     "_car_p3:",
     // POST 0x66: P6/P3-style CAR path selected.
     "movb $0x66, %al",
@@ -534,9 +461,7 @@ core::arch::global_asm!(
     "movl $_ecar_stack, %esp",
     "andl $0xFFFFFFF0, %esp",
     "jmp _car_done",
-    // ==================================================================
-    // Path: Netburst / P4 (family 0xF)
-    // ==================================================================
+    // Netburst / P4 (family 0xF)
     "_car_netburst:",
     // POST 0x67: NetBurst/P4 CAR path selected.
     "movb $0x67, %al",
@@ -641,10 +566,6 @@ core::arch::global_asm!(
     "cli",
     "4: hlt",
     "jmp 4b",
-    // ==================================================================
-    // Common exit — CAR is live, %esp = stack in CAR.
-    // Return to caller via %ebp (set before jmp _car_setup).
-    // ==================================================================
     "_car_done:",
     // POST 0x6f: CAR setup complete; returning to 32-bit entry.
     "movb $0x6f, %al",
@@ -667,21 +588,4 @@ core::arch::global_asm!(
     options(att_syntax),
 );
 
-// Direct native-client translation has its own provenance and section;
-// it shares the stackless helpers above without changing legacy paths.
 core::arch::global_asm!(include_str!("car_enhanced_nem.S"), options(att_syntax));
-
-// _car_setup is a global_asm label, not an extern "C" function.
-// It MUST be invoked via jmp (not call) because there is no stack
-// before CAR is enabled.  The caller stores a continuation address
-// in %ebp and jumps:
-//
-//     lea post_car, %ebp
-//     jmp _car_setup
-//   post_car:
-//     // CAR is live, %esp = stack, proceed with BSS clear etc.
-//
-// CAR teardown lives in car_teardown.rs — it runs at the start of the
-// *next* stage (ramstage), after the stack has moved to DRAM. It cannot
-// run in the same stage that set up CAR because it destroys the cache
-// backing the current stack and BSS.

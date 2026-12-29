@@ -1,44 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FCH of every Family 17h SoC: Raven/Picasso's Sandstone, the
-//! Taishan of the Zeppelin dies (the die SoC's and Naples') and the Huashan
-//! of the Rome and Milan IODs; and the Tacoma FCH of the Phoenix die
-//! ([`tacoma`]): its pads, UARTs and AOAC devices, its reset tasks and
-//! its USB setup.
-//!
-//! # Access
-//!
-//! Every FCH is reached through one handle, [`FchHw`]: its register spaces
-//! as windows ([`crate::window`]), the same code for FCH 0 of any SoC
-//! ([`Native`]) and for a secondary FCH that the x86 reaches over SMN or
-//! through relocated MMIO. A register is defined once, as an
-//! [`crate::window::At`] in its window: the ACPI MMIO banks
-//! ([`acpimmio`], below) are offsets in [`FchHw::acpi`], the SPI
-//! controller's absolute addresses in [`FchHw::mmio`], the LPC bridge's
-//! offsets in [`FchHw::lpc`]. The access widths are those of the vendor
-//! code: several of these registers have neighbours with side effects.
-//!
-//! ```ignore
-//! fch.acpi().at(PM_DECODE).modify(Decode::CF9::SET);
-//! ```
-//!
-//! # Blocks and tasks
-//!
-//! - **Blocks.** [`acpimmio`] (PM, SMI, MISC and AOAC fields, the PM
-//!   index/data view), [`gpio`], [`lpc`], [`spi`] (and the flash windows,
-//!   [`rom3`]), [`smbus`], [`irq`], [`uart`], [`smi`], [`alink`], [`espi`],
-//!   [`emmc`], [`i2c`]; the ACPI description in [`aml`].
-//! - **Tasks.** [`early`] holds the pre-console setup of the die SoCs;
-//!   [`tasks`] the vendor reset, env and late tasks of the SP3 FCHs
-//!   (FCH_SP3 §2.1–2.2); [`sandstone`], [`taishan`] and [`huashan`] what
-//!   each FCH version does differently; [`multi`] the SP3 secondary FCHs
-//!   (Naples dies 1..7, Rome/Milan socket 1).
-//!
-//! Written from the vendor code of each SoC (the SP3 FCH reports
-//! `FCH_SP3.md` and `fch-contracts.json`, the sp4r2 report `FCH_TAISHAN`,
-//! coreboot's Picasso support) and the public register names of the family
-//! 17h PPRs (55570 for the ACPI-MMIO layout). Task functions take the
-//! hardware as [`FchHw`] and typed policy whose `Default` is the donor
-//! default.
+//! AMD FCH drivers and tasks (Sandstone, Taishan, Huashan, Songshan, Tacoma).
 use crate::smn::Smn;
 use crate::window::{At, ConfigWindow, Mmio, Ports, Reg, SmnWindow, Window};
 use fstart_core::indexed::Indexed;
@@ -94,7 +55,6 @@ const HFP_SPI_BASE: u32 = 0xfec1_1000;
 pub const IOAPIC: u32 = 0xfec0_0000;
 /// The fixed ACPI SCI input, shared by interrupt routing and the FADT/MADT.
 pub const SCI_IRQ: u8 = 9;
-/// The HPET.
 pub const HPET: u32 = 0xfed0_0000;
 /// The HPET's minimum clock tick the vendor firmware's HPET table reports
 /// (AMI SbDxe).
@@ -136,7 +96,6 @@ pub trait FchHw {
     fn acpi(&self) -> &Self::Acpi;
     fn mmio(&self) -> &Self::Mmio;
     fn io(&self) -> &Self::Io;
-    /// The config space of `function`.
     fn config(&self, function: PciAddress) -> Self::Config;
     fn pci(&self) -> &Self::Pci;
     /// Root bus whose host bridge reaches this FCH's die/socket over SMN.
@@ -274,13 +233,10 @@ impl<T: Timer> FchHw for Native<T> {
     }
 }
 
-/// A POST code to the port 80 snoop.
 pub fn post(fch: &impl FchHw, code: u8) {
     fch.io().at(POST_CODE).set(code);
 }
 
-/// A POST code to the port 80 snoop, without an FCH handle: the port is
-/// the same on every SoC.
 pub fn post_native(code: u8) {
     // SAFETY: an I/O port write only.
     unsafe { Ports::new() }.at(POST_CODE).set(code);

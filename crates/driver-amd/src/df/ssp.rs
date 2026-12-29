@@ -1,6 +1,4 @@
 //! SSP and AM4 Data Fabric init (AmdFabricSspPei).
-//!
-//! Order: clock gating → CS → CCM (F4xC8) → PIE RAS → scrubber.
 
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::interfaces::{ReadWriteable, Writeable};
@@ -203,14 +201,10 @@ mod tests {
         init(&df, &t, Revision::SspB0, &Policy::default(), &[mem]);
         assert_eq!(m.get(0, None, 0, 0x3F0), 1);
         assert_eq!(m.get(0, None, 4, 0xC8), 0x0702_0000);
-        // Rate 5 for 256 GiB, capped to 3; enable after the rate.
         assert_eq!(m.get(0, None, 6, 0x44) & 0xF, 3);
         assert_eq!(m.get(0, None, 6, 0x40), 3);
-        // Channel 0 present: controls on, mode 0; channel 3 absent: bits 1:0
-        // cleared, mode kept.
         assert_eq!(m.get(0, Some(0), 6, 0xB8), 0x3);
         assert_eq!(m.get(0, Some(3), 6, 0xB8), 0xC);
-        // SSP-B0 F2x228 on every channel: rate field 0 (capped), bit 24 set.
         assert_eq!(m.get(0, Some(1), 2, 0x228), 0xC1FF_FFFF);
         assert_eq!(m.get(0, Some(7), 2, 0x228), 0x0100_0000);
     }

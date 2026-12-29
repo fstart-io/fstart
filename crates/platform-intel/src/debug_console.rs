@@ -1,23 +1,8 @@
-//! Debug consoles, compiled in with `fbuild --debug`: release images carry
-//! none. In every stage the platform adds the selected ones next to the
-//! board's console (fstart-log's debug consoles), so a board needs no code
-//! for them, even one with no console of its own (`NoConsole`).
-//!
-//! * `--debug ehci`: the EHCI debug port console (`fstart-driver-usbdebug`)
-//!   on the controller selected by the chipset, at a bootstrap BAR until
-//!   the ramstage's PCI allocator places it ([`around_pci_allocation`]).
-//! * `--debug flash-console`: the SPI flash log
-//!   (`fstart-driver-flash-console`, coreboot `CONSOLE_SPI_FLASH`) through
-//!   the ICH SPI controller. The image builder reserves
-//!   [`FLASH_CONSOLE_SIZE`] bytes after the memory cache at the beginning of
-//!   the BIOS region.
-//!
-//! [`FLASH_CONSOLE_SIZE`]: crate::facts::FLASH_CONSOLE_SIZE
-
-/// Add the debug consoles the build selects. ECAM and RCBA must be mapped;
-/// the board's console is already installed. `flash_log` requires page tables
-/// off flash (in DRAM or CAR) and, for XIP bootblock execution, a WP-cached
-/// BIOS window so `XipImage` warming keeps instruction/rodata fetches in cache.
+/// Add the debug consoles the build selects (`--debug ehci`, `--debug flash-console`).
+/// ECAM and RCBA must be mapped and the board's console already installed.
+/// `flash_log` requires page tables off flash (in DRAM or CAR) and, for XIP
+/// bootblock execution, a WP-cached BIOS window so `XipImage` warming keeps
+/// instruction/rodata fetches in cache.
 #[cfg(feature = "bundle")]
 #[cfg_attr(
     not(any(feature = "ehci-console", feature = "flash-console")),

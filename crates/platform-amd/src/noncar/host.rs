@@ -1,20 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The host build of the SoCs made of dies: their [`crate::host::Host`]
-//! data, from the SoC's layout and image ([`HostSoc`]).
 extern crate std;
 use super::DieSoc;
 use crate::host::{Host, STAGE_UNIT, packed};
 
-/// What a die SoC's host build differs in.
 pub trait HostSoc: DieSoc {
-    /// Debug builds don't fit the image.
     const RELEASE_ONLY: bool;
-    /// Where the PSP firmware of a full image comes from.
     const SOURCE: packed::Source;
 }
 
-/// The host data of a board with the die SoC `S` and up to `max_cpus`
-/// CPUs.
 pub fn host<S: HostSoc>(max_cpus: u16) -> Host {
     Host {
         name: <S as crate::soc::Init>::NAME,

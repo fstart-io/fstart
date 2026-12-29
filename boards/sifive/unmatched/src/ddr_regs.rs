@@ -1,13 +1,5 @@
-//! FU740 DDR4 register blob for the HiFive Unmatched board.
-//!
-//! These are opaque "magic values" from SiFive, originally from U-Boot's device
-//! tree source (fu740-hifive-unmatched-a00-ddr.dtsi) and coreboot's ddrregs.c.
-//! They encode DDR4 timing parameters, PHY calibration, DQ/DQS training patterns,
-//! and ODT settings for the specific DDR4 DIMMs on the HiFive Unmatched board.
-//!
-//! The register blob consists of:
-//! - 265 Denali DDR controller registers (HIFIVE_UNMATCHED_DENALI_CTL_000..264)
-//! - 1215 Denali DDR PHY registers (HIFIVE_UNMATCHED_DENALI_PHY_0000..1214)
+//! FU740 DDR4 Denali CTL (265) and PHY (1215) register values from SiFive
+//! (`fu740-hifive-unmatched-a00-ddr.dtsi` / coreboot `ddrregs.c`).
 
 /// Denali DDR controller register values (265 x 32-bit).
 ///

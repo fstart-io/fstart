@@ -29,7 +29,6 @@ const ASK_BYTES: usize = size_of::<Ask>();
 const GUARD: u8 = 0xa5;
 const _: () = assert!(MAX_PORTS * ASK_BYTES <= ANCILLARY_OFFSET);
 const _: () = assert!(ANCILLARY_OFFSET + 4 * super::ancillary::MAX_DWORDS <= DMA_SIZE);
-/// The DMA window: [`DmaBuffer`] of [`DMA_SIZE`] bytes.
 pub type Dma = DmaBuffer;
 pub type CacheSync = unsafe fn(*const u8, usize);
 
@@ -66,7 +65,6 @@ pub struct Config<'a> {
     pub speed: &'a [u32],
 }
 
-/// What the MPIOs do differently.
 pub trait Family {
     /// EXT_ATTRIBUTES is sent for an empty table too, with a null address.
     const SENDS_EMPTY_ATTRIBUTES: bool;
@@ -76,7 +74,6 @@ pub trait Family {
     /// DMA can still be active.
     unsafe fn mailbox(&self, poll: Poll) -> Mailbox;
 }
-/// The MPIO of the RS dies and Phoenix.
 pub struct Rs {
     encoding: mailbox::Encoding,
 }
@@ -94,7 +91,6 @@ impl Default for Rs {
         }
     }
 }
-/// The MPIO of the Brh dies.
 #[derive(Default)]
 pub struct Brh;
 impl Family for Brh {
@@ -309,9 +305,7 @@ impl<F> Prepared<F> {
 // individual links trained. Inspect each returned ASK's low status nibble and
 // actual device visibility.
 
-/// Nothing sent yet.
 pub struct Fresh;
-/// MPIO has the ASKs.
 pub struct Submitted;
 /// MPIO placed the ports: straps go in now, before configure latches them.
 pub struct Mapped;
@@ -349,7 +343,6 @@ pub struct Session<A, F, S> {
     phase: PhantomData<S>,
 }
 
-/// The mailbox and what goes through it, in any phase.
 struct Link<A, F> {
     smn: A,
     mailbox: Mailbox,
@@ -447,7 +440,6 @@ impl<A: SmnAccess, F: Family> Session<A, F, Fresh> {
 }
 
 impl<A, F, S: Returned> Session<A, F, S> {
-    /// The ASKs as MPIO returned them after this phase.
     pub fn asks(&self) -> &[Ask] {
         &self.link.prepared.asks
     }
@@ -562,7 +554,6 @@ impl<A: SmnAccess, F, S> Session<A, F, S> {
             phase: PhantomData,
         }
     }
-    /// SETUP_LINK to the phase `T`, then its ASK snapshot.
     async fn setup_link<T: Returned>(
         mut self,
         timer: &dyn Timer,

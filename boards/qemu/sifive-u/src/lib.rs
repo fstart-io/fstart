@@ -4,7 +4,6 @@
 
 pub mod config;
 
-/// QEMU SiFive U board marker.
 pub struct Board;
 
 pub use config::*;

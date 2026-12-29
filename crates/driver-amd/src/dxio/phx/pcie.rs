@@ -1,22 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The PCIe core and port registers programmed around MPIO's phases on
-//! the Phoenix die. The controller's phases run the first three:
-//!
-//! - `remap`: the bridges' devfns, after map;
-//! - `before_configure`: per board port, equalization, loopback, the
-//!   compliance pass and lane power, and its Data Link Feature straps
-//!   (`dlf_straps`);
-//! - `after_configure`: DPC status, bit 15 of the port's 0x600,
-//!   completion timeout errors ignored;
-//! - [`after_training`], the SoC's once it has the root bridge's buses:
-//!   the cores and trained ports, the clock request lines' routes to the
-//!   ports, the root bridge's bus range and ARI, the bridges' interrupt
-//!   routes and visibility.
-//!
-//! The registers the other dies' sequences share are
-//! [`crate::nbio::pcie`]'s and [`crate::dxio::ports`]'s. The ones below
-//! are those only this die's sequences program; a field without a public
-//! name is named by its bits.
+//! Phoenix PCIe core and port register sequences around MPIO phases.
 use super::{Binding, ClockRequest, MAX_PORTS, NATIVE_DEVFNS, PORTS_PER_WRAPPER, WRAPPERS, strap};
 use crate::dxio::ports::{
     self, CFG_PCIE_CAP, CFG_SLOT_CAP, CFG_SLOT_CTL, CORE_CI_CTL, LC_CTL4, LC_STATE0, LC_TRAIN_CTL,
@@ -153,7 +136,6 @@ register_bitfields![u32,
 
 const CLKREQ_MAP_CNTL: SmnReg<ClkreqMapCntl::Register> = SmnReg::new(0x1128_0190);
 const CLKREQ_MAP_CNTL2: SmnReg<ClkreqMapCntl2::Register> = SmnReg::new(0x1128_019c);
-/// The bridge fields of lines 0-7 and 8-11.
 const CLKREQ_MAP: [Field<u32, ClkreqMapCntl::Register>; 8] = [
     ClkreqMapCntl::LINE0,
     ClkreqMapCntl::LINE1,
@@ -173,7 +155,6 @@ const CLKREQ_MAP2: [Field<u32, ClkreqMapCntl2::Register>; MAX_PORTS - 8] = [
 /// The SMN alias of the FCH's CLK_REQ# registers, a byte per line.
 const FCH_CLKREQ: u32 = 0x02d0_1ef0;
 
-/// Port `local` of `wrapper` in [`crate::nbio::pcie`]'s port numbering.
 const fn port(wrapper: u8, local: u8) -> usize {
     wrapper as usize * pcie::PCIE_PORTS_PER_CORE + local as usize
 }
@@ -272,9 +253,6 @@ pub(super) const fn dlf_straps(b: &Binding) -> [(u8, u16, u32); 3] {
     ]
 }
 
-/// Before configure, on a board port's registers: no EQ bypass, EQ search
-/// mode 0 at 8 and 16 GT/s, loopback waits for every active lane, the
-/// compliance pass allowed, dynamic lane power state 0, unused lanes on.
 pub(super) fn before_configure<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding) {
     let p = port(b.engine.wrapper, b.local);
     for eq in [lc_eq_cntl_8gt(p), lc_eq_cntl_16gt(p)] {
@@ -294,10 +272,7 @@ pub(super) fn before_configure<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding)
         .modify(pcie::LcLinkWidthCntl::LC_TURN_OFF_UNUSED_LANES::CLEAR);
 }
 
-/// After configure: clear a latched DPC trigger on every port of both
-/// cores, bit 15 of 0x600 on the board's ports, and have each core ignore
-/// completion timeout errors. Returns the ports whose DPC had triggered,
-/// as `(wrapper, port)`.
+/// Returns the ports whose DPC had triggered, as `(wrapper, port)`.
 pub(super) fn after_configure<P: ConfigRegionAccess>(
     smn: &Smn<P>,
     bindings: &[Binding],
@@ -335,9 +310,6 @@ pub fn lc_state<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding) -> [u32; 6] {
 /// known; they are left as they come out of reset.
 const GATED_PORTS: [u8; WRAPPERS.len()] = [3, PORTS_PER_WRAPPER];
 
-/// After training: the cores with a board port, every trained port, the
-/// root bridge's bus range (`buses`), ARI, the bridges' interrupt routes
-/// and which bridges PCI sees: the trained ports'.
 pub fn after_training<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding], buses: (u8, u8)) {
     for wrapper in 0..WRAPPERS.len() as u8 {
         if !bindings.iter().any(|b| b.engine.wrapper == wrapper) {
@@ -346,7 +318,6 @@ pub fn after_training<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding],
         let c = usize::from(wrapper);
         smn.reg(pcie::cntl(c))
             .modify(pcie::Cntl::RX_RCB_INVALID_SIZE_DIS::CLEAR + pcie::Cntl::BIT21::SET);
-        // EDB errors not reported.
         smn.reg(pcie::p_cntl(c))
             .modify(pcie::PCntl::P_IGNORE_EDB_ERR::SET + pcie::PCntl::P_ELEC_IDLE_MODE.val(1));
         // The atomic operations, as the controller's straps have them.
@@ -389,8 +360,6 @@ pub fn after_resources<P: ConfigRegionAccess>(
             continue;
         }
         let c = usize::from(wrapper);
-        // The PHY and clocks are power/clock gated dynamically once PCI
-        // enumeration has configured the cores.
         smn.reg(pcie::config_cntl(c))
             .modify(pcie::ConfigCntl::DYN_CLK_LATENCY.val(0xf));
         smn.reg(core_4c0(c)).modify(
@@ -472,7 +441,6 @@ pub fn after_resources<P: ConfigRegionAccess>(
 
 fn port_after_training<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding, bus: u8) {
     let p = port(b.engine.wrapper, b.local);
-    // The requester ID the port sends with: its devfn on the root bus.
     smn.reg(tx_id(p))
         .modify(TX_ID::BUS.val(bus.into()) + TX_ID::DEVFN.val(b.engine.devfn().into()));
     smn.reg(pcie_cap(p))
@@ -517,7 +485,6 @@ fn port_after_training<P: ConfigRegionAccess>(smn: &Smn<P>, b: &Binding, bus: u8
 /// hold every line, so they are written only when the board states the
 /// line of each of its ports ([`ClockRequest`]).
 fn program_clkreq_map<P: ConfigRegionAccess>(smn: &Smn<P>, bindings: &[Binding]) {
-    // The bridge of the trained port on each line.
     let mut port_of: [Option<u8>; MAX_PORTS] = [None; MAX_PORTS];
     let mut taken = [false; MAX_PORTS];
     for b in bindings {
@@ -649,8 +616,6 @@ fn interrupt_routes(devfns: &[u8; 20]) -> [(u8, Route); 20] {
     })
 }
 
-/// Route every bridge's interrupt through the NBIO IOAPIC by the devfns
-/// the remap registers now hold.
 fn route_interrupts<P: ConfigRegionAccess>(smn: &Smn<P>) {
     let devfns = core::array::from_fn(|i| {
         smn.reg(remap_register(i))
@@ -675,9 +640,6 @@ pub const USB4_LC_STATE0: [SmnReg<LC_STATE0::Register>; 2] = [
     SmnReg::new(0x1144_0000 + ports::port::LC_STATE0),
 ];
 
-/// Make the USB4 tunnel bridge `bridge` a hot-plug slot: surprise hot-plug
-/// in a slot that is implemented, with its hot-plug, link state and
-/// presence interrupts on.
 pub fn usb4_hotplug<P: ConfigRegionAccess>(pci: &P, bridge: PciAddress) {
     // SAFETY: dword registers of the root port's PCI Express capability,
     // which the BSP owns before the bus is enumerated.

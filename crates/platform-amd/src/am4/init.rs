@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The AM4 silicon init as the steps of [`Init`]: the FCH's reset tasks,
-//! the fabric, NBIO, SMU and USB, the board's links with the Promontory
-//! chipset behind one of them, the cores, and the vendor's late order.
 use super::psp::Psp;
 use super::{Am4, ECAM, ECAM_BUSES, PACKAGE_AM4};
 use crate::iod::{Variant, cores::Cores};
@@ -26,13 +23,10 @@ use fstart_driver_amd::{
 };
 use fstart_pci::{PciAddress, PciEcam};
 
-/// The DXIO engines of the board's lanes.
 pub type Engines = heapless::Vec<Engine<'static>, MAX_ENGINES>;
 
-/// A board's configuration of its AM4 SoCs, by IP block.
 #[derive(Clone, Copy)]
 pub struct Config {
-    /// The fabric, the NBIO, the cores and the links.
     pub silicon: silicon::Policy,
     pub fch: client::Policy<'static>,
     pub power: super::Power,
@@ -40,33 +34,26 @@ pub struct Config {
     pub chipset: super::Chipset,
 }
 
-/// The steps' context: the socket adds nothing to it.
 pub(super) type Context = silicon::Ctx<()>;
 
-/// The die's handles once its fabric and NBIO are up.
 pub struct Die {
     pub(super) ctx: Context,
     pub(super) nbio: Nbio<Pci>,
-    /// The NBIO's IOAPIC.
     pub(super) ioapic: u32,
     pub(super) smu: Smu,
     pub(super) cores: Cores,
     pub(super) psp: Psp,
 }
 
-/// The die with its links trained.
 pub struct Trained {
     pub(super) die: Die,
     pub(super) ports: TrainedPorts,
 }
 
-/// The die with the chipset and the FCH's environment up.
 pub struct Up {
     pub(super) die: Die,
     pub(super) ports: TrainedPorts,
-    /// The chipset's state, if it runs.
     chipset: Option<fstart_driver_amd::promontory::BootState>,
-    /// The SATA controllers in use.
     sata: client::sata::Active,
     bsp_apic: u8,
 }
@@ -124,7 +111,6 @@ impl<V: Variant> Init for Am4<V> {
         V::SILICON.into()
     }
 
-    /// The SMU, which the FCH's USB needs, then the fabric and the NBIO.
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<Die, &'static str> {
         let config = ctx.config;
         let mut die = Context::new(
@@ -165,8 +151,6 @@ impl<V: Variant> Init for Am4<V> {
         Ok(Trained { die, ports })
     }
 
-    /// The chipset, whose firmware goes over the link just trained, then
-    /// the FCH's environment and the SMU's power table.
     fn init_chipset(
         ctx: &Ctx<'_, Self>,
         Trained { mut die, ports }: Trained,
@@ -206,7 +190,6 @@ impl<V: Variant> Init for Am4<V> {
             [nbio.psp_bar(), None],
             microcode,
         )?;
-        // The flow installed the MTRRs with the memory map.
         Ok(Fam17hCpu::ccx_sequence(V::NAME, threads, ccx::init::start_thread).with_routing())
     }
 

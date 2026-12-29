@@ -81,7 +81,6 @@ pub const fn logical_id(signature: u32) -> Option<LogicalId> {
     })
 }
 
-/// Per-thread policy for [`thread_init`] on Turin (`Brh`).
 pub struct Threads {
     pub name: super::brand::Name,
     pub logical_id: LogicalId,
@@ -89,11 +88,9 @@ pub struct Threads {
     pub patch: Patch<'static>,
     /// C-state I/O base (`PMBASE + 0x13`, i.e. `0x413` or `0x813`).
     pub cstate_io_base: u16,
-    /// Enable CC6 in `CSTATE_CONFIG`.
     pub cc6: bool,
 }
 
-/// The executing Turin thread's topology coordinates for table-scope filtering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thread {
     pub apic_id: u32,
@@ -102,8 +99,6 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// Read the executing thread's x2APIC ID (`CPUID Fn8000_001E_EAX`) and
-    /// `APIC_BASE.BSP`.
     pub fn current(cpu: &(impl MsrAccess + ?Sized), layout: ApicLayout) -> Self {
         Self {
             apic_id: fstart_arch::x86::cpuid(0x8000_001e).0,
@@ -112,7 +107,6 @@ impl Thread {
         }
     }
 
-    /// Table-engine scope predicate using CPUID `8000_0026h` shifts.
     pub const fn in_scope(&self, scope: Scope) -> bool {
         let shift = match scope {
             Scope::Thread => return true,
@@ -126,16 +120,11 @@ impl Thread {
         self.apic_id & mask == 0
     }
 
-    /// First thread of its core.
     pub const fn primary(&self) -> bool {
         self.in_scope(Scope::Core)
     }
 }
 
-/// Apply the S4056 V241 Zen 5 per-thread MSR sequence (reset table,
-/// `TW_CFG.CombineCr0Cd`, WDT disarm, MCAX bank config, NBIO sideband AER +
-/// CS-v2 masks, C-states). Separated from microcode loading so it is
-/// host-testable.
 pub fn init_msrs<M: MsrAccess + ?Sized>(
     cpu: &M,
     id: &LogicalId,
@@ -171,9 +160,6 @@ pub fn init_msrs<M: MsrAccess + ?Sized>(
     mca::mask_by_ip(cpu, &[mca::NBIO_PCIE_SIDEBAND, mca::CS_V2]);
 }
 
-/// Per-thread Zen 5 init callback for [`super::mp::Fam17hCpu`]: apply the
-/// matched microcode patch, then run the S4056 V241 per-thread MSR sequence
-/// ([`init_msrs`]).
 pub fn thread_init(threads: &Threads, msr: &impl MsrAccess) -> bool {
     let thread = Thread::current(msr, threads.layout);
     if thread.primary() {
@@ -271,12 +257,10 @@ impl ApicLayout {
             })
     }
 
-    /// Bit position of the socket field in an x2APIC ID.
     pub const fn socket_shift(self) -> u8 {
         self.socket
     }
 
-    /// Expected IDs in release order for socket 0.
     pub fn expected<const N: usize>(self, map: &CoreMap) -> Option<heapless::Vec<u32, N>> {
         self.expected_for_socket(0, map)
     }
@@ -328,7 +312,6 @@ mod tests {
     const STRIDE: usize = 0x32;
     fn topology() -> [u8; 16 * STRIDE] {
         let mut body = [0xff; 16 * STRIDE];
-        // Twelve fully populated logical CCDs, with sparse physical IDs.
         for (c, physical) in [9, 12, 2, 3, 4, 5, 6, 7, 8, 10, 14, 15]
             .into_iter()
             .enumerate()
@@ -390,7 +373,6 @@ mod tests {
 
         let zen5 = logical_id(0x00b0_0f21).unwrap();
         assert_eq!((zen5.cpu.family, zen5.cpu.revision), (logical::ZEN5, 0x20));
-        // Unlisted Zen 5 stepping maps to the newest row (0x100).
         let unlisted = logical_id(0x00b0_0f99).unwrap();
         assert_eq!(
             (unlisted.cpu.family, unlisted.cpu.revision),
@@ -420,28 +402,22 @@ mod tests {
             .in_scope(Scope::Complex)
         );
 
-        // 2 MCA banks: bank 0 is NBIO (HWID 0x18, type 0), bank 1 is CS v2 (0x2e, type 2).
         let cpu = MsrSpace::new([
-            (0x179, 2),                           // MCG_CAP: 2 banks
-            (0xc000_2004, 0b110), // bank 0 MCA_CONFIG: transparent + deferred supported
-            (0xc000_2005, 0x0018_0000_0000), // bank 0 MCA_IPID: NBIO (0x18, type 0)
-            (0xc000_2014, 0b100), // bank 1 MCA_CONFIG: deferred supported
-            (0xc000_2015, 0x0002_002e_0000_0000), // bank 1 MCA_IPID: CS v2 (0x2e, type 2)
-            (0xc001_0402, 0xff),  // MCA_CTL_MASK_L2: bit 3 cleared for Zen 5
+            (0x179, 2),
+            (0xc000_2004, 0b110),
+            (0xc000_2005, 0x0018_0000_0000),
+            (0xc000_2014, 0b100),
+            (0xc000_2015, 0x0002_002e_0000_0000),
+            (0xc001_0402, 0xff),
             (CSTATE_CONFIG.index(), 0xaa00_0000_0000_0000),
             (CSTATE_BASE_ADDR.index(), 0x5500_0000_0000_0000),
         ]);
         init_msrs(&cpu, &zen5, &bsp, 0x813, true);
         let regs = cpu.into_inner();
-        // HWCR: EffFreqReadOnlyLock | RsmSpCycDis | SmiSpCycDis
         assert_eq!(regs.get(0xc001_0015) & 0x800_6000, 0x800_6000);
-        // MCA_CTL_MASK_LS: bits 25, 10, 9
         assert_eq!(regs.get(0xc001_0400) & 0x200_0600, 0x200_0600);
-        // MCA_CTL_MASK_L2: bit 3 set unconditionally then cleared by Zen 5 guard 0x80000/0x13d
         assert_eq!(regs.get(0xc001_0402), 0xf7);
-        // TW_CFG.CombineCr0Cd
         assert!(TwCfg::COMBINE_CR0_CD.is_set(regs.get(TW_CFG.index())));
-        // C-state base and CC6 config use masked RMW, preserving upper bits.
         assert_eq!(
             regs.get(CSTATE_BASE_ADDR.index()),
             0x5500_0000_0000_0000 | 0x813
@@ -450,11 +426,9 @@ mod tests {
             regs.get(CSTATE_CONFIG.index()),
             0xaa00_0000_0000_0000 | pm::cstate_cfg(true)
         );
-        // MCAX enabled (bit 32) and deferred logged (bit 34) on both banks
         assert_ne!(regs.get(0xc000_2004) & (1 << 32), 0);
         assert_ne!(regs.get(0xc000_2004) & (1 << 34), 0);
         assert_eq!(regs.get(0xc000_2004) & (1 << 33), 0);
-        // NBIO PCIe sideband masked on bank 0, CS v2 bit 1 masked on bank 1.
         assert_ne!(regs.get(0xc001_0400) & (1 << 1), 0);
         assert_ne!(regs.get(0xc001_0401) & (1 << 1), 0);
     }

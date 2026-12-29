@@ -1,21 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Power-cut injection and RO fallback tests over real FFS-built slot images.
-//!
-//! A board runs the RO stage ([`run`]) and the RW journal operations
-//! (`fstart_ffs::slot_state`) boot after boot through: factory TPM
-//! provisioning, install of v2 (security update), its trial, confirmation,
-//! sync and floor advance, install of a broken v3 whose trial is exhausted
-//! and falls back, and install of v4 after that recovery. The flash fails at
-//! the N-th program or erase, for every N, either tearing the operation or
-//! completing it and losing power right after. Every boot after that must:
-//!
-//! - boot a slot RO authenticated, or halt for a documented reason (none is
-//!   expected in the A/B update lifecycle);
-//! - never lower the TPM floor;
-//! - never boot the exhausted v3 again once its failure was recorded, nor
-//!   more often than its trial budget;
-//! - and the lifecycle must still finish: v4 confirmed, floor at v4's
-//!   security version.
 
 use super::super::tests::{build_slot_image, verification_key};
 use super::*;

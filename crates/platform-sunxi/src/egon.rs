@@ -1,8 +1,5 @@
-//! Allwinner eGON boot header support for the A20 MMC boot flow.
-
 /// eGON checksum sentinel replaced by image assembly.
 pub const EGON_STAMP_CHECKSUM: u32 = 0x5F0A_6C39;
-/// eGON boot-header magic.
 pub const EGON_MAGIC: [u8; 8] = *b"eGON.BT0";
 
 /// Allwinner eGON.BT0 header, excluding the preceding branch instruction.
@@ -61,10 +58,8 @@ pub enum BootDevice {
     Unknown(u8),
 }
 
-/// Size of the branch instruction preceding [`EgonHead`] in SRAM.
 const HEAD_JUMP_BYTES: usize = 4;
 
-/// Read the BROM boot-medium byte from an in-SRAM eGON header.
 #[inline]
 pub fn boot_media_at(sram_base: usize) -> u8 {
     let offset = HEAD_JUMP_BYTES + core::mem::offset_of!(EgonHead, boot_media);
@@ -72,7 +67,6 @@ pub fn boot_media_at(sram_base: usize) -> u8 {
     unsafe { fstart_core::mmio::read8((sram_base + offset) as *const u8) }
 }
 
-/// Decode the BROM boot device from an in-SRAM eGON header.
 pub fn boot_device_at(sram_base: usize) -> BootDevice {
     let base = HEAD_JUMP_BYTES + core::mem::offset_of!(EgonHead, magic);
     let magic: [u8; 8] = core::array::from_fn(|i| {
@@ -94,7 +88,6 @@ pub fn boot_device_at(sram_base: usize) -> BootDevice {
     }
 }
 
-/// Read the total FFS image size from the in-SRAM eGON header.
 #[inline]
 pub fn ffs_total_size_at(sram_base: usize) -> u32 {
     let offset = HEAD_JUMP_BYTES + core::mem::offset_of!(EgonHead, ffs_total_size);

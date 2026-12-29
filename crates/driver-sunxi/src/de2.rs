@@ -1,9 +1,4 @@
-//! Allwinner DE2 Display Engine mixer driver.
-//!
-//! Configures a single linear XRGB8888 UI framebuffer plane feeding a TCON
-//! pipeline. Reusable across H3, H5, A64, and D1 (DE2 at `0x0500_0000`).
-//!
-//! Reference: U-Boot `drivers/video/sunxi/sunxi_de2.c`.
+//! Allwinner DE2 Display Engine mixer driver (U-Boot `sunxi_de2.c`).
 
 use fstart_core::mmio::{MmioReadWrite, write32};
 use tock_registers::interfaces::{Readable, Writeable};
@@ -119,7 +114,6 @@ const DE2_DISABLE_UNIT_OFFSETS: [usize; 11] = [
     0xb0000, // DCSC
 ];
 
-/// Allwinner DE2 mixer handle.
 pub struct SunxiDe2 {
     /// Base address of the DE2 register space (`0x0100_0000` on H3/H5, `0x0500_0000` on D1).
     base: usize,
@@ -144,7 +138,6 @@ impl SunxiDe2 {
         }
     }
 
-    /// Configure the mixer for a single linear 32-bpp XRGB8888 framebuffer.
     pub fn set_mode_xrgb8888(&self, width: u16, height: u16, fb_addr: u64) {
         let mux_base = self.base + if self.mux == 0 { 0x10_0000 } else { 0x20_0000 };
         let size = ((u32::from(height) - 1) << 16) | (u32::from(width) - 1);
@@ -171,7 +164,6 @@ impl SunxiDe2 {
         glb.dbuff.set(1);
         glb.size.set(size);
 
-        // Zero channels 0..4 and the blender block before configuring channel 1.
         for ch in 0..4usize {
             let ch_base = mux_base + 0x2000 + ch * 0x1000;
             let words = if ch == 0 { 0xe0 / 4 } else { 0x8c / 4 };
@@ -197,13 +189,11 @@ impl SunxiDe2 {
         bld.pipe0_fcolor.set(0xff00_0000);
         bld.pipe0_insize.set(size);
 
-        // Disable scalers, contrast/color enhancers, and CSC.
         for &off in &DE2_DISABLE_UNIT_OFFSETS {
             // SAFETY: Valid DE2 sub-unit control register at offset 0.
             unsafe { write32((mux_base + off) as *mut u32, 0) };
         }
 
-        // Configure UI channel 1 overlay 0 as XRGB8888 linear framebuffer.
         ui1.attr.set(1 | (DE2_FORMAT_XRGB_8888 << 8));
         ui1.size.set(size);
         ui1.coord.set(0);
@@ -212,7 +202,6 @@ impl SunxiDe2 {
         ui1.top_haddr.set(((fb_addr >> 32) & 0xff) as u32);
         ui1.ovl_size.set(size);
 
-        // Commit double-buffered registers.
         glb.dbuff.set(1);
     }
 }

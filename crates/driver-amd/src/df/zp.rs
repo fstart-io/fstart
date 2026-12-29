@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Data Fabric init of the ZP die (Zeppelin, Naples): the vendor
-//! AmdFabricZpPei/Dxe and the MMIO/IO distribution of AmdSocSp4ZpPei (sp4r2
-//! reports DF_ZP and SOC_DISPATCH; the SP3 SOC_DF §3.6 "= SP4"). Each die
-//! has its own DF node; what AGESA calls a broadcast access is a direct
-//! access repeated on every die. The single-socket MMIO/IO distribution is
-//! the [`super::plan`] ZP split ([`route_resources`]).
-//!
-//! Per die, in order: [`early_init`] (clock gating, CS, CCM, IOMS, PIE
-//! RAS), [`scrub_init`], then at DXE entry [`late_init`] (PIE power
-//! management); ReadyToBoot is [`disable_ext_cfg`].
+//! ZP (Zeppelin, Naples) Data Fabric init (AmdFabricZpPei/Dxe, AmdSocSp4ZpPei).
 use super::{
     Df, DfReg, Die, Version, map,
     plan::{self, Input, Plan, PlanError, Policy},
@@ -52,7 +43,6 @@ register_bitfields![u32,
     ClkGateDc [IOMS OFFSET(0) NUMBITS(1) []]
 ];
 
-// Function 0
 const F2_CS_CFG_68: DfReg = DfReg::new(2, 0x068);
 const F2_CS_CFG_6C: DfReg = DfReg::new(2, 0x06c);
 const F3_IOMS_04C: DfReg<Ioms04c::Register> = DfReg::new(3, 0x04c);
@@ -149,7 +139,6 @@ pub fn route_resources<S: Soc, P: ConfigRegionAccess + Copy>(
     Ok(plan)
 }
 
-/// Route the legacy VGA ranges to the IOMS `fabric_id` on every die.
 pub fn route_vga<S: Soc, P: ConfigRegionAccess + Copy>(dies: &[Die<S, P>], fabric_id: u16) {
     program::vga::<Df2, _>(&nodes(dies), fabric_id);
 }
@@ -193,10 +182,8 @@ fn clock_gating(df: &Df<impl ConfigRegionAccess>, single_die: bool) {
 
 /// The vendor CS, CCM and IOMS settings; their meaning isn't known.
 fn ccm_ioms_init(df: &Df<impl ConfigRegionAccess>, rev_a0: bool) {
-    // CS
     df.reg(F2_CS_CFG_68).set(0x0006_5019);
     df.reg(F2_CS_CFG_6C).set(0x1004_0611);
-    // CCM
     for instance in [INST_CCM0, INST_CCM1] {
         df.instance(F4_CCM_0C4, instance).set(0x0002_0001);
     }
@@ -208,7 +195,6 @@ fn ccm_ioms_init(df: &Df<impl ConfigRegionAccess>, rev_a0: bool) {
             .modify(Ccm104::B28::SET + Ccm104::B5.val(rev_a0.into()));
         df.instance(F3_CCM_108, instance).modify(Ccm108::B6::SET);
     }
-    // IOMS
     df.instance(F3_IOMS_04C, INST_IOMS).modify(Ioms04c::B5::SET);
     df.instance(F3_IOMS_300, INST_IOMS).modify(Ioms300::B8::SET);
     df.instance(F4_CFG_0C0, INST_IOMS)
@@ -260,7 +246,6 @@ fn scrub_dram_size(df: &Df<impl ConfigRegionAccess>, socket: u8, die: u8) -> u64
     for i in 0..2 {
         let dram_base = df.instance(v2::dram_base(i), INST_CS_DRAM_MAP).extract();
         let dram_limit = df.instance(v2::dram_limit(i), INST_CS_DRAM_MAP).extract();
-        // The destination is the socket's die.
         if !dram_base.matches_all(DRAM_BASE::VALID::SET + DRAM_BASE::HOLE_EN::SET)
             || dram_limit.read(DRAM_LIMIT::DST_DIE) != u32::from(socket << 2 | die)
         {
@@ -485,20 +470,16 @@ mod tests {
                 (17 * GIB, 33 * GIB, 1),
             ]
         );
-        // The scrubber's map (instance 5) doesn't count.
         space
             .regs
             .borrow_mut()
             .insert((0, 0x120, Some(INST_CS_DRAM_MAP)), 1);
         assert_eq!(die_memory(&space.df()).unwrap().len(), 4);
-        // A later pair interleaving dies: one domain.
         set(0x170, (40 * 4) << 12 | 1);
         set(0x174, (41 * 4 - 1) << 12 | 1 << 10);
         assert_eq!(die_memory(&space.df()), None);
     }
 
-    /// Four dies of one socket (an SP3 Naples), through the system's
-    /// fabric.
     fn naples() -> (
         crate::df::model::DfModel,
         std::vec::Vec<crate::df::topology::Node>,
@@ -532,7 +513,6 @@ mod tests {
             let present = if n.die == 1 { 0b10 } else { 0 };
             scrub_init(df, (n.socket, n.die), present, &policy);
         }
-        // 4 dies: per-instance clock gating including IOMS (gate clear).
         assert_eq!(m.get(3, Some(18), 0, 0x3F0), 1);
         assert_eq!(m.get(2, Some(4), 0, 0x3F0), 1);
         assert_eq!(m.get(0, Some(2), 3, 0x104), 0x1000_0000);
@@ -542,7 +522,6 @@ mod tests {
         assert_eq!(m.get(1, Some(1), 6, 0x58), 1);
         assert_eq!(m.get(1, None, 6, 0x4C) & 0xF, 7);
         assert_eq!(m.get(1, None, 6, 0x48), 1);
-        // Die 0 has no DRAM: scrubber untouched.
         assert_eq!(m.get(0, None, 6, 0x48), 0);
     }
 
@@ -555,7 +534,6 @@ mod tests {
             let policy = FabricPolicy::default();
             late_init(df, (4, 1), (Revision::ZpB1, Package::Sp3), false, &policy);
         }
-        // B1 with 4 dies: bit 12 clear, 13 and 14 set.
         assert_eq!(m.get(2, None, 5, 0x300), 0x6000);
         assert_eq!(m.get(2, None, 5, 0x358), 0x80E0_E0E0);
         assert_eq!(m.get(2, None, 5, 0x304), 0x7C0);

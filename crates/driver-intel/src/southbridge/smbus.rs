@@ -1,12 +1,4 @@
 //! Intel I801 SMBus host controller driver.
-//!
-//! Implements byte- and word-level SMBus transactions over the I801
-//! controller found in ICH7, ICH9, NM10, and PCH southbridges.
-//!
-//! The controller is accessed via legacy x86 I/O ports at a base address
-//! programmed into PCI function 1F:3. The standard ICH7 base is `0x0400`.
-//!
-//! Ported from coreboot `src/southbridge/intel/common/smbus.c`.
 
 use fstart_core::pio::PioRegister;
 use fstart_core::pio_register_structs;
@@ -78,19 +70,11 @@ fn idle_control(control: u8) -> bool {
     control != u8::MAX && control & (HSTCTL::KILL::SET.value | HSTCTL::INTREN::SET.value) == 0
 }
 
-// ---------------------------------------------------------------------------
-// Timeout (spin-loop iterations)
-// ---------------------------------------------------------------------------
-
 const SMBUS_TIMEOUT: u32 = 10_000_000;
 
 /// Maximum data bytes in one SMBus block transfer (SMBus 2.0 limit). The
 /// transfer additionally carries the device's count byte.
 pub const SMBUS_BLOCK_MAXLEN: usize = 32;
-
-// ---------------------------------------------------------------------------
-// Address encoding
-// ---------------------------------------------------------------------------
 
 #[inline]
 const fn xmit_read(addr: u8) -> u8 {
@@ -112,15 +96,6 @@ enum BlockMode {
     I2cRead,
 }
 
-// ---------------------------------------------------------------------------
-// Driver
-// ---------------------------------------------------------------------------
-
-/// Intel I801 SMBus host controller.
-///
-/// Holds the I/O port base address and provides byte/word read/write
-/// transactions. Constructed via [`I801SmBus::new`] (known base) or
-/// [`I801SmBus::enable_on_i801`] (auto-configure via PCI config space).
 pub struct I801SmBus {
     base: u16,
     /// Config-space coordinates of the controller, when known. Used to
@@ -134,7 +109,6 @@ unsafe impl Send for I801SmBus {}
 unsafe impl Sync for I801SmBus {}
 
 impl I801SmBus {
-    /// Create a driver with a known I/O base.
     pub const fn new(base: u16) -> Self {
         Self { base, bdf: None }
     }
@@ -298,7 +272,6 @@ impl I801SmBus {
         let _ = why;
     }
 
-    /// Spin until the host controller is not busy.
     fn wait_not_busy(&self) -> Result<(), ServiceError> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
@@ -331,8 +304,6 @@ impl I801SmBus {
         Err(ServiceError::HardwareError)
     }
 
-    /// Set up the command, wait for not-busy, clear status, write
-    /// the control and address registers.
     fn setup_command(
         &self,
         ctrl: FieldValue<u8, HSTCTL::Register>,
@@ -350,13 +321,11 @@ impl I801SmBus {
         Ok(())
     }
 
-    /// Start the transaction and wait for completion.
     fn execute_and_complete(&self) -> Result<(), ServiceError> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let regs = self.regs();
             regs.control().modify(HSTCTL::START::SET);
-            // Wait for the controller to signal activity.
             let mut loops = SMBUS_TIMEOUT;
             loop {
                 let snapshot = regs.status().extract();
@@ -394,7 +363,6 @@ impl I801SmBus {
         Err(ServiceError::HardwareError)
     }
 
-    /// Read a byte via I801_BYTE_DATA command.
     pub fn read_byte_data(&self, addr: u8, cmd: u8) -> Result<u8, ServiceError> {
         self.setup_command(HSTCTL::TYPE::ByteData, xmit_read(addr))?;
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -413,7 +381,6 @@ impl I801SmBus {
         Err(ServiceError::HardwareError)
     }
 
-    /// Write a byte via I801_BYTE_DATA command.
     pub fn write_byte_data(&self, addr: u8, cmd: u8, val: u8) -> Result<(), ServiceError> {
         self.setup_command(HSTCTL::TYPE::ByteData, xmit_write(addr))?;
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -425,7 +392,6 @@ impl I801SmBus {
         self.execute_and_complete()
     }
 
-    /// Read a 16-bit word via I801_WORD_DATA command.
     pub fn read_word_data(&self, addr: u8, cmd: u8) -> Result<u16, ServiceError> {
         self.setup_command(HSTCTL::TYPE::WordData, xmit_read(addr))?;
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -642,7 +608,6 @@ impl I801SmBus {
         Err(ServiceError::HardwareError)
     }
 
-    /// Write a 16-bit word via I801_WORD_DATA command.
     pub fn write_word_data(&self, addr: u8, cmd: u8, val: u16) -> Result<(), ServiceError> {
         self.setup_command(HSTCTL::TYPE::WordData, xmit_write(addr))?;
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]

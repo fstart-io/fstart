@@ -1,5 +1,4 @@
 //! Read/write timing training and cached-training replay (coreboot
-//! `raminit.c`: the memory test patterns through `ram_training()`).
 
 use super::*;
 
@@ -12,7 +11,6 @@ enum State {
     Complete,
 }
 
-/// coreboot `seed1`.
 const SEED1: [u32; 0x18] = [
     0x3a9d_5ab5,
     0x576c_b65b,
@@ -62,7 +60,6 @@ fn get_etalon2(flip: bool, addr: u32) -> u32 {
     ret
 }
 
-/// coreboot `get_seed2()`.
 fn get_seed2(a: usize, b: bool) -> u32 {
     const SEED2: [u32; 5] = [
         0x5555_5555,
@@ -75,7 +72,6 @@ fn get_seed2(a: usize, b: bool) -> u32 {
     if b { !r } else { r }
 }
 
-/// coreboot `make_shift()`.
 fn make_shift(comp2: u32, comp5: usize, x: u32) -> u32 {
     const SEED3: [u8; 32] = [
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x1c, 0x3c, 0x18, 0x38,
@@ -155,12 +151,10 @@ fn flush_cache(start: u32, size: u32) {
     }
 }
 
-/// coreboot `clear_errors()`.
 fn clear_errors() {
     northbridge().write8(0xc0, 0x01);
 }
 
-/// coreboot `write_testing()`.
 fn write_testing(totalrank: u32, flip: bool) {
     let base = totalrank << 28;
     let mut nwrites = 0;
@@ -206,7 +200,6 @@ fn check_testing(total_rank: u32, flip: bool) -> u8 {
     failmask
 }
 
-/// coreboot `write_testing_type2()`.
 fn write_testing_type2(totalrank: u32, region: u32, block: u32, flip: bool) {
     for i in 0..2048u32 {
         write32p(
@@ -389,7 +382,6 @@ impl Raminit<'_> {
         );
     }
 
-    /// coreboot `train_ram_at_178()`.
     #[expect(
         clippy::too_many_arguments,
         reason = "the rank under training and its timing bounds"
@@ -548,7 +540,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `set_10b()`.
     pub(super) fn set_10b(&mut self, val: u8) {
         if self.read_1d0(0x10b, 6) == u16::from(val) {
             return;
@@ -597,7 +588,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `try_timing_offsets()`.
     fn try_timing_offsets(&mut self, channel: usize, slot: usize, rank: usize, totalrank: u32) {
         let mut count = [0u16; 8];
         let mut state = [State::BeforeUsable; 8];
@@ -670,7 +660,6 @@ impl Raminit<'_> {
         }
     }
 
-    /// coreboot `choose_training()`.
     fn choose_training(
         &self,
         channel: usize,
@@ -748,7 +737,6 @@ impl Raminit<'_> {
         result
     }
 
-    /// coreboot `choose_reg178()`.
     fn choose_reg178(&mut self, timings: &[TimingBounds; 64]) -> u8 {
         const STANDARD_MIN_MARGIN: u16 = 5;
         let clock = usize::from(self.info.clock_speed_index);
@@ -947,7 +935,6 @@ impl Raminit<'_> {
         ok
     }
 
-    /// coreboot `do_ram_training()`.
     fn do_ram_training(&mut self, timings: &mut [TimingBounds; 64]) {
         self.write_1d0(2, 0x142, 3, 1);
         let saved_243 = [self.mch.read8(0x243), self.mch.read8(0x643)];
@@ -1082,7 +1069,6 @@ impl Raminit<'_> {
         self.info.training.reg178_center = reg178_center;
     }
 
-    /// coreboot `ram_training()`.
     pub(super) fn ram_training(
         &mut self,
         timings: &mut [TimingBounds; 64],
@@ -1107,7 +1093,6 @@ impl Raminit<'_> {
         Ok(())
     }
 
-    /// coreboot `get_max_timing()`.
     pub(super) fn get_max_timing(&mut self, channel: usize) -> u16 {
         if self.mch.read8(0x2ca8) >> 2 < 1 {
             return 384;

@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FCH's I2C controllers for the DSDT, with the devices a board wires
-//! to them ([`crate::board::i2c`]).
 
 extern crate alloc;
 
@@ -13,21 +11,14 @@ use fstart_driver_amd::fch::{self, gpio::Trigger, i2c::Speed};
 
 use crate::board::i2c::{AcpiId, Bus, Device, GpioInterrupt, SpeedBus};
 
-/// What a SoC's FCH gives one of its I2C controllers.
 #[derive(Debug, Clone, Copy)]
 pub struct Controller {
-    /// Its name in `\_SB`, from the SoC's table of them.
     pub name: &'static str,
-    /// The controller's number in the FCH, also its `_UID`.
     pub index: u8,
-    /// Its MMIO base.
     pub base: u32,
-    /// The IOAPIC input its interrupt is routed to.
     pub irq: u8,
 }
 
-/// `controller` (`AMDI0010`) for `\_SB`, with the timing of `bus` and the
-/// devices on it.
 pub fn controller_aml(controller: Controller, bus: &Bus) -> Result<Vec<u8>, AmlError> {
     let timing = &bus.timing;
     let settings = i2c::designware_timing_aml(
@@ -39,9 +30,6 @@ pub fn controller_aml(controller: Controller, bus: &Bus) -> Result<Vec<u8>, AmlE
     assemble(controller, timing.speed, &settings, bus.devices)
 }
 
-/// `controller` (`AMDI0010`) for `\_SB`, on a SoC whose OS powers the
-/// controller with `power` (the methods of its AOAC device) and works out
-/// the timing itself, with the devices of `bus`.
 pub fn powered_controller_aml(
     controller: Controller,
     power: &[u8],
@@ -57,8 +45,6 @@ fn designware_speed(speed: Speed) -> DesignWareSpeed {
     }
 }
 
-/// `controller` with `settings` in its body, then `devices`, which the bus
-/// reaches at `speed`.
 fn assemble(
     controller: Controller,
     speed: Speed,
@@ -83,7 +69,6 @@ fn assemble(
     )
 }
 
-/// `interrupt` on the FCH GPIO controller, as the ACPI crate takes it.
 fn gpio_interrupt(interrupt: GpioInterrupt) -> i2c::GpioInterrupt<'static> {
     i2c::GpioInterrupt {
         controller: fch::aml::GPIO_PATH,
@@ -99,9 +84,6 @@ fn gpio_interrupt(interrupt: GpioInterrupt) -> i2c::GpioInterrupt<'static> {
     }
 }
 
-/// `device`, the one at `position` on its bus, below the controller at the
-/// ACPI path `bus`, which runs at `speed_hz`. Unless the board states them,
-/// its name is its address and its position, which is also its `_UID`.
 fn device_aml(
     device: &Device,
     position: usize,

@@ -1,13 +1,4 @@
-//! The PC/AT mc146818 RTC behind ports 0x70/0x71, on every x86 chipset:
-//! clock setup, and CMOS RAM bank 0 as option storage ([`Cmos`]).
-//!
-//! Ported from coreboot `drivers/pc80/rtc/mc146818rtc.c` (`cmos_init`).
-//!
-//! A board whose RTC lost power (no CMOS battery, or a first-ever power-up)
-//! comes up with unprogrammed clock registers: the update cycle never runs, so
-//! the OS hangs on the update-in-progress bit and reports that it cannot read
-//! the hardware clock. coreboot's answer, kept here, is to program the divider,
-//! the control register and the validity bit, and to put a known date back.
+//! PC/AT mc146818 RTC (ports 0x70/0x71) and CMOS RAM bank 0.
 
 #![cfg_attr(not(test), no_std)]
 
@@ -39,29 +30,23 @@ pub mod reg {
     pub const MONTH: u8 = 0x08;
     pub const YEAR: u8 = 0x09;
     pub const DAY_OF_WEEK: u8 = 0x06;
-    /// Divider and rate selection.
     pub const FREQ_SELECT: u8 = 0x0A;
-    /// Control register: mode, interrupts, and the SET bit.
     pub const CONTROL: u8 = 0x0B;
-    /// Flags register, cleared by reading it.
+    /// Cleared on read.
     pub const INTR_FLAGS: u8 = 0x0C;
-    /// Valid RAM and time.
     pub const VALID: u8 = 0x0D;
 }
 
-/// Build-selected date used when the RTC lost power.
 const DEFAULT_DATE: &str = match option_env!("FSTART_SMBIOS_DATE") {
     Some(date) => date,
     None => "01/01/2000",
 };
 
-/// 32.768 kHz reference with a 1024 Hz rate, coreboot's
-/// `RTC_FREQ_SELECT_DEFAULT`.
+/// 32.768 kHz reference with a 1024 Hz rate.
 fn frequency_select_default() -> u8 {
     (RtcFrequency::DIVIDER.val(2) + RtcFrequency::RATE.val(6)).value
 }
-/// 24-hour mode, BCD, no interrupts, counters running, coreboot's
-/// `RTC_CONTROL_DEFAULT`.
+/// 24-hour mode, BCD, no interrupts, counters running.
 fn control_default() -> u8 {
     RtcControl::MODE_24_HOUR::SET.value
 }
@@ -80,7 +65,6 @@ fn control_mode(control: u8) -> u8 {
     hour_mode | data_mode
 }
 
-/// Indexed mc146818 register access through ports 0x70/0x71.
 struct Rtc;
 
 const RTC: Rtc = Rtc;
@@ -116,7 +100,6 @@ impl fstart_options::cmos::Ram for Cmos {
     }
 }
 
-/// Read one CMOS/RTC register, for callers that report the clock's state.
 #[must_use]
 pub fn read(register: u8) -> u8 {
     RTC.read(register)
@@ -126,7 +109,6 @@ const fn bin_to_bcd(value: u8) -> u8 {
     ((value / 10) << 4) | (value % 10)
 }
 
-/// Decode one BCD register, rejecting values that are not decimal digits.
 const fn bcd_to_bin(value: u8) -> Option<u8> {
     let (tens, ones) = (value >> 4, value & 0x0F);
     if tens > 9 || ones > 9 {
@@ -135,15 +117,8 @@ const fn bcd_to_bin(value: u8) -> Option<u8> {
     Some(tens * 10 + ones)
 }
 
-/// Whether the time registers decode to a real time and calendar date.
-///
-/// `RTC_VRT` is not trustworthy on a board that lost its battery mid-life: it
-/// can still read as valid while the time registers hold whatever the chip had.
-/// The OS then fails the read (`rtc_valid_tm`) instead of the firmware noticing,
-/// which is exactly what happened on the D41S. Treat an undecodable reading as
-/// lost power. Both binary and BCD data, and both 12- and 24-hour readings,
-/// are accepted according to register B, so a clock an OS already set is never
-/// reset or silently reinterpreted.
+/// `RTC_VRT` can remain set after a mid-life battery loss while the time
+/// registers hold garbage, so validate the decoded fields against register B.
 #[must_use]
 pub fn time_registers_are_valid() -> bool {
     time_registers_are_valid_in_mode(RTC.read(reg::CONTROL))
@@ -183,8 +158,6 @@ const fn days_in_month(year: u16, month: u8) -> u8 {
     }
 }
 
-/// Decode a raw `seconds, minutes, hours, day, month, year` reading in the mode
-/// selected by RTC register B.
 fn time_registers_ok(raw: [u8; 6], control: u8) -> bool {
     let [seconds, minutes, hours, day, month, year] = raw;
     let binary_mode = RtcControl::BINARY_MODE::SET.any_matching_bits_set(control);
@@ -211,7 +184,7 @@ fn time_registers_ok(raw: [u8; 6], control: u8) -> bool {
     {
         return false;
     }
-    // Match coreboot's rtc_get(): 70..99 is 1970..1999, 00..69 is 2000..2069.
+    // 70..99 -> 1970..1999, 00..69 -> 2000..2069.
     let year = if year >= 70 {
         1900 + u16::from(year)
     } else {
@@ -220,10 +193,6 @@ fn time_registers_ok(raw: [u8; 6], control: u8) -> bool {
     hours_ok && day != 0 && day <= days_in_month(year, month)
 }
 
-/// A calendar date written into the RTC when it lost power.
-///
-/// Firmware has no better time than this: without a battery the clock restarts
-/// from whatever it was programmed with, so coreboot writes its own build date.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Date {
     pub year: u16,
@@ -232,7 +201,6 @@ pub struct Date {
 }
 
 impl Date {
-    /// Parse the `MM/DD/YYYY` form the build already uses for SMBIOS.
     #[must_use]
     pub fn parse_mm_dd_yyyy(value: &str) -> Option<Self> {
         let mut fields = value.split('/');
@@ -243,17 +211,13 @@ impl Date {
             return None;
         }
         let date = Self { year, month, day };
-        // Keep a typo from programming an impossible date the OS rejects.
         if date.year < 2000 || date.day == 0 || date.day > days_in_month(date.year, date.month) {
             return None;
         }
         Some(date)
     }
 
-    /// Day of week for the RTC's day-of-week register: 1 = Sunday.
-    ///
-    /// Sakamoto's algorithm; the register is advisory, but leaving a stale
-    /// value from a lost-power RTC in place would be worse than computing it.
+    /// 1 = Sunday (mc146818 convention).
     #[must_use]
     pub fn weekday(self) -> u8 {
         const OFFSETS: [u16; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
@@ -279,24 +243,14 @@ impl Date {
     }
 }
 
-/// What [`init`] found and did, for the caller's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InitReport {
-    /// The RTC reported lost power (`RTC_VRT` clear).
     pub power_lost: bool,
-    /// The time registers did not decode to a real date.
     pub time_invalid: bool,
-    /// A date was written back into the time registers.
     pub date_reset: bool,
 }
 
-/// Program the RTC and CMOS the way coreboot's `cmos_init` does.
-///
-/// `battery_dead` is the southbridge's own sticky flag, `default_date` the date
-/// written back when the clock lost power. Returns what was found so the caller
-/// can log it; the registers are always left valid for the OS.
 pub fn init(battery_dead: bool, default_date: Option<Date>) -> InitReport {
-    // coreboot's cmos_error(): the clock reports a power problem.
     let power_lost = !RtcValid::VALID::SET.any_matching_bits_set(RTC.read(reg::VALID));
     let control = RTC.read(reg::CONTROL);
     let time_invalid = !time_registers_are_valid_in_mode(control);
@@ -322,8 +276,8 @@ pub fn init(battery_dead: bool, default_date: Option<Date>) -> InitReport {
         reg::CONTROL,
     );
     RTC.write(frequency_select_default(), reg::FREQ_SELECT);
-    // Mark the clock and CMOS RAM valid again, and drop any pending flags.
     RTC.write(RtcValid::VALID::SET.value, reg::VALID);
+    // Reading INTR_FLAGS clears any pending interrupt flags.
     let _ = RTC.read(reg::INTR_FLAGS);
 
     InitReport {
@@ -333,11 +287,6 @@ pub fn init(battery_dead: bool, default_date: Option<Date>) -> InitReport {
     }
 }
 
-/// Report and repair the CMOS clock the way coreboot's `__cmos_init` does.
-///
-/// `label` names the chipset that owns the clock in the log lines, and
-/// `power_lost` is that chipset's sticky battery-dead state, which the caller
-/// reads and clears from its own power-management registers.
 pub fn init_clock(label: &str, power_lost: bool) {
     let date = match Date::parse_mm_dd_yyyy(DEFAULT_DATE) {
         Some(date) => Some(date),
@@ -409,7 +358,6 @@ mod tests {
 
     #[test]
     fn weekday_matches_the_calendar() {
-        // 2026-04-15 is a Wednesday, and the register counts 1 = Sunday.
         assert_eq!(
             Date {
                 year: 2026,
@@ -419,7 +367,6 @@ mod tests {
             .weekday(),
             4
         );
-        // 2024-01-01 is a Monday.
         assert_eq!(
             Date {
                 year: 2024,

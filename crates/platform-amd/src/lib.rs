@@ -1,60 +1,32 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The AMD SoCs and their boot flow. Every SoC from Family 17h on is
-//! PSP-booted: it starts in PSP-trained DRAM, never Intel CAR. A SoC
-//! composes the driver's IP blocks into its silicon init ([`soc::Init`]),
-//! which the phases of the flow ([`flow`]) call, and says what the flow's
-//! services need of it ([`flow::Soc`]): [`picasso`], [`zeppelin`],
-//! [`naples`], [`rome`], [`milan`], [`genoa`], [`siena`], [`turin`], and
-//! [`phoenix`].
-//! The SoCs made of dies share their part of that ([`noncar`]), the SoCs
-//! of the SP3 socket theirs ([`sp3`]), and Genoa and Siena their I/O die's
-//! ([`rs`]); a board's paired SP5 flash carries Genoa and Turin ([`sp5`]).
-//! A board is [`board::Board`]; docs/amd-structure.md says where AMD code
-//! goes.
 #![cfg_attr(not(any(test, feature = "host")), no_std)]
 extern crate alloc;
-/// The ACPI tables, for every SoC.
 pub mod acpi;
-/// The AM4 socket: Matisse and Vermeer.
 pub mod am4;
-/// What a board is to the platform.
 pub mod board;
 
-/// How the FFS stores what this platform's stages load. The host plan
-/// compresses each image with its constant and the stage loading it passes
-/// `codec` of the same constant, so a stage links only the decoders it uses.
 pub mod compression {
     use fstart_core::Compression;
-    /// The payload's files, loaded by the stage.
     pub const PAYLOAD: Compression = Compression::Lz4;
-    /// The stage in a slot, loaded by RO.
     pub const STAGE: Compression = Compression::Lz4;
 }
 
-/// The boot flow, for every SoC.
 pub mod flow;
 pub mod genoa;
-/// The host build plan, for every board.
 #[cfg(feature = "host")]
 pub mod host;
 pub mod iod;
-/// The reset image's DRAM layout and boot flash, for every SoC.
 pub mod layout;
-/// The boot media mount every AMD flow shares.
 #[cfg(feature = "media")]
 pub mod media;
-/// The memory map, for every SoC.
 pub mod memory;
 pub mod milan;
-/// MP init, for every flow.
 pub mod mp;
 pub mod naples;
 pub mod noncar;
-/// The user's option overrides, for every SoC.
 pub mod options;
 pub mod phoenix;
 pub mod picasso;
-/// Memory context restore: the ABL's training kept in the flash.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) mod restore;
 pub mod rome;
@@ -63,58 +35,38 @@ pub mod rs;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(crate) mod server;
 pub mod siena;
-/// The silicon steps' context, for the SoCs on the DF planner.
 pub mod silicon;
-/// The SMBIOS tables, for every SoC.
 pub mod smbios;
-/// SMM for every SoC: the SMRAM configuration, the FCH as the SMI owner
-/// and the handler; a board's `smm.rs` binds its handler with
-/// `fstart_platform_amd::smm::smm_bin!`.
 pub mod smm;
-/// The SoCs made of dies: their IP blocks and the order they come up in.
 pub mod soc;
-/// The SP3 socket: Naples, Rome and Milan.
 pub mod sp3;
-/// Where a board has an SP5 SoC's reset image and APOB.
 pub mod sp5;
-/// Measured boot on a discrete TPM, for every SoC.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod tpm;
-/// The SMM handler's installation in TSEG, for every SoC.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub mod tseg;
-/// Turin: the Breithorn I/O die in SP5.
 pub mod turin;
 pub mod zeppelin;
 #[cfg(feature = "bundle")]
 #[doc(hidden)]
 pub use fstart_stage as __stage;
 
-/// Declare the board's stage `main`: `fstart_platform_amd::entry!(main);`
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
         $crate::__stage::stage_bin!(main: $main);
     };
 }
-/// The `--option`s of every AMD board's host plan: where the PSP
-/// firmware comes from and the direct x86 Linux launcher's settings.
 #[cfg(feature = "host")]
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct HostOptions {
-    /// The directory the PSP firmware is packed from (`--blobs`, or
-    /// extracted by fbuild from `--donor`). The plan names it
-    /// `fstart_image_build::files::BLOBS_DIR`, not by where it is: the
-    /// image steps read it there, and what the plan compiles is the same
-    /// for every directory.
     pub blobs: Option<String>,
-    /// Keep all vendor APCB files from `--blobs`/`--donor` instead of
-    /// synthesizing the v3 override (`0x60/0`, `0x68/8`) and event-store
-    /// (`0x60/1`, `0x68/9`) slots from scratch (`--option vendor-apcb=true`).
+    /// Keep vendor APCB files instead of synthesizing v3 override (`0x60/0`, `0x68/8`)
+    /// and event-store (`0x60/1`, `0x68/9`) slots.
     #[serde(deserialize_with = "deserialize_bool_or_str")]
     pub vendor_apcb: bool,
-    /// Flash layout of an SP3 board: `plain` (default), `ro-a` or `ro-a-b`.
+    /// SP3 flash layout: `plain` (default), `ro-a`, or `ro-a-b`.
     pub layout: Option<String>,
     #[serde(flatten)]
     pub x86_linux: fstart_image_build::plan::X86LinuxOptions,
@@ -144,6 +96,5 @@ where
     }
 }
 
-/// Every board's host adapter, the `HostPlan` fbuild's plan runner calls.
 #[cfg(feature = "host")]
 pub use host::Plan;

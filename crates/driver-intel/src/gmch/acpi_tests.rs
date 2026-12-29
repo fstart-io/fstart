@@ -1,4 +1,3 @@
-//! Compare the resources Linux evaluates with the northbridge's runtime facts.
 extern crate std;
 
 use crate::IntelNorthbridgeDriver;
@@ -8,7 +7,6 @@ use fstart_pci::PciRootInfo;
 use fstart_pci::PciWindowKind;
 use std::{format, fs, process::Command, string::String};
 
-/// What ACPICA makes of the `_CRS` of `device` in a DSDT holding `aml`.
 fn resources(label: &str, device: &str, aml: &[u8]) -> String {
     let dir = std::env::temp_dir().join(format!(
         "fstart-root-{label}-{device}-{}",
@@ -55,8 +53,6 @@ fn check_mcfg(tables: &[alloc::vec::Vec<u8>], root: PciRootInfo) {
     assert_eq!(&mcfg[54..56], &[root.bus_start, root.bus_end]);
 }
 
-/// The northbridge's namespace with PCI0's `_CRS` and `PDRC` from its root
-/// bridge, as the platform assembles it.
 fn dsdt_aml<N>(north: &N) -> alloc::vec::Vec<u8>
 where
     N: IntelNorthbridgeDriver + AcpiDevice<Config = <N as IntelNorthbridgeDriver>::Config>,
@@ -86,7 +82,6 @@ where
         memory.set_detected(count, u64::from(tolud)).unwrap();
         north.memory_detected(&memory);
         let described = north.pci_root().unwrap();
-        // The window PCI devices are allocated in.
         let mmio = described
             .allocatable()
             .iter()
@@ -95,7 +90,6 @@ where
         assert_eq!(mmio.base, u64::from(tolud));
         let aml = dsdt_aml(&north);
         let text = resources(label, "PCI0", &aml);
-        // Two windows from TOLUD to the I/O APIC, around the ECAM window.
         let (ecam, ecam_end) = (root.ecam_base, root.ecam_base + root.ecam_size());
         for (base, end) in [(mmio.base, ecam), (ecam_end, 0xfec0_0000)] {
             for field in [
@@ -106,8 +100,6 @@ where
                 assert!(text.contains(&field), "{field}\n{text}");
             }
         }
-        // The ECAM window is the chipset's own: not in PCI0's _CRS, but a
-        // motherboard resource in \_SB_.PDRC, with MCHBAR.
         assert!(
             !text.contains(&format!("Address Minimum : {ecam:08X}")),
             "{text}"
@@ -120,7 +112,6 @@ where
         ] {
             assert!(board.contains(&field), "{field}\n{board}");
         }
-        // What the allocator may use is in what `_CRS` reports.
         for usable in described.allocatable() {
             assert!(described.forwarded().iter().any(|whole| {
                 whole.kind == usable.kind
@@ -128,7 +119,6 @@ where
                     && usable.end() <= whole.end()
             }));
         }
-        // The legacy ranges the bridge forwards and the firmware keeps.
         for legacy in ["0CF7", "FFFF", "000FFFFF", "FED44FFF"] {
             assert!(
                 text.contains(&format!("Address Maximum : {legacy}")),
@@ -145,7 +135,6 @@ where
 #[test]
 fn i945_root_covers_low_ram_bars_and_describes_pcie_config_space() {
     use crate::i945::{IntelI945, IntelI945Config};
-    // Exercise a non-default bus range too: _CRS used to hardcode 64 buses.
     static CONFIG: IntelI945Config = IntelI945Config {
         ecam_buses: 128,
         ..IntelI945Config::new()

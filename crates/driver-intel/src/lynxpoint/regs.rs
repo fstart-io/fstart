@@ -1,9 +1,4 @@
 //! Intel 8 Series (Lynx Point-H and Lynx Point-LP) PCH register layouts.
-//!
-//! Offsets and bitfields follow the Intel 8 Series PCH datasheet and coreboot
-//! `southbridge/intel/lynxpoint/{pch.h,lpc.c,lp_gpio.h,thermal.c,serialio.c}`.
-//! Undocumented chipset-initialization tables stay raw through [`MmioWindow`];
-//! named registers are typed here.
 
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_pci::pci_type0_config;
@@ -15,39 +10,27 @@ pub mod dev {
 
     /// Audio DSP (Lynx Point-LP only).
     pub const ADSP: u8 = devfn(0x13, 0);
-    /// xHCI USB 3.0 controller.
     pub const XHCI: u8 = devfn(0x14, 0);
     /// Serial IO device number (LP: functions 0..6 = DMA, I2C0, I2C1, SPI0, SPI1, UART0, UART1).
     pub const SERIAL_IO: u8 = 0x15;
-    /// MEI / HECI #1.
     pub const MEI1: u8 = devfn(0x16, 0);
-    /// MEI / HECI #2.
     pub const MEI2: u8 = devfn(0x16, 1);
-    /// IDE-R.
     pub const IDER: u8 = devfn(0x16, 2);
-    /// Keyboard and Text (KT) redirection.
     pub const KT: u8 = devfn(0x16, 3);
     /// SDIO controller (Lynx Point-LP only).
     pub const SDIO: u8 = devfn(0x17, 0);
-    /// Gigabit Ethernet controller.
     pub const GBE: u8 = devfn(0x19, 0);
     /// EHCI #2 (Lynx Point-H only).
     pub const EHCI2: u8 = devfn(0x1a, 0);
-    /// High Definition Audio controller.
     pub const HDA: u8 = devfn(0x1b, 0);
     /// PCIe root ports device number (functions 0..5 on LP, 0..7 on H).
     pub const PCIE: u8 = 0x1c;
-    /// EHCI #1.
     pub const EHCI1: u8 = devfn(0x1d, 0);
-    /// LPC bridge.
     pub const LPC: u8 = devfn(0x1f, 0);
-    /// Primary SATA controller (AHCI).
     pub const SATA1: u8 = devfn(0x1f, 2);
-    /// SMBus controller.
     pub const SMBUS: u8 = devfn(0x1f, 3);
     /// Secondary SATA controller (legacy IDE on LPT-H; hidden in AHCI mode).
     pub const SATA2: u8 = devfn(0x1f, 5);
-    /// Thermal subsystem.
     pub const THERMAL: u8 = devfn(0x1f, 6);
 }
 

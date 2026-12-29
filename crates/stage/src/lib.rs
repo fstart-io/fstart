@@ -1,8 +1,4 @@
 //! Board-owned stage entry and shared boot services.
-//!
-//! Platform phases authenticate bootstrap stages through [`root`] and [`boot`].
-//! Payload launchers live in `fstart-payload`; this crate supplies their mounted
-//! directory, verified file loading, allocation and handoff support.
 
 #![no_std]
 
@@ -80,14 +76,12 @@ pub use ffs_helpers::{ffs_asset_descriptor, ffs_asset_in_place, has_ffs_asset, m
 pub mod anchor;
 pub use anchor::{fstart_trust_bytes, locator_bytes};
 
-/// Stop the boot: log what failed and halt.
 #[inline(never)]
 pub fn fail(what: &str) -> ! {
     fstart_log::error!("{} failed", what);
     fstart_arch::halt()
 }
 
-/// Run one named boot step, retaining its error in the failure log.
 pub fn step<T, E: ufmt::uDebug>(name: &str, f: impl FnOnce() -> Result<T, E>) -> T {
     fstart_log::info!("{}", name);
     match f() {

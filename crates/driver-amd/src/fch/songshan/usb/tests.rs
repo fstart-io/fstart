@@ -92,8 +92,6 @@ fn tuning() -> Usb3Tuning {
     }
 }
 
-/// The registers by their offset in the controller, Siena's and Genoa's
-/// vendor stream; the IOHCs' USB PME off afterwards.
 #[test]
 fn register_stream_by_offset_then_usb_pme_off() {
     use crate::nbio::iohc::{NB_PCI_CTRL, NbPciCtrl};

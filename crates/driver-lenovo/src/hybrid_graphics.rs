@@ -1,14 +1,8 @@
-//! Lenovo switchable / hybrid graphics policy (coreboot
-//! `drivers/lenovo/hybrid_graphics`).
-//!
-//! ThinkPads with a discrete GPU (e.g. T400/T500/R400/W500) strap a
-//! presence GPIO low when the dGPU is fitted, power it through a GPIO in
-//! early boot, and route the internal panel and backlight muxes in ramstage.
+//! Lenovo switchable / hybrid graphics policy.
 
 use embedded_hal::digital::{InputPin, OutputPin, PinState};
 use fstart_options::{Choice, Kind, Knob, Meta};
 
-/// User-selectable graphics routing (coreboot `hybrid_graphics_mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum HybridGraphicsMode {
@@ -27,20 +21,17 @@ impl HybridGraphicsMode {
     }
 }
 
-/// Board option container for `hybrid_graphics_mode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HybridGraphicsOptions {
     pub mode: HybridGraphicsMode,
 }
 
 impl HybridGraphicsOptions {
-    /// Coreboot `HYBRID_GRAPHICS_DEFAULT_GPU`: integrated only.
     pub const DEFAULT: Self = Self {
         mode: HybridGraphicsMode::IntegratedOnly,
     };
 }
 
-/// Coreboot `hybrid_graphics_mode` CMOS option.
 pub const HYBRID_GRAPHICS_MODE: Knob<HybridGraphicsOptions> = Knob::new(
     Meta {
         key: "hybrid_graphics_mode",
@@ -57,7 +48,6 @@ pub const HYBRID_GRAPHICS_MODE: Knob<HybridGraphicsOptions> = Knob::new(
     |o: &mut HybridGraphicsOptions, v| o.mode = HybridGraphicsMode::from_u8(v as u8),
 );
 
-/// Active GPUs selected by [`early_select`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphicsSelection {
     pub igd: bool,

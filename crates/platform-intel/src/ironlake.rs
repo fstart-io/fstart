@@ -1,9 +1,3 @@
-//! Arrandale/Clarkdale (Ironlake uncore) with a 5 Series (Ibex Peak) PCH:
-//! the chipset policy the shared fixed Intel flow drives.
-//!
-//! The memory controller and graphics are in the CPU package, so unlike the
-//! legacy GMCH pairings this platform owns its CPU model: model 2065x.
-
 pub use fstart_driver_intel::ibexpeak::{
     EhciController, GpiRoute, GpioPin, HdaConfig, HdaVerbTable, IntelIbexPeakConfig,
     LpcGenericIoDecode, PchFunction, SataConfig, SataMode, UsbCurrent, UsbPort,
@@ -20,13 +14,11 @@ pub const IBEXPEAK_RCBA: u64 = fstart_driver_intel::ibexpeak::DEFAULT_RCBA;
 pub const IBEXPEAK_PMBASE: u16 = fstart_driver_intel::ibexpeak::DEFAULT_PMBASE;
 pub const IBEXPEAK_GPIOBASE: u16 = fstart_driver_intel::ibexpeak::DEFAULT_GPIOBASE;
 
-/// Board policy for an Ironlake/Ibex Peak machine.
 #[derive(Debug, Clone, Copy)]
 pub struct IronlakeIbexPeakConfig {
     northbridge: IntelIronlakeConfig,
     southbridge: IntelIbexPeakConfig,
     max_cpus: u16,
-    /// What the board attaches to PCIe root port `n` (00:1c.n).
     pcie_attached: [Option<&'static fstart_core::smbios::Attached<'static>>; 8],
     pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
 }
@@ -325,18 +317,15 @@ impl Default for IronlakeIbexPeakConfig {
     }
 }
 
-/// Built configuration, a board static.
 #[derive(Debug, Clone, Copy)]
 pub struct IronlakeIbexPeakPlatform {
     pub northbridge: IntelIronlakeConfig,
     pub southbridge: IntelIbexPeakConfig,
     pub max_cpus: u16,
-    /// What the board attaches to PCIe root port `n` (00:1c.n).
     pub pcie_attached: [Option<&'static fstart_core::smbios::Attached<'static>>; 8],
     pub pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
 }
 
-/// The Arrandale/Clarkdale + 5 Series pairing.
 pub struct IronlakeIbexPeak;
 
 impl fstart_acpi::PcNamespace for IronlakeIbexPeak {

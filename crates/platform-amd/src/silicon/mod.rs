@@ -1,12 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the silicon steps of the SoCs on the DF planner work on, whatever
-//! their socket: the board's policy for the blocks every one of them has,
-//! the handles, the fabric's topology and plan, the BARs ([`Ctx`]). SP3
-//! ([`crate::sp3::silicon`]) and AM4 ([`crate::am4`]) add what their socket
-//! has beyond that ([`Ctx::socket`]).
-//!
-//! A boot flow runs the steps in the order they are declared in, on the
-//! BSP. A step that fails returns its name.
 extern crate alloc;
 
 pub mod cpu;
@@ -28,33 +20,25 @@ use fstart_driver_amd::nbio::iohc::DramTops;
 
 use hw::{Pci, PrimaryFch, Tsc};
 
-/// Board policy for the blocks every SoC of [`Ctx`] has.
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
-    /// DF resource planner: the generation's split plus bus/IO requests.
     pub df: plan::Policy,
     pub nbio: NbioPolicy,
     pub ccx: ccx::init::Policy,
     pub dxio: DxioPolicy,
 }
 
-/// The PCC channel of a socket's SMU (`smu::v11::cppc`).
 #[derive(Debug, Clone)]
 pub struct Cppc {
-    /// PCC region.
     pub base: u64,
     pub smu_bar: u64,
     pub info: fstart_driver_amd::smu::v11::CppcInfo,
     pub lowest_mhz: u32,
     pub nominal_mhz: u32,
-    /// APIC ID of each local PCC slot (this socket's PPTable CPPC map).
     pub slots: Vec<u32>,
 }
 
-/// Bump allocator over a root bridge's non-PCI MMIO pool (below 4 GiB).
-/// Allocations are naturally aligned (every NBIO BAR is aligned to its
-/// size) and taken from the top down, keeping the pool base free for the
-/// larger ones that follow.
+/// Top-down naturally-aligned bump allocator over a root bridge's non-PCI MMIO pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NonPci {
     base: u64,
@@ -69,13 +53,10 @@ impl NonPci {
         }
     }
 
-    /// The non-PCI pool below 4 GiB of `rb`.
     pub const fn of(rb: &RootBridgePlan) -> Self {
         Self::new(rb.below_pools.non_pci)
     }
 
-    /// Allocate nothing in the window of `size` bytes at `base`: the larger
-    /// part of the pool beside it remains.
     pub fn keep_clear(&mut self, base: u64, size: u64) {
         let end = base.saturating_add(size);
         if end <= self.base || base >= self.top {
@@ -88,7 +69,6 @@ impl NonPci {
         }
     }
 
-    /// `size` bytes aligned to `size` (rounded up to a power of two).
     pub fn alloc(&mut self, size: u64) -> Option<u64> {
         let align = size.checked_next_power_of_two()?;
         let base = self.top.checked_sub(size)? & !(align - 1);
@@ -99,14 +79,11 @@ impl NonPci {
     }
 }
 
-/// What the steps work on and hand on. `S` is what the SoC's socket adds:
-/// its part of the board's policy and of the boot's state.
 pub struct Ctx<S> {
     pub generation: Silicon,
     pub identity: Identity,
     pub timer: Tsc,
     pub pci: Pci,
-    /// The PCI segment, as the allocator, ACPI and the payload see it.
     pub pci_root: PciRootInfo,
     pub fch: PrimaryFch,
     pub policy: Policy,
@@ -116,24 +93,15 @@ pub struct Ctx<S> {
     pub df: Fabric<Pci>,
     pub topology: Topology,
     pub plan: Plan,
-    /// Non-PCI MMIO of each root bridge, physical order.
     pub non_pci: heapless::Vec<NonPci, MAX_ROOT_BRIDGES>,
     pub phys_addr_bits: u8,
-    /// The PSP BAR of the first die.
     pub psp_bar: u64,
-    /// APIC IDs of every enabled thread, BSP first (MADT order).
     pub apic_ids: Vec<u32>,
-    /// CPPC through the SMU, when the SMU reports it enabled.
     pub cppc: Vec<Cppc>,
-    /// What the board attaches to its engines, with the bridge DXIO mapped
-    /// each PCIe link to ([`fstart_driver_amd::dxio::ports::attached`]).
     pub ports: heapless::Vec<fstart_driver_amd::dxio::ports::AttachedPort, MAX_ENGINES>,
 }
 
 impl<S> Ctx<S> {
-    /// Before the first step: the identified CPU, the handles, the board's
-    /// policy and DRAM as the PSP left it. The fabric is not discovered
-    /// yet.
     pub fn new(
         identity: Identity,
         timer: Tsc,
@@ -180,7 +148,6 @@ impl<S> Ctx<S> {
     }
 }
 
-/// A step's result with the step's name as its error.
 pub(crate) trait Step<T> {
     fn step(self, name: &'static str) -> Result<T, &'static str>;
 }
@@ -195,7 +162,6 @@ impl<T> Step<T> for Option<T> {
     }
 }
 
-/// The outcome of the DXIO training, an error's details logged.
 pub(crate) fn trained<T>(
     result: Result<T, fstart_driver_amd::dxio::DxioError>,
 ) -> Result<T, &'static str> {
@@ -206,8 +172,6 @@ pub(crate) fn trained<T>(
     })
 }
 
-/// The microcode patches of `blob`, the verified FFS's copy (the patch
-/// loader reads them at their address).
 pub(crate) fn microcode_candidates(blob: Option<&'static [u8]>) -> Vec<&'static [u8]> {
     blob.map(|blob| {
         fstart_amdfw_format::microcode::patches(blob)
@@ -284,8 +248,6 @@ fn phys_addr_bits(generation: Silicon, smee: bool) -> u8 {
     (bits - if reduce { reduced } else { 0 }) as u8
 }
 
-/// Socket 0's C2P mailbox through its PSP BAR, its one normal-mode owner.
-/// Once per boot: the session's commands use its retained storage.
 pub fn psp<S>(ctx: &Ctx<S>) -> Result<fstart_driver_amd::psp::boot::Psp, &'static str> {
     use fstart_driver_amd::psp::{Mailbox, MmioTransport, Session, Storage};
     static mut STORAGE: Storage = Storage::new();

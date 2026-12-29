@@ -1,21 +1,8 @@
-//! Intel Atom Pineview CPU support.
-//!
-//! The Pineview is a single- or dual-core Atom with up to 4 threads
-//! (D510 = 2C/4T).  Per-CPU configuration involves:
-//!
-//! - C-state configuration (C3 support via `MSR_PKG_CST_CONFIG_CONTROL`)
-//! - SpeedStep / EIST (via `IA32_MISC_ENABLE`)
-//! - Thermal monitoring (TM1/TM2 via `IA32_MISC_ENABLE`)
-//!
-//! This matches coreboot's `cpu/intel/model_106cx/model_106cx_init.c`.
+//! Intel Atom Pineview (family 6, model 1Ch/26h) CPU driver.
 
 use crate::x86::cpu::intel::smm::{SmmCpu, SmrrPair, X86SaveStateFormat};
 use crate::x86::cpu::intel::{common_power, feature_control};
 use crate::x86::mp::{CpuDriver, CpuIdMatch, CpuVendor};
-
-// ---------------------------------------------------------------------------
-// CpuDriver implementation
-// ---------------------------------------------------------------------------
 
 static PINEVIEW_IDS: &[CpuIdMatch] = &[
     CpuIdMatch {
@@ -36,19 +23,12 @@ static PINEVIEW_IDS: &[CpuIdMatch] = &[
     },
 ];
 
-/// CPU driver for Intel Atom Pineview (family 6, model 1Ch/26h).
-///
-/// Configures C-states, Enhanced SpeedStep, and thermal monitoring
-/// on every logical CPU during MP initialization.
 pub struct PineviewCpuDriver {
-    /// PM base I/O port (programmed by the ICH7 southbridge).
     pmbase: u32,
-    /// Optional concatenated Intel microcode blob packaged in FFS.
     microcode: Option<&'static [u8]>,
 }
 
 impl PineviewCpuDriver {
-    /// Create with the southbridge's PM base I/O address and optional microcode blob.
     pub fn new(pmbase: u32, microcode: Option<&'static [u8]>) -> Self {
         Self { pmbase, microcode }
     }

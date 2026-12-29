@@ -1,5 +1,3 @@
-//! DDI port encodings, buffer translations and display clock calculations.
-
 use crate::gma::dp_aux::DpLinkRate;
 use crate::gma::error::GmaError;
 use crate::gma::types::{Cpu, Port};
@@ -96,18 +94,12 @@ register_bitfields! [u32,
 /// Haswell/Broadwell DDI A port-clock select register offset.
 pub const HSW_PORT_CLK_SEL_BASE: usize = 0x46100;
 
-/// Intel digital/DDI port identifier used by libgfxinit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DdiPort {
-    /// DDI A, commonly eDP or CPU DP A.
     A,
-    /// DDI B.
     B,
-    /// DDI C.
     C,
-    /// DDI D.
     D,
-    /// DDI E.
     E,
 }
 
@@ -140,7 +132,6 @@ impl DdiPort {
         }
     }
 
-    /// Base MMIO offset of the 20-dword `DDI_BUF_TRANS` table for this DDI port.
     pub const fn buf_trans_base(self) -> usize {
         match self {
             Self::A => 0x64e00,
@@ -152,19 +143,14 @@ impl DdiPort {
     }
 }
 
-/// DP lane count for DDI buffer/transport planning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DdiLaneCount {
-    /// One lane.
     One,
-    /// Two lanes.
     Two,
-    /// Four lanes.
     Four,
 }
 
 impl DdiLaneCount {
-    /// Convert a numeric lane count into a typed value.
     pub const fn new(lanes: u8) -> Result<Self, GmaError> {
         match lanes {
             1 => Ok(Self::One),
@@ -183,37 +169,24 @@ impl DdiLaneCount {
     }
 }
 
-/// DP link-training pattern used by DP_TP_CTL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DpTrainingPattern {
-    /// Training pattern 1 with scrambling disabled.
     Pattern1,
-    /// Training pattern 2 with scrambling disabled.
     Pattern2,
-    /// Training pattern 3 with scrambling disabled.
     Pattern3,
-    /// Idle pattern.
     Idle,
-    /// Normal/no training pattern.
     None,
 }
 
-/// Haswell/Broadwell DDI buffer translation table kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HswDdiBufferTableKind {
-    /// Haswell DP/eDP digital table.
     HaswellDp,
-    /// Haswell FDI table for DDI E.
     HaswellFdi,
-    /// Broadwell eDP low-voltage-swing table.
     BroadwellEdpLowVswing,
-    /// Broadwell DP/eDP/HDMI digital table.
     BroadwellDp,
-    /// Broadwell FDI table for DDI E.
     BroadwellFdi,
 }
 
-/// One DDI buffer translation table: 10 pairs, matching libgfxinit's `Buf_Trans_Array`.
 pub type DdiBufferTranslations = [u32; 20];
 
 const HASWELL_TRANS_DP: DdiBufferTranslations = [
@@ -359,7 +332,6 @@ const BROADWELL_TRANS_HDMI: [(u32, u32); 10] = [
     (0x80ff_ffff, 0x001b_0002),
 ];
 
-/// Select the Haswell/Broadwell DDI translation table kind like libgfxinit.
 pub const fn hsw_ddi_buffer_table_kind(
     cpu: Cpu,
     ddi: DdiPort,
@@ -383,7 +355,6 @@ pub const fn hsw_ddi_buffer_table_kind(
     }
 }
 
-/// Return DDI buffer translations with HDMI entries 18/19 patched like libgfxinit.
 pub fn hsw_ddi_buffer_translations(
     cpu: Cpu,
     ddi: DdiPort,
@@ -414,7 +385,6 @@ pub fn hsw_ddi_buffer_translations(
     Ok(table)
 }
 
-/// Skylake/Kabylake configurable DPLL selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SklDpll {
     /// DPLL1, backed by LCPLL2_CTL.
@@ -425,23 +395,16 @@ pub enum SklDpll {
     Dpll3,
 }
 
-/// Register offsets used by Skylake/Kabylake configurable DPLLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SklDpllRegisters {
-    /// PLL enable/control register.
     pub ctl: usize,
-    /// DPLL CFGR1 register.
     pub cfgr1: usize,
-    /// DPLL CFGR2 register.
     pub cfgr2: usize,
-    /// Shift for this DPLL's field in DPLL_CTRL1.
     pub ctrl1_shift: u32,
-    /// Shift for this DPLL's lock bit in DPLL_STATUS.
     pub status_shift: u32,
 }
 
 impl SklDpll {
-    /// Return register offsets and shifts matching libgfxinit's DPLL tables.
     pub const fn registers(self) -> SklDpllRegisters {
         match self {
             Self::Dpll1 => SklDpllRegisters {
@@ -469,14 +432,10 @@ impl SklDpll {
     }
 }
 
-/// Skylake/Kabylake DCO central frequency bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SklCentralFrequency {
-    /// 9.6 GHz central frequency.
     Cf9600,
-    /// 9.0 GHz central frequency.
     Cf9000,
-    /// 8.4 GHz central frequency.
     Cf8400,
 }
 
@@ -498,30 +457,22 @@ impl SklCentralFrequency {
     }
 }
 
-/// Pure Skylake/Kabylake HDMI DPLL divider plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SklDpllPlan {
-    /// Selected central frequency bucket.
     pub central_frequency: SklCentralFrequency,
-    /// DCO frequency in Hz.
     pub dco_hz: u64,
-    /// P divider.
     pub pdiv: u32,
-    /// Q divider.
     pub qdiv: u32,
-    /// K divider.
     pub kdiv: u32,
 }
 
 impl SklDpllPlan {
-    /// Encode the DPLL_CFGR1 value used by libgfxinit for HDMI/DVI modes.
     pub const fn encode_cfgr1(self) -> u32 {
         (1 << 31)
             | ((((self.dco_hz * (1 << 15)) / 24_000_000) as u32 & 0x7fff) << 9)
             | ((self.dco_hz / 24_000_000) as u32 & 0x01ff)
     }
 
-    /// Encode the DPLL_CFGR2 value used by libgfxinit for HDMI/DVI modes.
     pub const fn encode_cfgr2(self) -> u32 {
         skl_qdiv_bits(self.qdiv)
             | skl_kdiv_bits(self.kdiv)
@@ -531,7 +482,6 @@ impl SklDpllPlan {
 }
 
 const SKL_DPLL_CTRL1: usize = 0x6c058;
-/// Skylake/Kabylake DPLL_CTRL2 register offset.
 pub const SKL_DPLL_CTRL2: usize = 0x6c05c;
 const SKL_DPLL_STATUS: usize = 0x6c060;
 const SKL_DPLL_CTL_PLL_ENABLE: u32 = SKL_DPLL_CTL_REG::PLL_ENABLE::SET.value;
@@ -549,7 +499,6 @@ const SKL_EVEN_DIVS: [u32; 36] = [
 ];
 const SKL_ODD_DIVS: [u32; 7] = [3, 5, 7, 9, 15, 21, 35];
 
-/// Calculate Skylake/Kabylake HDMI DPLL dividers from a dotclock in Hz.
 pub fn calculate_skl_hdmi_dpll(dotclock_hz: u64) -> Result<SklDpllPlan, GmaError> {
     if dotclock_hz == 0 {
         return Err(GmaError::InvalidConfig);
@@ -645,7 +594,6 @@ const fn skl_kdiv_bits(kdiv: u32) -> u32 {
     encoded << 5
 }
 
-/// Return DPLL_CTRL1 update masks for Skylake/Kabylake HDMI mode on a configurable DPLL.
 pub const fn skl_hdmi_dpll_ctrl1_update(pll: SklDpll) -> (usize, u32, u32) {
     let shift = pll.registers().ctrl1_shift;
     (
@@ -655,7 +603,6 @@ pub const fn skl_hdmi_dpll_ctrl1_update(pll: SklDpll) -> (usize, u32, u32) {
     )
 }
 
-/// Return DPLL_CTRL1 update masks for Skylake/Kabylake DP mode on a configurable DPLL.
 pub const fn skl_dp_dpll_ctrl1_update(
     pll: SklDpll,
     clock: DpLinkRate,
@@ -674,7 +621,6 @@ pub const fn skl_dp_dpll_ctrl1_update(
     ))
 }
 
-/// Return the PLL enable register write and DPLL_STATUS lock mask for a Skylake/Kabylake DPLL.
 pub const fn skl_dpll_enable_ops(pll: SklDpll) -> (usize, u32, usize, u32) {
     let regs = pll.registers();
     (
@@ -685,19 +631,16 @@ pub const fn skl_dpll_enable_ops(pll: SklDpll) -> (usize, u32, usize, u32) {
     )
 }
 
-/// Pure Haswell WRPLL divider plan, matching libgfxinit's WRPLL R2/N2/P search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HswWrpllPlan {
     /// Reference divider encoded as twice R.
     pub r2: u32,
     /// Feedback divider encoded as twice N.
     pub n2: u32,
-    /// Post divider.
     pub p: u32,
 }
 
 impl HswWrpllPlan {
-    /// Encode the WRPLL_CTL value programmed by libgfxinit.
     pub const fn encode_ctl(self) -> u32 {
         (1 << 31) | (3 << 28) | (self.n2 << 16) | (self.p << 8) | self.r2
     }
@@ -712,7 +655,6 @@ const WRPLL_REF_MAX_MHZ: u64 = 400;
 const WRPLL_VCO_MIN_MHZ: u64 = 2400;
 const WRPLL_VCO_MAX_MHZ: u64 = 4800;
 
-/// Return libgfxinit's Haswell WRPLL PPM budget for a pixel clock in Hz.
 pub const fn hsw_wrpll_budget_ppm(clock_hz: u64) -> u64 {
     match clock_hz {
         25_175_000 | 25_200_000 | 27_000_000 | 27_027_000 | 37_762_500 | 37_800_000
@@ -730,7 +672,6 @@ pub const fn hsw_wrpll_budget_ppm(clock_hz: u64) -> u64 {
     }
 }
 
-/// Calculate Haswell WRPLL dividers for a pixel clock in Hz.
 pub fn calculate_hsw_wrpll(clock_hz: u64) -> Result<HswWrpllPlan, GmaError> {
     if clock_hz == 540_000_000 {
         return Ok(HswWrpllPlan { r2: 2, n2: 2, p: 1 });
@@ -832,11 +773,9 @@ pub const DDI_BUF_CTL_DP_RMW_CLEAR_MASK: u32 = DDI_BUF_CTL_REG::TRANS_SELECT.val
     | DDI_BUF_CTL_PORT_REVERSAL
     | DDI_BUF_CTL_REG::PORT_WIDTH.val(0b11).value;
 
-/// Mask of `DDI_BUF_CTL` bits cleared before enabling HDMI/DVI output.
 pub const DDI_BUF_CTL_HDMI_RMW_CLEAR_MASK: u32 =
     DDI_BUF_CTL_REG::TRANS_SELECT.val(0xf).value | DDI_BUF_CTL_PORT_REVERSAL;
 
-/// `DDI_BUF_CTL` idle status bit (bit 7).
 pub const DDI_BUF_CTL_IDLE_STATUS: u32 = DDI_BUF_CTL_REG::IDLE_STATUS::SET.value;
 
 /// Read-modify-write helper for `DDI_BUF_CTL` during DP/eDP signal-level setup.
@@ -864,7 +803,6 @@ pub const fn ddi_buf_ctl_hdmi_rmw(current: u32, enable: bool) -> u32 {
     (current & !DDI_BUF_CTL_HDMI_RMW_CLEAR_MASK) | bool_bit(enable, DDI_BUF_CTL_BUFFER_ENABLE)
 }
 
-/// Build a DP_TP_CTL value for DP/eDP transport.
 pub const fn encode_dp_tp_ctl(
     enable: bool,
     mst: bool,
@@ -885,7 +823,6 @@ pub const fn encode_dp_tp_ctl(
         | encode_training_pattern(pattern)
 }
 
-/// Encode libgfxinit's DP_TP_CTL link-training pattern mapping.
 pub const fn encode_training_pattern(pattern: DpTrainingPattern) -> u32 {
     match pattern {
         DpTrainingPattern::Pattern1 => DP_TP_CTL_LINK_TRAIN_PAT1 | DP_TP_CTL_SCRAMBLE_DISABLE,

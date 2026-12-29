@@ -1,23 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! High Definition Audio (HDA) controller interface.
-//!
-//! The HDA specification (Intel Rev 1.0a, June 2010) defines a standard
-//! MMIO register interface used by every HDA controller — Intel ICH/PCH,
-//! AMD/ATI SB, Nvidia MCP, VIA VT8xxx, and others.  This crate provides:
-//!
-//! - **Controller operations**: [`HdaController`] resets the link, detects
-//!   the codecs and sends verbs through the Immediate Command interface
-//!   (IC/IR/ICS registers). There is one sequence for each; what
-//!   controllers do differently is a value ([`Ack`], [`LinkReset`]). Every
-//!   wait takes an embedded-hal delay.
-//! - **Verb table types**: [`HdaVerbTable`] and [`HdaConfig`] for
-//!   describing codec pin configurations in Rust board metadata, and
-//!   [`VerbStream`] for a codec whose whole program is an ordered list.
-//! - **Pin descriptor types**: [`PinConfig`] with one named enum per field
-//!   of the Configuration Default register — readable per-pin
-//!   configuration instead of raw 32-bit values.
-//! - **Helper functions**: [`hda_verb`], [`hda_verb16`], [`hda_pin_cfg`]
-//!   for raw verb encoding when needed.
+//! High Definition Audio (HDA) controller interface (Intel Rev 1.0a).
 
 #![no_std]
 
@@ -126,7 +108,6 @@ impl CodecAddr {
         Self(addr)
     }
 
-    /// The address as a number.
     #[must_use]
     pub const fn get(self) -> u8 {
         self.0
@@ -138,18 +119,15 @@ impl CodecAddr {
 pub struct CodecMask(u16);
 
 impl CodecMask {
-    /// Every address a link can have.
     pub const ALL: Self = Self(0x7fff);
 
-    /// The codecs whose bits are set in `bits`. Panics if bit 15 is set: no
-    /// SDI line has that number.
+    /// Panics if bit 15 is set: no SDI line has that number.
     #[must_use]
     pub const fn new(bits: u16) -> Self {
         assert!(bits & !Self::ALL.0 == 0, "HDA codec masks are 15 bits");
         Self(bits)
     }
 
-    /// The set as STATESTS shows it.
     #[must_use]
     pub const fn bits(self) -> u16 {
         self.0
@@ -185,11 +163,7 @@ impl core::ops::BitAnd for CodecMask {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Pin Configuration Default — typed enums (HDA Spec §7.3.3.31)
-// ---------------------------------------------------------------------------
-
-/// Port connectivity (bits [31:30]).
+/// Port connectivity (HDA Spec §7.3.3.31, bits [31:30]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u8)]
 pub enum PinConn {
@@ -311,61 +285,29 @@ pub enum PinColor {
 pub const MISC_PRESENCE_DETECT: u8 = 0;
 pub const MISC_NO_PRESENCE_DETECT: u8 = 1;
 
-// ---------------------------------------------------------------------------
-// Per-pin descriptor
-// ---------------------------------------------------------------------------
-
-/// Per-pin configuration for a single HDA widget node.
-///
-/// The Configuration Default register with named enum fields instead of
-/// a raw hex value.  Produces four
-/// SET_CONFIGURATION_DEFAULT verbs (0x71C–0x71F) when expanded.
-///
-/// # Not-connected shorthand
-///
-/// For unused pins, set `nc` to a sequence number:
-/// ```text
-/// ( nid: 0x15, nc: 0 )
-/// ```
-/// This produces the standard `0x411111f0 | seq` value.
-///
-/// # Full explicit form
-///
-/// ```text
-/// ( nid: 0x14, device: LineOut, conn: Jack, color: Green,
-///   loc: Rear, connector: StereoMono18, group: 1, seq: 0 )
-/// ```
+/// Per-pin Configuration Default (HDA Spec §7.3.3.31); expands to verbs 0x71C–0x71F.
 #[derive(Debug, Clone, Copy)]
 pub struct PinConfig {
-    /// Widget node ID (NID) — the pin number on the codec (e.g. 0x14).
+    /// Widget node ID (NID).
     pub nid: u8,
-    /// Not-connected shorthand — if `Some(seq)`, produces NC config.
-    /// All other fields are ignored when this is set.
+    /// Not-connected shorthand: if `Some(seq)`, produces `0x411111f0 | seq` and ignores other fields.
     pub nc: Option<u8>,
-    /// Port connectivity.
     pub conn: PinConn,
-    /// Gross location.
     pub loc: PinLoc,
-    /// Geometric location (fine position within gross location).
     pub geo: PinGeoLoc,
-    /// Default device function.
     pub device: PinDevice,
-    /// Connection type (physical connector).
     pub connector: PinConnector,
-    /// Jack color.
     pub color: PinColor,
     /// Misc field (bits [11:8]). Only bit 0 is defined by the HDA spec
-    /// (0 = jack presence detect, 1 = no presence detect). BIOS-extracted
-    /// configs may have additional codec-specific bits set.
+    /// (0 = jack presence detect, 1 = no presence detect); upper bits may be codec-specific.
     pub misc: u8,
-    /// Default association group (bits [7:4], 1–15). 0 = reserved.
+    /// Default association group (bits [7:4], 1–15; 0 = reserved).
     pub group: u8,
     /// Sequence within the association group (bits [3:0], 0–15).
     pub seq: u8,
 }
 
 impl PinConfig {
-    /// Encode the 32-bit pin configuration value.
     pub const fn encode(&self) -> u32 {
         use CONFIG_DEFAULT::{COLOR, CONN, CONNECTOR, DEVICE, GEO, GROUP, LOC, MISC, SEQ};
         if let Some(seq) = self.nc {
@@ -383,20 +325,12 @@ impl PinConfig {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Verb encoding helpers
-// ---------------------------------------------------------------------------
-
-/// GET_PARAMETER.
 const GET_PARAMETER: u16 = 0xf00;
-/// SET_CONFIGURATION_DEFAULT, lowest byte. The next three verbs write the
-/// bytes above it.
+/// SET_CONFIGURATION_DEFAULT, lowest byte (verbs 0x71c..=0x71f).
 const SET_CONFIG_DEFAULT: u16 = 0x71c;
-/// SET_SUBSYSTEM_ID, lowest byte. The next three verbs write the bytes
-/// above it.
+/// SET_SUBSYSTEM_ID, lowest byte (verbs 0x720..=0x723).
 const SET_SUBSYSTEM_ID: u16 = 0x720;
 
-/// Encode a single 12-bit HDA verb for widget `nid` of `codec`.
 #[inline]
 pub const fn hda_verb(codec: CodecAddr, nid: u8, verb_id: u16, payload: u8) -> u32 {
     VERB12::CODEC.val(codec.0 as u32).value
@@ -429,7 +363,6 @@ const fn set_bytes(codec: CodecAddr, nid: u8, byte0: u16, val: u32) -> [u32; 4] 
     verbs
 }
 
-/// Expand a pin configuration value into four SET_CONFIGURATION_DEFAULT verbs.
 #[inline]
 pub const fn hda_pin_cfg(codec: CodecAddr, pin: u8, val: u32) -> [u32; 4] {
     set_bytes(codec, pin, SET_CONFIG_DEFAULT, val)
@@ -482,52 +415,21 @@ pub const fn hda_get_param(codec: CodecAddr, nid: u8, param: u8) -> u32 {
     hda_verb(codec, nid, GET_PARAMETER, param)
 }
 
-// ---------------------------------------------------------------------------
-// Verb table types used by Rust board metadata
-// ---------------------------------------------------------------------------
-
-/// A single codec's verb table entry.
-///
-/// Each entry describes one HDA codec's pin configuration and optional
-/// extra verb commands.
-///
-/// # Example
-///
-/// ```
-/// # use fstart_driver_hda::*;
-/// const ALC662: HdaVerbTable = HdaVerbTable::new(0x10ec_0662, 0x105b_0d55)
-///     .pin(pin_config(
-///         0x14, PinDevice::LineOut, PinConn::Jack, PinLoc::External,
-///         PinGeoLoc::Rear, PinConnector::StereoMono18, PinColor::Green,
-///         0x0c, 1, 0,
-///     ))
-///     .pin(pin_not_connected(0x15, 0))
-///     .extra_verb(0x00c3_b027);
-/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct HdaVerbTable {
-    /// Codec vendor/device ID (e.g. `0x10ec0662` for Realtek ALC662).
     pub vendor_id: u32,
-    /// Subsystem ID to write to the codec.
     pub subsystem_id: u32,
     /// Raw codec-addressed commands that must precede subsystem and pin setup
     /// (e.g. Realtek's double Function Reset).
     pub pre_verbs: &'static [u32],
-    /// Per-pin configurations. Expanded into SET_CONFIGURATION_DEFAULT
-    /// verbs at setup time.
     pub pins: ConstVec<PinConfig, 16>,
-    /// Additional raw 32-bit verbs (amp gains, power states, EAPD, etc.)
-    /// sent after pin configs.
+    /// Additional raw 32-bit verbs sent after pin configs.
     pub extra_verbs: ConstVec<u32, 32>,
 }
 
-/// HD Audio configuration block for a board.
-///
-/// Contains verb tables for all codecs present on the board.
-/// Placed in the southbridge/chipset driver config in Rust board metadata.
 #[derive(Debug, Clone, Copy)]
 pub struct HdaConfig {
-    /// Codec verb tables.  Up to 4 codecs on one HDA link.
+    /// Up to 4 codecs on one HDA link.
     pub verbs: ConstVec<HdaVerbTable, 4>,
 }
 
@@ -600,7 +502,6 @@ impl HdaVerbTable {
     }
 }
 
-/// Construct a typed HDA pin configuration for board metadata.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per HDA pin configuration field"
@@ -633,7 +534,6 @@ pub const fn pin_config(
     }
 }
 
-/// Construct a not-connected HDA pin descriptor.
 #[must_use]
 pub const fn pin_not_connected(nid: u8, seq: u8) -> PinConfig {
     PinConfig {
@@ -651,31 +551,20 @@ pub const fn pin_not_connected(nid: u8, seq: u8) -> PinConfig {
     }
 }
 
-/// A codec's whole program as the verbs it is sent, in the order they must
-/// go out, repeated writes included: for a codec whose setup is a sequence
-/// (resets, coefficient writes, transactions to a chip behind it) rather
-/// than a set of pin defaults.
 #[derive(Debug, Clone, Copy)]
 pub struct VerbStream {
-    /// Codec vendor/device ID the stream is for.
     pub vendor_id: u32,
-    /// The verbs, written for any codec address: each goes out addressed
-    /// to the codec that answered with [`vendor_id`](Self::vendor_id).
+    /// Verbs are re-addressed at send time to the codec that answered with `vendor_id`.
     pub verbs: &'static [u32],
 }
 
 impl VerbStream {
-    /// The verbs as the codec at `addr` is sent them.
     fn verbs(&self, addr: CodecAddr) -> impl Iterator<Item = u32> + '_ {
         // Both verb forms have the codec address in the same four bits.
         let codec = VERB12::CODEC.val(addr.0.into());
         self.verbs.iter().map(move |&verb| codec.modify(verb))
     }
 }
-
-// ---------------------------------------------------------------------------
-// HdaController — generic HDA MMIO interface
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControllerError {
@@ -743,10 +632,6 @@ pub unsafe fn bar0_window(bar0: u64) -> Option<MmioWindow> {
     Some(unsafe { MmioWindow::new(base, HdaController::WINDOW_SIZE) })
 }
 
-/// HDA controller register interface.
-///
-/// Operates on any HDA-compliant controller through BAR0 MMIO.
-/// PCI link configuration remains in the chipset drivers.
 pub struct HdaController {
     capabilities: MmioRegister<u16>,
     control: MmioRegister<u32, GCTL::Register>,
@@ -793,16 +678,12 @@ impl HdaController {
         })
     }
 
-    /// This controller with the acknowledge `ack` and the link reset
-    /// `reset`.
     #[must_use]
     pub const fn with(mut self, ack: Ack, reset: LinkReset) -> Self {
         self.ack = ack;
         self.reset = reset;
         self
     }
-
-    // ---- Controller reset ----
 
     fn set_link(
         &self,
@@ -818,25 +699,16 @@ impl HdaController {
         .ok_or(ControllerError::ResetTimeout)
     }
 
-    /// Put the link in reset.
     pub fn enter_reset(&self, delay: &mut impl DelayNs) -> Result<(), ControllerError> {
         self.set_link(GCTL::CRST::Value::Reset, delay)
     }
 
-    /// Take the link out of reset and give the codecs time to request their
-    /// addresses.
     pub fn exit_reset(&self, delay: &mut impl DelayNs) -> Result<(), ControllerError> {
         self.set_link(GCTL::CRST::Value::Run, delay)?;
         delay.delay_us(CODEC_ADDRESS_US);
         Ok(())
     }
 
-    // ---- Codec detection ----
-
-    /// The link reset of codec discovery ([`LinkReset`]): with the link out
-    /// of reset, clear the codec wake status, cycle the reset, and read
-    /// which codecs woke. A controller whose GCAP is write-once locks it by
-    /// writing it back to itself before the cycle.
     fn discover(
         &self,
         sdins: CodecMask,
@@ -882,8 +754,6 @@ impl HdaController {
         self.enter_reset(delay)?;
         found
     }
-
-    // ---- Immediate command interface ----
 
     /// Send one verb through the immediate command registers and return the
     /// codec's response. A stale response is never returned.
@@ -948,12 +818,8 @@ impl HdaController {
         })
     }
 
-    // ---- Verb table programming ----
-
     /// Read the vendor/device ID of the codec at `addr` and send it the
-    /// matching table of `config`: pre-verbs, subsystem ID, pin defaults
-    /// (expanded from [`PinConfig`]) and extra verbs. `Ok(false)` is a codec
-    /// the board has no table for.
+    /// matching table of `config`. `Ok(false)` if no table matches.
     pub fn program_codec(
         &self,
         addr: CodecAddr,
@@ -976,9 +842,6 @@ impl HdaController {
         Ok(true)
     }
 
-    /// Read the vendor/device ID of the codec at `addr` and send it the
-    /// stream of `streams` that is for it, addressed to `addr`. `Ok(false)`
-    /// is a codec the board has no stream for.
     fn program_stream(
         &self,
         addr: CodecAddr,
@@ -1028,8 +891,6 @@ impl HdaController {
         })
     }
 
-    /// `program` for every codec in `mask`, lowest address first, returning
-    /// for how many it found a program.
     fn program_each<D: DelayNs>(
         &self,
         mask: CodecMask,
@@ -1047,18 +908,12 @@ impl HdaController {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn pin_default_fields_land_in_their_register_bits() {
-        // S/PDIF out of the Foxconn D41S: every field but color and
-        // sequence is non-zero.
         let spdif = pin_config(
             0x1e,
             PinDevice::SpdifOut,
@@ -1072,7 +927,6 @@ mod tests {
             0,
         );
         assert_eq!(spdif.encode(), 0x9943_0120);
-        // Its front headphone jack has the color and the sequence.
         let headphone = pin_config(
             0x1b,
             PinDevice::HpOut,

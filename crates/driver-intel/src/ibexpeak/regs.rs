@@ -1,20 +1,9 @@
-//! Intel 5 Series / 3400 Series (Ibex Peak) PCH register layouts.
-//!
-//! Offsets and fields follow coreboot `southbridge/intel/ibexpeak/pch.h`,
-//! `southbridge/intel/common/{lpc_def,rcba}.h` and the 5 Series EDS.
-//! Undocumented chipset-initialization values that coreboot writes as raw
-//! tables stay raw in the driver; every named register is typed here.
-
 use crate::southbridge::spibar::SpiRegs;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
 use fstart_pci::pci_type0_config;
 use tock_registers::{register_bitfields, register_structs};
 
-/// Fixed PCH functions on bus 0.
 pub mod dev {
-    // Every entry is a `devfn`, the 8-bit device/function. The 5 Series PCH
-    // writes its own: this table is where a generation's addresses live, and
-    // EHCI alone differs from ICH7 to ICH9.
     use fstart_pci::devfn;
     pub const XHCI: u8 = devfn(0x14, 0);
     pub const MEI1: u8 = devfn(0x16, 0);
@@ -358,7 +347,6 @@ pub mod cir {
     pub const CIR22: u32 = 0x33d4;
 }
 
-/// PM I/O registers beyond the common ICH set.
 pub mod pm {
     /// GPE0_STS (64-bit at PMBASE+0x20).
     pub const GPE0_STS: u16 = 0x20;

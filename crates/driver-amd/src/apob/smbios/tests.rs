@@ -78,7 +78,6 @@ fn dimms() -> Vec<Dimm> {
         })
         .collect()
 }
-/// What a platform gathers.
 struct Inputs<'a> {
     identity: SmbiosIdentity<'a>,
     processors: &'a [Processor<'a>],
@@ -156,7 +155,6 @@ fn two_packages_and_32_positions_without_client_inventory_limit() {
         },
     ];
     let mut identity = SmbiosIdentity::new("Test Vendor", "Test Board");
-    // The board's label for the first socket only.
     identity.processor_sockets = &["CPU0"];
     identity.oem_string = Some("EC 1.0");
     let mut bytes = vec![0; smbios::BUFFER_SIZE];

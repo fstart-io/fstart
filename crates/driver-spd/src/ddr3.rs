@@ -1,9 +1,4 @@
 //! DDR3 SPD byte offsets and decoding (JEDEC SPD revision 1.x).
-//!
-//! A compact, no-alloc view of DDR3 SPD data for memory-controller drivers:
-//! geometry, CAS support, timing minima in 1/256 ns units, the raw-card
-//! encoding and the SMBIOS Type 17 inventory. Controller limits (coreboot
-//! `verify_ddr3_dimm()` and the like) belong to the controller's driver.
 
 use crate::{ChipCapacity, ChipWidth};
 
@@ -100,34 +95,21 @@ pub const SPD_DDR3_PART_LEN: usize = 18;
 /// DDR3 module type from SPD byte 3 bits [3:0].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum Ddr3ModuleType {
-    /// Raw card with no module type specified.
     Undefined,
-    /// Registered DIMM.
     Rdimm,
-    /// Unbuffered DIMM.
     Udimm,
-    /// SO-DIMM.
     Sodimm,
-    /// Micro-DIMM.
     MicroDimm,
-    /// Mini-RDIMM.
     MiniRdimm,
-    /// Mini-UDIMM.
     MiniUdimm,
-    /// 72b SO-RDIMM.
     SoRdimm72b,
-    /// 72b SO-UDIMM.
     SoUdimm72b,
-    /// 16b SO-DIMM.
     SoDimm16b,
-    /// 32b SO-DIMM.
     SoDimm32b,
-    /// Unknown or reserved module type code.
     Unknown(u8),
 }
 
 impl Ddr3ModuleType {
-    /// Decode a raw SPD module type byte.
     pub const fn from_spd(raw: u8) -> Self {
         match raw & 0x0f {
             0x00 => Self::Undefined,
@@ -146,7 +128,6 @@ impl Ddr3ModuleType {
     }
 }
 
-/// Validation error from DDR3 SPD decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum Ddr3SpdError {
     /// The SPD EEPROM was absent or returned all zeroes.
@@ -173,80 +154,50 @@ pub enum Ddr3SpdError {
     InvalidTiming,
 }
 
-/// Decoded DDR3 DIMM information.
-///
-/// This struct stores compact decoded fields and small IDs. Callers that need
-/// byte-for-byte SPD data can keep the `[u8; 256]` returned by [`read_spd`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ddr3DimmInfo {
-    /// SPD revision byte.
     pub revision: u8,
-    /// Module type.
     pub module_type: Ddr3ModuleType,
     /// SDRAM density code from SPD byte 4 bits [3:0].
     pub density_code: u8,
     /// Raw-card code from SPD byte 62 bits [4:0].
     pub raw_card: u8,
-    /// Raw-card code including extension bits used by coreboot validation.
+    /// Raw-card code including extension bit 7 of SPD byte 62.
     pub raw_card_with_extension: u8,
-    /// Memory type, always `0x0b` for a decoded DDR3 DIMM.
     pub mem_type: u8,
-    /// Chip width (x4/x8/x16/x32).
     pub width: ChipWidth,
-    /// Chip capacity.
     pub chip_capacity: ChipCapacity,
     /// Page size in bytes.
     pub page_size: u32,
-    /// Number of sides (1 = single-rank, 2 = dual-rank for GM45-supported DIMMs).
     pub sides: u8,
-    /// Banks per SDRAM device.
     pub banks: u8,
-    /// Number of ranks.
     pub ranks: u8,
-    /// Row address bits.
     pub rows: u8,
-    /// Column address bits.
     pub cols: u8,
-    /// Primary module bus width in bits, excluding ECC extension.
     pub primary_bus_width_bits: u16,
-    /// Total module bus width in bits, including ECC extension if present.
     pub bus_width_bits: u16,
-    /// Supported CAS latencies. Bit `n` means CAS `n` is supported.
+    /// Bit `n` means CAS latency `n` is supported.
     pub cas_latencies: u32,
-    /// tCKmin in units of 1/256 ns.
     pub tck_min_256ns: u32,
-    /// tAAmin in units of 1/256 ns.
     pub taa_min_256ns: u32,
-    /// tWRmin in units of 1/256 ns.
     pub twr_256ns: u32,
-    /// tRCDmin in units of 1/256 ns.
     pub trcd_256ns: u32,
-    /// tRRDmin in units of 1/256 ns.
     pub trrd_256ns: u32,
-    /// tRPmin in units of 1/256 ns.
     pub trp_256ns: u32,
-    /// tRASmin in units of 1/256 ns.
     pub tras_256ns: u32,
-    /// tRCmin in units of 1/256 ns.
     pub trc_256ns: u32,
-    /// tRFCmin in units of 1/256 ns.
     pub trfc_256ns: u32,
-    /// tWTRmin in units of 1/256 ns.
     pub twtr_256ns: u32,
-    /// tRTPmin in units of 1/256 ns.
     pub trtp_256ns: u32,
-    /// tFAWmin in units of 1/256 ns.
     pub tfaw_256ns: u32,
     /// Capacity of one rank in MiB.
     pub rank_capacity_mb: u32,
-    /// The module asks for mirrored address lines on odd ranks
-    /// (module-specific SPD byte 63 bit 0, as coreboot's MRC reads it).
+    /// Mirrored address lines on odd ranks (SPD byte 63 bit 0).
     pub mirrored: bool,
-    /// Module manufacturer ID bytes as a little-endian u16.
+    /// Little-endian u16 from SPD bytes 117..118.
     pub module_manufacturer_id: u16,
-    /// Module serial number bytes.
     pub serial: [u8; SPD_DDR3_SERIAL_LEN],
-    /// Module part number bytes, ASCII padded with spaces by SPD convention.
+    /// Space-padded ASCII (SPD bytes 128..145).
     pub part_number: [u8; SPD_DDR3_PART_LEN],
 }
 
@@ -332,14 +283,7 @@ pub const fn decode_cas_mask(spd_data: &[u8; 256]) -> u32 {
     raw << 4
 }
 
-/// Convert a timing byte in DDR3 MTB units to 1/256 ns.
-///
-/// GM45/coreboot accepts only MTB = 1/8 ns (SPD bytes 10/11 = 1/8), so each
-/// MTB unit is exactly 32 units of 1/256 ns.
-/// A timing byte in the module's own medium-timebase units, in 1/256 ns.
-///
-/// The SPD gives the MTB as dividend/divisor ns: 1/8 ns (32 here) is the
-/// common case, not the only one.
+/// Convert a timing byte in medium-timebase units to 1/256 ns.
 pub const fn mtb_to_256ns(value: u8, mtb_256ns: u32) -> u32 {
     (value as u32) * mtb_256ns
 }
@@ -410,11 +354,6 @@ fn fine_correction(raw: u8, ftb_dividend: u32, ftb_divisor: u32) -> i32 {
     (units + denominator - 1).div_euclid(denominator)
 }
 
-/// Decode raw DDR3 SPD data into [`Ddr3DimmInfo`].
-///
-/// This is a general decoder for JEDEC fields that GM45 needs.  Use
-/// [`validate_gm45`] (or [`decode_dimm_gm45`]) to enforce the stricter Intel
-/// GM45 limitations from coreboot.
 pub fn decode_dimm(spd_data: &[u8; 256]) -> Result<Ddr3DimmInfo, Ddr3SpdError> {
     if spd_data.iter().all(|b| *b == 0) {
         return Err(Ddr3SpdError::NotPopulated);
@@ -626,7 +565,6 @@ pub struct Ddr3Flags {
     pub pins_mirrored: bool,
 }
 
-/// XMP profile selector (coreboot `ddr3_xmp_profile`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XmpProfile {
     One,
@@ -797,7 +735,6 @@ pub fn decode_attr(spd: &[u8; 256]) -> Result<(Ddr3Attr, Option<Ddr3AttrError>),
     Ok((attr, status))
 }
 
-/// Decode an enabled XMP profile on top of valid JEDEC attributes.
 pub fn decode_xmp(spd: &[u8; 256], profile: XmpProfile) -> Result<Ddr3Attr, Ddr3AttrError> {
     let (mut attr, status) = decode_attr(spd)?;
     if let Some(error) = status {

@@ -1,31 +1,10 @@
-//! A debug console appended to an erased, reserved flash region, after
-//! coreboot `drivers/spi/flashconsole.c` (`CONSOLE_SPI_FLASH`).
-//!
-//! Each stage looks for the end of the log the previous stages left, the
-//! first erased (0xff) byte, and appends after it. Like coreboot, the console
-//! never erases the region: an erase would drop the earlier stages' output.
-//! Output is buffered per line and programmed on a newline, a full buffer, an
-//! explicit flush, or at the end of the region; once the region is full or a
-//! write fails, the console goes offline for the rest of the stage. Read the
-//! log back with a programmer, or erase the region to reuse it.
-//!
-//! The flash access is the platform's: a [`Medium`] reads and programs the
-//! region through the chipset's SPI controller.
-//!
-//! A stage that executes in place from the chip it programs must not fetch
-//! from it while a program cycle runs. With an [`XipImage`], the console
-//! reads the whole running image through its (cacheable) mapping before
-//! every write, so the program cycle and its status polling hit the cache,
-//! the same protection coreboot's flash console has in XIP stages. Anything
-//! else the stage reads from the chip during a write (page tables, say) is
-//! the platform's to move out of the way first.
+//! Append-only debug console backed by an erased flash region.
 
 #![no_std]
 
 use fstart_core::services::{Console, ServiceError};
 use spin::mutex::SpinMutex;
 
-/// coreboot `LINE_BUFFER_SIZE`.
 const LINE_BUFFER_SIZE: usize = 128;
 const CACHE_LINE: usize = 64;
 
@@ -63,9 +42,7 @@ impl<M: Medium> Log<M> {
         }
     }
 
-    /// coreboot `flashconsole_init()`: continue after the first erased byte.
-    /// Earlier stages only append, so the region is a log without 0xff
-    /// followed by erased bytes, and a binary search finds the end.
+    /// Binary-search for the first erased (0xff) byte so earlier stages' logs are preserved.
     fn open(mut medium: M, size: u32) -> Self {
         let (mut low, mut high) = (0, size);
         while low < high {
@@ -81,7 +58,6 @@ impl<M: Medium> Log<M> {
             }
         }
         if low >= size {
-            // No space left in the console region.
             return Self::offline();
         }
         Self {
@@ -92,7 +68,6 @@ impl<M: Medium> Log<M> {
         }
     }
 
-    /// coreboot `flashconsole_tx_byte()`.
     fn push(&mut self, byte: u8, before_write: impl Fn()) -> Result<(), ServiceError> {
         if self.medium.is_none() {
             return Err(ServiceError::NotInitialized);
@@ -108,7 +83,6 @@ impl<M: Medium> Log<M> {
         Ok(())
     }
 
-    /// coreboot `flashconsole_tx_flush()`.
     fn flush(&mut self, before_write: impl Fn()) -> Result<(), ServiceError> {
         let Some(medium) = self.medium.as_mut() else {
             return Ok(());
@@ -125,7 +99,6 @@ impl<M: Medium> Log<M> {
         }
         self.offset += length as u32;
         if self.offset >= self.size {
-            // The region is full: stop future write attempts.
             self.medium = None;
         }
         Ok(())
@@ -147,7 +120,6 @@ impl<M: Medium> FlashConsole<M> {
         }
     }
 
-    /// Whether the console still writes.
     pub fn online(&self) -> bool {
         let mut online = false;
         let _ = self.with_log(|log, _| {

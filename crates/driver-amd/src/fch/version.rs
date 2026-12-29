@@ -1,6 +1,3 @@
-//! Versions of the FCH used on SP3. CPU identification converts once at the
-//! platform boundary; the FCH programs never select client policy by CPUID.
-
 use crate::cpu::Silicon;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The ASK, MPIO's 52-byte description of one port: the S8040's V2.00
-//! AmdNbioPei (instruction-checked, trained on the S8040 and the Onyx);
-//! openSIL's Genoa MPIO code names the fields.
-//!
-//! A die translates the board's lanes to one of its PCIe wrappers
-//! ([`Mapping`]) and `encode` builds the ASK from that and the board's
-//! [`Port`]; where the trained port then is in PCI is a [`Binding`].
+//! The 52-byte MPIO ASK port descriptor (S8040 V2.00 AmdNbioPei / openSIL Genoa MPIO).
 
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned, little_endian::U32};
@@ -65,9 +59,6 @@ pub enum Kind {
     Sata,
 }
 
-/// Native port policy, not AGESA's packed 0x21b-byte engine descriptor.
-/// Fields absent here (ancillary PHY overrides, CXL, UBM) are not claimed
-/// implemented. No serialization of unknown host padding is necessary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port {
     pub start: u8,
@@ -193,7 +184,6 @@ pub enum Error {
     LogicalBridge(u8),
 }
 
-/// Build the common ASK after the silicon-specific lane translation.
 pub(in crate::dxio) fn encode(
     mapping: Mapping,
     port: &Port,

@@ -1,12 +1,3 @@
-//! Legacy GMCH display power/clock discovery helpers.
-//!
-//! libgfxinit's G45 `Power_And_Clocks.Initialize` records the current CDClk and
-//! raw clock before modesetting.  The fstart northbridge drivers still own PCI
-//! setup and pass the PCI-only GCFGC selector into this shared crate when
-//! available.  When it is not available, this module mirrors the safe
-//! MMIO-readable parts and falls back to the same conservative libgfxinit
-//! defaults.
-
 use fstart_core::mmio::MmioReadWrite;
 use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::Readable;
@@ -31,7 +22,6 @@ pub(crate) fn apply_panel_op(mmio: &Mmio, op: PanelRegisterOp) {
     }
 }
 
-/// Request panel power and wait for the GMCH or PCH sequencer to finish.
 pub(crate) fn panel_power_on(
     mmio: &Mmio,
     regs: PanelPowerRegs,
@@ -69,14 +59,10 @@ pub(crate) fn panel_power_on(
     }
 }
 
-/// Legacy GMCH clock state discovered before modesetting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LegacyPowerClocks {
-    /// Core display clock in Hz.
     pub cdclk_hz: u64,
-    /// Maximum core display clock in Hz. Legacy GMCH does not switch CDClk here.
     pub max_cdclk_hz: u64,
-    /// Raw clock derived from GMCH CLKCFG in Hz.
     pub raw_clock_hz: u64,
 }
 
@@ -114,7 +100,6 @@ pub fn gm45_display_clock_hz(hpllvco_selector: u8, gcfgc: u16) -> u32 {
     ) as u32
 }
 
-/// Initialize/read legacy GMCH clocks for GM965/G45/GM45/Pineview.
 pub(crate) fn initialize_legacy_gmch(
     mmio: &Mmio,
     cpu: Cpu,
@@ -129,15 +114,10 @@ pub(crate) fn initialize_legacy_gmch(
     }
 }
 
-/// GMCH raw clock in Hz, decoded from `CLKCFG` (libgfxinit `Get_Raw_Clock`).
 pub(crate) fn gmch_raw_clock_hz(mmio: &Mmio) -> u64 {
     raw_clock_from_clkcfg(gmch_clock_regs(mmio).clkcfg.read(GMCH_CLKCFG::FSB_FREQ_SEL))
 }
 
-/// Initialize/read Gen3 (i945/i945GM/Pineview) display clocks.
-///
-/// Matches libgfxinit's `common/i945` power-and-clocks module and Linux
-/// `intel_cdclk.c` (`i945gm_get_cdclk`, `pnv_get_cdclk`).
 pub(crate) fn initialize_i945(mmio: &Mmio, cpu: Cpu, gcfgc: Option<u16>) -> LegacyPowerClocks {
     let cdclk_hz = i945_cdclk(cpu, gcfgc);
     let raw_clock_hz = i945_raw_clock(
@@ -456,30 +436,24 @@ mod tests {
     #[test]
     fn gm45_cdclk_matches_coreboot_get_cdclk() {
         const CD: u16 = 1 << 12;
-        // VCO selector 0 is 3200 MHz, 1 is 4000, 2 is 5333, 4 is 2667.
         assert_eq!(gm45_display_clock_hz(0, CD), 320_000_000);
         assert_eq!(gm45_display_clock_hz(0, 0), 228_571_428);
         for vco in [1, 2, 4] {
             assert_eq!(gm45_display_clock_hz(vco, CD), 333_333_333);
             assert_eq!(gm45_display_clock_hz(vco, 0), 222_222_222);
         }
-        // Unknown VCOs fall back to 222 MHz either way.
         assert_eq!(gm45_display_clock_hz(3, CD), 222_222_222);
     }
 
     #[test]
     fn i945_cdclk_matches_linux_decoding() {
-        // i945G desktop is fixed at 400 MHz.
         assert_eq!(i945_cdclk(Cpu::I945G, None), 400_000_000);
-        // Conservative fallback for mobile parts when GCFGC is unavailable.
         assert_eq!(i945_cdclk(Cpu::I945GM, None), 133_333_333);
         assert_eq!(i945_cdclk(Cpu::Pineview, None), 133_333_333);
         assert_eq!(i945_cdclk(Cpu::PineviewM, None), 133_333_333);
-        // i945GM: low-frequency bit, 320 MHz selector, otherwise 200 MHz.
         assert_eq!(i945_cdclk(Cpu::I945GM, Some(1 << 7)), 133_333_333);
         assert_eq!(i945_cdclk(Cpu::I945GM, Some(4 << 4)), 320_000_000);
         assert_eq!(i945_cdclk(Cpu::I945GM, Some(0)), 200_000_000);
-        // Pineview: GCFGC bits 6:4 (Linux `pnv_get_cdclk`).
         assert_eq!(i945_cdclk(Cpu::Pineview, Some(0 << 4)), 266_666_667);
         assert_eq!(i945_cdclk(Cpu::Pineview, Some(1 << 4)), 333_333_333);
         assert_eq!(i945_cdclk(Cpu::Pineview, Some(2 << 4)), 444_444_444);
@@ -490,11 +464,9 @@ mod tests {
 
     #[test]
     fn i945_raw_clock_uses_mobile_and_desktop_tables() {
-        // Mobile/Pineview encoding.
         assert_eq!(i945_raw_clock(0, Cpu::I945GM), CLKCFG_FSB_400);
         assert_eq!(i945_raw_clock(6, Cpu::Pineview), CLKCFG_FSB_1067);
         assert_eq!(i945_raw_clock(7, Cpu::PineviewM), CLKCFG_FSB_1333);
-        // Desktop i945G encoding.
         assert_eq!(i945_raw_clock(0, Cpu::I945G), CLKCFG_FSB_1067);
         assert_eq!(i945_raw_clock(4, Cpu::I945G), CLKCFG_FSB_1333);
         assert_eq!(i945_raw_clock(6, Cpu::I945G), 400_000_000);

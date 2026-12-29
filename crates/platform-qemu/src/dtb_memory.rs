@@ -1,5 +1,3 @@
-//! QEMU DT memory visibility, independent of firmware entry and allocation.
-
 /// A secure-status property overrides status only for secure firmware. The
 /// returned flag distinguishes secure-only RAM below the normal RAM ABI base.
 pub(crate) fn memory_visibility(

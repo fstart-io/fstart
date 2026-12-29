@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! PCH-owned native DMI half, sa_pre_mem_native.c:459–490,635–686.
-//! Source SHA256: 27e7566c9724ee95db1b69db040a64b5211a8460eb789b1758f7ebd2cf06a372.
 //! All writes use PCR's existing same-dword posted completion transport.
 use super::pcr::{Pcr, Port};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};

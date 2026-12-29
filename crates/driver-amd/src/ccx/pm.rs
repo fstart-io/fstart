@@ -15,9 +15,6 @@ use crate::ccx::msr::{
 use crate::cpu::Silicon;
 use crate::smu::{ARGUMENT_COUNT, Error as SmuError, SmuMessages};
 
-// --- C-states -------------------------------------------------------------
-
-/// C-state policy (donor defaults: on, CC6 on, IO base 0x813).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CstatePolicy {
     pub enable: bool,
@@ -52,8 +49,6 @@ pub fn cstate_cfg(cc6: bool) -> u64 {
     .value
 }
 
-/// Program C-states on the executing thread (DXE MP callback, every
-/// thread; CSTATE_CONFIG on primary threads).
 pub fn init_cstates<M: MsrAccess + ?Sized>(cpu: &M, thread: &Thread, policy: &CstatePolicy) {
     if !policy.enable {
         return;
@@ -72,8 +67,6 @@ pub fn cstate_info(policy: &CstatePolicy) -> Option<CstateInfo> {
     })
 }
 
-// --- Boost and P0 ------------------------------------------------------------
-
 /// Core performance boost on/off (donor default on), and the P0 rewrite every
 /// thread does after the SMU has set the P-states.
 pub fn init_pstate<M: MsrAccess + ?Sized>(cpu: &M, boost: bool) {
@@ -84,9 +77,6 @@ pub fn init_pstate<M: MsrAccess + ?Sized>(cpu: &M, boost: bool) {
     }
 }
 
-// --- CPU watchdog ------------------------------------------------------------
-
-/// CPU watchdog timeout: CpuWdtCountSel/TimeBase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Wdt {
     pub count_sel: u8,
@@ -116,11 +106,9 @@ impl Wdt {
         Some(WDT_COUNTS.get(self.count_sel as usize)? * WDT_BASES.get(self.time_base as usize)?)
     }
 
-    /// Next longer (`step = 1`) or shorter (`-1`) setting.
     fn step(self, longer: bool) -> Option<Self> {
         let pos = WDT_ORDER.iter().position(|&c| c == self.count_sel)?;
         match (longer, pos, self.time_base) {
-            // Longest count: move to the coarser base, shortest count.
             (true, 9, 0) => None,
             (true, 9, b) => Some(Self {
                 count_sel: WDT_ORDER[0],
@@ -130,7 +118,6 @@ impl Wdt {
                 count_sel: WDT_ORDER[p + 1],
                 time_base: b,
             }),
-            // Shortest count: move to the finer base, longest count.
             (false, 0, 1) => None,
             (false, 0, _) => Some(Self {
                 count_sel: WDT_ORDER[9],
@@ -165,7 +152,6 @@ pub fn wdt_setting(generation: Silicon, requested: Wdt, df_global_ctrl: u32) -> 
         w.period_ns()
             .is_some_and(|p| if longer { p >= df } else { p < df })
     };
-    // At most 20 settings exist: bounded.
     core::iter::successors(Some(requested), |w| w.step(longer))
         .take(WDT_ORDER.len() * WDT_BASES.len() + 1)
         .find(|&w| ok(w))
@@ -194,9 +180,6 @@ pub fn init_wdt<M: MsrAccess + ?Sized>(cpu: &M, setting: Option<Wdt>, severity: 
     }
 }
 
-// --- CAC weights -------------------------------------------------------------
-
-/// Weight chains: 21 on Zen/Zen 2, 23 on Zen 3.
 pub const fn cac_weight_count(generation: Silicon) -> usize {
     match generation {
         Silicon::Zp | Silicon::Ssp | Silicon::Mts => 21,
@@ -204,7 +187,6 @@ pub const fn cac_weight_count(generation: Silicon) -> usize {
     }
 }
 
-/// The weights, read once from the SMU (BSP).
 pub type CacWeights = Vec<u64, 23>;
 
 /// `count` weights from SMU message `id`, which takes a weight's number in
@@ -254,9 +236,6 @@ pub fn write_cac_weights<M: MsrAccess + ?Sized>(cpu: &M, weights: &[u64]) {
     cpu.reg(DPM_CFG).set(DpmCfg::CFG_LOCKED::SET.modify(saved));
 }
 
-// --- ACPI getters --------------------------------------------------------------
-
-/// How the OS gets CPPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cppc {
     None,
@@ -266,7 +245,6 @@ pub enum Cppc {
     Msr,
 }
 
-/// CPPC availability. `smu_cppc` is the SMU's CPPC feature bit as enabled.
 pub fn cppc(generation: Silicon, cpuid_8000_0008_ebx: u32, smu_cppc: bool) -> Cppc {
     match generation {
         Silicon::Zp => Cppc::None,
@@ -298,14 +276,11 @@ mod tests {
 
     #[test]
     fn wdt_rule() {
-        // DF: 4095 × 1.31 ms ([18:16] = 6, [5:4] = 0) = 5.36 s.
         let df = 6 << 16;
-        // Default 2047 × 1.31 ms = 2.68 s: already shorter on Rome.
         assert_eq!(
             wdt_setting(Silicon::Ssp, Wdt::DEFAULT, df),
             Some(Wdt::DEFAULT)
         );
-        // Naples raises it to the first setting not shorter than the DF's.
         assert_eq!(
             wdt_setting(Silicon::Zp, Wdt::DEFAULT, df),
             Some(Wdt {
@@ -313,10 +288,7 @@ mod tests {
                 time_base: 0
             })
         );
-        // DF 31 × 10 ns: nothing on the CPU is shorter, the WDT stays off.
         assert_eq!(wdt_setting(Silicon::Gn, Wdt::DEFAULT, 2 << 4), None);
-        // DF 127 × 1.28 µs: Rome walks down through the 1.31 ms counts,
-        // switches to 1.28 µs and stops at 63 × 1.28 µs.
         assert_eq!(
             wdt_setting(Silicon::Ssp, Wdt::DEFAULT, 1 << 16 | 1 << 4),
             Some(Wdt {

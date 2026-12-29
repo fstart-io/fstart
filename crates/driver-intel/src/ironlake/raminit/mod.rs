@@ -1,15 +1,4 @@
 //! Ironlake (Arrandale/Clarkdale uncore) DDR3 initialization.
-//!
-//! A port of coreboot `northbridge/intel/ironlake/raminit.c`,
-//! `quickpath.c` and `raminit_tables.c`. That code is a reverse-engineered
-//! replay of the vendor MRC: most register writes have no documented
-//! meaning, so the port keeps coreboot's order, values and arithmetic
-//! (including its C integer semantics) and names only what is known.
-//!
-//! Memory I/O timings live in scan chains behind MCHBAR register groups:
-//! one chain per channel (`0x500 + (channel << 10)`) and a global one
-//! (`0x1d0`). Each section is N ≤ 32 bits: N − 2 data bits, a mask bit and a
-//! halt bit.
 
 // The DRAM training loops index several per-channel and per-rank arrays in
 // lockstep, as coreboot's raminit does; the shared index keeps them comparable.
@@ -356,7 +345,6 @@ fn populated_ranks_backwards(info: &RamInfo) -> impl Iterator<Item = (usize, usi
     })
 }
 
-/// coreboot `get_lane_offset()`.
 const fn get_lane_offset(slot: usize, rank: usize, lane: usize) -> u16 {
     (0x124 * lane as i32
         + if lane & 4 != 0 { 0x23e } else { 0 }
@@ -365,7 +353,6 @@ const fn get_lane_offset(slot: usize, rank: usize, lane: usize) -> u16 {
         - 0x452 * (lane == 8) as i32) as u16
 }
 
-/// coreboot `get_timing_register_addr()`.
 const fn get_timing_register_addr(lane: usize, tm: usize, slot: usize, rank: usize) -> u16 {
     const OFFS: [u16; 4] = [0x1d, 0xa8, 0xe6, 0x5c];
     get_lane_offset(slot, rank, lane) + OFFS[(tm + 3) % 4]
@@ -388,14 +375,12 @@ fn sfence() {
     unsafe { core::arch::asm!("sfence", options(nostack, preserves_flags)) };
 }
 
-/// Stop the boot: coreboot `die()`.
 fn die(message: &str) -> ! {
     fstart_log::error!("ironlake raminit: {}", message);
     fstart_log::flush();
     fstart_arch::x86::boot::halt()
 }
 
-/// One raminit run: the uncore windows and the information gathered.
 pub(super) struct Raminit<'a> {
     pub info: &'a mut RamInfo,
     mch: MchBar,
@@ -408,7 +393,6 @@ pub(super) struct Raminit<'a> {
     qpi_bus: u8,
 }
 
-/// Inputs from the chipset bindings.
 pub(super) struct RaminitConfig {
     pub mchbar: usize,
     pub dmibar: usize,
@@ -422,7 +406,6 @@ pub(super) struct RaminitConfig {
     pub gfx_uma_size: u8,
 }
 
-/// What raminit reports to the northbridge.
 pub(super) struct Trained {
     pub record: Option<TrainingRecord>,
     pub total_memory_mb: u32,
@@ -489,7 +472,6 @@ impl<'a> Raminit<'a> {
         EcamDevice::new(self.qpi_bus, 2, 1)
     }
 
-    /// Spin until `bit` of an MCHBAR dword clears.
     fn wait_clear(&self, reg: u32, bit: u32) {
         if !fstart_arch::wait_us(1_000_000, || self.mch.read32(reg) & (1 << bit) == 0) {
             die("MCHBAR busy bit stuck");
@@ -540,7 +522,6 @@ impl<'a> Raminit<'a> {
         (val & ((1 << split) - 1)) as u16
     }
 
-    /// Emit one raw scan-chain write transaction on `channel`.
     fn write_500_raw(&mut self, channel: usize, val: u32, addr: u16, bits: u32, flag: u32) {
         let base = 0x500 + ((channel as u32) << 10);
         self.mch.write32(base, 0);
@@ -784,7 +765,6 @@ impl<'a> Raminit<'a> {
         }
     }
 
-    /// Spin until bit 0 of MCHBAR 0x130 clears.
     fn wait_130(&self) {
         if !fstart_arch::wait_us(1_000_000, || self.mch.read32(0x130) & 1 == 0) {
             die("MCHBAR 0x130 busy");
@@ -792,7 +772,6 @@ impl<'a> Raminit<'a> {
     }
 }
 
-/// coreboot `find_highest_bit_set()`.
 fn find_highest_bit_set(val: u16) -> i32 {
     (0..16)
         .rev()
@@ -800,12 +779,10 @@ fn find_highest_bit_set(val: u16) -> i32 {
         .unwrap_or(-1)
 }
 
-/// coreboot `find_lowest_bit_set32()`.
 fn find_lowest_bit_set32(val: u32) -> i32 {
     (0..32).find(|bit| val & (1 << bit) != 0).unwrap_or(-1)
 }
 
-/// coreboot `get_bits_420()`.
 fn get_bits_420(reg32: u32) -> u32 {
     ((reg32 >> 4) & 1) | ((reg32 >> 2) & 2) | (reg32 & 4)
 }
@@ -889,7 +866,6 @@ impl Raminit<'_> {
         Ok(())
     }
 
-    /// coreboot `dmi_setup()`.
     fn dmi_setup(&self) {
         let _ = self.dmi.read8(0x254);
         self.dmi.write8(0x254, 1 << 0);

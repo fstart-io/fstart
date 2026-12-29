@@ -1,12 +1,4 @@
-//! APOB 3/3: the physical CCD/CCX/core map of one socket (PSP_APOB §3.5,
-//! CCX_SP3 §3.7).
-//!
-//! Instance `socket << 8`, right after the entry header: 8 CCDs ×
-//! `{id; 2 CCX × {id; N cores × {id, thread exists[2]}}}`, `0xff` = absent.
-//! N is 4 on Rome (CCD 0x1b bytes, CCX 0xd) and 8 on Milan (0x33, 0x19);
-//! Naples has no such entry (its map is SMN `0x5a81c` per die). The layout
-//! is the APOB's, not the silicon's: no part has 2 CCX × 8 cores. ApobSspPei
-//! `ffcfa1ba` (Milan), decompiler-only; matches Oxide's public structures.
+//! APOB 3/3 physical CCD/CCX/core map (PSP_APOB §3.5, CCX_SP3 §3.7).
 
 use heapless::Vec;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
@@ -62,14 +54,12 @@ pub struct Ccd {
     pub ccxs: Vec<Ccx, CCXS>,
 }
 
-/// The present CCDs, CCXs and cores of one socket, in APOB order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CoreMap {
     pub ccds: Vec<Ccd, CCDS>,
 }
 
 impl CoreMap {
-    /// Enabled threads.
     pub fn threads(&self) -> usize {
         self.cores()
             .map(|(_, _, c)| c.threads.iter().filter(|&&t| t).count())
@@ -130,7 +120,6 @@ pub fn am4_core_map(apob: &Apob<'_>) -> Result<CoreMap, ApobError> {
     Ok(CoreMap::parse::<8>(entry.at(0x30)?))
 }
 
-/// The 3/3 map of `socket`.
 pub fn core_map(apob: &Apob<'_>, socket: u8) -> Result<CoreMap, ApobError> {
     apob.require(group::CCX, KIND, &[Variant::Ssp, Variant::Gn])?;
     let entry = apob.find(group::CCX, KIND, instance(socket, 0))?;

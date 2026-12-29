@@ -1,11 +1,3 @@
-//! AST2400 and AST1250 stages: the bootblock, which the ARM926EJ-S
-//! executes from SPI flash in place from the reset vector, and the main
-//! stage it loads into DRAM.
-//!
-//! The bootblock initialises and calibrates DDR2/DDR3 DRAM, or takes over
-//! DRAM that is already up (SCU40\[6\]), as QEMU and a warm reboot leave
-//! it.
-
 use crate::facts::AspeedSoc;
 use crate::layout::AST2400 as LAYOUT;
 use crate::stage::{self, SCU_UNLOCK_KEY, Soc};
@@ -22,15 +14,6 @@ const SOC: Soc = Soc {
     layout: &LAYOUT,
 };
 
-/// Stop what fires without us, protect the flash, bring up the console,
-/// stop the AST2400's coprocessor, switch CE0 to the fastest calibrated
-/// read up to `flash_max_hz`, initialise and calibrate DRAM with the
-/// board's `dram` choices (its `graphics` follows `soc`), test it if
-/// `memtest` and it was just calibrated, then load the main stage into
-/// DRAM and enter it. `soc` is the board's AST2400 or AST1250, which the
-/// SoC cannot tell itself. With `timestamps`, the stages time their
-/// milestones and report them at the payload jump.
-///
 /// The strap may arm WDT2 to switch to the alternate boot flash, so it is
 /// stopped first. CE0 is made read-only before any access could turn into
 /// a flash page program.
@@ -116,10 +99,6 @@ pub fn bootblock(
     stage::enter_main_stage(&SOC, u64::from(dram.usable_bytes))
 }
 
-/// The DRAM main stage: take over the bootblock's locator and DRAM size,
-/// mount and verify the FFS, then boot the build's payload. The board's
-/// main stage `main` calls this with the handoff address and the same
-/// `timestamps` choice as its bootblock.
 pub fn main_stage(
     slot: &'static StaticConsole<Ns16550>,
     console: Ns16550Config,
@@ -129,7 +108,6 @@ pub fn main_stage(
     stage::main_stage(&SOC, slot, console, handoff_addr, timestamps)
 }
 
-/// One calibration step's result, as it finishes.
 fn log_event(event: Event) {
     match event {
         Event::Dll1 { window, sadj, duty } => {

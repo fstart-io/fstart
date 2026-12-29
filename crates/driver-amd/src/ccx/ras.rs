@@ -1,32 +1,5 @@
-//! Per-thread MCA work in SMM, without taking the OS's MCA banks.
-//!
-//! Two sources reach SMM through the thread's SMI trigger I/O cycle
-//! ([`arm_trigger`], to the FCH's SMI command port, PPR 55901
-//! §2.1.18.1.3):
-//!
-//! - thresholding: SMM counts corrected errors in a bank's MCA_MISC0 block
-//!   with an SMI at the overflow and locks the block for the OS
-//!   ([`arm_thresholds`], MCA_MISC0[Locked]: "BIOS should set this bit if
-//!   ThresholdIntType is set to SMI"; Linux leaves locked blocks alone),
-//!   then records and re-arms an overflowed counter ([`observe_mca`]). The
-//!   OS still reads, logs and clears every bank;
-//! - optionally machine checks, with platform-first error handling (PFEH,
-//!   PPR 55901 vol. 2 §3.4, [`arm`]): #MC redirected to SMI, recorded
-//!   ([`observe`]) and percolated back to the OS on RSM
-//!   (`GenerateMceOnExit`). PFEH also sends deferred errors to SMM, which
-//!   percolates them too, makes MCA_MISCx RAZ/WI for the OS, and turns the
-//!   OS's writes to a bank's status into SMIs, which SMM replays
-//!   ([`replay_clear`]). That SMI is the trigger I/O cycle's: it arrives a
-//!   few instructions after the WRMSR (on Linux 7.3 after
-//!   `native_write_msr` zeroed its registers and returned), so the saved
-//!   registers may no longer name the write. Unlike the vendor's cloaking
-//!   scheme no bank is cloaked, no status cleared, and the deferred-
-//!   interrupt mask stays zero.
-//!
-//! Register facts: AMD #55570 and PPR 55901, MSRC001_0022/0056/0120 and
-//! SMMxFEC4; OpenSIL cd8edaee, xUSL/Include/MsrReg.h (PFEH_CFG fields).
-//! Donor check: Rome AmdRasSspSmm/ee8175ef-4c60-82af-f5e2-8a9ef1fc0a9a,
-//! cca68f7070ef, 0x6b0 and 0x934 (SMM, instruction-checked).
+//! Per-thread SMM MCA thresholding and PFEH observer (AMD #55570, PPR 55901,
+//! MSRC001_0022/0056/0120, SMMxFEC4; Rome AmdRasSspSmm 0x6b0/0x934).
 
 use fstart_arch::x86::cpu::amd::msr::{HWCR, Hwcr};
 use fstart_arch::x86::cpu::msr::{MCG_CAP, MCG_STATUS, McgCap, Msr, MsrAccess};
@@ -84,20 +57,7 @@ pub const PFEH_DEFERRED_MASK: Msr = Msr::new(0xc001_0122);
 pub const MAX_BANKS: u32 = 64;
 /// MCA_IPID[HardwareID] of a unified memory controller's bank.
 pub const UMC_HARDWARE_ID: u64 = 0x96;
-/// Which threads share a bank's thresholding counter (MCA_MISC0), by the
-/// PPRs' register instances: a counter one register instance names per
-/// thread, per CCX or per die. PPR 54945 (ZP B2, Naples), "MCA::LS::
-/// MCA_MISC0_LS" and the other core banks: `_lthree[1:0]_core[3:0]_
-/// thread[1:0]` (one per thread, "Thread 0" in their titles), L3:
-/// `_ccx0_inst7`... (per CCX), UMC, CS, PIE: `_instUMC_umc0`, `_instCS0`,
-/// `_instPIE` (per die); PPR 55901 (Genoa B2) and 57228 (Siena A2) alike:
-/// `_ccd[]_lthree[]_core[7:0]_thread[1:0]` for LS, IF, L2, DE, EX and FP,
-/// `_ccd[]_lthree[]_inst7`... for the L3, no CCD for UMC, CS, PIE,
-/// NBIO (`_iohub[1:0]_nbio[1:0]`), PCIE, SMU (`MPIO`, `MP1`) and PSP
-/// (`MP0`): the IOD's, one per socket and node. Rome and Milan sit
-/// between the two (their PPRs, 55803 and 55898, are not in the tree):
-/// the same core and L3 instances, an IOD per socket. Linux decodes the
-/// same pairs (`smca_hwid_mcatypes`) and keeps every bank per CPU.
+/// Counter-sharing scope of a bank's MCA_MISC0 thresholding register (PPR 54945/55901/57228).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// One thread's: SMT siblings each have their own (LS, IF, L2, DE,
@@ -158,7 +118,6 @@ pub struct Sharing {
 }
 
 impl Sharing {
-    /// The executing thread's.
     pub fn current() -> Self {
         let log2 = |n: u32| n.max(1).next_power_of_two().trailing_zeros();
         let (apic_id, _, ecx, _) = fstart_arch::x86::cpuid(0x8000_001e);
@@ -199,12 +158,10 @@ pub enum ArmError {
     Readback,
 }
 
-/// The banks this thread sees: MCG_CAP's count, at most [`MAX_BANKS`].
 fn banks<M: MsrAccess>(cpu: &M) -> u32 {
     (cpu.reg(MCG_CAP).read(McgCap::COUNT) as u32).min(MAX_BANKS)
 }
 
-/// MCAX register `offset` of `bank`.
 const fn mcax(bank: u32, offset: u32) -> u32 {
     0xc000_2000 + bank * 16 + offset
 }
@@ -297,7 +254,6 @@ pub fn arm<M: MsrAccess>(
     Ok(())
 }
 
-/// PFEH is on: the thread's MCA events come to SMM.
 pub fn pfeh<M: MsrAccess>(cpu: &M) -> bool {
     cpu.reg(PFEH_CONFIG).is_set(PfehConfig::ENABLE)
 }
@@ -313,9 +269,6 @@ fn status_writable<M: MsrAccess, T>(cpu: &M, f: impl FnOnce() -> T) -> T {
     result
 }
 
-/// MCA_MISC0 counting `count` errors from now on, with an SMI at the
-/// overflow (`smi`) or no interrupt, locked for the OS; the other fields
-/// as they are.
 fn counting(misc: u64, count: u16, smi: bool) -> u64 {
     let count = u64::from(count.clamp(1, MAX_THRESHOLD));
     let interrupt = if smi {
@@ -331,13 +284,10 @@ fn counting(misc: u64, count: u16, smi: bool) -> u64 {
         .modify(misc)
 }
 
-/// The banks of `mask` this thread has.
 fn banks_of<M: MsrAccess>(cpu: &M, mask: u64) -> impl Iterator<Item = u32> {
     (0..banks(cpu)).filter(move |bank| mask & 1 << bank != 0)
 }
 
-/// A thresholding block SMM may count with: valid, with a counter that
-/// can interrupt and that nobody locked.
 fn countable(misc: LocalRegisterCopy<u64, McaMisc::Register>) -> bool {
     misc.is_set(McaMisc::VALID)
         && misc.is_set(McaMisc::CNT_P)
@@ -388,8 +338,6 @@ pub fn arm_thresholds<M: MsrAccess, T>(
     })
 }
 
-/// MCA_MISC0 interrupting with an SMI at the overflow (`smi`) or not at
-/// all; what it counted, its overflow and the other fields as they are.
 fn interrupting(misc: u64, smi: bool) -> u64 {
     let interrupt = if smi {
         McaMisc::THRESHOLD_INT_TYPE::Smi
@@ -456,7 +404,6 @@ pub fn switch_counting<M: MsrAccess>(
     poll
 }
 
-/// What [`poll_thresholds`] found.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Poll {
     /// Counters that overflowed since the last poll, now counting anew.
@@ -558,16 +505,11 @@ pub fn disarm<M: MsrAccess>(cpu: &M) {
     );
 }
 
-/// What brought a [`Record`] to light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// A machine-check exception redirected to SMI.
     MachineCheck,
-    /// A thresholding counter overflowed: `count` corrected errors.
     Threshold,
-    /// A deferred error (uncorrected, not consumed).
     Deferred,
-    /// Left in the bank at boot, from before the last reset.
     Boot,
 }
 
@@ -608,8 +550,6 @@ impl Record {
         global_status: 0,
     };
 
-    /// Uncorrected: logged as uncorrected or deferred, in MCA_STATUS or
-    /// in MCA_DESTAT.
     pub fn uncorrected(&self) -> bool {
         let status = LocalRegisterCopy::<u64, McaStatus::Register>::new(self.status);
         status.is_set(McaStatus::UNCORRECTED)
@@ -617,18 +557,15 @@ impl Record {
             || McaStatus::VALID.is_set(self.deferred_status)
     }
 
-    /// The processor context is corrupt: the error is fatal.
     pub fn fatal(&self) -> bool {
         let status = LocalRegisterCopy::<u64, McaStatus::Register>::new(self.status);
         status.is_set(McaStatus::UNCORRECTED) && status.is_set(McaStatus::CONTEXT_CORRUPT)
     }
 
-    /// The bank is a memory controller's (a DRAM error).
     pub fn memory(&self) -> bool {
         McaIpid::HARDWARE_ID.read(self.ipid) == UMC_HARDWARE_ID
     }
 
-    /// The same error as `other`, read again (from the same bank).
     pub fn same(&self, other: &Self) -> bool {
         (self.bank, self.ipid, self.status, self.address)
             == (other.bank, other.ipid, other.status, other.address)
@@ -637,8 +574,6 @@ impl Record {
     }
 }
 
-/// Read `bank` of this thread into a [`Record`] of `kind`, if it logged
-/// an error in MCA_STATUS or (deferred) in MCA_DESTAT. Writes nothing.
 pub fn read<M: MsrAccess + ?Sized>(
     cpu: &M,
     logical_cpu: u32,
@@ -718,15 +653,12 @@ pub fn observe<M: MsrAccess>(
     }
 }
 
-/// What an `SmiSrcMca` SMI found on this thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct McaEvents {
-    /// SMM's thresholding counters that overflowed, recorded (and re-armed).
     pub thresholds: u64,
     /// Overflowed counters that are not SMM's (locked by someone else):
     /// not recorded, not written.
     pub unowned: u64,
-    /// Banks holding a deferred error.
     pub deferred: u64,
 }
 
@@ -972,7 +904,6 @@ mod tests {
 
     #[test]
     fn thresholds_count_in_smm_only_where_a_free_counter_exists() {
-        // Valid | CntP | IntP, BlkPtr 1; bank 1 is locked; bank 2 has no counter.
         let free = (1 << 63) | (1 << 62) | (1 << 60) | (1 << 24);
         let cpu = MsrSpace::new([
             (0x179, 3),
@@ -981,12 +912,10 @@ mod tests {
             (0xc0002023, 1 << 63),
         ]);
         assert_eq!(arm_thresholds(&cpu, 10, |_, _| Some(()), |_, _| {}), 0b1);
-        // ErrCnt FFF - 10, IntType SMI, CntEn, Locked; BlkPtr kept.
         assert_eq!(
             cpu.read(0xc0002003),
             free | (0xff5 << 32) | (2 << 49) | (1 << 51) | (1 << 61)
         );
-        // Written with McStatusWrEn, which is clear again.
         assert_eq!(cpu.read(HWCR.index()), 0);
         let space = cpu.into_inner();
         assert!(space.writes.contains(&(HWCR.index(), 1 << 18)));
@@ -1027,7 +956,6 @@ mod tests {
             (Kind::Threshold, 7, 0x1000)
         );
         assert!(records[0].memory() && !records[0].uncorrected());
-        // Re-armed for ten more, overflow cleared; threshold LVT on exit only.
         assert_eq!(cpu.read(0xc0002003) >> 32 & 0xfff, 0xff5);
         assert_eq!(cpu.read(0xc0002003) & (1 << 48), 0);
         assert_eq!(cpu.read(PFEH_CONFIG.index()), 1 | 4);
@@ -1035,14 +963,10 @@ mod tests {
         assert!(!space.written(0xc0002001), "the OS still owns the status");
     }
 
-    /// In one SMI: bank 0's counter, which SMM armed, and bank 1's, which
-    /// was locked before (another owner's), both overflowed. SMM records
-    /// and re-arms its own and leaves the other as it is.
     #[test]
     fn only_smms_overflowed_counters_are_recorded_and_written() {
         let armed = (1 << 63) | (1 << 62) | (1 << 61) | (1 << 60) | (2 << 49) | (1 << 51);
         let overflowed = armed | (0xfff << 32) | (1 << 48);
-        // Locked, interrupting through the APIC (IntType 1), overflowed.
         let foreign = (1 << 63) | (1 << 62) | (1 << 61) | (1 << 60) | (1 << 49) | (1 << 51);
         let foreign = foreign | (0xfff << 32) | (1 << 48);
         let ce = (1 << 63) | (1 << 58);
@@ -1083,15 +1007,12 @@ mod tests {
         assert_eq!(records[0].bank, 0);
         assert_eq!(cpu.read(0xc0002003) >> 32 & 0xfff, 0xff5);
         assert_eq!(cpu.read(0xc0002003) & (1 << 48), 0);
-        // The OS's threshold interrupt on exit, for both.
         assert_eq!(cpu.read(PFEH_CONFIG.index()), 1 | 4);
         let space = cpu.into_inner();
         assert!(!space.written(0xc0002013), "not SMM's counter");
         assert!(!space.written(0xc0002011));
     }
 
-    /// Arming asks for each free block, with its IPID; a refused one stays
-    /// free.
     #[test]
     fn a_block_arming_could_not_claim_stays_free() {
         let free = (1 << 63) | (1 << 62) | (1 << 60);
@@ -1114,11 +1035,6 @@ mod tests {
         assert!(!cpu.into_inner().written(0xc0002003));
     }
 
-    /// Two threads of a share arm its one block at once: the one whose
-    /// reservation holds writes it, the other leaves it. And a thread
-    /// that reserved a block a sibling locked in the meantime finds it
-    /// locked under the reservation, leaves it and publishes it as not
-    /// armed.
     #[test]
     fn aliases_arming_one_block_write_it_once() {
         let free = (1 << 63) | (1 << 62) | (1 << 60);
@@ -1130,7 +1046,6 @@ mod tests {
             10,
             |_, _| {
                 reserved.set(true);
-                // The sibling arms now, on the same block.
                 sibling = Some(arm_thresholds(
                     &shared,
                     10,
@@ -1157,8 +1072,6 @@ mod tests {
             &late,
             10,
             |_, _| {
-                // The sibling locked it between the check and the
-                // reservation.
                 late.borrow_mut().values.insert(0xc0002003, free | 1 << 61);
                 Some(())
             },
@@ -1197,9 +1110,6 @@ mod tests {
         assert!(!cpu.into_inner().written(PFEH_CONFIG.index()));
     }
 
-    /// Each pair decodes to its PPR scope: the core banks per thread, the
-    /// L3 (B0h with McaType 7, not a HardwareID 7) per CCX, the IOD's and
-    /// a die's per node; a pair of no established scope, none.
     #[test]
     fn a_bank_s_scope_is_its_hardware_id_and_type() {
         let ipid = |hwid: u64, kind: u64| kind << 48 | hwid << 32 | 0x0035_0f00;
@@ -1245,9 +1155,6 @@ mod tests {
         }
     }
 
-    /// SMT siblings do not share a thread's counter; a CCX's cores share
-    /// its L3's, other CCXs do not; a node's threads share its UMC's;
-    /// a bank of no known scope has no key.
     #[test]
     fn a_banks_key_is_its_hardware_instance() {
         let thread = |apic_id, node| Sharing {
@@ -1281,8 +1188,6 @@ mod tests {
 
     #[test]
     fn polling_counts_without_an_interrupt_and_records_each_overflow() {
-        // Bank 0 armed and overflowed (IntType SMI, Locked), bank 1 armed
-        // and counting, bank 2 not SMM's.
         let armed = (1 << 63) | (1 << 62) | (1 << 61) | (1 << 60) | (2 << 49) | (1 << 51);
         let cpu = MsrSpace::new([
             (0x179, 3),
@@ -1294,8 +1199,6 @@ mod tests {
                 (1 << 63) | (1 << 62) | (0xffa << 32) | (1 << 48),
             ),
         ]);
-        // Into polling: bank 0's latched overflow is sampled, not reset
-        // unseen; bank 1 keeps its count.
         let mut switched = Vec::new();
         let poll = switch_counting(&cpu, 4, 0b11, 10, false, |_, _| true, |r| switched.push(r));
         assert_eq!(poll.overflowed, 0b1);
@@ -1312,7 +1215,6 @@ mod tests {
             0xc0002013,
             cpu.read(0xc0002013) & !(0xfff << 32) | (0xff5 << 32),
         );
-        // Three errors in bank 1, an overflow in bank 0.
         cpu.write(0xc0002013, cpu.read(0xc0002013) + (3 << 32));
         cpu.write(0xc0002003, cpu.read(0xc0002003) | (0xfff << 32) | (1 << 48));
         let mut records = Vec::new();
@@ -1329,7 +1231,6 @@ mod tests {
             (1, Kind::Threshold, 4, 0)
         );
         assert_eq!(cpu.read(0xc0002003) >> 32 & 0x1fff, 0xff5);
-        // An overflow whose error the OS cleared: still a UMC's record.
         cpu.write(0xc0002015, 0x96 << 32);
         let before = cpu.read(0xc0002013);
         cpu.write(0xc0002013, before | (0xfff << 32) | (1 << 48));
@@ -1339,8 +1240,6 @@ mod tests {
         assert_eq!((cleared[0].kind, cleared[0].bank), (Kind::Threshold, 1));
         cpu.write(0xc0002013, before);
         assert_eq!(cpu.read(0xc0002003) >> 49 & 3, 0);
-        // Back to interrupts with an overflow latched while polling: it is
-        // sampled and re-armed with its SMI, the other keeps its count.
         cpu.write(0xc0002003, cpu.read(0xc0002003) | (0xfff << 32) | (1 << 48));
         cpu.write(
             0xc0002013,
@@ -1356,10 +1255,6 @@ mod tests {
         assert!(!cpu.into_inner().written(0xc0002023));
     }
 
-    /// A mode switch while a sibling of the share re-arms one block's
-    /// overflow (it holds the block's claim): that block is not written,
-    /// and reported skipped, to be switched later; the other is switched.
-    /// So is a poll.
     #[test]
     fn a_mode_switch_leaves_a_block_a_sibling_writes() {
         let armed = (1 << 63) | (1 << 62) | (1 << 61) | (1 << 60) | (2 << 49) | (1 << 51);
@@ -1370,7 +1265,6 @@ mod tests {
             (0xc0002013, armed | (0xff7 << 32)),
             (0xc0002015, 0x96 << 32 | 1),
         ]);
-        // The sibling holds bank 0's block (IPID instance 0).
         let mut free = |_, ipid: u64| ipid & 1 == 1;
         let poll = switch_counting(&cpu, 4, 0b11, 10, false, &mut free, |_| {});
         assert_eq!(poll.skipped, 0b1);

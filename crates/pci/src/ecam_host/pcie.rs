@@ -1,31 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! PCI Express settings that the two ends of a link, or a whole hierarchy,
-//! have to agree on. [`PciEcam::configure_pcie`] programs them over the
-//! enumerated devices, before the payload:
-//!
-//! - **Max Payload Size**: a Root Port and every function below it get the
-//!   largest size all of them support. The endpoints can get a Max Read
-//!   Request Size.
-//! - **ARI**: forwarding is enabled on a port that supports it when function
-//!   0 of the device below has the ARI extended capability.
-//! - **ACS**: the isolation controls a port offers (Source Validation,
-//!   Request and Completion Redirect, Upstream Forwarding) are enabled.
-//! - **Common Clock**: both ends of a link get Common Clock Configuration
-//!   when all of them report the slot's reference clock, and lose it
-//!   otherwise. A link whose setting changes is retrained, and gets the
-//!   setting it had if it does not train.
-//! - **Link power**: each Root Port has a policy for its link and the links
-//!   of a switch below it ([`LinkPower`]). What it asks for, a link gets:
-//!   LTR when every function on it supports it and the ports above have
-//!   it, the L1 PM Substates both ends support, with the L1.2 times the
-//!   two ends report, and the ASPM states (L0s, L1) both ends support.
-//! - **AER status**: what booting and training logged is cleared. Whether
-//!   errors are reported stays with the OS (`_OSC`).
-//!
-//! The pass is for a fabric at rest: after enumeration, before a driver or
-//! an option ROM has any function send requests. Max Payload Size is one per
-//! Root Port, as with Linux's `pci=pcie_bus_safe`: requests from one
-//! hierarchy to a peer in another with a smaller size are not provided for.
+//! PCIe link/hierarchy configuration pass ([`PciEcam::configure_pcie`]: MPS/MRRS, ARI, ACS, Common Clock, LTR/L1SS/ASPM, AER clear).
 
 use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;

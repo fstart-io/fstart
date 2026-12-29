@@ -1,14 +1,4 @@
-//! PCIe port setup around DXIO training (PCIE_DXIO §3.8, §3.9, §3.10,
-//! §3.13): port mapping and devfn remap, bridge hiding, straps, the
-//! state-5 and post-training register writes, hotplug port setup, SATA
-//! function enable, xGMI requests and the PERST pins.
-//!
-//! [`PortSetup`] implements [`Hooks`] for [`super::train`]; call
-//! [`PortSetup::finish`] after it.
-//!
-//! PCD-gated writes take the donor build defaults (§6); each site names
-//! the Rome / Milan PCD. Register names follow Oxide `milan/pcie.h`; bits
-//! without a public name are named by the report's description.
+//! PCIe port setup around DXIO training (PCIE_DXIO §3.8–§3.10, §3.13; Oxide milan/pcie.h names).
 
 use fstart_pci::ConfigRegionAccess;
 use heapless::Vec;
@@ -304,13 +294,11 @@ pub mod strap {
     pub const P_DLF_EXCHANGE_EN: u16 = 0x12F;
     pub const P_DLF_HDR_SCALE_MODE: u16 = 0x130;
 
-    /// A per-port strap of `port`.
     pub const fn port(strap: u16, port: u8) -> u16 {
         strap + PER_PORT * port as u16
     }
 }
 
-/// IOHC bridge controls and the devfn remap.
 pub const SP3_DEVICE_REMAP: SmnAddr = 0x13B1_00B8;
 pub const NAPLES_DEVICE_REMAP: SmnAddr = 0x13B1_00C0;
 /// Rome/Milan RSMU strap index/data (`+ nbio << 12 + core << 14`, not
@@ -442,7 +430,6 @@ pub fn attached(
         .collect()
 }
 
-/// One PCIe engine mapped to a hardware port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MappedPort {
     /// Board engine index.
@@ -543,7 +530,6 @@ fn bridge<P: ConfigRegionAccess + Clone>(
     nbio.reg_at(nbio.at(iohc_bridge_cntl(index).address()))
 }
 
-/// Write NB_PROG_DEVICE_REMAP byte 0 of every port.
 pub fn write_remap<P: ConfigRegionAccess + Clone>(nbio: &Nbio<P>, list: &[u8]) {
     let base = match nbio.generation {
         Silicon::Zp => NAPLES_DEVICE_REMAP,
@@ -1069,7 +1055,6 @@ impl<'w> FchPerst<'w> {
     }
 
     fn drive(&self, acpi: &dyn Window) {
-        // `&dyn Window` is itself a (sized) window.
         let control = |pin: Pin| Window::reg::<u32, gpio::Control::Register>(&acpi, pin.control());
         match self.generation {
             Silicon::Zp => {
@@ -1164,7 +1149,6 @@ impl<'a, 'e, P: ConfigRegionAccess + Clone, R: PcieReset> PortSetup<'a, 'e, P, R
         self
     }
 
-    /// The mapped ports (for the hotplug table and PCI enumeration).
     pub fn ports(&self) -> &[MappedPort] {
         &self.ports
     }
@@ -1191,7 +1175,6 @@ impl<'a, 'e, P: ConfigRegionAccess + Clone, R: PcieReset> PortSetup<'a, 'e, P, R
         p.socket == socket && (self.generation != Silicon::Zp || p.nbio == die)
     }
 
-    /// The used (NBIO, core) pairs of a unit.
     fn cores_of(&self, socket: u8, die: u8) -> Vec<(u8, u8), 16> {
         let mut cores: Vec<(u8, u8), 16> = Vec::new();
         self.ports
@@ -1209,7 +1192,6 @@ impl<'a, 'e, P: ConfigRegionAccess + Clone, R: PcieReset> PortSetup<'a, 'e, P, R
     /// (§2 step 3–4, §3.8–§3.10, §3.13).
     pub fn finish(&mut self) {
         let generation = self.generation;
-        // Training status from the LTSSM.
         for i in 0..self.ports.len() {
             let p = self.ports[i];
             if let Some(n) = self.nbio(p.socket, p.nbio) {

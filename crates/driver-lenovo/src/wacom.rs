@@ -1,5 +1,4 @@
-//! ThinkPad tablet digitizer (coreboot `drivers/lenovo/wacom.c`): detection
-//! from the EEPROM part number and the `WACF004` serial-attached device.
+//! ThinkPad Wacom tablet digitizer detection and WACF004 ACPI device.
 
 #[cfg(feature = "acpi")]
 extern crate alloc;
@@ -13,7 +12,6 @@ const TABLET_MACHINE_TYPES: [&str; 26] = [
     "0053", "0831", "2985", "3093", "3113", "3144", "3239", "4184", "2263", "2266",
 ];
 
-/// Coreboot compares the first four part-number characters with the list.
 #[must_use]
 pub fn is_tablet(part_number: &str) -> bool {
     TABLET_MACHINE_TYPES
@@ -21,8 +19,6 @@ pub fn is_tablet(part_number: &str) -> bool {
         .any(|machine| part_number.get(..4) == Some(*machine))
 }
 
-/// coreboot `drivers_lenovo_is_wacom_present()`: the digitizer's PC87382 at
-/// the board's config port answers and the machine type is a tablet.
 #[must_use]
 pub fn is_present(pc87382_base: u16, part_number: Option<&str>) -> bool {
     fstart_driver_superio::pc87382::sid(pc87382_base) != 0xff && part_number.is_some_and(is_tablet)

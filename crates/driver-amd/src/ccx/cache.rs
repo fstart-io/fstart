@@ -178,8 +178,6 @@ pub fn install(cpu: &(impl MsrAccess + CacheControl), plan: &Plan) -> Result<(),
         MtrrDefType::TYPE.val(0) + MtrrDefType::FIXED_ENABLE::SET + MtrrDefType::ENABLE::SET,
     );
     cpu.reg(MTRR_DEF_TYPE).set(enabled.get());
-    // Fixed/variable DRAM routing, high-memory TOM2 write-back, and the fixed
-    // modification gate left set.
     cpu.reg(SYSCFG).set(
         syscfg.get()
             | (Syscfg::MTRR_FIX_DRAM_EN::SET
@@ -196,12 +194,10 @@ pub fn install(cpu: &(impl MsrAccess + CacheControl), plan: &Plan) -> Result<(),
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! The cache controls of an MSR model: logged among its MSR writes.
     use super::CacheControl;
     use core::cell::RefCell;
     use fstart_arch::x86::cpu::msr::testing::MsrSpace;
 
-    /// The "MSR index" of logged cache operations.
     pub const CACHE: u32 = u32::MAX;
     pub const DISABLE: (u32, u64) = (CACHE, 0);
     pub const FLUSH: (u32, u64) = (CACHE, 1);

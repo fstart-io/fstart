@@ -1,33 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The RO stage of RO/A/B firmware updates, shared by every platform.
-//!
-//! A platform opens the `SLOT_STATE` flash and a memory-mapped view of the
-//! slots, probes its TPM, and calls [`run`]. It gets back a [`RoBoot`] saying
-//! whether to enter an authenticated RW slot ([`RoBoot::Rw`], with its stage
-//! loaded) or continue in RO itself as recovery ([`RoBoot::Ro`]); or a
-//! [`Halt`] it must honour. Flash transport, console, caching and hardware
-//! locks stay in the platform.
-//!
-//! Every step fails closed:
-//! 1. Validate the slot layout and run one authoritative scan of the journal;
-//!    RO's own appends update it ([`JournalScan::note_append`]).
-//! 2. With a TPM: `TPM2_Startup` and self test, read the rollback floor (or,
-//!    with a journal scan, define it on the factory boot from the lowest
-//!    authentic RW slot), advance it for `FloorPending` once every slot holds
-//!    the confirmed image, record the enrollment in the journal, and
-//!    write-lock the NV index before continuing in either RW or RO.
-//! 3. Without a TPM: halt when the board requires one, when the journal has
-//!    floor work pending (`FloorPending`, `Syncing`), or when the journal
-//!    records an enrolled TPM and policy halts on removal.
-//! 4. Select and authenticate the slot ([`select_slot_scanned`]).
-//! 5. Load its mainstage into the platform's window. If that fails, try the
-//!    journal's fallback slot and persist the fallback
-//!    ([`SlotStateRecord::next_load_fallback`]).
-//! 6. If the layout is invalid, the journal cannot be read or written, or no
-//!    RW slot is bootable, continue in RO ([`RoBoot::Ro`]) unless RO's own
-//!    security version is below the rollback floor and board policy selects
-//!    [`RoBelowFloorPolicy::Halt`]. Only TPM policy and
-//!    [`RoBelowFloorPolicy::Halt`] produce a [`Halt`].
+//! RO stage of RO/A/B firmware updates.
 
 use fstart_core::ffs::trust::TrustBlock;
 use fstart_core::services::{BootMedia, FlashRegion};
@@ -105,46 +77,31 @@ impl TpmFloorPolicy {
     }
 }
 
-/// How RO handles falling back to itself when its own security version is below
-/// the effective rollback floor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RoBelowFloorPolicy {
-    /// Boot RO anyway (default).
     #[default]
     Boot,
-    /// Refuse to boot an RO older than the rollback floor and halt.
     Halt,
 }
 
-/// Board policy for the RO stage, as plain values.
 #[derive(Debug, Clone, Copy)]
 pub struct RoPolicy {
     /// Flash bytes the slot layout must fit in (RO excluded).
     pub flash_capacity: u32,
-    /// A blank journal is lost state, not factory bring-up
-    /// ([`SelectorPolicy::provisioned`]).
     pub provisioned: bool,
-    /// TPM 2.0 rollback-floor enforcement and enrollment policy.
     pub tpm: TpmFloorPolicy,
-    /// TPM 2.0 NV index of the rollback floor.
     pub rollback_nv_index: u32,
-    /// The mainstage this platform runs; a `Root` with another is refused.
     pub stage: StageContract,
-    /// Whether RO boots or halts when falling back to itself below the floor.
     pub ro_below_floor: RoBelowFloorPolicy,
 }
 
-/// RO's decision: either boot an authenticated RW slot (A or B) or continue in
-/// RO itself as a recovery boot.
 #[derive(Debug, Clone, Copy)]
 #[expect(
     clippy::large_enum_variant,
     reason = "no_std: returned once per boot, no heap to Box"
 )]
 pub enum RoBoot<E> {
-    /// Boot the selected, authenticated RW slot with its loaded stage.
     Rw(RwBoot<E>),
-    /// Continue booting in RO itself because no RW slot is bootable.
     Ro(RoRecovery),
 }
 
@@ -213,18 +170,13 @@ impl<E> RwBoot<E> {
     }
 }
 
-/// Recovery boot in RO itself when no RW slot is bootable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoRecovery {
-    /// Why RO fell back to booting itself instead of an RW slot.
     pub reason: RecoveryReason,
-    /// Latest valid journal record, if one was read.
     pub record: Option<SlotStateRecord>,
-    /// A TPM answered and its rollback floor is locked for this boot.
     pub tpm_present: bool,
     pub tpm_floor: u64,
     pub effective_floor: u64,
-    /// RO's own security version, supplied by the caller.
     pub ro_security_version: u64,
 }
 
@@ -239,17 +191,9 @@ impl RoRecovery {
     }
 }
 
-/// RO must halt; the reason was logged.
-///
-/// Only two policy classes may halt RO: a TPM policy decision or command fault,
-/// or [`RoBelowFloorPolicy::Halt`] with RO below the rollback floor. Every
-/// other failure continues in RO recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Halt {
-    /// A TPM policy decision or command fault halted RO.
     TpmPolicy(&'static str),
-    /// RO's security version is below the effective rollback floor under
-    /// [`RoBelowFloorPolicy::Halt`].
     RoBelowFloor,
 }
 

@@ -9,7 +9,6 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
-/// First mismatching word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fault {
     pub addr: usize,
@@ -17,7 +16,6 @@ pub struct Fault {
     pub actual: u32,
 }
 
-/// Which half of a pass is running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Write,
@@ -92,8 +90,6 @@ unsafe fn write(base: *mut u32, from: usize, to: usize, invert: u32) {
     }
 }
 
-/// Check words `from..to` hold what [`write`] stored.
-///
 /// # Safety
 ///
 /// `base[from..to]` must be the caller's RAM.

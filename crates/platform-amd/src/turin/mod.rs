@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Turin (EPYC 9005, Family 1Ah) in the SP5 socket: the Breithorn I/O
-//! die (`brh`) with Zen 5 CCDs on the shared boot flow ([`crate::flow`]).
-//!
-//! Uses DF4 (`df::brh` + `df::v4`), two-bank NBIO (`nbio::brh`), MPIO
-//! (`dxio::brh` + `dxio::mpio`), Brh SMU (`smu::brh`), Songshan/Kunlun FCH
-//! (`fch::songshan`), and Zen 5 MP (`ccx::brh`).
-
 #[cfg(all(feature = "bundle", target_os = "none"))]
 mod init;
 #[cfg(any(test, all(feature = "bundle", target_os = "none")))]
@@ -55,19 +48,13 @@ pub const TSEG_SIZE: u32 = 256 << 20;
 /// The most threads of a 1P or 2P Turin system (up to 2 sockets × twelve 16-core CCDs, SMT).
 pub const MAX_THREADS: usize = 768;
 
-/// What the Turin flow takes as a type. Its one implementation is
-/// [`Parts`]; being generic, the flow's code (and its strings) is linked
-/// into the image of a board that runs it only (docs/amd-structure.md).
 pub trait Variant: Send + Sync + 'static {
-    /// The log prefix.
     const NAME: &'static str;
     /// CPUID(1).EAX of its models, stepping masked off.
     const SIGNATURES: &'static [u32];
-    /// The SMBIOS socket designation.
     const SOCKET: &'static str;
 }
 
-/// The Turin parts in SP5.
 pub enum Parts {}
 
 impl Variant for Parts {
@@ -78,10 +65,8 @@ impl Variant for Parts {
     const SOCKET: &'static str = "SP5 Socket0";
 }
 
-/// A SoC of the Breithorn I/O die.
 pub struct Brh<V>(PhantomData<V>);
 
-/// The Turin SoC.
 pub type Turin = Brh<Parts>;
 
 impl<V: Variant> ccx::microcode::Family for Brh<V> {
@@ -90,7 +75,6 @@ impl<V: Variant> ccx::microcode::Family for Brh<V> {
     const MAX_PATCHES: usize = 8;
 }
 
-/// A board's configuration of Turin.
 #[derive(Clone)]
 pub struct Config {
     /// PCIe slot resets, released between MPIO PERST and training.
@@ -113,7 +97,6 @@ pub struct Config {
     pub sync_flood_to_apml: bool,
     /// The largest DIMM a slot takes, MiB.
     pub max_dimm_mib: u32,
-    /// Publish the PSP's ACPI EINJ service.
     pub einj: bool,
 }
 

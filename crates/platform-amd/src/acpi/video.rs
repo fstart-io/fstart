@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A display function's video BIOS for the OS: its `_ROM` below a root
-//! bridge of the DSDT, and the VFCT of an APU's GPU.
 
 extern crate alloc;
 
@@ -12,11 +10,7 @@ use fstart_acpi_macros::acpi_dsl;
 
 use super::dsdt::bridge_name;
 
-/// Attach a ROM to the actual display function under the root bridge
-/// `PCI{root}`. The bridges of a root bus already have their `RPdf` nodes
-/// (and `_PRT`); do not duplicate them. Further bridge/function nodes use
-/// their real slot/function `_ADR`, never a hard-coded GPU bus number. The
-/// ROM method itself is platform-independent.
+/// Scopes into existing `RPdf` root-port nodes rather than duplicating them.
 pub fn video_rom_aml(
     root: u8,
     path: &[fstart_pci::PciAddress],
@@ -42,13 +36,8 @@ pub fn video_rom_aml(
     scope_vec(&format!(r"\_SB.PCI{root}"), &body)
 }
 
-/// The VFCT for the display function `gpu` with the video BIOS image
-/// `rom`: where the OS's driver for an APU's GPU takes the image from. The
-/// entry names the function itself, with its own IDs also where the
-/// image's PCI data structure names a compatible device, and gives no
-/// image revision (the function's PCI revision ID is not one).
+/// VFCT entry uses `revision: 0` (the PCI revision ID is not an image revision).
 pub fn vfct(gpu: &fstart_pci::EcamDevice, rom: &[u8]) -> Result<Vec<u8>, AmlError> {
-    /// The subsystem vendor ID and the subsystem ID of a type 0 header.
     const SUBSYSTEM_VENDOR_ID: u16 = 0x2c;
     const SUBSYSTEM_ID: u16 = 0x2e;
     let address = gpu.address();

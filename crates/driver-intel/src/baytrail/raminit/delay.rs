@@ -1,11 +1,3 @@
-//! DDRIO delay elements, shared by PHY init and training (coreboot
-//! `ddrio_delay.c`).
-//!
-//! A delay is a linear value in PI steps, `2x * HALF_CLK + pi`, spread over a
-//! 2x counter, a phase interpolator code and two clock-crossing selects.
-//! Strobe `s` is byte lane `s % 2` of DQ module `s / 2`; CLKCTL elements are
-//! per channel only.
-
 use super::ddrio_regs::*;
 use crate::baytrail::iosf::{DDRIO, Iosf, IosfReg};
 use fstart_pci::ConfigRegionAccess;
@@ -18,7 +10,6 @@ pub const HALF_CLK: i32 = 64;
 pub const FULL_CLK: i32 = 128;
 pub const STROBES_PER_MODULE: usize = 2;
 
-/// Clock-crossing thresholds, percent of a half clock.
 const CC0_LO: i32 = HALF_CLK * 25 / 100;
 const CC0_HI: i32 = HALF_CLK * 72 / 100;
 const CC1_HI: i32 = HALF_CLK * 25 / 100;
@@ -39,7 +30,6 @@ const fn erase<R: RegisterLongName>(
     (reg.address(), Field::new(field.mask, field.shift))
 }
 
-/// A DQ element: byte lane 0 and byte lane 1 of DQ module 0, channel 0.
 const fn dq<R0: RegisterLongName, R1: RegisterLongName>(
     b0: IosfReg<R0>,
     f0: Field<u32, R0>,
@@ -54,7 +44,6 @@ const fn dq<R0: RegisterLongName, R1: RegisterLongName>(
     }
 }
 
-/// A CLKCTL element of channel 0.
 const fn clkctl<R: RegisterLongName>(
     reg: IosfReg<R>,
     f: Field<u32, R>,
@@ -67,12 +56,10 @@ const fn clkctl<R: RegisterLongName>(
     }
 }
 
-/// The lowest bit of a wider field (per-signal bits of a select group).
 const fn bit0<R: RegisterLongName>(f: Field<u32, R>) -> Field<u32, R> {
     Field::new(1, f.shift)
 }
 
-// Receive enable: gates the DQS receiver on during a read.
 const RCVN_2X: Element = dq(
     dq_ptrctl0(0, 0),
     DQ_PTRCTL0::RDPTR_OFFSET_RCVEN_B0,
@@ -116,7 +103,6 @@ pub const RCVN_MIN: Element = dq(
     3,
 );
 
-// Write DQS: the strobe driven out with write data.
 const WDQS_2X: Element = dq(
     dq_ptrctl0(0, 0),
     DQ_PTRCTL0::RDPTR_OFFSET_DQS_B0,
@@ -160,7 +146,6 @@ pub const WDQS_MIN: Element = dq(
     3,
 );
 
-// Write DQ: the write data itself. Not sampled.
 const WDQ_2X: Element = dq(
     dq_ptrctl0(0, 0),
     DQ_PTRCTL0::RDPTR_OFFSET_DQ_B0,
@@ -206,7 +191,6 @@ pub const RDQS_PI: Element = dq(
     0,
 );
 
-// CLKCTL write clock: the reference write leveling starts from.
 const WCLK_2X: Element = clkctl(clkctl_pointer_reg(0), CLKCTL_POINTER_REG::RDPTR_OFFSET0, 4);
 const WCLK_PI: Element = clkctl(clkctl_dllpicoder1(0), CLKCTL_DLLPICODER1::PICODE_WCLK, 0);
 const WCLK_CC0: Element = clkctl(clkctl_cfg_reg1(0), bit0(CLKCTL_CFG_REG1::DEADBAND_SEL), 1);
@@ -221,21 +205,15 @@ pub const FIFO_RST: Element = dq(
     0,
 );
 
-/// A trained delay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delay {
-    /// Receive enable.
     Rcvn,
-    /// Write DQS.
     Wdqs,
-    /// Write DQ.
     Wdq,
-    /// The CLKCTL write clock; read-only reference.
     Wclk,
 }
 
 impl Delay {
-    /// 2x, PI, CC0 and CC1 elements.
     const fn elements(self) -> [Element; 4] {
         match self {
             Delay::Rcvn => [RCVN_2X, RCVN_PI, RCVN_CC0, RCVN_CC1],
@@ -246,7 +224,6 @@ impl Delay {
     }
 }
 
-/// `e`'s copy for `ch`, `rank` and `strobe`.
 fn locate(e: Element, ch: u32, rank: u32, strobe: usize) -> (IosfReg, Field<u32, ()>) {
     let byte = strobe % STROBES_PER_MODULE;
     let (reg, field) = if e.per_module {
@@ -287,14 +264,11 @@ pub fn write<P: ConfigRegionAccess>(
     iosf.reg(reg).modify(field.val(value));
 }
 
-/// The linear delay. The 2x and PI counters are shared by every rank.
 pub fn get<P: ConfigRegionAccess>(iosf: &Iosf<P>, d: Delay, ch: u32, strobe: usize) -> i32 {
     let [twox, pi, ..] = d.elements();
     read(iosf, twox, ch, 0, strobe) as i32 * HALF_CLK + read(iosf, pi, ch, 0, strobe) as i32
 }
 
-/// Set the linear delay, clamped to the counters, and the clock crossings
-/// of every rank (they all read the same counters).
 pub fn set<P: ConfigRegionAccess>(iosf: &Iosf<P>, d: Delay, ch: u32, strobe: usize, value: i32) {
     let [twox_e, pi_e, cc0_e, cc1_e] = d.elements();
     let value = value.max(0);
@@ -313,8 +287,6 @@ pub fn set<P: ConfigRegionAccess>(iosf: &Iosf<P>, d: Delay, ch: u32, strobe: usi
     }
 }
 
-/// The DQS sample the last CPGC run latched for `d` (receive enable or
-/// write DQS).
 pub fn sample<P: ConfigRegionAccess>(iosf: &Iosf<P>, d: Delay, ch: u32, strobe: usize) -> u32 {
     let e = match d {
         Delay::Rcvn => RCVN_SMP,

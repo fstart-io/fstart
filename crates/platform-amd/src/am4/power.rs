@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The desktop SMU's part of the AM4 silicon init: the mailbox before the
-//! FCH's USB needs it, the power table once the links are trained, and the
-//! end of the core init.
 extern crate alloc;
 use super::init::Die;
 use crate::iod::{
@@ -29,19 +26,14 @@ use fstart_driver_amd::{
 };
 use zerocopy::IntoBytes;
 
-/// A board's power configuration of one SoC.
 #[derive(Debug, Clone, Copy)]
 pub struct Power {
-    /// The part of the SMU's table both SoCs have.
     pub table: Common,
-    /// The fan curves by the package limits the SMU reports.
     pub fans: &'static [FanSku],
     pub ccx_done: fn(cpu::Revision) -> CcxDonePolicy,
-    /// What a Vermeer whose fuses ask for a package override gets.
     pub package_override: Option<u8>,
 }
 
-/// The pages of the SMU's log.
 const TOOLS_PAGES: usize = 4;
 
 const fn interface(silicon: cpu::Silicon) -> Interface {
@@ -51,7 +43,6 @@ const fn interface(silicon: cpu::Silicon) -> Interface {
     }
 }
 
-/// The SMU's mailbox and the package's cores.
 pub(super) fn package<V: Variant>(ctx: &Ctx<()>) -> Result<(Smu, Cores), &'static str> {
     // SAFETY: the BSP owns bus 0's SMN index/data pair during init.
     let smn = unsafe { Smn::on_bus(ctx.pci, 0) };
@@ -67,14 +58,12 @@ pub(super) fn package<V: Variant>(ctx: &Ctx<()>) -> Result<(Smu, Cores), &'stati
     Ok((smu, Cores::new(core::iter::once(map).collect())))
 }
 
-/// A copy of `table` the SMU can read.
 fn shared(table: &[u8]) -> Result<u64, &'static str> {
     let dma = dma_alloc(table.len(), 0x1000)?;
     dma.copy_from_slice(table);
     Ok(dma.as_ptr() as u64)
 }
 
-/// The SMU's power table with the fan curve of the fitted part, and its log.
 pub(super) fn publish<V: Variant>(
     die: &Die,
     power: &Power,
@@ -108,8 +97,6 @@ pub(super) fn publish<V: Variant>(
     Ok(())
 }
 
-/// Every thread ran its CCX steps: the BSP's last ones, the SMU's
-/// features, and the MSRs the vendor mirrors from the BSP.
 pub(super) fn cpus_up<V: Variant>(
     die: &mut Die,
     power: &Power,

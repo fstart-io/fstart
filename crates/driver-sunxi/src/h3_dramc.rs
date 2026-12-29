@@ -1,16 +1,4 @@
-//! Allwinner H3/H2+ (sun8i) DesignWare DRAM controller driver.
-//!
-//! Performs full DDR3 DRAM initialization: PLL5 setup, DesignWare PHY
-//! training, ZQ calibration (with H3-specific quirk), MBUS master
-//! priority configuration, and size auto-detection.
-//!
-//! Ported from u-boot `arch/arm/mach-sunxi/dram_sunxi_dw.c` (H3 paths).
-//! Timing data from u-boot `arch/arm/mach-sunxi/dram_timings/ddr3_1333.c`.
-//!
-//! DRAM COM register block: `0x01C6_2000`
-//! DRAM CTL register block: `0x01C6_3000`
-//! CCU (for PLL5/MBUS/gates): `0x01C2_0000`
-//! DRAM physical base: `0x4000_0000`
+//! Allwinner H3/H2+/H5 DesignWare DDR3 DRAM controller driver (U-Boot `dram_sunxi_dw.c`).
 
 #![expect(
     clippy::identity_op,
@@ -44,10 +32,6 @@ use fstart_core::services::{MemoryInit, ServiceError};
 use crate::ccu_regs::{H3_DRAM_CLK, H3_PLL5_CFG, SunxiH3CcuRegs};
 
 use fstart_arch::udelay;
-
-// ===================================================================
-// COM register bitfields
-// ===================================================================
 
 register_bitfields! [u32,
     /// MCTL_CR — control register fields.
@@ -83,10 +67,6 @@ register_bitfields! [u32,
         CREDIT_CLEAR OFFSET(31) NUMBITS(1) []
     ]
 ];
-
-// ===================================================================
-// CTL register bitfields
-// ===================================================================
 
 register_bitfields! [u32,
     /// PIR — PHY Initialization Register.
@@ -280,14 +260,8 @@ register_bitfields! [u32,
     ]
 ];
 
-// ===================================================================
-// COM register block (0x01C6_2000)
-// ===================================================================
-
 register_structs! {
-    /// DRAM COM register block.
-    ///
-    /// Layout from U-Boot `struct sunxi_mctl_com_reg`.
+    /// DRAM COM register block (`0x01C6_2000`).
     pub SunxiH3DramComRegs {
         /// Control register.
         (0x000 => pub cr: MmioReadWrite<u32, MCTL_CR::Register>),
@@ -316,18 +290,14 @@ register_structs! {
 }
 
 impl SunxiH3DramComRegs {
-    /// Write master configuration register 0 for a port.
-    ///
-    /// `mcr[port][0]` is at offset `0x10 + port * 8`.
+    /// `mcr[port][0]` at offset `0x10 + port * 8`.
     fn write_mcr0(&self, port: usize, val: u32) {
         let addr = (self as *const Self as usize) + 0x10 + port * 8;
         // SAFETY: within the COM register block, single-threaded boot.
         unsafe { fstart_core::mmio::write32(addr as *mut u32, val) };
     }
 
-    /// Write master configuration register 1 for a port.
-    ///
-    /// `mcr[port][1]` is at offset `0x14 + port * 8`.
+    /// `mcr[port][1]` at offset `0x14 + port * 8`.
     fn write_mcr1(&self, port: usize, val: u32) {
         let addr = (self as *const Self as usize) + 0x14 + port * 8;
         // SAFETY: within the COM register block, single-threaded boot.
@@ -335,14 +305,8 @@ impl SunxiH3DramComRegs {
     }
 }
 
-// ===================================================================
-// CTL register block (0x01C6_3000) — controller + PHY
-// ===================================================================
-
 register_structs! {
-    /// DRAM CTL register block.
-    ///
-    /// Layout from U-Boot `struct sunxi_mctl_ctl_reg`.
+    /// DRAM CTL register block (`0x01C6_3000`).
     pub SunxiH3DramCtlRegs {
         /// PHY initialization register.
         (0x000 => pub pir: MmioReadWrite<u32, PIR::Register>),
@@ -450,23 +414,19 @@ mod dx_off {
 }
 
 impl SunxiH3DramCtlRegs {
-    /// Read a DX byte-lane register.
     fn dx_read(&self, lane: usize, sub_off: usize) -> u32 {
         let addr = (self as *const Self as usize) + 0x300 + lane * 0x80 + sub_off;
         // SAFETY: within the CTL register block, single-threaded boot.
         unsafe { fstart_core::mmio::read32(addr as *const u32) }
     }
 
-    /// Write a DX byte-lane register.
     fn dx_write(&self, lane: usize, sub_off: usize, val: u32) {
         let addr = (self as *const Self as usize) + 0x300 + lane * 0x80 + sub_off;
         // SAFETY: within the CTL register block, single-threaded boot.
         unsafe { fstart_core::mmio::write32(addr as *mut u32, val) }
     }
 
-    /// Write an AC bit delay line register (index 0..30).
-    ///
-    /// ACBDLR registers at CTL + 0x210 + i * 4.
+    /// ACBDLR[0..30] at CTL + 0x210 + index * 4.
     fn write_acbdlr(&self, index: usize, val: u32) {
         let addr = (self as *const Self as usize) + 0x210 + index * 4;
         // SAFETY: within the CTL register block, single-threaded boot.
@@ -476,19 +436,9 @@ impl SunxiH3DramCtlRegs {
 
 /// PROTECT magic value to unlock register writes.
 const PROTECT_MAGIC: u32 = 0x94be6fa3;
-
-/// SRAM controller base.
 const SUNXI_SRAMC_BASE: usize = 0x01C0_0000;
-
-/// DRAM physical base address.
 const DRAM_BASE: usize = 0x4000_0000;
-
-/// Polling timeout for register completion.
 const POLL_TIMEOUT: u32 = 1_000_000;
-
-// ===================================================================
-// DX byte-lane GCR/GSR0 field definitions — from U-Boot
-// ===================================================================
 
 /// DX byte-lane General Configuration Register field masks.
 mod dx_gcr {
@@ -522,27 +472,17 @@ mod dx_gsr0 {
     pub const RANK1_QSGATE_ERR: u32 = 1 << 25;
 }
 
-// ===================================================================
-// DDR3-1333 timing parameters — from u-boot ddr3_1333.c
-// ===================================================================
-
-/// Convert nanoseconds to clock ticks (rounding up).
 #[inline]
 fn ns_to_t(ns: u32, clk_mhz: u32) -> u32 {
     ((clk_mhz / 2) * ns).div_ceil(1000)
 }
 
-/// Maximum of two values (const-compatible).
 #[inline]
 fn max2(a: u32, b: u32) -> u32 {
     if a > b { a } else { b }
 }
 
-// ===================================================================
-// Per-byte-lane delay constants for H3 (from u-boot)
-// ===================================================================
-
-/// H3 DX read delays — 4 byte lanes × 11 signals.
+/// H3 DX read delays — 4 byte lanes x 11 signals.
 const H3_DX_READ_DELAYS: [[u8; 11]; 4] = [
     [18, 18, 18, 18, 18, 18, 18, 18, 18, 0, 0],
     [14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0],
@@ -550,7 +490,7 @@ const H3_DX_READ_DELAYS: [[u8; 11]; 4] = [
     [14, 14, 14, 14, 14, 14, 14, 14, 14, 0, 0],
 ];
 
-/// H3 DX write delays — 4 byte lanes × 11 signals.
+/// H3 DX write delays — 4 byte lanes x 11 signals.
 const H3_DX_WRITE_DELAYS: [[u8; 11]; 4] = [
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 10],
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 10],
@@ -558,14 +498,9 @@ const H3_DX_WRITE_DELAYS: [[u8; 11]; 4] = [
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 6],
 ];
 
-/// H3 AC (address/command) delays — all zeros.
 const H3_AC_DELAYS: [u8; 31] = [0; 31];
 
-// ===================================================================
-// Per-byte-lane delay constants for H5 (from u-boot)
-// ===================================================================
-
-/// H5 DX read delays — 4 byte lanes × 11 signals.
+/// H5 DX read delays — 4 byte lanes x 11 signals.
 const H5_DX_READ_DELAYS: [[u8; 11]; 4] = [
     [14, 15, 17, 17, 17, 17, 17, 18, 17, 3, 3],
     [21, 21, 12, 22, 21, 21, 21, 21, 21, 3, 3],
@@ -573,7 +508,7 @@ const H5_DX_READ_DELAYS: [[u8; 11]; 4] = [
     [21, 21, 22, 22, 20, 21, 19, 19, 19, 3, 3],
 ];
 
-/// H5 DX write delays — 4 byte lanes × 11 signals.
+/// H5 DX write delays — 4 byte lanes x 11 signals.
 const H5_DX_WRITE_DELAYS: [[u8; 11]; 4] = [
     [1, 2, 3, 4, 3, 4, 4, 4, 6, 6, 6],
     [6, 6, 6, 5, 5, 5, 5, 5, 6, 6, 6],
@@ -581,15 +516,11 @@ const H5_DX_WRITE_DELAYS: [[u8; 11]; 4] = [
     [3, 3, 3, 2, 2, 1, 1, 1, 4, 4, 4],
 ];
 
-/// H5 AC (address/command) delays — non-zero tuning.
 const H5_AC_DELAYS: [u8; 31] = [
     0, 0, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 0, 0,
 ];
 
-// ===================================================================
-// Modified Gray code tables for ZQ calibration
-// ===================================================================
-
+/// Modified Gray code tables for H3 ZQ calibration.
 const BIN_TO_MGRAY: [u8; 32] = [
     0x00, 0x01, 0x02, 0x03, 0x06, 0x07, 0x04, 0x05, 0x0c, 0x0d, 0x0e, 0x0f, 0x0a, 0x0b, 0x08, 0x09,
     0x18, 0x19, 0x1a, 0x1b, 0x1e, 0x1f, 0x1c, 0x1d, 0x14, 0x15, 0x16, 0x17, 0x12, 0x13, 0x10, 0x11,
@@ -600,61 +531,22 @@ const MGRAY_TO_BIN: [u8; 32] = [
     0x1e, 0x1f, 0x1c, 0x1d, 0x18, 0x19, 0x1a, 0x1b, 0x10, 0x11, 0x12, 0x13, 0x16, 0x17, 0x14, 0x15,
 ];
 
-/// Repeat a byte across all 4 positions of a u32.
 #[inline]
 fn repeat_byte(b: u8) -> u32 {
     let v = b as u32;
     v | (v << 8) | (v << 16) | (v << 24)
 }
 
-// ===================================================================
-// Configuration
-// ===================================================================
-
-/// SoC variant selector for the DesignWare DRAM controller.
-///
-/// The H3 and H5 share the same DesignWare IP but differ in PHY
-/// configuration, MBUS priorities, ZQ calibration, bit delays, and
-/// several timing/control register values.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SunxiDramcVariant {
-    /// Allwinner H3/H2+ (sun8i).
     #[default]
     H3,
-    /// Allwinner H5 (sun50i).
     H5,
 }
 
-/// Typed configuration for the H3/H5 DRAM controller driver.
-///
-/// The DesignWare controller auto-detects most parameters (rank count,
-/// bus width, density). Only the clock frequency and ZQ value need to
-/// be specified per-board.
-///
-/// For Orange Pi R1 (256 MB DDR3 at 624 MHz, H3):
-/// ```ron
-/// H3Dramc((
-///     dramc_base: 0x01C62000,
-///     ccu_base:   0x01C20000,
-///     clock:      624,
-///     zq:         3881979,
-///     odt_en:     true,
-/// ))
-/// ```
-///
-/// For Orange Pi PC2 (1024 MB DDR3 at 672 MHz, H5):
-/// ```ron
-/// H3Dramc((
-///     dramc_base: 0x01C62000,
-///     ccu_base:   0x01C20000,
-///     clock:      672,
-///     zq:         3881977,
-///     odt_en:     true,
-///     variant:    H5,
-/// ))
-/// ```
 #[derive(Debug, Clone, Copy)]
 pub struct H3DramcConfig {
+    /// DRAM clock frequency in MHz.
     pub clock: u32,
     pub zq: u32,
     pub odt_en: bool,
@@ -671,7 +563,6 @@ impl H3DramcConfig {
         }
     }
 
-    /// Select the SoC variant (H5 differs in PHY delay/training values).
     #[must_use]
     pub const fn variant(mut self, variant: SunxiDramcVariant) -> Self {
         self.variant = variant;
@@ -679,11 +570,6 @@ impl H3DramcConfig {
     }
 }
 
-// ===================================================================
-// Driver struct
-// ===================================================================
-
-/// Allwinner H3/H5 DesignWare DRAM controller driver.
 pub struct H3Dramc {
     com: &'static SunxiH3DramComRegs,
     ctl: &'static SunxiH3DramCtlRegs,
@@ -692,10 +578,8 @@ pub struct H3Dramc {
     zq: u32,
     odt_en: bool,
     variant: SunxiDramcVariant,
-    // Run‑state: updated during init
     dual_rank: Cell<bool>,
     bus_full_width: Cell<bool>,
-    // Auto‑detected DRAM geometry (page size in bytes)
     page_size: Cell<u16>,
     row_bits: Cell<u8>,
     bank_bits: Cell<u8>,
@@ -704,10 +588,6 @@ pub struct H3Dramc {
 // SAFETY: MMIO registers at fixed hardware addresses. Single-threaded boot.
 unsafe impl Send for H3Dramc {}
 unsafe impl Sync for H3Dramc {}
-
-// ===================================================================
-// Device trait
-// ===================================================================
 
 impl H3Dramc {
     #[must_use]
@@ -744,25 +624,14 @@ impl MemoryInit for H3Dramc {
     }
 }
 
-// ===================================================================
-// Top-level init — faithful port of U-Boot sunxi_dram_init()
-// ===================================================================
-
 impl H3Dramc {
-    /// Top-level DRAM init. Returns detected size in bytes, or 0 on failure.
-    ///
-    /// Faithful port of U-Boot `sunxi_dram_init()` (H3 path).
     fn sunxi_dram_init(&self) -> u64 {
-        // Step 1: System init — clocks, resets, PLL5
         self.mctl_sys_init();
 
-        // Step 2: Channel init — PHY config, timing, training
-        // This updates self.dual_rank and self.bus_full_width.
         if self.mctl_channel_init() != 0 {
             return 0;
         }
 
-        // Step 3: ODT map
         if self.dual_rank.get() {
             self.ctl
                 .odtmap
@@ -774,29 +643,22 @@ impl H3Dramc {
         }
         udelay(1);
 
-        // Step 4: ODT delay configuration (H3 only)
         if self.variant == SunxiDramcVariant::H3 {
             self.ctl.odtcfg.set(0x0c00_0400);
         }
 
-        // Step 4b: VTF enable + DQ hold disable (H5 only)
         if self.variant == SunxiDramcVariant::H5 {
-            // VTF: set bits [9:8] = 3 in vtfcr
+            // Enable VTF (bits [9:8] = 3) and disable DQ hold.
             let vtfcr = self.ctl.vtfcr.get();
             self.ctl.vtfcr.set(vtfcr | (3 << 8));
-            // DQ hold disable: clear bit 13 in PGCR2
             self.ctl.pgcr2.modify(PGCR2::DQ_HOLD::CLEAR);
         }
 
-        // Step 5: Clear credit value
         self.com.cccr.modify(CCCR::CREDIT_CLEAR::SET);
         udelay(10);
 
-        // Step 6: Auto-detect DRAM size — stores page_size, row_bits, bank_bits in self
         self.mctl_auto_detect_dram_size();
 
-        // Calculate total size using U-Boot formula:
-        // rank0_size = (1 << (row + bank)) * page_size
         let row = self.row_bits.get() as u64;
         let bank = self.bank_bits.get() as u64;
         let page = self.page_size.get() as u64;
@@ -809,47 +671,30 @@ impl H3Dramc {
     }
 }
 
-// ===================================================================
-// mctl_sys_init — exact U-Boot sequence
-// ===================================================================
-
 impl H3Dramc {
-    /// System init: configure clocks and release DRAM controller from reset.
-    ///
-    /// Exact port of U-Boot `mctl_sys_init()` (H3 path).
     fn mctl_sys_init(&self) {
-        // 1. Disable MBUS clock gate
         let mbus_clk = self.ccu.mbus_clk_cfg.get();
         self.ccu.mbus_clk_cfg.set(mbus_clk & !(1 << 31));
 
-        // 2. Assert MBUS reset
         self.ccu
             .mbus_reset
             .set(self.ccu.mbus_reset.get() & !(1 << 31));
 
-        // 3. Close AHB gate for MCTL (bit 14)
+        // MCTL AHB gate & reset (bit 14).
         self.ccu
             .bus_gate0
             .set(self.ccu.bus_gate0.get() & !(1 << 14));
-
-        // 4. Assert AHB reset for MCTL (bit 14)
         self.ccu
             .bus_reset0
             .set(self.ccu.bus_reset0.get() & !(1 << 14));
 
-        // 5. Disable PLL5 (DDR PLL)
         self.ccu.pll5_cfg.modify(H3_PLL5_CFG::EN::CLEAR);
-
         udelay(10);
 
-        // 6. Assert DRAM clock reset
         self.ccu.dram_clk_cfg.modify(H3_DRAM_CLK::RST::CLEAR);
         udelay(1000);
 
-        // 7. Program PLL5 tuning (H3/H5: LOCK_TIME=2, INIT_FREQ=16) and PLL5 = clock * 2
-        // U-Boot: clock_set_pll5(CONFIG_DRAM_CLK * 2 * 1000000, false)
-        // PLL5 formula: freq = 24MHz * N * K / M, where N is 5-bit (1..=32),
-        // K is 2-bit (1..=4), M is 2-bit (1..=4).
+        // PLL5 tuning (H3/H5: LOCK_TIME=2, INIT_FREQ=16) and PLL5 = clock * 2.
         const PLL5_TUN_MASK: u32 = (0x7 << 24) | (0x7f << 16);
         const PLL5_TUN_VAL: u32 = (2 << 24) | (16 << 16);
         let tun = self.ccu.pll5_tuning_cfg.get();
@@ -865,18 +710,13 @@ impl H3Dramc {
                 + H3_PLL5_CFG::K.val(k - 1)
                 + H3_PLL5_CFG::M.val(m - 1),
         );
-        // Wait for PLL5 update + lock (U-Boot waits 5.5 ms).
+        // Wait 5.5 ms for PLL5 lock (matches U-Boot).
         udelay(5500);
 
-        // 8. Configure DRAM clock: source=PLL5, divider=1, set UPD
-        // U-Boot: clrsetbits(dram_clk_cfg, DIV_MASK|SRC_MASK, DIV(1)|SRC_PLL5|UPD)
-        self.ccu.dram_clk_cfg.write(
-            H3_DRAM_CLK::M.val(0) // DIV(1) = M-1 = 0
-                + H3_DRAM_CLK::CLK_SRC.val(0) // SRC_PLL5 = 0
-                + H3_DRAM_CLK::UPD::SET,
-        );
+        self.ccu
+            .dram_clk_cfg
+            .write(H3_DRAM_CLK::M.val(0) + H3_DRAM_CLK::CLK_SRC.val(0) + H3_DRAM_CLK::UPD::SET);
 
-        // 9. Wait for UPD bit to clear
         for _ in 0..POLL_TIMEOUT {
             if self.ccu.dram_clk_cfg.read(H3_DRAM_CLK::UPD) == 0 {
                 break;
@@ -884,28 +724,19 @@ impl H3Dramc {
             core::hint::spin_loop();
         }
 
-        // 10. Deassert AHB reset for MCTL
         self.ccu
             .bus_reset0
             .set(self.ccu.bus_reset0.get() | (1 << 14));
-
-        // 11. Open AHB gate for MCTL
         self.ccu.bus_gate0.set(self.ccu.bus_gate0.get() | (1 << 14));
-
-        // 12. Deassert MBUS reset
         self.ccu
             .mbus_reset
             .set(self.ccu.mbus_reset.get() | (1 << 31));
-
-        // 13. Enable MBUS clock gate
         let mbus_clk = self.ccu.mbus_clk_cfg.get();
         self.ccu.mbus_clk_cfg.set(mbus_clk | (1 << 31));
 
-        // 14. Deassert DRAM clock reset
         self.ccu.dram_clk_cfg.modify(H3_DRAM_CLK::RST::SET);
         udelay(10);
 
-        // 15. Write clken magic value — differs between H3 and H5
         let clken = match self.variant {
             SunxiDramcVariant::H3 => 0xc00e,
             SunxiDramcVariant::H5 => 0x8000,
@@ -915,38 +746,22 @@ impl H3Dramc {
     }
 }
 
-// ===================================================================
-// mctl_channel_init — exact U-Boot sequence
-// ===================================================================
-
 impl H3Dramc {
-    /// Channel init: PHY configuration, timing, training, ZQ calibration.
-    ///
-    /// Returns 0 on success, 1 on failure.
-    /// Exact port of U-Boot `mctl_channel_init()` (H3 path).
     fn mctl_channel_init(&self) -> i32 {
         let mut dual_rank = self.dual_rank.get();
         let mut bus_full_width = self.bus_full_width.get();
-        // 1. Set initial DRAM configuration in COM CR (max params for detection)
         self.mctl_set_cr(dual_rank, bus_full_width, 4096, 15, 3);
-
-        // 2. Set timing parameters
         self.mctl_set_timing_params();
 
-        // 3. Set MBUS master priority (variant-specific)
         match self.variant {
             SunxiDramcVariant::H3 => self.mctl_set_master_priority_h3(),
             SunxiDramcVariant::H5 => self.mctl_set_master_priority_h5(),
         }
 
-        // 4. Disable VTC and clear low-bandwidth clock select in PGCR0
         self.ctl
             .pgcr0
             .modify(PGCR0::VTC::CLEAR + PGCR0::LBCLKSEL.val(0));
 
-        // 5. PGCR1: write-leveling step + PUB mode
-        // H3: clear bit 24 (WLSTEP), set bit 26 (PUBMODE)
-        // H5: set both bit 24 and bit 26
         match self.variant {
             SunxiDramcVariant::H3 => {
                 self.ctl
@@ -960,15 +775,13 @@ impl H3Dramc {
             }
         }
 
-        // 6. Increase DFI_PHY_UPD clock (protect/upd2/unprotect)
+        // Increase DFI_PHY_UPD clock (requires unlock via PROTECT_MAGIC).
         self.com.protect.set(PROTECT_MAGIC);
         udelay(100);
         self.ctl.upd2.modify(UPD2::DFI_PHYUPD_CLK.val(0x50));
         self.com.protect.set(0);
         udelay(100);
 
-        // 7. Set DRAMC ODT per byte lane
-        // H5 additionally modifies DQSG mode bits [10:8].
         for i in 0..4 {
             let odt = if self.odt_en {
                 dx_gcr::ODT_DYNAMIC
@@ -985,8 +798,6 @@ impl H3Dramc {
             self.ctl.dx_write(i, dx_off::GCR, (gcr & !clr) | set);
         }
 
-        // 8. AC PDR + H5 AC ODT disable
-        // H5 additionally clears bit 11 (AC_ODT).
         match self.variant {
             SunxiDramcVariant::H3 => {
                 self.ctl.aciocr.modify(ACIOCR_REG::AC_PDR::SET);
@@ -998,12 +809,8 @@ impl H3Dramc {
             }
         }
 
-        // 9. Set DQS auto gating PD mode in PGCR2
         self.ctl.pgcr2.modify(PGCR2::DQS_GATE_PD.val(0x3));
 
-        // 10-11. Clock mode and PHY phase select (variant-specific)
-        // H3: clear PGCR0 bits [15:12] (dynamic mode), then dphy=1 aphy=2
-        // H5: leave PGCR0 bits [15:12] at default, then dphy=0 aphy=3
         match self.variant {
             SunxiDramcVariant::H3 => {
                 self.ctl
@@ -1014,30 +821,24 @@ impl H3Dramc {
                     .modify(PGCR2::DPHY_PHASE.val(0x1) + PGCR2::APHY_PHASE.val(0x2));
             }
             SunxiDramcVariant::H5 => {
-                // H5 does NOT modify PGCR0 clock mode bits.
+                // H5 leaves PGCR0 clock mode bits at default.
                 self.ctl
                     .pgcr2
                     .modify(PGCR2::DPHY_PHASE.val(0x0) + PGCR2::APHY_PHASE.val(0x3));
             }
         }
 
-        // 12. Set half DQ: if not full width, disable upper byte lanes
         if !bus_full_width {
             self.ctl.dx_write(2, dx_off::GCR, 0);
             self.ctl.dx_write(3, dx_off::GCR, 0);
         }
 
-        // 13. Data training configuration: set rank mask in DTCR
         let rank_mask: u32 = if dual_rank { 0x3 } else { 0x1 };
         self.ctl.dtcr.modify(DTCR::RANK_MASK.val(rank_mask));
 
-        // 14. Set bit delays
         self.mctl_set_bit_delays();
         udelay(50);
 
-        // 15-16. ZQ calibration + PHY init (variant-specific)
-        // H3: complex multi-step ZQ quirk, then init WITHOUT PIR_ZCAL
-        // H5: simple ZQCR write, then init WITH PIR_ZCAL
         match self.variant {
             SunxiDramcVariant::H3 => {
                 self.mctl_h3_zq_calibration_quirk();
@@ -1051,7 +852,6 @@ impl H3Dramc {
                 );
             }
             SunxiDramcVariant::H5 => {
-                // H5: write full ZQ value directly, let hardware do ZCAL
                 let zqcr_val = self.ctl.zqcr.get();
                 self.ctl.zqcr.set((zqcr_val & !0x00ff_ffff) | self.zq);
                 self.mctl_phy_init(
@@ -1066,9 +866,7 @@ impl H3Dramc {
             }
         }
 
-        // 17. Detect ranks and bus width
         if self.ctl.pgsr0.read(PGSR0::ERRORS) != 0 {
-            // Check if rank 1 failed (DQS gate error on dx[0] or dx[1])
             if self.ctl.dx_read(0, dx_off::GSR0) & dx_gsr0::RANK1_QSGATE_ERR != 0
                 || self.ctl.dx_read(1, dx_off::GSR0) & dx_gsr0::RANK1_QSGATE_ERR != 0
             {
@@ -1076,7 +874,6 @@ impl H3Dramc {
                 dual_rank = false;
             }
 
-            // Check if upper byte lanes failed (half DQ width)
             if self.ctl.dx_read(2, dx_off::GSR0) & dx_gsr0::QSGATE_ERR != 0
                 || self.ctl.dx_read(3, dx_off::GSR0) & dx_gsr0::QSGATE_ERR != 0
             {
@@ -1088,14 +885,12 @@ impl H3Dramc {
             self.mctl_set_cr(dual_rank, bus_full_width, 4096, 15, 3);
             udelay(20);
 
-            // Re-train with reduced configuration
             self.mctl_phy_init(PIR::QSGATE::SET);
             if self.ctl.pgsr0.read(PGSR0::ERRORS) != 0 {
                 return 1;
             }
         }
 
-        // 18. Check the DRAMC status — wait for controller ready
         for _ in 0..POLL_TIMEOUT {
             if self.ctl.statr.is_set(STATR::OPER_MODE) {
                 break;
@@ -1103,26 +898,20 @@ impl H3Dramc {
             core::hint::spin_loop();
         }
 
-        // 19. Refresh trigger (liuke added for refresh debug)
         self.ctl.rfshctl0.modify(RFSHCTL0::REFRESH_TRIGGER::SET);
         udelay(10);
         self.ctl.rfshctl0.modify(RFSHCTL0::REFRESH_TRIGGER::CLEAR);
         udelay(10);
 
-        // 20. Set PGCR3, CKE polarity (variant-specific)
         let pgcr3 = match self.variant {
             SunxiDramcVariant::H3 => 0x00aa_0060,
             SunxiDramcVariant::H5 => 0xc0aa_0060,
         };
         self.ctl.pgcr3.set(pgcr3);
 
-        // 21. Power down ZQ calibration module for power save
         self.ctl.zqcr.modify(ZQCR::PWRDOWN::SET);
-
-        // 22. Enable master access
         self.com.maer.set(0xffff_ffff);
 
-        // Store final detected rank/bus width values for size calculation
         self.dual_rank.set(dual_rank);
         self.bus_full_width.set(bus_full_width);
 
@@ -1130,14 +919,8 @@ impl H3Dramc {
     }
 }
 
-// ===================================================================
-// Timing parameters — exact port of U-Boot ddr3_1333.c
-// ===================================================================
-
 impl H3Dramc {
-    /// Set DDR3-1333 timing parameters.
-    ///
-    /// Exact port of U-Boot `mctl_set_timing_params()` for DDR3-1333.
+    /// DDR3-1333 timing parameters (U-Boot `ddr3_1333.c`).
     fn mctl_set_timing_params(&self) {
         let clk = self.clock;
 
@@ -1169,7 +952,6 @@ impl H3Dramc {
         let t_rdata_en: u32 = 4;
         let wr_latency: u32 = 2;
 
-        // U-Boot: tdinit0 = (500 * CONFIG_DRAM_CLK) + 1
         let tdinit0: u32 = 500 * clk + 1;
         let tdinit1: u32 = (360 * clk) / 1000 + 1;
         let tdinit2: u32 = 200 * clk + 1;
@@ -1179,13 +961,11 @@ impl H3Dramc {
         let twr2rd = tcwl + 2 + twtr;
         let trd2wr = tcl + 2 + 1 - tcwl;
 
-        // Mode registers
         self.ctl.mr0.set(0x1c70); // CL=11, WR=12
         self.ctl.mr1.set(0x40);
         self.ctl.mr2.set(0x18); // CWL=8
         self.ctl.mr3.set(0x0);
 
-        // DRAMTMG0: wr2pre | tFAW | tRAS_max | tRAS_min
         self.ctl.dramtmg0.write(
             DRAMTMG0::WR2PRE.val(twtp)
                 + DRAMTMG0::TFAW.val(tfaw)
@@ -1193,12 +973,10 @@ impl H3Dramc {
                 + DRAMTMG0::TRAS.val(tras),
         );
 
-        // DRAMTMG1: tXP | tRTP | tRC
         self.ctl
             .dramtmg1
             .write(DRAMTMG1::TXP.val(txp) + DRAMTMG1::TRTP.val(trtp) + DRAMTMG1::TRC.val(trc));
 
-        // DRAMTMG2: tCWL | tCL | rd2wr | wr2rd
         self.ctl.dramtmg2.write(
             DRAMTMG2::TCWL.val(tcwl)
                 + DRAMTMG2::TCL.val(tcl)
@@ -1206,12 +984,10 @@ impl H3Dramc {
                 + DRAMTMG2::TWR2RD.val(twr2rd),
         );
 
-        // DRAMTMG3: tMRW | tMRD | tMOD
         self.ctl
             .dramtmg3
             .write(DRAMTMG3::TMRW.val(tmrw) + DRAMTMG3::TMRD.val(tmrd) + DRAMTMG3::TMOD.val(tmod));
 
-        // DRAMTMG4: tRCD | tCCD | tRRD | tRP
         self.ctl.dramtmg4.write(
             DRAMTMG4::TRCD.val(trcd)
                 + DRAMTMG4::TCCD.val(tccd)
@@ -1219,7 +995,6 @@ impl H3Dramc {
                 + DRAMTMG4::TRP.val(trp),
         );
 
-        // DRAMTMG5: tCKSRX | tCKSRE | tCKESR | tCKE
         self.ctl.dramtmg5.write(
             DRAMTMG5::TCKSRX.val(tcksrx)
                 + DRAMTMG5::TCKSRE.val(tcksre)
@@ -1227,8 +1002,6 @@ impl H3Dramc {
                 + DRAMTMG5::TCKE.val(tcke),
         );
 
-        // DRAMTMG8: two-rank timing (read-modify-write)
-        // H5 uses 0x33 for POST_SELFREF_GAP_DLY (faster self-refresh exit).
         let selfref_gap_dly = match self.variant {
             SunxiDramcVariant::H3 => 0x66,
             SunxiDramcVariant::H5 => 0x33,
@@ -1238,7 +1011,6 @@ impl H3Dramc {
                 + DRAMTMG8_REG::POST_SELFREF_GAP_DLY.val(selfref_gap_dly),
         );
 
-        // PITMG0: PHY interface timing
         self.ctl.pitmg0.write(
             PITMG0::PHYRD_LAT.val(0x2)
                 + PITMG0::T_RDATA_EN.val(t_rdata_en)
@@ -1246,7 +1018,6 @@ impl H3Dramc {
                 + PITMG0::WR_LATENCY.val(wr_latency),
         );
 
-        // PTR3/PTR4: DRAM init timing
         self.ctl
             .ptr3
             .write(PTR3::TDINIT1.val(tdinit1) + PTR3::TDINIT0.val(tdinit0));
@@ -1254,26 +1025,16 @@ impl H3Dramc {
             .ptr4
             .write(PTR4::TDINIT3.val(tdinit3) + PTR4::TDINIT2.val(tdinit2));
 
-        // RFSHTMG: refresh timing
         self.ctl
             .rfshtmg
             .write(RFSHTMG::TREFI.val(trefi) + RFSHTMG::TRFC.val(trfc));
     }
 }
 
-// ===================================================================
-// PHY init
-// ===================================================================
-
 impl H3Dramc {
-    /// Trigger PHY initialization and wait for completion.
-    ///
-    /// U-Boot: writel(val | PIR_INIT, &mctl_ctl->pir);
-    ///         mctl_await_completion(&mctl_ctl->pgsr[0], PGSR_INIT_DONE, 0x1);
     fn mctl_phy_init(&self, val: FieldValue<u32, PIR::Register>) {
         self.ctl.pir.write(val + PIR::INIT::SET);
 
-        // Wait for PGSR INIT_DONE
         for _ in 0..POLL_TIMEOUT {
             if self.ctl.pgsr0.is_set(PGSR0::INIT_DONE) {
                 return;
@@ -1283,48 +1044,35 @@ impl H3Dramc {
     }
 }
 
-// ===================================================================
-// ZQ calibration quirk — exact U-Boot port
-// ===================================================================
-
 impl H3Dramc {
-    /// H3-specific ZQ calibration quirk.
-    ///
-    /// Exact port of U-Boot `mctl_h3_zq_calibration_quirk()`.
-    /// Two paths based on SRAMC version registers.
+    /// H3-specific ZQ calibration quirk (two paths based on SRAMC version registers).
     fn mctl_h3_zq_calibration_quirk(&self) {
-        // 32-bit bus = 6 ZQ iterations, 16-bit = 4
         let zq_count: usize = 6;
 
-        // Read SRAMC version info
         let sramc_24 =
             unsafe { fstart_core::mmio::read32((SUNXI_SRAMC_BASE + 0x24) as *const u32) };
         let sramc_f0 =
             unsafe { fstart_core::mmio::read32((SUNXI_SRAMC_BASE + 0xf0) as *const u32) };
 
         if (sramc_24 & 0xff) == 0 && (sramc_f0 & 0x1) == 0 {
-            // Path A: early silicon — run ZCAL, read/patch ZQDR registers
-
-            // clrsetbits(zqcr, 0xffff, CONFIG_DRAM_ZQ & 0xffff)
+            // Early silicon: run ZCAL, then patch ZQDR0/1/2.
             self.ctl.zqcr.modify(ZQCR::ZQ_VAL.val(self.zq & 0xffff));
 
             self.ctl.pir.write(PIR::CLRSR::SET);
             self.mctl_phy_init(PIR::ZCAL::SET);
 
-            // Read and patch ZQDR0
             let mut reg_val = self.ctl.zqdr0.get();
             reg_val &= (0x1f << 16) | 0x1f;
             reg_val |= reg_val << 8;
             self.ctl.zqdr0.set(reg_val);
 
-            // Read and patch ZQDR1, copy to ZQDR2
             let mut reg_val = self.ctl.zqdr1.get();
             reg_val &= (0x1f << 16) | 0x1f;
             reg_val |= reg_val << 8;
             self.ctl.zqdr1.set(reg_val);
             self.ctl.zqdr2.set(reg_val);
         } else {
-            // Path B: later silicon — iterative per-nibble calibration with Gray code
+            // Later silicon: iterative per-nibble calibration with Modified Gray code.
             let mut zq_val: [u16; 6] = [0; 6];
 
             self.ctl.zqdr2.set(0x0a0a_0a0a);
@@ -1366,29 +1114,15 @@ impl H3Dramc {
     }
 }
 
-// ===================================================================
-// Bit delays — exact U-Boot port
-// ===================================================================
-
 impl H3Dramc {
-    /// Set per-byte-lane DQ bit delays and AC delays.
-    ///
-    /// Exact port of U-Boot `mctl_set_bit_delays()`.
-    /// Each BDLR register gets: `(write_delay << 8) | read_delay`.
-    /// Each ACBDLR register gets: `write_delay << 8`.
-    ///
-    /// H3 and H5 use different per-bit delay tables reflecting
-    /// different PHY characteristics and PCB trace layouts.
     fn mctl_set_bit_delays(&self) {
         let (dx_read, dx_write, ac) = match self.variant {
             SunxiDramcVariant::H3 => (&H3_DX_READ_DELAYS, &H3_DX_WRITE_DELAYS, &H3_AC_DELAYS),
             SunxiDramcVariant::H5 => (&H5_DX_READ_DELAYS, &H5_DX_WRITE_DELAYS, &H5_AC_DELAYS),
         };
 
-        // Disable auto-calibration during delay programming
         self.ctl.pgcr0.modify(PGCR0::AUTOCAL::CLEAR);
 
-        // DX byte-lane delays: 4 lanes × 11 signals per lane
         for i in 0..4 {
             for j in 0..11 {
                 let wr = dx_write[i][j] as u32;
@@ -1398,24 +1132,15 @@ impl H3Dramc {
             }
         }
 
-        // AC bit delay line registers: 31 entries
         for i in 0..31 {
             self.ctl.write_acbdlr(i, (ac[i] as u32) << 8);
         }
 
-        // Re-enable auto-calibration
         self.ctl.pgcr0.modify(PGCR0::AUTOCAL::SET);
     }
 }
 
-// ===================================================================
-// MBUS master priority — exact U-Boot port
-// ===================================================================
-
 impl H3Dramc {
-    /// Configure a single MBUS port.
-    ///
-    /// Exact port of U-Boot `mbus_configure_port()`.
     fn mbus_configure_port(
         &self,
         port: usize,
@@ -1440,17 +1165,11 @@ impl H3Dramc {
         self.com.write_mcr1(port, cfg1);
     }
 
-    /// Set MBUS master priority for H3.
-    ///
-    /// Exact port of U-Boot `mctl_set_master_priority_h3()`.
     fn mctl_set_master_priority_h3(&self) {
-        // Enable bandwidth limit windows and set window size 1us
+        // Enable bandwidth limit windows with 1 us window size.
         self.com.bwcr.set((1 << 16) | 400);
-
-        // Set CPU high priority
         self.com.mapr.set(0x0000_0001);
 
-        // QOS constants: LOWEST=0, LOW=1, HIGH=2, HIGHEST=3
         const HIGHEST: u8 = 3;
         const HIGH: u8 = 2;
 
@@ -1469,16 +1188,10 @@ impl H3Dramc {
         self.mbus_configure_port(11, true, false, HIGH, 0, 0, 1024, 288, 64); // DE_CFD
     }
 
-    /// Set MBUS master priority for H5.
-    ///
-    /// Exact port of U-Boot `mctl_set_master_priority_h5()`.
-    /// H5 uses `tmr` register for window size and different BW limits.
     fn mctl_set_master_priority_h5(&self) {
-        // H5 uses tmr register for window size, bwcr only has enable bit
+        // H5 uses `tmr` for window size; `bwcr` only has the enable bit.
         self.com.tmr.set(399);
         self.com.bwcr.set(1 << 16);
-
-        // Set CPU high priority
         self.com.mapr.set(0x0000_0001);
 
         const HIGHEST: u8 = 3;
@@ -1496,31 +1209,11 @@ impl H3Dramc {
         self.mbus_configure_port(8, true, false, HIGHEST, 0, 0, 256, 128, 64); // TS
         self.mbus_configure_port(9, true, false, HIGH, 0, 0, 1024, 256, 64); // DI
         self.mbus_configure_port(10, true, false, HIGHEST, 0, 3, 3400, 2400, 1024); // DE
-        self.mbus_configure_port(11, true, false, HIGHEST, 0, 0, 600, 400, 200);
-        // DE_CFD
+        self.mbus_configure_port(11, true, false, HIGHEST, 0, 0, 600, 400, 200); // DE_CFD
     }
 }
 
-// ===================================================================
-// CR (control register) helpers
-// ===================================================================
-
 impl H3Dramc {
-    /// Set DRAM control register (CR) with given parameters.
-    ///
-    /// Exact port of U-Boot `mctl_set_cr()` (H3 DDR3 path).
-    /// U-Boot CR encoding:
-    ///   MCTL_CR_BL8 = 0x4 << 20
-    ///   MCTL_CR_DDR3 = 0x3 << 16
-    ///   MCTL_CR_2T = 0x0 << 19 (DDR3 uses 2T)
-    ///   MCTL_CR_INTERLEAVED = 0x0 << 15
-    ///   MCTL_CR_EIGHT_BANKS = 0x1 << 2
-    ///   MCTL_CR_FOUR_BANKS = 0x0 << 2
-    ///   MCTL_CR_DUAL_RANK = 0x1 << 0
-    ///   MCTL_CR_SINGLE_RANK = 0x0 << 0
-    ///   MCTL_CR_BUS_FULL_WIDTH(x) = (x) << 12
-    ///   MCTL_CR_PAGE_SIZE(x) = (fls(x) - 4) << 8
-    ///   MCTL_CR_ROW_BITS(x) = ((x) - 1) << 4
     fn mctl_set_cr(
         &self,
         dual_rank: bool,
@@ -1543,7 +1236,7 @@ impl H3Dramc {
     }
 }
 
-/// Find last set bit (1-indexed). Returns 0 for input 0.
+/// Find last set bit (1-indexed; 0 for input 0).
 fn fls(mut x: u32) -> u32 {
     if x == 0 {
         return 0;
@@ -1571,47 +1264,32 @@ fn fls(mut x: u32) -> u32 {
     r
 }
 
-// ===================================================================
-// Auto-detect DRAM size — exact U-Boot port
-// ===================================================================
-
 impl H3Dramc {
-    /// Check if memory at `offset` aliases to base address.
-    ///
-    /// Exact port of U-Boot `mctl_mem_matches_base()`.
     fn mctl_mem_matches_base(&self, offset: usize) -> bool {
         let base = DRAM_BASE as *mut u32;
         // SAFETY: probing DRAM addresses; write patterns to detect aliasing.
         unsafe {
-            // Write two distinct patterns
             fstart_core::mmio::write32(base, 0);
             fstart_core::mmio::write32(base.add(offset / 4), 0xaa55aa55);
             #[cfg(target_arch = "aarch64")]
             core::arch::asm!("dsb sy", options(nostack, preserves_flags));
-            // Compiler fence to prevent reordering
             core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
-            // Check if base was clobbered (aliasing)
             fstart_core::mmio::read32(base) == 0xaa55aa55
         }
     }
 
-    /// Auto-detect DRAM size for a single rank.
-    ///
-    /// Exact port of U-Boot `mctl_auto_detect_dram_size_rank()`.
     fn mctl_auto_detect_dram_size_rank(
         &self,
         dual_rank: bool,
         bus_full_width: bool,
     ) -> (u16, u8, u8) {
-        // Detect row address bits: start with page_size=512, row=16, bank=2
         let mut page_size: u16 = 512;
         let mut row_bits: u8 = 16;
         let mut bank_bits: u8 = 2;
 
         self.mctl_set_cr(dual_rank, bus_full_width, page_size, row_bits, bank_bits);
 
-        // Sweep row_bits from 11 upward
-        row_bits = 16; // start at max
+        row_bits = 16;
         for rb in 11u8..16 {
             let offset = (1usize << (rb as usize + bank_bits as usize)) * page_size as usize;
             if self.mctl_mem_matches_base(offset) {
@@ -1620,7 +1298,6 @@ impl H3Dramc {
             }
         }
 
-        // Detect bank address bits: start with bank=3
         bank_bits = 3;
         self.mctl_set_cr(dual_rank, bus_full_width, page_size, row_bits, bank_bits);
 
@@ -1632,7 +1309,6 @@ impl H3Dramc {
             }
         }
 
-        // Detect page size: start with page=8192
         page_size = 8192;
         self.mctl_set_cr(dual_rank, bus_full_width, page_size, row_bits, bank_bits);
 
@@ -1651,21 +1327,16 @@ impl H3Dramc {
         (page_size, row_bits, bank_bits)
     }
 
-    /// Auto-detect DRAM size.
-    ///
-    /// Exact port of U-Boot `mctl_auto_detect_dram_size()` (H3 path).
     fn mctl_auto_detect_dram_size(&self) {
         let dual_rank = self.dual_rank.get();
         let bus_full_width = self.bus_full_width.get();
         let (page_size, row_bits, bank_bits) =
             self.mctl_auto_detect_dram_size_rank(dual_rank, bus_full_width);
 
-        // Store detected values into self for final size calculation
         self.page_size.set(page_size);
         self.row_bits.set(row_bits);
         self.bank_bits.set(bank_bits);
 
-        // Re-program CR with detected values
         self.mctl_set_cr(dual_rank, bus_full_width, page_size, row_bits, bank_bits);
     }
 }

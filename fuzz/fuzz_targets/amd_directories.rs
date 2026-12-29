@@ -30,8 +30,6 @@ fn walk<E: Entry>(flash: Flash<'_>) {
     }
 }
 
-/// Give the directory at offset 0 the checksum of its `count` entries of
-/// `entry` bytes.
 fn fix_checksum(data: &mut [u8], entry: usize) {
     let Some(count) = data.get(8..12) else {
         return;
@@ -69,7 +67,6 @@ fuzz_target!(|input: &[u8]| {
         ] {
             walk::<PspEntry>(flash);
             walk::<BiosEntry>(flash);
-            // What a PSP level 1 leads to: image slots, a BIOS directory.
             if let Ok(level1) = Directory::<PspEntry>::read_checked(flash, 0, Level::One) {
                 for slot in level1.image_slots().flatten() {
                     assert!(slot.extent().end <= data.len());

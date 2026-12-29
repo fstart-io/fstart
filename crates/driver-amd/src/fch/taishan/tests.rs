@@ -22,12 +22,9 @@ enum Event {
     Config(PciAddress, u16, u32),
 }
 
-/// FCH register spaces, PCI config space with the per-die SMN index/data
-/// pair, and the order of all writes.
 #[derive(Default)]
 struct World {
     bytes: BTreeMap<(Space, u32), u8>,
-    /// Index/data I/O pairs: (index port, index) -> value.
     indexed: BTreeMap<(u16, u32), u32>,
     selected: BTreeMap<u16, u32>,
     config: BTreeMap<(PciAddress, u16), u32>,
@@ -130,7 +127,6 @@ impl ConfigRegionAccess for Hw<'_> {
     }
 }
 
-/// SMN of one die; reads of an address first drain its scripted values.
 #[derive(Default)]
 struct SmnMock {
     regs: BTreeMap<u32, u32>,
@@ -154,7 +150,6 @@ fn df0() -> PciAddress {
     PciAddress::new(0, 0, 0x18, 0)
 }
 
-/// An SP4 world: two dies, die 1 on bus 0x40.
 fn sp4() -> RefCell<World> {
     let mut world = World::default();
     world
@@ -303,7 +298,6 @@ fn sata_reset_waits_for_each_phy_but_never_longer_than_1ms() {
     let mut waited = 0;
     sata::reset(&smn.smn(), &mut Delay(|us| waited += us));
     assert_eq!(waited, 2 * 10 + 1000);
-    // DET = offline requested on every port.
     let model = smn.model();
     assert!((0..sata::PORTS).all(|port| model.regs[&(0x0310_112c + port * 0x80)] & 0xf == 4));
 }
@@ -353,7 +347,6 @@ fn reset_init_conditionals() {
         let mut w = world.borrow_mut();
         w.indexed.insert((0x70, 0x0d), 0xbf); // RTC valid with all of [5:0]
         w.indexed.insert((0xc00, 0x09), 0x66);
-        // An SMI both enabled and pending.
         w.bytes.insert((Space::Mmio, 0xfed8_0200), 0x01);
         w.bytes.insert((Space::Mmio, 0xfed8_0204), 0x01);
     }
@@ -387,7 +380,6 @@ fn multi_reset_moves_acpimmio_while_io_is_routed_to_the_die() {
     world.borrow_mut().config.insert((df0(), 0xc4), 0x00ff_f004);
     world.borrow_mut().indexed.insert((0xcd6, 0xd5), 0xfe);
     let dies = dies(&world);
-    // Die 1's PHYs go offline at once.
     (0..sata::PORTS).for_each(|port| {
         world.borrow_mut().smn.insert((DIE1_BUS, ssts(port)), 4);
     });
@@ -420,7 +412,6 @@ fn multi_reset_moves_acpimmio_while_io_is_routed_to_the_die() {
     assert!(routed < first_io && last_io < restored);
     assert_eq!(w.config[&(df0(), 0xc0)], 3);
 
-    // The die's own SATA reset, through its SMN.
     assert_eq!(w.smn[&(DIE1_BUS, 0x0310_112c)] & 0xf, 4);
     assert!(!w.smn.keys().any(|&(bus, _)| bus == 0));
 }
@@ -478,7 +469,6 @@ fn multi_usb_and_env_follow_the_board_and_the_straps() {
         assert!(!w.smn.keys().any(|&(bus, _)| bus == 0));
     }
 
-    // Without the internal bridge every strap of the die goes.
     let world = sp4();
     let dies = self::dies(&world);
     for register in [NBIF_SATA, nbif_xgbe(0), nbif_xgbe(3)] {

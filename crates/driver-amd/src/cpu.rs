@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Family 17h/19h CPUs the server and embedded flows run on, by their
-//! CPUID: the silicon revision (ZP: Zeppelin and Naples, SSP: Rome, GN:
-//! Milan, MTS and VMR: the AM4 parts with an I/O die) and the package. An unknown family, model or stepping is an
-//! error: each generation's code only runs on silicon it was recovered
-//! from (AGESA treats an unknown stepping as the newest known one).
 
 /// CPUID Fn8000_0001_EBX[31:28].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +89,6 @@ pub enum Silicon {
 }
 
 impl Silicon {
-    /// Name as in the revision guides.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Zp => "ZP",
@@ -118,7 +112,6 @@ impl From<Silicon> for crate::psp::Variant {
 }
 
 impl Revision {
-    /// The silicon of this revision.
     pub const fn silicon(self) -> Silicon {
         match self {
             Self::ZpA0 | Self::ZpB0 | Self::ZpB1 | Self::ZpB2 => Silicon::Zp,
@@ -128,7 +121,6 @@ impl Revision {
             Self::VmrA0 | Self::VmrB0 | Self::VmrB2 => Silicon::Vmr,
         }
     }
-    /// A ZP die: Zeppelin or Naples.
     pub const fn zp(self) -> bool {
         matches!(self, Self::ZpA0 | Self::ZpB0 | Self::ZpB1 | Self::ZpB2)
     }
@@ -142,7 +134,6 @@ impl Revision {
             _ => 0,
         }
     }
-    /// Name as in the revision guides.
     pub const fn name(self) -> &'static str {
         match self {
             Self::ZpA0 => "ZP-A0",
@@ -164,7 +155,6 @@ impl Revision {
     }
 }
 
-/// An identified CPU: its revision and raw signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
     pub revision: Revision,
@@ -189,7 +179,6 @@ impl Identity {
     }
 }
 
-/// Why a CPU is rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
     /// Family/model of none of these generations.

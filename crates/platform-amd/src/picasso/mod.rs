@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Picasso on the noncar flow: the reset image's layout, the host
-//! plan, the display and the tables of the SoC whose silicon init is
-//! `crate::picasso`.
-//!
-//! One PSP-loaded stage runs the native silicon init, MP/SMM, PCI and
-//! ACPI before handing off to the selected payload.
 pub mod acpi;
 mod chip;
 #[cfg(test)]
@@ -23,8 +17,6 @@ fn gpu_bridge() -> fstart_pci::PciAddress {
     fstart_pci::PciAddress::new(0, 0, 8, 1)
 }
 
-/// The console on FCH UART `uart`. Evaluated in a constant, as the board's
-/// console is, an index past the FCH's UARTs fails the build.
 pub const fn console(uart: u8) -> Ns16550Config {
     Ns16550Config {
         regs: AccessMode::Mmio {
@@ -83,9 +75,6 @@ impl noncar::DieSoc for Picasso {
     const BIOS_DIRECTORY: fstart_amdfw_format::efs::BiosDirectorySlot =
         fstart_amdfw_format::efs::BiosDirectorySlot::Family17hModel10;
     const SERVER: bool = false;
-    /// The eMMC controller if it is set up, the FCH GPIO controller, the
-    /// console UART and the board's I2C controllers with the devices behind
-    /// them.
     fn acpi_devices(
         config: &Config,
         state: &State,
@@ -107,7 +96,6 @@ impl noncar::DieSoc for Picasso {
         Ok((devices, aml))
     }
 
-    /// The eMMC controller's requester, if it is set up.
     fn ivrs_devices(state: &State) -> alloc::vec::Vec<fstart_acpi::ivrs::DeviceEntry> {
         state
             .emmc
@@ -116,8 +104,6 @@ impl noncar::DieSoc for Picasso {
             .collect()
     }
 
-    /// The GPU's video ROM, if this part has a GPU: its framebuffer for the
-    /// payload, and VFCT and `_ROM` for the OS.
     fn init_display(
         silicon: &mut Silicon<Self>,
         ctx: &Ctx<'_, Self>,
@@ -125,8 +111,6 @@ impl noncar::DieSoc for Picasso {
     ) -> Result<(), &'static str> {
         if let Some((uma, kind)) = silicon.state.uma {
             extern crate alloc;
-            // The display the legacy VGA ranges go to, the GPU's
-            // (`display_port`): the one choice, by topology.
             let address = silicon
                 .legacy_vga
                 .filter(|&display| {
@@ -168,8 +152,6 @@ impl noncar::DieSoc for Picasso {
                 .tables
                 .push(crate::acpi::vfct(&gpu, &display.rom).map_err(|_| "VGA VFCT")?);
             let path = pci.device_path(address).ok_or("VGA PCI path")?;
-            // Picasso has one PCI root, PCI0. The bridge/function path is
-            // discovered, not assumed to be a particular bus or internal port.
             silicon.aml.extend(
                 crate::acpi::video_rom_aml(0, &path, &display.rom).map_err(|_| "VGA ACPI ROM")?,
             );
@@ -201,7 +183,6 @@ impl noncar::DieSoc for Picasso {
     }
 }
 
-/// Board I2C devices handed to CrabEFI.
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi-basic"))]
 mod uefi {
     extern crate alloc;
@@ -216,7 +197,6 @@ mod uefi {
         self, I2cPeripheral, InputLine, Interrupt, InterruptLatch, Peripheral,
     };
 
-    /// A pad's latched interrupt status.
     struct Latch(
         fstart_driver_amd::fch::gpio::Gpio<fstart_driver_amd::window::Mmio>,
         u8,
@@ -230,8 +210,6 @@ mod uefi {
 
     fn interrupt(ctx: &Ctx<'_, Picasso>, config: GpioInterrupt) -> Option<Interrupt> {
         let gpio = ctx.hw.gpio();
-        // A level is read from the pad, an edge is latched in the pad's
-        // interrupt status.
         let active_low = match config.trigger {
             Trigger::LevelHigh => false,
             Trigger::LevelLow => true,
@@ -245,9 +223,6 @@ mod uefi {
         })
     }
 
-    /// The devices on the `bus` of `controller` that the payload can drive,
-    /// sharing the controller. A controller without such devices is left
-    /// alone.
     pub(super) fn i2c_peripherals(
         ctx: &Ctx<'_, Picasso>,
         controller: u8,

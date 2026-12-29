@@ -1,9 +1,3 @@
-//! TXE UMA handshake (00:1a.0).
-//!
-//! The TXE ROM advertises the UMA it needs in config space. Raminit reads
-//! it before training, carves that much DRAM at the top of low memory,
-//! then bridges the carved base to the TXE and sends DRAM Init Done.
-
 use super::{dev, did, pmc};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
@@ -53,7 +47,6 @@ const UMA_HANDSHAKE_REG: u16 = 0x80;
 const SATT1_CTRL: u16 = 0xc0;
 const SATT1_BRG_BA_LSB: u16 = 0xc4;
 const SATT1_SAP_SIZE: u16 = 0xc8;
-/// Five seconds.
 const POLL_US: u32 = 5_000_000;
 
 fn txe() -> EcamDevice {
@@ -100,8 +93,6 @@ pub fn uma_size_mb(enabled: bool) -> u32 {
     mb
 }
 
-/// Arm (or disarm) a global reset, which also resets the TXE, for the
-/// next CF9 reset.
 fn set_global_reset(enable: bool) {
     use pmc::ETR;
     let etr = &pmc::regs().etr;
@@ -113,14 +104,11 @@ fn set_global_reset(enable: bool) {
     });
 }
 
-/// Bridge the UMA at `base_mb` to the TXE and send DRAM Init Done, then
-/// follow the reset the TXE asks for.
 pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
     if size_mb == 0 {
         return Ok(());
     }
     let txe = txe();
-    // SATT1: linear bridge from the TXE's view to host physical UMA.
     txe.write32(SATT1_BRG_BA_LSB, base_mb << 20);
     txe.or32(
         SATT1_CTRL,
@@ -128,7 +116,6 @@ pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
     );
     txe.write32(SATT1_SAP_SIZE, size_mb << 20);
     txe.or32(SATT1_CTRL, SATT_CTRL::ENTRY_VLD::SET.value);
-    // DRAM Init Done, status 0 (success).
     txe.or32(DID_MSG_REG, DID_MSG::DID::SET.value);
     fstart_log::info!(
         "baytrail: TXE DID sent (UMA {} MiB at {} MiB)",
@@ -146,7 +133,6 @@ pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
     }
     if !status.is_set(FW_STS0::DID_ACK) {
         fstart_log::error!("baytrail: TXE DID ACK timeout ({:#010x})", status.get());
-        // As the reference: the boot continues without the ACK.
         return Ok(());
     }
     let action = status.read_as_enum(FW_STS0::BIOS_ACTION);
@@ -170,7 +156,6 @@ pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
             set_global_reset(true);
             fstart_arch::x86::boot::full_reset()
         }
-        // No DID, continue, and the sleep-state codes: boot on.
         _ => Ok(()),
     }
 }

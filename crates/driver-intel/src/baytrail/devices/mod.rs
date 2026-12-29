@@ -1,7 +1,3 @@
-//! South and north cluster PCI functions: the per-device init coreboot
-//! runs from its device drivers, and the function enable/disable common
-//! to the south cluster.
-
 pub mod gfx;
 pub mod hda;
 pub mod lpe;
@@ -35,7 +31,6 @@ pub(crate) unsafe fn bar0(device: &EcamDevice, size: u32) -> Option<MmioWindow> 
         .map(|base| unsafe { MmioWindow::new(base as usize, size) })
 }
 
-/// Wait up to `timeout_us` for `bar[offset] & mask == value`.
 pub(crate) fn poll_bar(
     bar: MmioWindow,
     offset: u32,
@@ -51,8 +46,6 @@ pub(crate) fn poll_bar(
     }
 }
 
-/// A function firmware switched to ACPI mode: hidden from PCI and
-/// described in the DSDT at the BARs enumeration gave it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AcpiModeDevice {
     pub function: Function,
@@ -63,7 +56,6 @@ pub struct AcpiModeDevice {
 }
 
 impl AcpiModeDevice {
-    /// Record the BARs before the function disappears from PCI.
     pub fn capture(function: Function, device: &EcamDevice) -> Self {
         let bar = |reg| device.memory_bar(reg).map_or(0, |base| base as u32);
         Self {
@@ -75,8 +67,6 @@ impl AcpiModeDevice {
     }
 }
 
-/// A sideband read-modify-write: `reg = (reg & keep) | set`, or a plain
-/// write when nothing is kept.
 #[derive(Debug, Clone, Copy)]
 pub struct Rmw {
     port: IosfPort,
@@ -95,7 +85,6 @@ impl Rmw {
         }
     }
 
-    /// Set bits `msb..=lsb` to `value`.
     pub const fn field(port: IosfPort, reg: u32, msb: u32, lsb: u32, value: u32) -> Self {
         let mask = ((1u64 << (msb + 1)) - 1) & !((1u64 << lsb) - 1);
         Self::new(
@@ -119,7 +108,6 @@ impl Rmw {
     }
 }
 
-/// The south cluster's PCI functions (devices above graphics).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Function {
     Mmc,
@@ -130,11 +118,9 @@ pub enum Function {
     Lpe,
     Mmc45,
     SioDma1,
-    /// I2C controller 1-7.
     I2c(u8),
     Txe,
     Hda,
-    /// PCIe root port 1-4.
     PciePort(u8),
     Ehci,
     SioDma2,
@@ -147,7 +133,6 @@ pub enum Function {
 }
 
 impl Function {
-    /// Every function, in device order.
     pub const ALL: [Function; 29] = [
         Function::Mmc,
         Function::Sdio,
@@ -180,7 +165,6 @@ impl Function {
         Function::Smbus,
     ];
 
-    /// Device and function number on bus 0.
     pub const fn devfn(self) -> (u8, u8) {
         match self {
             Function::Mmc => (dev::MMC, 0),
@@ -206,8 +190,6 @@ impl Function {
         }
     }
 
-    /// A bit unique to this function, for function sets: its index in
-    /// [`Self::ALL`].
     pub const fn bit(self) -> u32 {
         let index = match self {
             Function::Mmc => 0,
@@ -239,7 +221,6 @@ impl Function {
         EcamDevice::new(0, device, function)
     }
 
-    /// The PMC function disable bits that hide this function.
     fn disable_bits(
         self,
     ) -> (
@@ -297,7 +278,6 @@ impl Function {
     }
 }
 
-/// A set of south cluster functions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Functions(u32);
 
@@ -386,9 +366,6 @@ fn place_in_d3hot(function: Function, device: &EcamDevice) {
     device.write8(pmcsr, device.read8(pmcsr) | 0x3);
 }
 
-/// Hide a disabled function: decode off, D3hot, then the PMC function
-/// disable (coreboot `southcluster_enable_dev` for a disabled device). An
-/// enabled function gets SERR reporting.
 pub fn set_enabled(function: Function, enabled: bool) {
     let device = function.device();
     if !device.is_present() {

@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix data fabric and NBIO before PCI enumeration: the one root
-//! bridge (IOMS0) with the buses the PSP mapped, its MMIO and I/O routes
-//! planned and written from x86 ([`POLICY`]; the PSP leaves no MMIO
-//! route), then the NBIO early init with its BARs in the root
-//! bridge's non-PCI MMIO ([`nbio::phx`]). The checkpoint log shows the
-//! routes written and where the NBIO blocks decode.
 use super::{ECAM, ECAM_BUSES, NBIO, Phoenix};
 use crate::soc::{Ctx, Fabric, Init};
 use fstart_core::description::PciRootInfo;
@@ -24,25 +18,19 @@ const POLICY: plan::Policy = plan::Policy {
     ..plan::Policy::df3()
 };
 
-/// The node's MMIO rules: eight, of 48-bit addresses.
 const MMIO_RULES: v4::MmioRules = v4::MmioRules {
     pairs: 8,
     extension: false,
 };
 
-/// The root bridge as routed and the NBIO's blocks: what enumeration and
-/// the tables take ([`Routed::fabric`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Routed {
-    /// The root complex's buses.
     pub buses: fstart_driver_amd::df::BusRange,
     pub bridge: RootBridgePlan,
     pub bars: Bars,
 }
 
 impl Routed {
-    /// The fabric in the PCI segment `segment`
-    /// ([`crate::soc::Init::pci_segment`]): the one root bridge.
     pub fn fabric(&self, segment: PciRootInfo) -> Fabric<'_> {
         Fabric {
             segment,
@@ -52,7 +40,6 @@ impl Routed {
     }
 }
 
-/// Route the root bridge, then the NBIO early init.
 #[inline]
 pub(super) fn init(ctx: &Ctx<'_, Phoenix>) -> Result<Routed, &'static str> {
     let die = &ctx.hw.dies[0];
@@ -137,7 +124,6 @@ pub(super) fn init(ctx: &Ctx<'_, Phoenix>) -> Result<Routed, &'static str> {
         bridge,
         bars,
     };
-    // What the allocator will take: the root bridge's PCI windows.
     let roots = routed
         .fabric(Phoenix::pci_segment(ctx.hw))
         .roots()

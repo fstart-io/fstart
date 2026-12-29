@@ -1,14 +1,4 @@
-//! I2C Serial Bus Connection Descriptor for ACPI Resource Templates.
-//!
-//! Implements [`I2cSerialBus`] as an [`Aml`] type for use inside
-//! `ResourceTemplate`, declaring I2C device connections.
-//!
-//! # ACPI specification reference
-//!
-//! Section 6.4.3.8.2 -- Serial Bus Connection Descriptors (Type 0x8E),
-//! I2C Serial Bus subtype (0x01).
-//!
-//! [`Aml`]: acpi_tables::Aml
+//! ACPI 6.5 §6.4.3.8.2 I2C Serial Bus Connection Descriptor (Type 0x8E, subtype 0x01).
 
 use acpi_tables::{Aml, AmlSink};
 use tock_registers::register_bitfields;
@@ -61,35 +51,13 @@ struct I2cSerialBusHeader {
 
 const _: () = assert!(core::mem::size_of::<I2cSerialBusHeader>() == 18);
 
-/// I2C Serial Bus Connection Descriptor.
-///
-/// Declares an I2C device connection within a `ResourceTemplate`.
-/// The descriptor identifies the I2C controller, slave address,
-/// and bus speed.
-///
-/// # Example
-///
-/// ```ignore
-/// use fstart_acpi::descriptors::i2c::I2cSerialBus;
-///
-/// let i2c_dev = I2cSerialBus {
-///     resource_source: "\\_SB.I2C0",
-///     slave_address: 0x50,
-///     connection_speed: 400_000,  // 400 kHz fast mode
-///     address_10bit: false,
-///     consumer: true,
-/// };
-/// ```
 pub struct I2cSerialBus<'a> {
     /// I2C controller device path (e.g., `"\\_SB.I2C0"`).
     pub resource_source: &'a str,
-    /// Slave address (7-bit or 10-bit).
     pub slave_address: u16,
-    /// Connection speed in Hz (e.g., 100000 for standard, 400000 for fast).
+    /// Connection speed in Hz.
     pub connection_speed: u32,
-    /// Use 10-bit addressing mode (false = 7-bit).
     pub address_10bit: bool,
-    /// Resource consumer (`true`) or producer (`false`).
     pub consumer: bool,
 }
 

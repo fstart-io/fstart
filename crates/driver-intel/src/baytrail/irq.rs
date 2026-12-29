@@ -1,7 +1,3 @@
-//! Interrupt routing: the legacy block routes each PCI device's INTA-D to
-//! one of PIRQA-H (IOAPIC inputs 16-23), with the same 16-bit per-device
-//! encoding as the ICH `DxxIR` registers.
-
 use super::dev;
 use crate::southbridge::pirq::{PciPin as P, PinRoute as R, Pirq as L, PirqRouting};
 
@@ -48,7 +44,6 @@ const IDENTITY_ROUTES: [R; 64] = {
     routes
 };
 
-/// Every device's INTA-D on PIRQA-D (coreboot's Bay Trail boards).
 pub const IDENTITY_ROUTING: PirqRouting = PirqRouting {
     slot_pins: &[],
     pin_routes: &IDENTITY_ROUTES,
@@ -61,7 +56,6 @@ mod tests {
 
     #[test]
     fn identity_routes_encode_like_the_reference_macro() {
-        // PCI_DEV_PIRQ_ROUTE(dev, A, B, C, D) = D << 12 | C << 8 | B << 4 | A.
         assert_eq!(IDENTITY_ROUTING.ir_value(dev::SATA), 0x3210);
         assert_eq!(IDENTITY_ROUTING.ir_value(0x16), 0);
         assert_eq!(IDENTITY_ROUTING.gsi(dev::PCIE, P::C), 18);

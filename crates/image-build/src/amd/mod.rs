@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD PSP flash images, in the format of `fstart_amdfw_format`: [`assembly`]
-//! composes a stage's image from packed blobs, or from a vendor image whose
-//! PSP firmware it keeps ([`vendor`]).
-//! [`SingleLevelImage`] packs a single-level PSP partition (Picasso's),
-//! [`levels::TwoLevelImage`] a two-level one (Zeppelin's, Naples', Rome's
-//! and Milan's). Which SoC uses which, and with which files, is the SoC's
-//! blob table ([`blobs`]).
-//!
-//! Format parsing and validation live in the generation-independent
-//! `fstart-amdfw-format` crate. Signed AMD blobs are copied unchanged,
-//! never re-signed.
+//! AMD PSP flash image builders (`fstart_amdfw_format`; signed blobs are never re-signed).
 pub mod apcb;
 pub mod assembly;
 pub mod blobs;

@@ -1,23 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Skylake/Kaby Lake with a Sunrise Point (H or LP) PCH: the board's policy
-//! bound into the system agent and PCH configurations the Intel flow drives.
-//!
-//! The CPU and its system agent are one die, so there is no CPU-package
-//! parameter; the CPU policy lives in the system agent's configuration.
 
 use crate::{IntelPlatform, IntelPlatformConfig};
 pub use fstart_arch::x86::cpu::intel::skylake::{AcpiTimer, Policy as CpuPolicy};
 use fstart_driver_intel::{skylake::driver as nb, sunrise_point::driver as sb};
 
-/// Board policy for a Skylake/Kaby Lake system with a Sunrise Point (H or LP) PCH.
 #[derive(Debug, Clone, Copy)]
 pub struct SkylakeSunrisePointConfig {
     pub northbridge: &'static nb::Config,
     pub southbridge: &'static sb::Config,
     pub max_cpus: u16,
-    /// Board subsystem IDs for bus-0 functions.
     pub pci_subsystem_ids: &'static [crate::facts::PciSubsystemId],
-    /// PCIe bridges declared hotplug-capable with their bus/memory/I/O reservations.
     pub pci_hotplug_ports: &'static [crate::facts::PciHotplugPort],
 }
 
@@ -43,8 +35,6 @@ impl SkylakeSunrisePointConfig {
         }
     }
 
-    /// Declare PCIe hotplug ports (for example, Thunderbolt or ExpressCard root
-    /// ports) with their bus, MMIO, prefetchable MMIO, and I/O reservations.
     #[must_use]
     pub const fn with_pci_hotplug_ports(
         mut self,
@@ -55,7 +45,6 @@ impl SkylakeSunrisePointConfig {
     }
 }
 
-/// The Skylake/Kaby Lake + Sunrise Point (H/LP) platform.
 pub struct SkylakeSunrisePoint;
 
 impl IntelPlatform for SkylakeSunrisePoint {

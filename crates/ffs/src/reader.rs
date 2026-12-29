@@ -1,10 +1,4 @@
-//! FFS reader — no_std, no alloc, operates on a `&[u8]` flash image.
-//!
-//! Its std-only consistency helpers inspect a self-contained image's root and
-//! directory using the separate locator and constant policy record. Scanning
-//! untrusted media does not establish protected expected verification keys.
-//! Firmware boot boundaries use `root::authenticate_root` with protected policy,
-//! then retain one verified directory buffer rather than borrowing mutable media.
+//! `no_std`, no-alloc FFS reader over a `&[u8]` firmware image.
 
 #[cfg(feature = "alloc")]
 use fstart_core::ffs::{EntryContent, ImageManifest, Region, RegionContent, RegionEntry, Segment};
@@ -44,17 +38,11 @@ pub enum ReaderError {
     CannotVerifyInPlace,
 }
 
-/// FFS reader — reads from a memory-mapped firmware image.
-///
-/// The reader borrows the entire image as a `&[u8]`. For XIP flash this
-/// is the memory-mapped region starting at the flash base address.
 pub struct FfsReader<'a> {
-    /// The entire firmware image as a byte slice.
     image: &'a [u8],
 }
 
 impl<'a> FfsReader<'a> {
-    /// Create a reader over a firmware image byte slice.
     pub fn new(image: &'a [u8]) -> Self {
         Self { image }
     }

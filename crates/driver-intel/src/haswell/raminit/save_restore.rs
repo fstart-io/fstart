@@ -1,7 +1,3 @@
-//! The hardware-register portion of coreboot's `register_save_frame`.
-//! This is not by itself a valid training-cache record: CPU, SPD/topology,
-//! controller clock, and board policy must match before replay.
-
 use super::{
     MchBar,
     configure_mc::{DdrioReg, io},
@@ -66,7 +62,6 @@ pub(super) fn offsets(bdw: bool) -> [Option<u32>; WORDS] {
 /// slots `1..4` are skipped (left zero in the frame).
 fn visit(bdw: bool, mut f: impl FnMut(usize, u32)) {
     let mut i = 0;
-    // Both channels and all nine byte lanes, even if ECC is disabled.
     for ch in 0..2 {
         for byte in 0..9 {
             for off in (0x00..=0x3c).step_by(4) {

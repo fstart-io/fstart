@@ -1,5 +1,3 @@
-//! Hand the machine to CrabEFI.
-
 use super::{
     Ac01Board, BL33, acpi,
     hob::Handoff,

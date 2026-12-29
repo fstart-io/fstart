@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RO pre-RAM slot selector and authenticated slot handoff.
-//!
-//! Stream-scans the two 4 KiB `SLOT_STATE` sectors (128 bytes of stack, safe
-//! for CAR), validates [`SlotLayout`], enforces the effective rollback floor,
-//! debits trial attempts via append-only NOR writes (never erasing in RO),
-//! authenticates the chosen RW slot's `Root` at slot offset 0, and produces an
-//! [`ActiveSlotHandoff`] for downstream stages and CrabEFI.
-//!
-//! [`ro`] runs the whole RO flow (TPM floor, selection, stage loading,
-//! load-failure fallback and RO recovery fallback) that platforms wrap with
-//! their flash transport, console and hardware locks.
 
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
@@ -287,7 +277,6 @@ impl ActiveSlotHandoff {
         Slot::from_u8(self.active_slot)
     }
 
-    /// Whether this handoff describes an RO recovery boot.
     pub fn is_recovery(&self) -> bool {
         self.slot() == Some(Slot::Recovery)
     }
@@ -351,35 +340,26 @@ impl ActiveSlotHandoff {
     }
 }
 
-/// Which mode a boot is running in: plain (no slot layout), an authenticated
-/// RW slot, or RO recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BootMode {
-    /// Plain (non-slot) image running from RO.
     Plain,
-    /// Authenticated RW slot entered via handoff from RO.
     RwSlot {
         slot: RwSlot,
         handoff: ActiveSlotHandoff,
     },
-    /// RO recovery boot continuing in RO after RW slot selection failed.
     RoRecovery {
         handoff: ActiveSlotHandoff,
         reason: RecoveryReason,
     },
 }
 
-/// The flash region a stage is running from and where its FFS sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootRegion {
-    /// Physical flash range of this boot's FFS window.
     pub ffs: fstart_core::description::Range,
-    /// Whether this boot is plain RO, an authenticated RW slot, or RO recovery.
     pub mode: BootMode,
 }
 
 impl BootRegion {
-    /// Plain (non-slot) boot running from RO with `ffs`.
     #[must_use]
     pub const fn plain(ffs: fstart_core::description::Range) -> Self {
         Self {
@@ -388,7 +368,6 @@ impl BootRegion {
         }
     }
 
-    /// RO recovery boot continuing in RO with RO's `ffs`.
     #[must_use]
     pub const fn recovery(
         ffs: fstart_core::description::Range,
@@ -433,7 +412,6 @@ impl BootRegion {
         })
     }
 
-    /// Slot handoff produced by RO selection, or `None` for a plain image.
     #[must_use]
     pub const fn handoff(&self) -> Option<&ActiveSlotHandoff> {
         match &self.mode {
@@ -461,7 +439,6 @@ impl BootRegion {
         }
     }
 
-    /// Why RO fell back to booting itself, when this is an RO recovery boot.
     #[must_use]
     pub const fn recovery_reason(&self) -> Option<RecoveryReason> {
         match self.mode {
@@ -470,8 +447,6 @@ impl BootRegion {
         }
     }
 
-    /// The authenticated RW slot this stage runs from, or `None` when running
-    /// from RO (plain or recovery).
     #[must_use]
     pub const fn rw_slot(&self) -> Option<RwSlot> {
         match self.mode {
@@ -480,8 +455,6 @@ impl BootRegion {
         }
     }
 
-    /// Human-readable name for logs and boot tests: `"slot A"`, `"slot B"`,
-    /// `"RO recovery"`, or `"RO"`.
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self.mode {
@@ -497,7 +470,6 @@ impl BootRegion {
     }
 }
 
-/// Metadata extracted from a verified slot's `Root`.
 #[derive(Debug, Clone, Copy)]
 struct VerifiedSlot {
     fw_version: u32,

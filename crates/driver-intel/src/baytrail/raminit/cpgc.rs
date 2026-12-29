@@ -1,6 +1,3 @@
-//! CPGC: the converged pattern generator and checker that drives DRAM
-//! traffic for training, IOSF port 0x0d.
-
 use super::dunit::{DCO, DCO_REG};
 use crate::baytrail::iosf::{CPGC, Iosf, IosfReg};
 use fstart_core::services::ServiceError;
@@ -110,7 +107,6 @@ const ERR_LANE_MASK_HI: IosfReg = CPGC.reg(0xa3);
 const ERR_LANE_XMASK: IosfReg = CPGC.reg(0xa4);
 const ERR_XSTAT_REG: IosfReg<ERR_XSTAT::Register> = CPGC.reg(0xa7);
 
-/// Which subsequences a test runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Test {
     /// Subsequence 1 only: read back (receive enable sampling).
@@ -121,7 +117,6 @@ pub enum Test {
     WriteRead { bursts: u32 },
 }
 
-/// The CPGC engine.
 pub struct Cpgc<'a, P> {
     iosf: &'a Iosf<P>,
 }
@@ -131,7 +126,6 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
         Self { iosf }
     }
 
-    /// Hand the D-unit's PMI to the CPGC.
     pub fn enable(&self) {
         self.iosf
             .reg(DCO_REG)
@@ -146,9 +140,7 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
 
     fn setup_common(&self) {
         let iosf = self.iosf;
-        // Stop any previous test.
         iosf.reg(CMD_CTL_REG).modify(CMD_CTL::STOP_TEST::SET);
-        // Check all DQ lanes, chunks and bursts; clear old errors.
         iosf.reg(ERR_CTL_REG).write(
             ERR_CTL::CHUNK_CHK_EN.val(0xff)
                 + ERR_CTL::BURST_CHK_EN.val(0xff)
@@ -157,7 +149,6 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
         iosf.reg(ERR_LANE_MASK_LO).set(0xffff_ffff);
         iosf.reg(ERR_LANE_MASK_HI).set(0xffff_ffff);
         iosf.reg(ERR_LANE_XMASK).set(0);
-        // LFSR seeds.
         for (reg, seed) in DPAT_UNISEQ
             .into_iter()
             .zip([0xf0f0_f0f0, 0xcccc_cccc, 0xaaaa_aaaa])
@@ -179,8 +170,6 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
             .write(DPAT_INVDCCTL::ROTATE_EN::SET + DPAT_INVDCCTL::ROTATE_RATE.val(3));
     }
 
-    /// Program the subsequences and the command control for `test`. The
-    /// engine is not started.
     pub fn setup(&self, test: Test) {
         self.setup_common();
         let bursts = match test {
@@ -227,8 +216,6 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
             .modify(CMD_CTL::STOP_TEST::CLEAR + CMD_CTL::START_TEST::SET);
     }
 
-    /// Wait for the test to complete. `Err` when the engine stopped
-    /// without completing or did not finish in time.
     pub fn poll(&self) -> Result<(), ServiceError> {
         for _ in 0..100_000 {
             let status = self.iosf.reg(TESTSTAT_REG).extract();
@@ -246,7 +233,6 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
         self.iosf.reg(CMD_CTL_REG).modify(CMD_CTL::STOP_TEST::SET);
     }
 
-    /// Clear errors, run the programmed test to completion and stop.
     pub fn run(&self) -> Result<(), ServiceError> {
         self.clear_errors();
         self.start();
@@ -255,7 +241,6 @@ impl<'a, P: ConfigRegionAccess> Cpgc<'a, P> {
         done
     }
 
-    /// Byte groups that failed the last test, one bit per strobe.
     pub fn errors(&self) -> u8 {
         self.iosf.reg(ERR_XSTAT_REG).read(ERR_XSTAT::BYTEGRP_ERR) as u8
     }

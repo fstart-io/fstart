@@ -1,5 +1,3 @@
-//! HD Audio (00:1b.0) with the SoC's HDMI codec.
-
 use super::Function;
 use crate::baytrail::iosf::{Iosf, PUNIT};
 use crate::baytrail::punit;
@@ -28,13 +26,11 @@ pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     if !hda.is_present() {
         return;
     }
-    // No-snoop traffic, HDMI codec connection.
     hda.or16(0x78, 1 << 11);
     hda.or32(0xc4, 1 << 1);
     hda.or8(0x43, 1 << 3 | 1 << 6);
     iosf.write(PUNIT, punit::PWRGT_CONTROL.address(), 0xc0);
     iosf.write(PUNIT, punit::PWRGT_CONTROL.address(), 0x00);
-    // Internal settings, docking off.
     hda.or32(0xc0, 0x7 << 21);
     hda.or32(0xc4, 0x3 << 26 | 1 << 13 | 1 << 10);
     hda.write32(0xc8, 0x82a3_0000);

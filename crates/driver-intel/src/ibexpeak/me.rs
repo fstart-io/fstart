@@ -1,10 +1,3 @@
-//! Intel Management Engine on the 5 Series PCH: status, the raminit UMA
-//! handshake over HECI and the ramstage MEI policy.
-//!
-//! coreboot `ibexpeak/{me.c,setup_heci_uma.c}` and
-//! `bd82x6x/{early_me.c,me_status.c}`. The firmware sends the ME no
-//! messages besides `MKHI_SET_UMA` during raminit.
-
 use super::regs::{FD2, VCTL};
 use super::{IntelIbexPeak, PchFunction};
 pub use crate::southbridge::mei::{CSR, GMES, HFS, MEI_HEADER, Mei, UMA, log_status};
@@ -14,23 +7,19 @@ use fstart_pci::ecam::EcamDevice;
 use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
-/// HECI/MEI #1.
 const HECI: u8 = fstart_pci::devfn(0x16, 0);
-/// MKHI UMA setup command.
 const MKHI_SET_UMA: u8 = 0x08;
 
 fn heci() -> EcamDevice {
     EcamDevice::from_devfn(0, HECI)
 }
 
-/// The register state the raminit UMA handshake touches on both DMI ends.
 pub struct UmaChannels {
     pub dmibar: usize,
     pub rcba: usize,
     pub mchbar: usize,
 }
 
-/// coreboot `intel_early_me_status()`.
 pub fn early_status() {
     let me = heci();
     match me.read32(0) {
@@ -41,8 +30,6 @@ pub fn early_status() {
     }
 }
 
-/// coreboot `intel_early_me_init()`: wait for the UMA request and check
-/// the firmware partition table.
 pub fn early_init() -> Result<(), ServiceError> {
     let me = heci();
     let valid = fstart_arch::wait_us(ME_RETRY * ME_DELAY_US, || {
@@ -73,8 +60,6 @@ pub fn early_uma_size() -> u32 {
     }
 }
 
-/// coreboot `setup_heci_uma()`: retire the DMI virtual channels for the
-/// ME's private channel when it gets memory, then send `MKHI_SET_UMA`.
 pub fn setup_uma(
     channels: &UmaChannels,
     hecibar: usize,
@@ -130,7 +115,6 @@ pub fn setup_uma(
     Ok(())
 }
 
-/// The `MKHI_SET_UMA` request and its acknowledgement.
 fn send_uma_message(mei: Mei, address: u64, size_mib: u32) -> Result<(), ServiceError> {
     let mut message = [0u8; 22];
     message[0] = 0; // group
@@ -153,7 +137,6 @@ fn send_uma_message(mei: Mei, address: u64, size_mib: u32) -> Result<(), Service
     Ok(())
 }
 
-/// The BIOS path the ME state selects (coreboot `me_bios_path`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BiosPath {
     Normal,
@@ -184,7 +167,6 @@ impl BiosPath {
 }
 
 impl IntelIbexPeak {
-    /// coreboot `intel_me_path()`.
     fn me_path(&self, me: EcamDevice) -> BiosPath {
         if self.resume {
             return BiosPath::S3Wake;
@@ -221,7 +203,6 @@ impl IntelIbexPeak {
         let path = self.me_path(me);
         fstart_log::info!("ME: BIOS path {}", path.name());
         if path.should_hide_mei(self.config.hide_mei_on_error) {
-            // pch_enable() of a disabled device.
             me.write16(0x04, me.read16(0x04) & !0x7);
             self.rcba().fd2.modify(FD2::MEI1::SET);
             return;

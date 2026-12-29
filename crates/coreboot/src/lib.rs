@@ -1,18 +1,4 @@
-//! The coreboot payload interface.
-//!
-//! coreboot payloads (SeaBIOS, GRUB, libpayload programs, ...) learn about
-//! the platform from the coreboot table: an `LBIO` header followed by tagged
-//! records, found through a forwarding header in the first page of memory.
-//! [`TableWriter`] writes the subset fstart has to offer.
-//!
-//! Files coreboot would keep in CBFS are handed over in RAM instead, one
-//! [`tag::FSTART_FILE`] record each (see [`TableWriter::file`]), so neither
-//! fstart nor its payloads need CBFS. Only payloads taught to read that
-//! record see the files.
-//!
-//! Layouts follow coreboot's `commonlib/coreboot_tables.h`. 64-bit fields
-//! there are only 4-byte aligned, so every record here is a packed
-//! little-endian struct.
+//! coreboot table writer (`commonlib/coreboot_tables.h`; 64-bit fields are 4-byte aligned).
 
 #![no_std]
 
@@ -21,7 +7,6 @@ pub mod manifest;
 use zerocopy::little_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-/// Record tags.
 pub mod tag {
     pub const MEMORY: u32 = 0x01;
     pub const MAINBOARD: u32 = 0x03;
@@ -35,7 +20,6 @@ pub mod tag {
     pub const FSTART_FILE: u32 = 0x4653_0001;
 }
 
-/// Memory range types of the [`tag::MEMORY`] record.
 pub mod mem {
     pub const RAM: u32 = 1;
     pub const RESERVED: u32 = 2;
@@ -57,10 +41,8 @@ pub const SERIAL_IO_MAPPED: u32 = 1;
 pub const SERIAL_MEMORY_MAPPED: u32 = 2;
 
 const SIGNATURE: [u8; 4] = *b"LBIO";
-/// Size of the table header that precedes the records.
 pub const HEADER_SIZE: usize = core::mem::size_of::<Header>();
 const RECORD_HEADER_SIZE: usize = core::mem::size_of::<RecordHeader>();
-/// Records start and end on this boundary.
 const RECORD_ALIGN: usize = 4;
 
 #[derive(FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
@@ -81,7 +63,6 @@ struct RecordHeader {
     size: U32,
 }
 
-/// One range of the [`tag::MEMORY`] record.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned,
 )]
@@ -103,7 +84,6 @@ impl MemoryRange {
     }
 }
 
-/// Body of the [`tag::SERIAL`] record.
 #[derive(Clone, Copy, Debug, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 pub struct Serial {
@@ -117,7 +97,6 @@ pub struct Serial {
     pub input_hertz: U32,
 }
 
-/// Body of the [`tag::FRAMEBUFFER`] record.
 #[derive(Clone, Copy, Debug, Default, FromBytes, IntoBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 pub struct Framebuffer {
@@ -174,11 +153,9 @@ struct FileHeader {
     reserved: U32,
 }
 
-/// The output buffer cannot hold the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
-/// Appends records to a coreboot table in a caller-owned buffer.
 pub struct TableWriter<'a> {
     buf: &'a mut [u8],
     used: usize,
@@ -197,8 +174,6 @@ impl<'a> TableWriter<'a> {
         })
     }
 
-    /// Reserve a record of `body_len` bytes, write its header and return
-    /// its zeroed body.
     fn record(&mut self, tag: u32, body_len: usize) -> Result<&mut [u8], Full> {
         let size = (RECORD_HEADER_SIZE + body_len).next_multiple_of(RECORD_ALIGN);
         let end = self.used.checked_add(size).ok_or(Full)?;
@@ -295,12 +270,10 @@ impl<'a> TableWriter<'a> {
         self.fixed(tag::ACPI_RSDP, U64::new(rsdp).as_bytes())
     }
 
-    /// Point at the real table from a forwarding header.
     pub fn forward(&mut self, table: u64) -> Result<(), Full> {
         self.fixed(tag::FORWARD, U64::new(table).as_bytes())
     }
 
-    /// A file of `size` bytes at physical `address`, named `name`.
     pub fn file(&mut self, name: &str, address: u64, size: u32) -> Result<(), Full> {
         let header = FileHeader {
             address: address.into(),
@@ -314,7 +287,6 @@ impl<'a> TableWriter<'a> {
         Ok(())
     }
 
-    /// Write the header and its checksums; return the complete table.
     pub fn finish(self) -> &'a [u8] {
         let (header, records) = self.buf[..self.used].split_at_mut(HEADER_SIZE);
         let mut value = Header {

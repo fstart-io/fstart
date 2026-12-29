@@ -1,5 +1,3 @@
-//! Haswell PCI root, MCFG, DMAR, and package C-state / P-state ACPI descriptions.
-
 use super::{ECAM, Haswell, HaswellConfig};
 use alloc::vec::Vec;
 use fstart_acpi::{
@@ -201,8 +199,6 @@ impl AcpiDevice for Haswell {
     }
 }
 
-/// The DMAR table for the VT-d units this system agent reports, if it has
-/// them enabled.
 #[cfg(target_os = "none")]
 fn live_remapping() -> Option<Vec<u8>> {
     let m = super::system_agent::mch();

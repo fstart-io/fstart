@@ -1,14 +1,4 @@
-//! A [`Report`] as a coreboot CFR (Coreboot Form Representation) record.
-//!
-//! The record is `lb_cfr` of coreboot's `commonlib/cfr.h`, the format its
-//! payloads' setup menus parse: one form per [`Meta::form`], in the order
-//! the forms first appear, holding the forms' knobs. Each option's default
-//! is the board's value ([`Setting::default`]), so a menu that finds no
-//! stored value shows what the board would boot with. A knob that is
-//! [`Availability::Inactive`] is greyed out with its reason; a stored value
-//! that was not applied says why in the help text.
-//!
-//! [`Meta::form`]: crate::Meta::form
+//! Coreboot Form Representation (`lb_cfr`, `commonlib/cfr.h`) encoder.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -71,7 +61,6 @@ const _: () = assert!(core::mem::size_of::<CfrVarcharPrefix>() == 12);
 
 /// Coreboot table tag of the CFR root record.
 pub const TAG_ROOT: u32 = 0x47;
-/// CFR format version.
 pub const VERSION: u32 = 0;
 
 const TAG_FORM: u32 = 1;
@@ -86,7 +75,6 @@ const TAG_UI_HELPTEXT: u32 = 9;
 /// Option flag: shown, not editable.
 pub const FLAG_INACTIVE: u32 = 1 << 1;
 
-/// The CFR record of `report`, with its root header.
 pub fn encode(report: &Report) -> Vec<u8> {
     let mut forms: Vec<&'static str> = Vec::new();
     for setting in &report.settings {
@@ -165,7 +153,6 @@ fn option(out: &mut Vec<u8>, setting: &Setting, id: u64) {
     record(out, tag, header.as_bytes(), &children);
 }
 
-/// The knob's help, with why it is greyed out or its stored value unused.
 fn help(setting: &Setting) -> String {
     let mut help = String::from(setting.meta.help);
     if let Availability::Inactive(why) = setting.availability {
@@ -184,7 +171,6 @@ fn help(setting: &Setting) -> String {
     help
 }
 
-/// A record: tag, size, the fixed header fields after them, children.
 fn record(out: &mut Vec<u8>, tag: u32, header: &[u8], children: &[u8]) {
     let prefix = CfrRecordPrefix {
         tag: U32::new(tag),

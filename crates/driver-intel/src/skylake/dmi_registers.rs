@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! DMI-only offsets/fields from sa_pre_mem_native.c:27–222,245–686.
-//! Source SHA256: 27e7566c9724ee95db1b69db040a64b5211a8460eb789b1758f7ebd2cf06a372.
 use fstart_core::mmio::MmioReadWrite as RW;
 use tock_registers::{register_bitfields, register_structs};
 

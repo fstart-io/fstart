@@ -1,14 +1,10 @@
-//! Native, deliberately unversioned SMM image header.
-//!
-//! The image is an x86 little-endian ABI; the wire structs below have no
-//! padding, and zerocopy reads them without requiring aligned input.
+//! Native, unversioned x86 SMM image header.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 #[cfg(target_endian = "big")]
 compile_error!("The native x86 SMM image format requires a little-endian build host");
 
-/// Magic value at the start of every native fstart SMM image: `FSMM`.
 pub const SMM_IMAGE_MAGIC: u32 = u32::from_le_bytes(*b"FSMM");
 
 /// `SmmImageHeader.flags`: image contains a coreboot module-args block.
@@ -19,79 +15,47 @@ pub const FLAG_COREBOOT_HEADER: u32 = 1 << 1;
 /// Such a handler is linked at 0 and relocated through the fixup table.
 pub const FLAG_PROTECTED_MODE: u32 = 1 << 2;
 
-/// Errors returned while validating an SMM image header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
-    /// The byte slice is shorter than the fixed header.
     TooSmall,
-    /// The magic value is not [`SMM_IMAGE_MAGIC`].
     BadMagic,
-    /// A fixed-size field does not match this build's ABI.
     BadHeaderSize,
-    /// A file range points outside the image or overflows.
     RangeOutOfBounds,
-    /// The descriptor table does not contain enough entries.
     NotEnoughEntries,
-    /// A handler-memory range is outside the memory image or overlaps the
-    /// initialized bytes.
     BadMemoryImage,
 }
 
-/// Description of one relocatable handler memory image.
-///
-/// `handler_offset` and entry-stub offsets address bytes in the file. Every
-/// other handler/runtime offset is relative to the copied handler memory base.
+/// `handler_offset` and entry-stub offsets are file offsets; every other
+/// handler/runtime offset is relative to the copied handler memory base.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, Immutable, IntoBytes, KnownLayout)]
 pub struct SmmImageHeader {
-    /// [`SMM_IMAGE_MAGIC`].
     pub magic: u32,
-    /// Size of this fixed header in bytes.
     pub header_size: u16,
-    /// Size of each [`EntryDescriptor`].
     pub entry_desc_size: u16,
-    /// Feature bits (`FLAG_*`).
     pub flags: u32,
-    /// Total image size in bytes.
     pub image_size: u32,
-    /// Number of precompiled entry stubs.
     pub entry_count: u16,
-    /// Reserved; zero.
     pub reserved: u16,
-    /// File offset of the descriptor table.
     pub entries_offset: u32,
-    /// File offset of the initialized handler bytes.
     pub handler_offset: u32,
-    /// Initialized `.text/.rodata/.data` bytes present in the file.
     pub handler_load_size: u32,
-    /// Complete in-SMRAM extent, including `.bss` and loader-owned blocks.
     pub handler_mem_size: u32,
-    /// Handler-memory offset of `fstart_smm_handler`.
     pub handler_entry_offset: u32,
-    /// Handler-memory offset of the [`SmmRuntime`](crate::SmmRuntime) block.
     pub runtime_offset: u32,
-    /// Bytes reserved for the runtime block.
     pub runtime_size: u32,
-    /// Handler-memory offset of the handler configuration block.
     pub handler_config_offset: u32,
-    /// Bytes reserved for the handler configuration.
     pub handler_config_capacity: u32,
-    /// Handler-memory offset of the coreboot module-args block, or 0.
     pub module_args_offset: u32,
-    /// Size of the coreboot module-args block, or 0.
     pub module_args_size: u32,
-    /// Per-CPU SMM stack size expected by the stubs.
     pub stack_size: u32,
-    /// File offset of the fixup table, or 0.
     pub fixups_offset: u32,
-    /// Number of `u32` handler-memory offsets in the fixup table. Each names
-    /// a 32-bit absolute address, linked at 0, to which the loader adds the
-    /// handler base. Long-mode handlers are position independent: always 0.
+    /// Number of `u32` handler-memory offsets of 32-bit absolute addresses
+    /// linked at 0 (always 0 for PIC long-mode handlers).
     pub fixup_count: u32,
 }
 
 impl SmmImageHeader {
-    /// The ABI constants, with every other field zero.
     pub const ABI: Self = Self {
         magic: SMM_IMAGE_MAGIC,
         header_size: core::mem::size_of::<Self>() as u16,
@@ -116,7 +80,6 @@ impl SmmImageHeader {
         fixup_count: 0,
     };
 
-    /// The `index`th fixup: a handler-memory offset of an absolute address.
     pub fn fixup(&self, image: &[u8], index: u32) -> Result<u32, HeaderError> {
         if index >= self.fixup_count {
             return Err(HeaderError::RangeOutOfBounds);
@@ -145,7 +108,6 @@ impl SmmImageHeader {
         Ok(offset)
     }
 
-    /// Parse and validate the fixed header from little-endian bytes.
     pub fn parse(image: &[u8]) -> Result<Self, HeaderError> {
         let (h, _) = Self::read_from_prefix(image).map_err(|_| HeaderError::TooSmall)?;
         if h.magic != SMM_IMAGE_MAGIC {
@@ -186,7 +148,6 @@ impl SmmImageHeader {
         Ok(h)
     }
 
-    /// Return the `index`th entry descriptor.
     pub fn entry(&self, image: &[u8], index: u16) -> Result<EntryDescriptor, HeaderError> {
         if index >= self.entry_count {
             return Err(HeaderError::NotEnoughEntries);
@@ -226,21 +187,15 @@ impl SmmImageHeader {
     }
 }
 
-/// One precompiled PIC SMM entry stub.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, Immutable, IntoBytes, KnownLayout)]
 pub struct EntryDescriptor {
-    /// File offset of this stub's bytes.
     pub stub_offset: u32,
-    /// Number of bytes to copy to `SMBASE + 0x8000`.
     pub stub_size: u32,
-    /// Offset within the stub where CPU entry begins; usually zero.
     pub entry_offset: u32,
-    /// Offset within the stub of its [`SmmEntryParams`](crate::SmmEntryParams).
     pub params_offset: u32,
 }
 
-/// Offsets emitted as C preprocessor constants for coreboot loaders.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CorebootOffsets {
@@ -255,7 +210,6 @@ pub struct CorebootOffsets {
     pub entry_count: u16,
 }
 
-/// Render the coreboot-compatible C header body.
 #[cfg(all(feature = "std", feature = "coreboot"))]
 pub fn render_coreboot_header(
     offsets: CorebootOffsets,

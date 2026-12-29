@@ -1,14 +1,4 @@
-//! Runs the QEMU boot tests of a board's run recipe
-//! (`fstart_image_build::boot_test`): `fbuild boot-test`.
-//!
-//! A test boots the image its payload selects the way `fbuild qemu` boots
-//! it, the recipe rendered by [`crate::qemu::command`], with the test's boot
-//! assets bound by the names `fbuild qemu` takes. It passes when every
-//! expected line is in QEMU's output, no rejected one is, and QEMU did not
-//! fail on its own. Most guests idle once they are done, so the runner stops
-//! QEMU when every expected line is there and the output has been quiet for
-//! a while, or at the deadline. A measured boot runs with a fresh swtpm, and
-//! its guest's event log must replay to the PCRs it reads (`tpm_log`).
+//! QEMU boot test runner (`fbuild boot-test`).
 
 use crate::board_manifest::BoardManifest;
 use crate::payload::{AssembleArgs, PayloadChoice, PlanArgs};

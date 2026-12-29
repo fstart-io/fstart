@@ -1,24 +1,10 @@
-//! Typed model-specific registers.
-//!
-//! An [`Msr`] names a register and its tock bitfields; an [`MsrAccess`]
-//! reaches the MSRs of the executing CPU. Together they are a tock register,
-//! so the bitfields work with `read`, `write`, `modify`, etc.:
-//!
-//! ```ignore
-//! let cpu = unsafe { NativeMsr::new() };
-//! cpu.reg(SYSCFG).modify(Syscfg::TOM2_WB::SET);
-//! ```
-//!
-//! [`NativeMsr`] is the CPU itself. `rdmsr`/`wrmsr` are only valid on CPUs
-//! implementing the register, so its constructor carries that precondition.
-//! Tests use a model of the registers ([`testing`]).
+//! Typed model-specific registers (`Msr`, `MsrAccess`, `NativeMsr`).
 
 use core::marker::PhantomData;
 use tock_registers::RegisterLongName;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_bitfields;
 
-/// MSR `index` with the bitfields `R`.
 pub struct Msr<R: RegisterLongName = ()> {
     index: u32,
     _reg: PhantomData<R>,
@@ -50,12 +36,10 @@ impl<R: RegisterLongName> Msr<R> {
     }
 }
 
-/// The MSRs of the executing CPU.
 pub trait MsrAccess {
     fn read(&self, index: u32) -> u64;
     fn write(&self, index: u32, value: u64);
 
-    /// `msr` as a tock register.
     fn reg<R: RegisterLongName>(&self, msr: Msr<R>) -> MsrRegister<'_, Self, R> {
         MsrRegister {
             cpu: self,
@@ -73,7 +57,6 @@ impl<A: MsrAccess + ?Sized> MsrAccess for &A {
     }
 }
 
-/// An MSR of a CPU as a tock register.
 pub struct MsrRegister<'a, A: ?Sized, R: RegisterLongName> {
     cpu: &'a A,
     index: u32,

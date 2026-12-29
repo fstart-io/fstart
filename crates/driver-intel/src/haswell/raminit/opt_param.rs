@@ -1,15 +1,3 @@
-//! DDR IO optimization: read ODT, DIMM termination, drive strength, Tx
-//! equalization and Rx bias, in the order and with the scoring of the
-//! reference code.
-//!
-//! Termination cannot be compared on its own, because the best drive strength,
-//! equalization and bias depend on it. Every termination candidate is therefore
-//! a [`Trial`] that first re-optimizes those lane settings, and the trials are
-//! compared afterwards.
-//!
-//! This follows the Haswell MRC. The Broadwell one also searches a second Rx
-//! bias field and models power differently, which is not implemented.
-
 use super::{
     ber_margin::{LimitKind, LimitParam, MarginLimits, byte_min, measure_byte},
     centering_2d::{self, Direction, TimeCentering},
@@ -26,12 +14,9 @@ use super::{
 };
 use DDR_COMP_CTL_0 as ctl;
 
-/// The Broadwell drive strength sweep, -17..=10.
 const MAX_STEPS: usize = 28;
-/// Two read ODT targets for each of up to four RTT_NOM pairs.
 const MAX_TRIALS: usize = 8;
 const ALL_RANKS: u8 = 0xf;
-/// One margin that counts towards a decision.
 #[derive(Clone, Copy)]
 struct Eye {
     limit: LimitParam,
@@ -59,7 +44,6 @@ const WRITE: [Eye; 2] = [
     },
 ];
 
-/// Per-lane setting under test.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Knob {
     Drive,
@@ -84,7 +68,6 @@ impl Knob {
         }
     }
 
-    /// Number of neighbouring steps averaged before scoring.
     fn window(self, steps: usize) -> usize {
         match self {
             Self::RxBias => 3,
@@ -93,7 +76,6 @@ impl Knob {
         }
     }
 
-    /// Steps to move away from the best point towards the safer side.
     const fn guard(self) -> i32 {
         match self {
             Self::Drive => 1,
@@ -110,13 +92,10 @@ struct Sweep {
     last: i32,
     log_loops: u32,
     pattern: Pattern,
-    /// Count power as well, and stop measuring an eye once it reaches the
-    /// limit above which only power matters.
     power: bool,
 }
 
 type LaneValues = [[i8; 9]; 2];
-/// Narrowest eye of any lane, by channel and [`Knob::eyes`] index.
 type WorstEyes = [[u16; 2]; 2];
 
 #[derive(Clone, Copy)]
@@ -125,7 +104,6 @@ struct Chosen {
     worst: WorstEyes,
 }
 
-/// Termination by channel and physical slot, as [`RTT_OHMS`] indices.
 #[derive(Clone, Copy, Default)]
 struct Termination {
     nom: [[u8; 2]; 2],
@@ -139,7 +117,6 @@ struct ChosenWrite {
     worst: WorstEyes,
 }
 
-/// Which lane settings a trial optimizes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
     Read,
@@ -147,7 +124,6 @@ enum Scope {
     Both,
 }
 
-/// Lane settings and eyes reached with one termination candidate.
 #[derive(Clone, Copy)]
 struct Trial {
     term: Termination,
@@ -166,7 +142,6 @@ impl Trial {
         write: None,
     };
 
-    /// Every measured eye with its narrowest lane by channel.
     fn eyes(&self) -> impl Iterator<Item = (Eye, [u16; 2])> {
         let read = self.rx_bias.map(|bias| (READ, bias.worst));
         let write = self.write.map(|write| (WRITE, write.worst));
@@ -256,7 +231,6 @@ impl Optimizer<'_> {
         Ok(())
     }
 
-    /// Global compensation code that the per-lane offsets are added to.
     fn global_code(&self, knob: Knob) -> Option<i32> {
         match knob {
             Knob::Drive => Some(DDR_DATA_COMP_0::RCOMP_DRV_UP.read(self.m.read32(0x3a00)) as i32),
@@ -265,13 +239,11 @@ impl Optimizer<'_> {
         }
     }
 
-    /// CPU read ODT in ohms for a `DQ_ODT_VREF` code.
     fn odt_target(&self, vref: i32) -> i32 {
         let base = if self.ult { 100 } else { 50 };
         base * 96 / (vref + 48) - base
     }
 
-    /// ODT legs that are on regardless of the compensation code.
     fn static_odt_legs(&self) -> i32 {
         16 * i32::from(!ctl::DISABLE_ODT_STATIC.is_set(self.s.comp_ctl[0]))
     }
@@ -280,7 +252,6 @@ impl Optimizer<'_> {
         signed(ctl::DQ_ODT_VREF.read(self.s.comp_ctl[0]), 5)
     }
 
-    /// Raw power figure of one step; lower is better.
     fn step_power(&self, knob: Knob, ch: usize, value: i32) -> u16 {
         // Drivers and ODT burn power in inverse proportion to resistance.
         let inverse = |ohms: i32| (562 / ohms.max(1)) as u16;
@@ -318,7 +289,6 @@ impl Optimizer<'_> {
         if self.ult { 1350 } else { 1500 }
     }
 
-    /// Measure every step of one setting and commit the best one per lane.
     fn sweep(&mut self, cfg: &Sweep) -> Result<Chosen, Error> {
         let mut chosen = Chosen {
             values: [[0; 9]; 2],
@@ -460,7 +430,6 @@ impl Optimizer<'_> {
         self.center_timing(Direction::Read, 3, 15)
     }
 
-    /// Voltage is always centered on both channels.
     fn center_write(&mut self, timing_channels: u8) -> Result<(), Error> {
         let Margins { wr_t, wr_v, .. } = self.margins;
         centering_2d::train_write_voltage_2d(self.m, self.t, self.step, self.s, wr_t, wr_v)?;
@@ -506,8 +475,6 @@ impl Optimizer<'_> {
         Ok(())
     }
 
-    /// Set the termination of `trial` before this. Optimizes the settings that
-    /// depend on it.
     fn run_trial(&mut self, trial: &mut Trial, ranks: u8, scope: Scope) -> Result<(), Error> {
         if scope != Scope::Write {
             trial.rx_bias = Some(self.sweep(&Sweep {
@@ -553,7 +520,6 @@ impl Optimizer<'_> {
         (0..4).filter(move |r| mask & (1 << r) != 0)
     }
 
-    /// Go back to the settings that `trial` ended with.
     fn restore_trial(&mut self, trial: &Trial, ch: usize, ranks: u8) -> Result<(), Error> {
         self.set_termination(ch, &trial.term)?;
         if let Some(bias) = &trial.rx_bias {
@@ -608,7 +574,6 @@ impl Optimizer<'_> {
     fn best_trial(&self, trials: &[Trial], ch: usize, slots: u8) -> usize {
         let mut rows = [[0u16; MAX_TRIALS]; 5];
         let mut eyes = [READ[0]; 4];
-        // All trials of one search measured the same eyes.
         let used = trials[0].eyes().count();
         for (i, trial) in trials.iter().enumerate() {
             for (e, (eye, worst)) in trial.eyes().enumerate() {
@@ -642,7 +607,6 @@ impl Optimizer<'_> {
             .fold(0, |acc, slot| acc | 1 << slot)
     }
 
-    /// Reset the write settings to where every search starts.
     fn reset_write(&mut self, drive: bool) -> Result<(), Error> {
         for ch in self.t.channels() {
             if drive {
@@ -653,8 +617,6 @@ impl Optimizer<'_> {
         Ok(())
     }
 
-    /// Choose the CPU read ODT target, together with RTT_NOM when a channel has
-    /// two DIMMs. Returns the termination the RTT_WR search starts from.
     fn train_read_odt(&mut self, any_2dpc: bool) -> Result<Termination, Error> {
         let mut trials = [Trial::EMPTY; MAX_TRIALS];
         let mut n = 0;
@@ -717,7 +679,6 @@ impl Optimizer<'_> {
         Ok(term)
     }
 
-    /// Choose the termination each DIMM uses while it is written to.
     fn train_write_termination(
         &mut self,
         mut term: Termination,
@@ -782,7 +743,6 @@ impl Optimizer<'_> {
             (false, false) => (180, 80),
             (false, true) => (180, 30),
         };
-        // Offset at which the lane reaches a given resistance.
         let total = self.odt_target(self.odt_vref()) * legs;
         let first = (total / highest - legs).max(-16);
         let last = (total / lowest - legs).min(first + 23).clamp(first, 15);

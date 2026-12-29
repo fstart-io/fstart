@@ -1,8 +1,3 @@
-//! ASPEED address maps shared by the build plans and the stages.
-//!
-//! The flash windows are the same on every SoC; DRAM and SRAM move between
-//! generations, so each SoC has a [`Layout`].
-
 #[cfg(any(feature = "host", feature = "stage"))]
 use fstart_core::ffs::Compression;
 
@@ -30,7 +25,6 @@ pub const TIMESTAMPS_SIZE: u64 = 0x400;
 #[cfg(any(feature = "host", feature = "stage"))]
 pub const PAYLOAD_COMPRESSION: Compression = Compression::Misa77;
 
-/// Where one SoC keeps DRAM, SRAM and the stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     /// DRAM starts here whatever its size.
@@ -48,7 +42,6 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The boot timestamp table, the last [`TIMESTAMPS_SIZE`] bytes of SRAM.
     pub const fn timestamps(&self) -> u64 {
         self.sram_base + self.sram_size - TIMESTAMPS_SIZE
     }

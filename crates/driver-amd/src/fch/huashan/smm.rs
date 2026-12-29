@@ -1,8 +1,5 @@
 //! Huashan-only SMM pieces (FCH_SP3 §5): Milan's FCH register lock through
 //! the PSP (SW SMI D2) and Rome's CF9 I/O trap.
-//!
-//! The Sx entry with the V11 USB/sleep messages is in
-//! [`crate::fch::sx`].
 
 use crate::fch::FchHw;
 use crate::fch::smi::{self, Route, source};
@@ -33,7 +30,6 @@ pub fn take_cf9_trap<H: FchHw>(hw: &H) -> bool {
     pending
 }
 
-/// Turn the trap off again.
 pub fn disarm_cf9_trap<H: FchHw>(hw: &H) {
     smi::set_route(hw.acpi(), source::io_trap(CF9_TRAP), Route::Disabled);
 }

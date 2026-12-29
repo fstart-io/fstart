@@ -1,5 +1,3 @@
-//! GM965 host bridge, MCHBAR, EPBAR, and DMIBAR register bitfield definitions.
-
 use tock_registers::register_bitfields;
 
 register_bitfields![u8,

@@ -1,12 +1,3 @@
-//! National Semiconductor PC87382 SuperIO driver descriptor.
-//!
-//! The ThinkPad X61 uses this laptop-side SuperIO/DLPC block at LPC PnP
-//! config port `0x164e`.  The generic [`crate::SuperIo`] driver
-//! performs common PnP resource programming. The operations below also support
-//! the T60 dock path; board families own pin lists, reset/power timing, LPC
-//! isolation and serialization. Complete reference GPIO mode images are not
-//! inferred field-preserving policies or authority for other NSC controllers.
-
 pub use crate::nsc::GpioPort0;
 use crate::{IoResource, SuperIo, SuperIoChip};
 use fstart_core::{pio::PioRegister, services::device::DeviceError};
@@ -91,7 +82,6 @@ pub use crate::{
     SuperIoConfig,
 };
 
-/// Zero-sized chip descriptor for the NSC PC87382.
 pub struct Pc87382Chip;
 
 impl SuperIoChip for Pc87382Chip {
@@ -113,10 +103,8 @@ impl SuperIoChip for Pc87382Chip {
     const PARALLEL_LDN: Option<u8> = None;
 }
 
-/// PC87382 SuperIO driver.
 pub type Pc87382 = SuperIo<Pc87382Chip>;
 
-/// Board-facing PC87382 config.
 #[derive(Debug, Clone, Default)]
 pub struct Pc87382Config(pub SuperIoConfig);
 
@@ -299,7 +287,6 @@ impl SuperIo<Pc87382Chip> {
     }
 }
 
-/// PC87382 DLPC logical-device number used by the X61 mainboard DLPC block.
 pub const PC87382_DLPC_LDN: u8 = 0x19;
 
 /// One logical device as a coreboot devicetree `pnp` entry describes it:

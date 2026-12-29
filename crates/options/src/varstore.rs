@@ -1,17 +1,11 @@
-//! Options in an EDK2 variable store: each a variable under coreboot's
-//! CFR GUID named by its [`Meta::key`](crate::Meta::key), holding a
-//! little-endian `u32`, as coreboot's `get_uint_option()` reads them and
-//! CrabEFI's firmware settings menu writes them. Reading needs only the
-//! mapped region, so every payload's boot honours them.
+//! EDK2 variable store option backend under coreboot's CFR GUID.
 
 use crabefi_efi_types::varstore;
 
 use crate::{Source, SourceError};
 
-/// The longest option key, in characters.
 const MAX_KEY: usize = 63;
 
-/// The option overrides stored in a memory-mapped EDK2 variable store.
 pub struct VarstoreOptions<'a> {
     region: &'a [u8],
     state: Store,
@@ -19,14 +13,12 @@ pub struct VarstoreOptions<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Store {
-    /// Never written: no overrides.
     Erased,
     Valid,
     Corrupt,
 }
 
 impl<'a> VarstoreOptions<'a> {
-    /// The store in `region` (the whole reserved region, as mapped).
     pub fn new(region: &'a [u8]) -> Self {
         let header = varstore::FV_HEADER_LENGTH + varstore::VS_HEADER_LENGTH;
         let state = match region.get(..header) {
@@ -76,12 +68,10 @@ impl Source for VarstoreOptions<'_> {
     }
 }
 
-/// A variable a new store starts with ([`store`]).
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable<'a> {
     pub guid: [u8; 16],
-    /// The name, short ASCII.
     pub name: &'a str,
     pub attributes: u32,
     pub data: alloc::vec::Vec<u8>,
@@ -195,7 +185,6 @@ pub fn store(size: usize, variables: &[Variable]) -> Option<alloc::vec::Vec<u8>>
         return None;
     }
     let mut out = alloc::vec![0xffu8; size];
-    // The firmware volume header, its block map and the terminating entry.
     let mut fv_wire = FvHeaderWithBlockMap {
         header: FirmwareVolumeHeader {
             zero_vector: [0; 16],

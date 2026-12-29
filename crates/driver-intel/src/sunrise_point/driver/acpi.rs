@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! PCH-H ACPI from canonical PCI inventory, actual coalesced physical-port
 //! identities and the interrupt policy the native owner programmed.
-//! Reference acpi/pci_irqs.asl SHA256:
-//! a16ed93d96df1f3c106658c6cdd8d71865768f8bd3f74ce5558e20efea49a66a
-//! Reference acpi/gpio.asl SHA256:
-//! fe78608167b357eb9a4e1e297f4120640a9261e2db16a7cc4af53c385040406e
-//! Reference acpi/pcie.asl SHA256:
-//! 947a253d966d824bf817913d31162f7438374928d0c3dc3eb6d844fcf1352ecc
 use super::*;
 use crate::{namespace::SouthbridgeAcpi, southbridge::pirq::PciPin};
 use alloc::vec::Vec;

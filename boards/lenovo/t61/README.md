@@ -1,27 +1,18 @@
 # Lenovo ThinkPad T61 / T61p / R61
 
-Experimental GM965/ICH8M-E (T61/T61p) and GM965/ICH8M (R61) board support. **Not hardware validated.**
-Socket P selects the existing Merom or Penryn CPU driver at runtime. PEG display
-probing selects a discrete GPU when present; otherwise the integrated GMA is
-used. The laptop Ultrabay, Mini Dock serial port, H8/PMH7, audio, SATA ports 0/2
-(port 0 on R61), PCIe ports 1–5, identity EEPROM and Ricoh SD policy are wired
-in board code.
+GM965/ICH8M-E (T61/T61p) and GM965/ICH8M (R61). **Not hardware validated.**
 
 ```sh
 cargo fbuild assemble --board lenovo-t61 --release --payload halt
 cargo fbuild assemble --board lenovo-r61 --release --payload halt
-cargo fbuild test-library --board lenovo-t61
-cargo fbuild test-library --board lenovo-r61
 ```
 
 ## NVIDIA display
 
-The Quadro NVS 140M (`10de:0429`) and FX 570M (`10de:040c`) need their matching
-legacy video ROM. Obtain it from your own original firmware backup; it is not
-included here. A firmware extractor typically names them `oprom_1.rom` and
-`oprom_0.rom`, respectively. Keep private binaries out of version control.
-
-Pass an explicit Intel file-asset configuration, for example:
+Quadro NVS 140M (`10de:0429`) and FX 570M (`10de:040c`) require their legacy
+video ROM from your own firmware backup (typically `oprom_1.rom` /
+`oprom_0.rom`, not bundled). Pass a file-assets JSON (use `pci10de,040c.rom`
+for FX 570M):
 
 ```json
 {
@@ -36,62 +27,46 @@ cargo fbuild assemble --board lenovo-t61 --release --payload halt \
   --option file-assets=/path/to/t61-assets.json
 ```
 
-Asset paths are relative to the repository root (absolute paths also work).
-The image assembler signs these assets. The shared bounded VBIOS executor
-checks PCI identity and checksum, POSTs the selected GPU, exports its VBE
-framebuffer and publishes the posted ROM through ACPI `_ROM`. Without the
-matching asset, boot continues headlessly. Use the `040c` name and matching ROM
-for an FX 570M. The G8x panel ACPI methods use a CCFL-safe minimum duty cycle;
-brightness keys notify the active GPU's panel. Integrated graphics use the
-board's 220 Hz PWM policy and VBT instead. VBIOS execution and modesetting are
-skipped on S3 resume; the OS restores the display.
+Without the matching asset, discrete-GPU systems boot headlessly.
 
-## CPU voltage option
+## CPU undervolt
 
-`cpu_undervolt` is exposed through fstart's persistent options and payload
-settings menu on both T61 and X61. Its value is a number of **12.5 mV steps**:
-0 is stock voltage, 8 is a 100 mV reduction, and 12 is 150 mV. It applies to
-ACPI P-states and Penryn EMTTM, never reducing a normal state below the CPU's
-lowest normal VID. SLFM states already below that floor are unchanged.
+`cpu_undervolt` (T61 and X61) reduces normal P-state voltages in **12.5 mV
+steps** (`0` = stock, `8` = -100 mV, `12` = -150 mV). **Undervolting can cause
+instability or data corruption.** Reset to `0` to disable.
 
-**Undervolting can cause instability or data corruption.** It is opt-in and
-not a guaranteed operating point. Restore the option to zero to disable it.
+## Flash safety
 
-## Flash precautions
+Factory T61 4 MiB layout (differs from X61):
 
-The factory T61 4 MiB layout differs from the X61:
-
-```
+```text
 00000000:00000fff descriptor
 00001000:0027dfff ME
 0027e000:0027ffff GbE
 00280000:003fffff BIOS
 ```
 
-The factory R61 2 MiB layout disables ME via descriptor strap and has no ME region:
+Factory R61 2 MiB layout (no ME region):
 
-```
+```text
 00000000:00000fff descriptor
 0007e000:0007ffff GbE
 00080000:001fffff BIOS
 ```
 
-Preserve the original descriptor, ME (T61) and GbE regions, and keep verified
-backups. Only write the BIOS region (`0x280000..0x400000` on T61,
-`0x080000..0x200000` on R61) of an assembled full image.
-The configured SPI VSCC is `0x2005` for a W25X32: 4 KiB erase opcode `0x20`.
-**Check the fitted flash first.** SST parts require `0x2009` instead; change the
-board's `.spi_vscc(...)` value before building for them.
-
-Use hardware sequencing (`flashrom -p internal:ich_spi_mode=hwseq`) and an
-explicit region layout for internal updates. Software sequencing can choose a
-whole-chip erase and destroy regions that cannot be restored internally.
-The original firmware can protect the final 64 KiB. This board does **not**
-currently generate a redundant Top Swap bootblock: do not attempt a Top Swap
-installation with this image. Use an external programmer for initial testing.
+- Preserve descriptor, ME (T61), and GbE; flash **only** the BIOS region
+  (`0x280000..0x400000` T61, `0x080000..0x200000` R61) and keep verified
+  backups.
+- **Check the fitted SPI flash chip:** configured VSCC is `0x2005` (W25X32,
+  4 KiB erase `0x20`). SST chips require `0x2009`; update `.spi_vscc(...)`
+  before building for them.
+- For internal updates, use hardware sequencing
+  (`flashrom -p internal:ich_spi_mode=hwseq`) with an explicit region layout—
+  software sequencing can erase the whole chip.
+- No redundant Top Swap bootblock is generated; do not attempt Top Swap
+  installation. Use an external programmer for initial flashing.
 
 ## Limitations
 
-TPM, digitizer, dock parallel/IR and T60-style legacy Ultrabay I/O modules are
-not supported. The dock and EC resource windows remain reserved even when
-undocked.
+TPM, digitizer, dock parallel/IR, and T60-style legacy Ultrabay I/O modules
+are not supported.

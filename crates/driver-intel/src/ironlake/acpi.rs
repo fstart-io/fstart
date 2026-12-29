@@ -1,10 +1,3 @@
-//! Ironlake ACPI: coreboot `northbridge/intel/ironlake/acpi/{ironlake,
-//! hostbridge,uncore}.asl`, the GMA node and the model 2065x processor
-//! objects (`generate_cpu_entries()`), plus the MCFG.
-//!
-//! The `MCHC` CTDP methods coreboot inherits from Sandy Bridge are left
-//! out: Ironlake has no configurable TDP registers behind them.
-
 extern crate alloc;
 
 use super::{IntelIronlake, IntelIronlakeConfig};

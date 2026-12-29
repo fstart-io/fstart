@@ -1,7 +1,3 @@
-//! Ironlake IGD (coreboot `northbridge/intel/ironlake/gma.c`): bus master,
-//! the OpRegion, the native modeset on cold boots, the post-VBIOS panel
-//! and backlight programming and the software SCI.
-
 use super::{DEVEN, IntelIronlake};
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
@@ -44,7 +40,6 @@ impl IntelIronlake {
         igd.or16(0x04, (1 << 1) | (1 << 2));
     }
 
-    /// coreboot `gma_pm_init_post_vbios()`.
     fn igd_pm_init_post_vbios(&self, gtt_mmio: u64) {
         // SAFETY: GTTMMADR was assigned by enumeration and memory decoding was
         // enabled in `igd_func0_init`.
@@ -52,7 +47,6 @@ impl IntelIronlake {
         self.config.igd.init_panel(gtt_mmio);
     }
 
-    /// coreboot `gma_enable_swsci()`.
     fn igd_enable_swsci(&self) {
         crate::igd::pch::enable_swsci(self.config.pmbase);
     }

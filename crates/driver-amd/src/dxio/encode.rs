@@ -280,7 +280,6 @@ pub struct Ancillary<'a> {
 }
 
 impl Heaps {
-    /// Build heap 3 and heap 6 from `(engine, tuning, wire lanes)` triples.
     pub fn build<'t>(
         generation: Silicon,
         engines: impl Iterator<Item = (FwEngine, &'t [(u8, u8)], WireLanes)> + Clone,

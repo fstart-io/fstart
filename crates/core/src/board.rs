@@ -9,83 +9,32 @@ use crate::stage::StageLayout;
 use crate::platform::{FirmwareKind, Platform};
 
 /// Host-side projection of a resolved board assembly.
-///
-/// Board crates never construct this: the platform's host plan fills it from
-/// typed board facts and shared geometry, and the assembler and linker read
-/// it. Firmware links no part of it.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize))]
 pub struct BoardConfig {
-    /// Human-readable board name (e.g., "qemu-riscv64")
     pub name: HString<64>,
-    /// Target platform / ISA
     pub platform: Platform,
-    /// Memory map: ROM, RAM, MMIO regions
     pub memory: MemoryMap,
-    /// Stage composition: monolithic or multi-stage
     pub stages: StageLayout,
-    /// Security: signing algorithm, pubkey, digest requirements
     pub security: SecurityConfig,
-    /// Optional payload configuration
     pub payload: Option<PayloadConfig>,
-    /// Optional CPU microcode updates to package into FFS.
-    ///
-    /// x86 stages can use this blob twice: very early BSP assembly reads the
-    /// anchor-patched location before Rust starts, and MP init reloads the
-    /// matching patch on BSP/APs during CPU bring-up.
     #[cfg_attr(feature = "host", serde(default))]
     pub microcode: Option<MicrocodeConfig>,
-
-    /// Board-shipped files packaged verbatim into the FFS as verified
-    /// `FileType::Data` assets.
-    ///
-    /// Each name is both the board-directory file to read and the name the
-    /// firmware looks the asset up by at runtime
-    /// (`services::ffs_context::read_verified_asset`), so a board's runtime
-    /// request and its packaging cannot disagree.
     #[cfg_attr(feature = "host", serde(default))]
     pub data_assets: heapless::Vec<HString<64>, 8>,
-    /// Files outside the board directory (vendor blobs such as a video
-    /// BIOS) packaged as verified `FileType::Data` assets under `name`.
     #[cfg_attr(
         feature = "host",
         serde(default, skip_serializing_if = "heapless::Vec::is_empty")
     )]
     pub file_assets: heapless::Vec<FileAsset, 8>,
-
-    /// Also emit a complete flash image padded/laid out to the firmware window size.
-    ///
-    /// The normal `.ffs` output is a firmware filesystem blob. Hardware flash
-    /// programmers usually need the entire NOR image, with XIP stages overlaid
-    /// at their linked physical flash addresses and unused bytes filled with
-    /// `0xff`. When true, `fbuild assemble` writes
-    /// `target/ffs/<board>-<size>m.pflash` in addition to `<board>.ffs`.
+    /// Also emit a full NOR flash image padded to the firmware window size.
     #[cfg_attr(feature = "host", serde(default))]
     pub full_flash_image: bool,
-
-    /// Host build policy that belongs to the board/platform, not to driver metadata.
     #[cfg_attr(feature = "host", serde(default))]
     pub build: BoardBuildPolicy,
-
-    /// System Management Mode handler/image configuration.
-    ///
-    /// Required when an x86 stage build enables SMM. The normal stage embeds
-    /// the separately built SMM image and asks the platform adapter selected
-    /// here to copy its precompiled PIC entry stubs into SMRAM.
     #[cfg_attr(feature = "host", serde(default))]
     pub smm: Option<crate::smm::SmmConfig>,
-
-    /// Boot hart ID for multi-hart platforms.
-    ///
-    /// On multi-hart SoCs (e.g., SiFive FU740 with 5 harts), the boot ROM
-    /// starts all harts simultaneously. Only the hart matching this ID
-    /// continues past `_start`; all others enter a WFI loop waiting for
-    /// an IPI from the SBI firmware.
-    ///
-    /// Defaults to `0` when absent, which is correct for single-hart
-    /// platforms and for QEMU `virt` (which starts only hart 0 by default).
-    /// Set to `1` for the SiFive FU740 (hart 0 is the S7 monitor core
-    /// without S-mode; hart 1 is the first U74 application core).
+    /// Boot hart ID for multi-hart platforms (e.g. 1 on SiFive FU740).
     #[cfg_attr(feature = "host", serde(default))]
     pub boot_hart_id: u32,
 }
@@ -199,7 +148,6 @@ pub enum FirmwareImagePolicy {
 }
 
 impl FirmwareImagePolicy {
-    /// Construct a fixed memory-mapped firmware-image policy.
     pub const fn memory_mapped(cpu_base: u64, size: u64) -> Self {
         Self::MemoryMapped { cpu_base, size }
     }
@@ -216,14 +164,10 @@ pub struct FileAsset {
     pub path: HString<256>,
 }
 
-/// CPU microcode packaging configuration.
-// Build-time board configuration, not hot data; no_std has no Box.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum MicrocodeConfig {
-    /// Intel concatenated microcode update files.
     Intel(IntelMicrocodeConfig),
-    /// AMD Family 17h+ flat microcode patches.
     Amd(AmdMicrocodeConfig),
 }
 
@@ -313,48 +257,26 @@ pub struct FitPayload {
     pub kernel_load_addr: Option<u64>,
 }
 
-/// When to parse a FIT image.
-///
-/// Both modes use the same parser code (`fstart-boot::fit`); this controls
-/// whether extraction happens at buildtime (fbuild) or runtime (firmware).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum FitParseMode {
-    /// Parse at buildtime: fbuild reads the .itb, extracts kernel/ramdisk/fdt
-    /// components, and embeds them as separate FFS entries. The firmware
-    /// loads them as individual blobs (like LinuxBoot).
     Buildtime,
-    /// Parse at runtime: the whole .itb is embedded in FFS as a single entry.
-    /// The firmware parses the FIT in-place (zero-copy on memory-mapped flash)
-    /// and copies each component to its load address.
     Runtime,
 }
 
-/// Where the Flattened Device Tree comes from.
-///
-/// A platform always supplies the blob; only where it comes from is a build
-/// choice. There is no generator to name, so the variants that promised one
-/// are gone rather than left to fail at assembly.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 pub enum FdtSource {
-    /// Use the DTB passed by QEMU/firmware at reset
     Platform,
-    /// Use a separate DTS file (path relative to board directory)
     Override(HString<128>),
 }
 
-/// Configuration for the SBI firmware (RISC-V) or ATF BL31 (AArch64)
-/// binary that is loaded before jumping to the OS.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "host", serde(deny_unknown_fields))]
 pub struct FirmwareConfig {
-    /// Kind of firmware
     pub kind: FirmwareKind,
-    /// Path to the firmware binary (relative to board directory)
     pub file: HString<128>,
-    /// Address in RAM where the firmware blob is loaded
     pub load_addr: u64,
 }
 

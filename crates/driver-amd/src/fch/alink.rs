@@ -17,7 +17,6 @@ use tock_registers::{
     register_bitfields,
 };
 
-/// The index/data pair.
 pub const INDEX: u16 = 0xcd8;
 pub const DATA: u16 = 0xcdc;
 
@@ -29,8 +28,6 @@ register_bitfields![u32,
     ]
 ];
 
-/// A record of an ABCFG table ([`crate::table`]); the tables are
-/// vendor values.
 pub type Rmw = Record<u32, u32>;
 
 /// ABCFG register `register`. Every access selects it and clears the index
@@ -39,7 +36,6 @@ pub struct Abcfg<'a, W> {
     io: &'a W,
     register: u32,
 }
-/// ABCFG register `register` through the I/O window `io`.
 pub fn abcfg<W: Window>(io: &W, register: u32) -> Abcfg<'_, W> {
     Abcfg { io, register }
 }
@@ -67,7 +63,6 @@ impl<W: Window> Writeable for Abcfg<'_, W> {
     }
 }
 
-/// Apply an ABCFG table in order.
 pub fn apply(io: &impl Window, records: &[Rmw]) {
     table::apply(records.iter().copied(), |register| abcfg(io, register));
 }
@@ -80,7 +75,6 @@ pub fn write<I: Window>(io: &I, r: u32, value: u32) {
     abcfg(io, r).set(value)
 }
 
-/// `x = (x & !clear) | set` on ABCFG register `r`.
 pub fn modify<I: Window>(io: &I, r: u32, clear: u32, set: u32) {
     let x = abcfg(io, r);
     x.set((x.get() & !clear) | set);
@@ -91,7 +85,6 @@ pub const MISC_CTL: u32 = 0x10050;
 /// MISCCTL_10050\[2\]: reset the CPU on a sync flood (am4-re OPEN_ITEMS).
 pub const RESET_CPU_ON_SYNC_FLOOD: u32 = 1 << 2;
 
-/// Policy of af51; `default_for` gives the donor default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AbPolicy {
     /// MISCCTL_10050\[2\]: ZP and SSP set it, the Milan donor clears it.

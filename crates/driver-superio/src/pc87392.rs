@@ -1,10 +1,3 @@
-//! National Semiconductor PC87392 SuperIO driver descriptor.
-//!
-//! The ThinkPad X61 dock exposes a PC87392 at LPC PnP config port `0x2e`.
-//! This descriptor maps the logical devices used by coreboot's X61 dock
-//! configuration, including the dock WDT LDN so board code can explicitly keep
-//! it disabled.
-
 use crate::{SuperIo, SuperIoChip};
 
 pub use crate::{
@@ -12,7 +5,6 @@ pub use crate::{
     SuperIoConfig,
 };
 
-/// Zero-sized chip descriptor for the NSC PC87392.
 pub struct Pc87392Chip;
 
 impl SuperIoChip for Pc87392Chip {
@@ -33,10 +25,8 @@ impl SuperIoChip for Pc87392Chip {
     const PARALLEL_LDN: Option<u8> = Some(0x01);
 }
 
-/// Dock-side PC87392 SuperIO driver.
 pub type Pc87392 = SuperIo<Pc87392Chip>;
 
-/// Board-facing PC87392 config.
 #[derive(Debug, Clone, Default)]
 pub struct Pc87392Config(pub SuperIoConfig);
 
@@ -60,10 +50,8 @@ impl From<SuperIoConfig> for Pc87392Config {
     }
 }
 
-/// PC87392 floppy-controller logical-device number from coreboot's X61 dock config.
 pub const PC87392_FDC_LDN: u8 = 0x00;
 
-/// PC87392 watchdog logical-device number from coreboot's `pc87392.h`.
 pub const PC87392_WDT_LDN: u8 = 0x0a;
 
 use fstart_core::pio::PioRegister;

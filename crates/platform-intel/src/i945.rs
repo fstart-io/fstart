@@ -1,5 +1,3 @@
-//! i945/ICH7 platform defaults and fixed handwritten flow.
-
 use fstart_driver_intel::i945;
 pub use fstart_driver_intel::i945::{I945IgdConfig, I945Variant, IntelI945Config};
 use fstart_driver_intel::ich7;
@@ -22,11 +20,6 @@ pub const ICH7_RCBA: u64 = 0xFED1_C000;
 pub const ICH7_PMBASE: u32 = 0x0500;
 pub const ICH7_SMBUS_BASE: u16 = 0x0400;
 
-/// Builder of a board's i945/ICH7 policy: the board sets its wiring,
-/// [`Self::build`] checks it.
-///
-/// Board-attached devices stay in board hooks/code; fixed chipset windows
-/// (MCHBAR/DMIBAR/EPBAR/RCBA/SMBus base) are platform constants.
 #[derive(Debug, Clone, Copy)]
 pub struct I945Ich7Config(I945Ich7Platform);
 
@@ -56,7 +49,6 @@ impl I945Ich7Config {
         self
     }
 
-    /// Maximum logical CPU count (BSP + APs) the board populates.
     #[must_use]
     pub const fn max_cpus(mut self, max_cpus: u16) -> Self {
         self.0.max_cpus = max_cpus;
@@ -222,15 +214,10 @@ const fn validate_pirq_routing(routing: &[u8; 8]) {
     }
 }
 
-/// Built i945/ICH7 policy: the derived driver configs the fixed flow binds.
-///
-/// Produced by [`I945Ich7Config::build`]; boards point their
-/// `IntelBoard::CONFIG` at a `static` of this type.
 #[derive(Debug, Clone, Copy)]
 pub struct I945Ich7Platform {
     pub northbridge: IntelI945Config,
     pub southbridge: IntelIch7Config,
-    /// Maximum logical CPU count (BSP + APs) the board populates.
     pub max_cpus: u16,
 }
 
@@ -240,10 +227,8 @@ impl Default for I945Ich7Config {
     }
 }
 
-/// i945/ICH7 identity shared by host planning and the runtime flow.
 pub struct I945Ich7<C>(core::marker::PhantomData<C>);
 
-/// The i945/ICH7 devices boards attach to, from the names the drivers give them.
 impl<C> fstart_acpi::PcNamespace for I945Ich7<C> {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         fstart_driver_intel::i945::IntelI945,

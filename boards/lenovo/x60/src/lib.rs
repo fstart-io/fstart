@@ -11,7 +11,6 @@ pub mod mainboard;
 #[cfg(feature = "smm")]
 pub mod smm;
 
-/// Lenovo ThinkPad X60 board marker.
 pub struct Board;
 
 pub use config::*;

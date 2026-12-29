@@ -1,18 +1,4 @@
-//! Topology discovery: sockets, DF nodes and PCI root bridges with their
-//! fabric IDs and bus ranges (SOC_DF §3.1, IC).
-//!
-//! | | Naples (DF2) | Rome / Milan (DF3) |
-//! |---|---|---|
-//! | sockets | F1x200\[5\] + 1 | F1x200\[27\] + 1 |
-//! | nodes | 4 per socket at most, F1x200\[3:0\] present dies | 1 per socket |
-//! | root bridges | 1 per die | IOMS 0x18–0x1B per socket (Milan: fuse filtered) |
-//! | bus base | F0x84 of the die | F0x84 of the IOMS instance |
-//! | bus limit | CfgAddressMap of node 0 (own copy) | CfgAddressMap of CCM0 on node 0 |
-//! | primary | socket 0 die 0 | socket 0 IOMS 0x1B |
-//!
-//! The ABL/PSP leaves the bus maps; this only reads them. Missing or
-//! inconsistent data is an error (AGESA defaults a missing bus limit to
-//! 0xFF; here it fails closed).
+//! Data Fabric topology discovery: sockets, nodes, and PCI root bridges (SOC_DF §3.1).
 
 use fstart_pci::ConfigRegionAccess;
 use heapless::Vec;
@@ -48,7 +34,6 @@ pub enum TopologyError {
     NoPrimary,
 }
 
-/// What [`discover`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Topology {
     pub generation: Silicon,
@@ -60,16 +45,13 @@ pub struct Topology {
 }
 
 impl Topology {
-    /// The root bridge with the FCH.
     pub fn primary(&self) -> &RootBridge {
-        // `discover` guarantees one.
         self.root_bridges
             .iter()
             .find(|r| r.primary)
             .expect("primary root bridge")
     }
 
-    /// Root bridges on one socket (equal on every socket).
     pub fn root_bridges_per_socket(&self) -> u8 {
         (self.root_bridges.len() / usize::from(self.sockets)) as u8
     }
@@ -90,7 +72,6 @@ impl Topology {
         }
     }
 
-    /// Number of DF nodes.
     pub fn node_count(&self) -> u8 {
         self.nodes.len() as u8
     }
@@ -109,7 +90,6 @@ pub fn discover<P: ConfigRegionAccess + Clone>(
     }
 }
 
-/// The bus limit of the CfgAddressMap that routes `bus_base` to `dst`.
 fn bus_limit<V: Version>(maps: &[u32], fabric_id: u16) -> Result<u8, TopologyError> {
     maps.iter()
         .filter_map(|&m| V::decode_cfg_map(m))
@@ -303,7 +283,6 @@ fn discover_am4<P: ConfigRegionAccess + Clone>(
     })
 }
 
-/// Bus range of a root bridge.
 pub fn bus_range(rb: &RootBridge) -> BusRange {
     BusRange {
         base: rb.bus_base,
@@ -381,7 +360,6 @@ pub(crate) mod tests {
         let t = discover(&Fabric::new(m.clone()), Silicon::Gn).unwrap();
         let ids: std::vec::Vec<u16> = t.root_bridges.iter().map(|r| r.fabric_id).collect();
         assert_eq!(ids, [0x18, 0x1A, 0x1B]);
-        // A count mismatch with F1x204 fails closed.
         m.smn.0.borrow_mut().smn.insert((0, IOMS_FUSE_SMN), 0);
         assert!(discover(&Fabric::new(m), Silicon::Gn).is_err());
     }

@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Common 3/3 APOB topology record, with the CCD/complex/core array
-//! dimensions supplied by the I/O die. Positions are logical; bytes name
-//! physical units. These two identities cannot be interchanged.
+//! Shared APOB 3/3 topology parser (positions are logical, bytes are physical IDs).
 use heapless::Vec;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 

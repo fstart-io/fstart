@@ -12,7 +12,6 @@ use crate::smn::{SmnAccess, SmnReg};
 use super::desktop_pptable::{MtsPpTable, VmrPpTable};
 use super::{SmuError, SmuMessages, enable_features, features, msg, send1};
 
-/// The two desktop SMU V11 firmware interfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
     Mts,

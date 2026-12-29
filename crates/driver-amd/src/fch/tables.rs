@@ -4,8 +4,6 @@
 //! default path, checked identical over 1P/2P cold and 1P S3 (FCH_SP3 §0).
 //! Offsets are ACPI-MMIO relative (`0xFED8_0000` + offset) unless noted.
 
-// Each generation uses its own tables.
-
 use crate::window::Op;
 
 /// ZP ResetHwAcpi ACPI-MMIO table (FCH_SP3 §3.1 af40; naples-s8026-v202 FchTaishanPei 27b1960a VA 0xffdcfe68).

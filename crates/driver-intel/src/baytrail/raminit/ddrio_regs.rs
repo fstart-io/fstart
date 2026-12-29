@@ -1,9 +1,3 @@
-//! DDRIO (DDR3 PHY) registers, IOSF port 0x0c (coreboot `soc/ddrio_regs.h`).
-//!
-//! DQ registers are per channel (0x2000 apart) and per module (0x800 apart,
-//! two byte lanes each); CMD and CLKCTL are per channel (0x800 apart); the
-//! compensation pad targets are per channel (0x100 apart); the rest is
-//! global. Generated from the coreboot header, so field names follow it.
 #![expect(
     missing_docs,
     reason = "generated from the coreboot header; its field names are the docs"

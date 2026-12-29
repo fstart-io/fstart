@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! FSP-T in the reset path: cache-as-RAM before there is a stack.
-//!
-//! The linker script of a bootblock that gets its cache-as-RAM from FSP-T
-//! points the reset entry's `_car_entry` here and gives the component's
-//! address as `_fsp_t_base`. The bootblock provides the component's
-//! configuration, in flash, as the symbol `_fsp_t_upd`. Other bootblocks
-//! reference none of this and drop it.
+//! FSP-T in the reset path (`_car_fsp_t`, using `_fsp_t_base` and `_fsp_t_upd`).
 
 // In and out as fstart's own `_car_setup`: jumped to with the return address
 // in %ebp, returns with %esp on the bootblock's stack. FspTempRamInit

@@ -1,17 +1,4 @@
-//! Complete H8 DSDT surface, ported from coreboot `ec/lenovo/h8/acpi/*.asl`
-//! into `acpi_dsl!` fragments.
-//!
-//! The fragments are concatenated by [`dsdt_aml`] and expect to be placed
-//! inside a single DSDT:
-//!
-//! 1. root-scope helper names (`\TCRT`, `\TPSV`, `\FLVL`, `\PWRS`, `\PNOT`,
-//!    `\PPKG`, brightness stubs) that the EC methods and thermal zones
-//!    reference,
-//! 2. the `EC__` device under the board's LPC scope (plus the ECMM/ECGS/TWRI
-//!    raw-resource devices),
-//! 3. the `\_TZ` thermal zones with the fan power resource,
-//! 4. the `\_SI._SST` system-status indicator,
-//! 5. optionally, HKEY charge-behaviour / threshold extensions.
+//! Lenovo H8 DSDT AML fragments.
 
 extern crate alloc;
 #[cfg(test)]
@@ -109,8 +96,6 @@ pub fn wake_gpe_aml<N: PcNamespace>(cfg: &H8Config, has_dock: bool) -> Vec<u8> {
     bytes
 }
 
-/// Produce all H8-related DSDT fragments: the EC device on the platform's
-/// LPC bridge and the root-scope objects that reach it.
 #[must_use]
 pub fn dsdt_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     dsdt_aml_with_brightness::<N>(
@@ -218,7 +203,6 @@ pub fn thinklight<N: PcNamespace>() -> Vec<u8> {
     .into()
 }
 
-/// Root-scope names and fallback methods referenced across the H8 surface.
 fn root_helpers_aml(cfg: &H8Config) -> Vec<u8> {
     let tcrt = cfg.critical_temp_celsius;
     let tpsv = cfg.passive_temp_celsius;
@@ -249,7 +233,6 @@ fn root_helpers_aml(cfg: &H8Config) -> Vec<u8> {
     .into()
 }
 
-/// The relative `EC__` device plus its sibling raw-resource devices.
 fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     let ec_gpe = cfg.ec_gpe as u64;
     let wake_gpe = cfg.wake_gpe as u64;
@@ -373,7 +356,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     }
                 }
 
-                // Battery state bits (coreboot battery.asl).
                 Field("ERAM", ByteAcc, NoLock, Preserve) {
                     Offset(0xA0),
                     BARC, 16,
@@ -415,7 +397,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                     BANA, 128,
                 }
 
-                // Called on OperationRegion driver changes.
                 Method("_CRS", 0, Serialized) {
                     Name("ECMD", ResourceTemplate {
                         IO(#{word os_data}, #{word os_data}, 0x01u8, 0x01u8);
@@ -823,7 +804,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
                 Method("_Q1C", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x19u32); }
                 Method("_Q1D", 0, NotSerialized) { #{const "^HKEY.RHK_"}(0x1Au32); }
 
-                // Battery information helpers shared by BAT0/BAT1.
                 Method("BPAG", 1, NotSerialized) { PAGE = Arg0; }
                 Method("BSTA", 4, NotSerialized) {
                     Acquire(ECLK, 0xffffu16);
@@ -979,7 +959,6 @@ fn ec_device_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     .into();
     if let Some(pmh7_base) = cfg.resources.pmh7_base {
         let pmh7_base = pmh7_base.get();
-        // PMH7 resource window.
         aml.extend_from_slice(&Vec::<u8>::from(acpi_dsl! {
             Device("PMH7") {
                 Name("_HID", EisaId("PNP0C02"));
@@ -1048,7 +1027,6 @@ fn classic_queries_aml(fn_f2: u8, fn_f3: u8) -> Vec<u8> {
     .into()
 }
 
-/// The queries of [`H8Queries::UsbC`].
 fn usbc_queries_aml() -> Vec<u8> {
     acpi_dsl! {
         Scope("EC__") {
@@ -1075,8 +1053,6 @@ fn usbc_queries_aml() -> Vec<u8> {
     .into()
 }
 
-/// The `\_TZ` thermal zones (coreboot `thermal.asl`). `X61` selects both
-/// zones via `H8_HAS_2ND_THERMAL_ZONE`.
 fn thermal_zone_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     let mut aml: Vec<u8> = acpi_dsl! {
         Scope("\\_TZ_") {
@@ -1324,7 +1300,6 @@ fn idle_fan_aml<N: PcNamespace>(fan: H8IdleFan) -> Vec<u8> {
     .into()
 }
 
-/// `\_SI._SST` system status indicator (coreboot `systemstatus.asl`).
 fn si_status_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     if cfg.has_led_logo {
         acpi_dsl! {
@@ -1381,8 +1356,6 @@ fn si_status_aml<N: PcNamespace>(cfg: &H8Config) -> Vec<u8> {
     }
 }
 
-/// HKEY charge-behaviour extension (coreboot
-/// `thinkpad_bat_charge_behaviour.asl`), re-opening the HKEY scope.
 fn hkey_charge_behaviour_aml() -> Vec<u8> {
     acpi_dsl! {
         Scope("EC__") {
@@ -1658,8 +1631,6 @@ fn threshold_interface_aml() -> Vec<u8> {
     .into()
 }
 
-/// HKEY battery-threshold extension (coreboot
-/// `thinkpad_bat_thresholds_b0.asl`), re-opening EC and battery scopes.
 fn hkey_thresholds_aml() -> Vec<u8> {
     acpi_dsl! {
         Scope("EC__") {
@@ -1712,7 +1683,6 @@ fn hkey_thresholds_aml() -> Vec<u8> {
     .into()
 }
 
-/// The Intel chipset namespace of the supported ThinkPads, for tests.
 #[cfg(test)]
 pub(crate) struct TestNamespace;
 
@@ -1727,8 +1697,6 @@ mod tests {
     use super::*;
     use std::{env, fs};
 
-    /// Run the ACPICA `batch` on `dir/dsdt.aml`; `None` when ACPICA is not
-    /// installed, which skips the test like the other `acpiexec` tests.
     fn acpiexec(dir: &std::path::Path, batch: &str) -> Option<std::process::Output> {
         match std::process::Command::new("acpiexec")
             .current_dir(dir)
@@ -1950,10 +1918,6 @@ mod tests {
         }
     }
 
-    /// Run `\_SB_.PCI0.LPCB.EC__.TEST` from `check` in the H8 DSDT of `cfg`;
-    /// it returns 0 or the number of the step that failed. ACPICA backs the EC
-    /// address space with memory. Returns ACPICA's output, which is empty when
-    /// it is not installed.
     fn run_check(name: &str, cfg: &H8Config, check: &[u8]) -> std::string::String {
         let mut aml: Vec<u8> = acpi_dsl! {
             Scope("\\_SB_") { Device("PCI0") { Device("LPCB") { } } }
@@ -1986,7 +1950,6 @@ mod tests {
         text
     }
 
-    /// How often ACPICA delivered `value` to `device`, a four-character name.
     fn notifies(text: &str, device: &str, value: u8) -> usize {
         text.lines()
             .filter(|line| line.contains(&std::format!("Notify on [{device}]")))
@@ -2101,8 +2064,6 @@ mod tests {
         run_check("power-meter", &cfg, &check);
     }
 
-    /// The reset goes out only for a valid temperature below the threshold
-    /// with the EC in control of the fan, and never changes who controls it.
     #[test]
     fn idle_fan_reset_leaves_the_ec_in_control() {
         let without = dsdt_aml::<TestNamespace>(&plain_config());
@@ -2222,7 +2183,6 @@ mod tests {
         if !text.is_empty() {
             assert_eq!(notifies(&text, "BAT0", 0x81), 1, "{text}");
             assert_eq!(notifies(&text, "BAT1", 0x81), 2, "{text}");
-            // `_Q27`.
             assert_eq!(notifies(&text, "AC__", 0x80), 1, "{text}");
         }
 
@@ -2247,7 +2207,6 @@ mod tests {
             )
         };
         let aml = dsdt_aml::<TestNamespace>(&cfg);
-        // Relocating the supplied resources must relocate every emitted window.
         for (base, alignment, length) in [
             (cfg.resources.os.data.raw(), 1, 1),
             (cfg.resources.os.command.raw(), 1, 1),
@@ -2290,8 +2249,8 @@ mod tests {
             table.extend_from_slice(b"DSDT");
             let len = 36 + aml.len();
             table.extend((len as u32).to_le_bytes());
-            table.push(2); // revision
-            table.push(0); // checksum placeholder
+            table.push(2);
+            table.push(0);
             table.extend_from_slice(b"FSTART");
             table.extend_from_slice(b"X61H8___");
             table.extend(0u32.to_le_bytes());
@@ -2350,7 +2309,6 @@ mod tests {
                 .windows(4)
                 .any(|w| w == b"DOCK")
         );
-        // Package(0x1d, 3) in LID_ and SLPB.
         let aml = dsdt_aml::<TestNamespace>(&cfg);
         // Return(Package(2) { DWord 0x1d, 3 }) in EC__, LID_ and SLPB.
         let prw = [0xa4, 0x12, 0x09, 0x02, 0x0c, 0x1d, 0, 0, 0, 0x0a, 0x03];

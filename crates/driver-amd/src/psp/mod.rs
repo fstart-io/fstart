@@ -1,15 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The PSP (MP0) interfaces the x86 side uses: the C2P (CPU to PSP)
-//! mailbox ([`mailbox`]) with the per-generation precheck and status rules
-//! over an MMIO or SMN transport, the typed command buffers ([`command`]:
-//! SmmInfo, BootDone, LockDFReg, ...), the P2C (PSP to CPU) mailbox an SMM
-//! handler answers ([`p2c`]), Rome's RAS commands ([`ras`]) and the RS
-//! PSP's own ACPI error injection ([`einj`]).
-//! The flash image format the PSP boots from is `fstart_amdfw_format`.
-//!
-//! None of the commands keeps the PSP from booting (PSP_APOB §3.3): every
-//! sender in AGESA is gated by a PCD and the boot does not depend on them.
-//! Every die has a PSP; the native flows only use die 0's mailbox.
+//! AMD PSP (MP0) C2P/P2C mailboxes, command buffers, fTPM, RAS, and EINJ.
 
 pub mod boot;
 pub mod client;
@@ -25,7 +15,6 @@ pub use mailbox::{
     C2pTransport, Flags, Mailbox, MmioTransport, PspError, Session, SmnTransport, Storage,
 };
 
-/// The PSP generation, which the mailbox rules and the commands differ by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
     /// The ZP die: Zeppelin and Naples.

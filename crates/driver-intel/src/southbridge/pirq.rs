@@ -1,14 +1,4 @@
 //! PCI interrupt (PIRQ) routing: slot/pin to PIRQ line to GSI.
-//!
-//! One declaration of the routing feeds everything that depends on it: the
-//! RCBA `DxxIP`/`DxxIR` registers firmware programs, the LPC `PIRQx_ROUT`
-//! registers, and the ACPI `_PRT` the OS reads.
-//!
-//! Ported from coreboot `southbridge/intel/common/rcba_pirq.c`. The important
-//! part is *where the GSI comes from*: a device pin delivers on the PIRQ line
-//! the router was actually programmed with, and PIRQs map to GSIs starting at
-//! 16. Deriving the GSI from the pin index instead (as a hand-written table
-//! does) silently drops the interrupt of every pin the router rotates.
 
 /// Valid legacy ICH PIRQx_ROUT value: a routable IRQ, zero, or disabled.
 #[must_use]
@@ -43,16 +33,13 @@ pub enum PciPin {
 }
 
 impl PciPin {
-    /// Every pin, in PCI order.
     pub const ALL: [Self; 4] = [Self::A, Self::B, Self::C, Self::D];
 
-    /// ACPI `_PRT` pin index (0..3).
     #[must_use]
     pub const fn index(self) -> u8 {
         self as u8 - 1
     }
 
-    /// Pin for an ACPI `_PRT` index.
     #[must_use]
     pub const fn from_index(index: u8) -> Option<Self> {
         match index {
@@ -89,7 +76,6 @@ pub enum Pirq {
 }
 
 impl Pirq {
-    /// Every line, in chipset order.
     pub const ALL: [Self; 8] = [
         Self::A,
         Self::B,
@@ -107,7 +93,6 @@ impl Pirq {
         self as u8
     }
 
-    /// Line for a PIRQ index.
     #[must_use]
     pub const fn from_index(index: u8) -> Option<Self> {
         match index {
@@ -157,7 +142,6 @@ pub struct SlotPins {
     pub functions: [Option<PciPin>; 8],
 }
 
-/// Routing data for one chipset and board wiring.
 #[derive(Clone, Copy, Debug)]
 pub struct PirqRouting {
     /// `DxxIP`: pin per function, per routed slot.
@@ -236,7 +220,6 @@ impl PirqRouting {
             .sum()
     }
 
-    /// Whether this slot has an RCBA router register.
     #[must_use]
     pub const fn slot_is_routed(slot: u8) -> bool {
         slot >= ROUTED_SLOT_RANGE.0 && slot <= ROUTED_SLOT_RANGE.1 && slot != RESERVED_SLOT
@@ -326,7 +309,6 @@ pub const ICH7_PINEVIEW_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::B,
             line: Pirq::B,
         },
-        // D27IR = 0x0146
         PinRoute {
             slot: 0x1b,
             pin: PciPin::A,
@@ -347,7 +329,6 @@ pub const ICH7_PINEVIEW_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D28IR = 0x3201
         PinRoute {
             slot: 0x1c,
             pin: PciPin::A,
@@ -368,7 +349,6 @@ pub const ICH7_PINEVIEW_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::D,
         },
-        // D29IR = 0x0237
         PinRoute {
             slot: 0x1d,
             pin: PciPin::A,
@@ -389,7 +369,6 @@ pub const ICH7_PINEVIEW_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D30IR = 0x0146
         PinRoute {
             slot: 0x1e,
             pin: PciPin::A,
@@ -410,7 +389,6 @@ pub const ICH7_PINEVIEW_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D31IR = 0x0132
         PinRoute {
             slot: 0x1f,
             pin: PciPin::A,
@@ -522,7 +500,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::B,
             line: Pirq::B,
         },
-        // D25IR = 0x0001
         PinRoute {
             slot: 0x19,
             pin: PciPin::A,
@@ -543,7 +520,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D26IR = 0x0654
         PinRoute {
             slot: 0x1a,
             pin: PciPin::A,
@@ -564,7 +540,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D27IR = 0x0010
         PinRoute {
             slot: 0x1b,
             pin: PciPin::A,
@@ -585,7 +560,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D28IR = 0x7654
         PinRoute {
             slot: 0x1c,
             pin: PciPin::A,
@@ -606,7 +580,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::H,
         },
-        // D29IR = 0x3210
         PinRoute {
             slot: 0x1d,
             pin: PciPin::A,
@@ -627,7 +600,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::D,
         },
-        // D30IR = 0x0076
         PinRoute {
             slot: 0x1e,
             pin: PciPin::A,
@@ -648,7 +620,6 @@ pub const ICH8_ROUTING: PirqRouting = PirqRouting {
             pin: PciPin::D,
             line: Pirq::A,
         },
-        // D31IR = 0x1007
         PinRoute {
             slot: 0x1f,
             pin: PciPin::A,

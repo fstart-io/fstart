@@ -102,7 +102,6 @@ const USB2_PHY_PARAM1_MASK: u32 = 0x0000_000F;
 pub(super) const GROUP_CONTAINER: u32 = 0x0100_0001;
 pub(super) const GROUP_CONTROLLER: u32 = 0x0100_0003;
 
-/// Error returned by [`reset`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// A [`Phy2`] coefficient in [`UsbPolicy::usb2_phy`] is out of range.
@@ -144,7 +143,6 @@ impl Usb3Ports {
     }
 }
 
-/// Board USB policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsbPolicy {
     /// Over-current maps written to USB0/USB1 `0x120` (mask FFFFh).
@@ -375,7 +373,6 @@ mod tests {
         };
         reset(&hw, Huashan::Gn, 0, &smu, &policy, false).unwrap();
         let sent = smu.0.borrow();
-        // Same 19 messages, no duplicates.
         assert_eq!(sent.len(), 19);
         assert_eq!(
             sent[12].1[..4],

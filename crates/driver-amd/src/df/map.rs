@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Data Fabric (DF2) address maps Raven/Picasso and Zeppelin share, as
-//! routed: the PCI bus maps and the MMIO and I/O base/limit pairs of
-//! D18F0. What AGESA calls a broadcast access is a direct access repeated
-//! on every die's DF: every die routes the whole map. What the maps route
-//! to one root complex is its [`RootComplex`]. New routes come from
-//! [`super::plan`] through [`super::program`].
-//!
-//! The bus maps are at D18F0xa0 and the MMIO pairs at D18F0x200 up to
-//! Cezanne and Mendocino; Phoenix, Glinda and Genoa moved them to 0xc80 and
-//! 0xd80.
+//! DF2 address map read-back (bus maps at D18F0xA0, MMIO at D18F0x200).
 use super::{Df, DfReg, Die};
 use crate::soc::Soc;
 use core::ops::RangeInclusive;
@@ -23,7 +14,6 @@ use super::{
     },
 };
 
-/// The error status of every instance, zero when clear.
 const ERR_STATUS: [DfReg; 2] = [regs::PIE_RAS_STATUS_LO, regs::PIE_RAS_STATUS_HI];
 
 /// Clear the error status the reset left on every fabric instance. DF error
@@ -44,15 +34,11 @@ pub const CFG_MAPS: usize = 8;
 pub const MMIO_PAIRS: usize = 8;
 pub const IO_PAIRS: usize = 8;
 
-// ---- The routes in place ----
-
-/// A DF MMIO or I/O base/limit pair as the hardware has it; empty if the
-/// limit is below the base.
+/// A DF MMIO or I/O base/limit pair; empty if the limit is below the base.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Route {
     pub base: u64,
     pub size: u64,
-    /// Fabric ID of the destination (an IOMS).
     pub destination: u8,
     pub read: bool,
     pub write: bool,
@@ -63,17 +49,14 @@ impl Route {
     pub const fn end(&self) -> u64 {
         self.base + self.size
     }
-    /// Decodes reads and writes.
     pub const fn enabled(&self) -> bool {
         self.read && self.write
     }
-    /// Decodes neither: the pair can take a new window.
     pub const fn free(&self) -> bool {
         !self.read && !self.write
     }
 }
 
-/// MMIO pair `pair` of `df`.
 pub fn mmio_route(df: &Df<impl ConfigRegionAccess>, pair: u8) -> Route {
     let ctrl = df.reg(mmio_ctrl(pair)).extract();
     let base = u64::from(df.reg(mmio_base(pair)).get()) << 16;
@@ -88,7 +71,6 @@ pub fn mmio_route(df: &Df<impl ConfigRegionAccess>, pair: u8) -> Route {
     }
 }
 
-/// I/O pair `pair` of `df`.
 pub fn io_route(df: &Df<impl ConfigRegionAccess>, pair: u8) -> Route {
     let base = df.reg(io_base(pair)).extract();
     let limit = df.reg(io_limit(pair)).extract();
@@ -103,8 +85,6 @@ pub fn io_route(df: &Df<impl ConfigRegionAccess>, pair: u8) -> Route {
     }
 }
 
-/// The buses of the first enabled bus map of `df` to the fabric ID
-/// `destination`.
 pub fn buses(df: &Df<impl ConfigRegionAccess>, destination: u8) -> Option<RangeInclusive<u8>> {
     (0..CFG_MAPS as u8)
         .map(|map| df.reg(cfg_map(map)).extract())
@@ -116,8 +96,6 @@ pub fn buses(df: &Df<impl ConfigRegionAccess>, destination: u8) -> Option<RangeI
         .map(|map| map.read(CFG_MAP::BUS_BASE) as u8..=map.read(CFG_MAP::BUS_LIMIT) as u8)
 }
 
-/// The enabled windows of `routes` to the fabric ID `destination`, as
-/// (base, size).
 fn windows<const N: usize>(
     routes: impl Iterator<Item = Route>,
     destination: u8,
@@ -128,8 +106,6 @@ fn windows<const N: usize>(
         .collect()
 }
 
-/// The enabled MMIO windows of `df` routed to the fabric ID `destination`,
-/// as (base, size).
 pub fn mmio_windows(
     df: &Df<impl ConfigRegionAccess>,
     destination: u8,
@@ -140,8 +116,6 @@ pub fn mmio_windows(
     )
 }
 
-/// The enabled I/O windows of `df` routed to the fabric ID `destination`,
-/// as (base, size).
 pub fn io_windows(df: &Df<impl ConfigRegionAccess>, destination: u8) -> Vec<(u64, u64), IO_PAIRS> {
     windows(
         (0..IO_PAIRS as u8).map(|pair| io_route(df, pair)),
@@ -149,9 +123,7 @@ pub fn io_windows(df: &Df<impl ConfigRegionAccess>, destination: u8) -> Vec<(u64
     )
 }
 
-/// What the DF routes to one root complex (the IOMS of a die), the
-/// PCI domain of its root bridge. The windows are (base, size) in pair
-/// order, the MMIO ones below and above 4 GiB.
+/// Routed windows as `(base, size)` in pair order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootComplex {
     pub buses: RangeInclusive<u8>,
@@ -159,7 +131,6 @@ pub struct RootComplex {
     pub io: Vec<(u64, u64), IO_PAIRS>,
 }
 
-/// The root complex of `die` as the DF routes it, `None` without a bus map.
 pub fn root_complex<S: Soc, P: ConfigRegionAccess + Copy>(die: &Die<S, P>) -> Option<RootComplex> {
     let (df, ioms) = (die.df(), die.ioms_fabric_id());
     Some(RootComplex {

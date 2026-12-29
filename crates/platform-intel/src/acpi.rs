@@ -1,5 +1,3 @@
-//! Intel table collection shared by ramstage and the host ACPI check.
-
 #[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 extern crate alloc;
 
@@ -11,10 +9,6 @@ use fstart_acpi::device::AcpiDevice;
 #[cfg(any(feature = "bundle", all(feature = "host", not(target_os = "none"))))]
 use fstart_driver_intel::{IntelNorthbridgeDriver, namespace};
 
-/// Board ACPI contribution consumed by the host baseline check.
-///
-/// Boards implement this directly, reusing their existing `mainboard::Acpi`
-/// device without enabling any host-only features.
 pub trait BoardAcpi: crate::IntelBoardFacts {
     type Acpi: AcpiDevice<Config = ()>;
     fn acpi_baseline() -> Self::Acpi;
@@ -79,8 +73,6 @@ mod host_baseline {
         state
     }
 
-    /// Chipset-level host ACPI baseline builder, implemented once per Intel
-    /// chipset pairing so boards never duplicate platform fixture wiring.
     pub trait HostAcpiChipset: crate::IntelPlatform {
         fn assemble_baseline(
             config: &'static Self::Config,
@@ -387,7 +379,6 @@ mod host_baseline {
         }
     }
 
-    /// Assemble one baseline ACPI table image for any Intel board.
     pub fn baseline<B: BoardAcpi>(base: u64) -> Result<AcpiBaseline, String>
     where
         B::Platform: HostAcpiChipset,

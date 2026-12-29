@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Die 0's FCH: the vendor FchTaishanPei reset tasks, the FchTaishanDxe env
-//! and late tasks and the pre-console setup. The SATA and USB controllers
-//! are in [`super::sata`] and [`super::usb`].
 use super::acpi_io;
 use crate::cpu::Revision;
 use crate::fch::irq;
@@ -60,8 +57,6 @@ const fn smi(register: u8, clear: u8, set: u8) -> Rmw {
     rmw(smi_bank::at(register as u32), clear, set)
 }
 
-// ---- PEI reset tasks ----
-
 /// pei_acpimmio_main of the vendor HwAcpi reset task.
 const PEI_ACPIMMIO_MAIN: &[Rmw] = &[
     pm(0x5d, 0x03, 0x02),
@@ -113,7 +108,6 @@ const PM2_CNT: u16 = 0x00ba;
 const PMA_CNT: u16 = 0xffff;
 
 fn hwacpi_reset(fch: &impl FchHw) {
-    // ACPI PM blocks, the SMI command port, PM2 control at 0xba.
     for (reg, port) in [
         (PM_ACPI_PM1_EVT, acpi_io::PM1_EVT),
         (PM_ACPI_PM1_CNT, acpi_io::PM1_CNT),
@@ -206,7 +200,6 @@ fn hwacpi_reset(fch: &impl FchHw) {
 /// 0x20 stored in CMOS-RAM by the DXE SPI task) isn't ported.
 fn spi_reset(fch: &impl FchHw) {
     const FAST_READ: u32 = 7;
-    // The SPI BAR, its reserved bits cleared.
     fch.lpc()
         .at(lpc::SPI_BASE_ADDRESS)
         .modify(SpiBase::BASE.val(SPI_BASE >> 8) + SpiBase::RESERVED.val(0));
@@ -243,7 +236,6 @@ fn spi_reset(fch: &impl FchHw) {
 /// The FchTaishanPei reset tasks of die 0's FCH. `revision` selects the A0
 /// workaround of PMx08.
 pub fn reset_init(fch: &impl FchHw, revision: Revision) {
-    // Prelim
     fch.acpi().at(PM_0A).modify(Pm0a::BIT3::SET);
     fch.acpi().at(AOAC_94).modify(Aoac94::SX.val(0));
     fch.acpi().at(PM_0A).modify(Pm0a::BIT4::SET);
@@ -270,7 +262,6 @@ pub fn reset_init(fch: &impl FchHw, revision: Revision) {
     spi_reset(fch);
     hwacpi_reset(fch);
 
-    // LPC
     fch.lpc().at(lpc::R6C).set(0);
     fch.lpc()
         .at(lpc::TPM_DECODE)
@@ -286,8 +277,6 @@ pub fn reset_init(fch: &impl FchHw, revision: Revision) {
     // Taishan uses LPC for the BMC, not eSPI.
     crate::fch::tasks::reset::espi(fch, false);
 }
-
-// ---- DXE env tasks ----
 
 const ENV_MISC: &[Rmw] = &[
     pm(0xcc, 0x07, 0x03),
@@ -420,7 +409,6 @@ pub fn env_init(
     clock_init(fch, spread_spectrum);
     acpimmio::apply(fch.acpi(), ENV_MISC.iter().copied());
 
-    // HwAcpi
     fch.smbus().at(At::<u8>::new(0x10)).set(0);
     fch.smbus().at(At::<u8>::new(0x11)).set(0);
     acpimmio::apply(fch.acpi(), ENV_HWACPI.iter().copied());
@@ -435,7 +423,6 @@ pub fn env_init(
     // Legacy UART decode: none enabled.
     uart::set_legacy_decode(fch, 0xe400);
 
-    // LPC
     fch.lpc()
         .at(lpc::PCI_CONTROL)
         .modify(PciControl::LEGACY_DMA_EN::SET);
@@ -452,8 +439,6 @@ pub fn env_init(
 
     ab_init(fch);
 }
-
-// ---- DXE late tasks ----
 
 /// IOAPIC routing of the internal devices (vendor table 9250).
 const INTERNAL_IRQ_ROUTING: &[(u8, u8)] = &[

@@ -59,7 +59,6 @@ impl Extent {
             }
     }
 
-    /// The absolute address of `len` bytes at region offset `offset`.
     pub fn address(
         self,
         offset: u32,
@@ -243,7 +242,6 @@ impl Speed {
             Self::Mhz100 => 5,
         }
     }
-    /// The slower of the two.
     pub const fn slower(self, other: Self) -> Self {
         if self.rank() <= other.rank() {
             self
@@ -253,7 +251,6 @@ impl Speed {
     }
 }
 
-/// SPI policy; `Default` is the donor default on all three generations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpiPolicy {
     pub read_mode: ReadMode,

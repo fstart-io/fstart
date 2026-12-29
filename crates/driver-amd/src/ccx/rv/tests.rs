@@ -24,7 +24,6 @@ fn get(cpu: &Cpu, index: u32) -> u64 {
 }
 type Log = Vec<(u32, u64)>;
 const BSP: Thread = Thread::from_cpuid(0, 1 << 8);
-/// The MSR writes and the cache operations.
 fn writes(cpu: &Cpu) -> (Log, Log) {
     cpu.borrow()
         .writes
@@ -76,7 +75,7 @@ fn cache_plan_covers_only_dram_and_flash_and_fails_before_disabling_cache() {
         Err(cache::Error::NoMtrrs)
     ));
     let cpu = Cpu::default();
-    set(&cpu, MTRR_CAP.index(), 8); // fixed MTRRs absent
+    set(&cpu, MTRR_CAP.index(), 8);
     assert_eq!(
         cache::install(&cpu, &plan),
         Err(cache::Error::FixedUnsupported)
@@ -89,5 +88,5 @@ fn cache_plan_covers_only_dram_and_flash_and_fails_before_disabling_cache() {
     assert_eq!(get(&cpu, 0x268), 0x1e1e1e1e1e1e1e1e);
     assert_eq!(get(&cpu, SYSCFG.index()) & (0x1f << 18), 0x1f << 18);
     assert_eq!(get(&cpu, 0x2ff) & 0xfff, 0xc00);
-    assert_eq!(get(&cpu, 0x20f), 0); // unused pair 7 disabled
+    assert_eq!(get(&cpu, 0x20f), 0);
 }

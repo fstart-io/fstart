@@ -1,10 +1,3 @@
-//! The silicon steps of the IOD SoCs: DF3, the SSP/GN NBIO quadrants, SMU
-//! V11, two-pass DXIO, Huashan FCHs and the per-CCD SMU thread release
-//! (INTEGRATION_NOTES §3–§9). A step takes the SoC's die as `V`: what
-//! Milan does differently (fused NBIO quadrants, the IOMMU BAR in PEI,
-//! SMEE-dependent address bits, the PSP FCH lock) is a branch on
-//! `V::SILICON`, which a board that carries one of the two SoCs links
-//! only one side of.
 extern crate alloc;
 use super::cores::{Cores, apic_ids, socket_bus, socket_buses, socket_memory};
 use super::cppc;
@@ -44,13 +37,9 @@ use tock_registers::interfaces::Readable;
 use tock_registers::interfaces::Writeable;
 use zerocopy::IntoBytes;
 pub type DfVersion = Df3;
-/// UMC channels of a socket.
 const CHANNELS: u8 = 8;
 
-/// The per-socket silicon handles the later steps use (Rome and Milan).
-/// Opaque outside this crate.
 pub struct Silicon {
-    /// Every present NBIO, physical order (= `Topology::root_bridges`).
     pub nbios: heapless::Vec<Nbio<Pci>, MAX_ROOT_BRIDGES>,
     pub smus: heapless::Vec<Smu, 2>,
     pub cores: Cores,
@@ -58,11 +47,6 @@ pub struct Silicon {
 const NBIO_SMU_BAR: u64 = 1 << 20;
 const IOAPIC_BAR: u64 = 0x1000;
 
-/// Start the SMU hotplug firmware for the board's I2C-signaled slots and
-/// release every hotplug port to train (Oxide `zen_fabric_pcie_hotplug_init`,
-/// the vendor's `SmuV11DxeGN` hotplug path): the switch base, the table on
-/// every socket, the slots, the I2C master for the SMU, the flags and the
-/// start on socket 0, then each slot's power from its presence.
 async fn hotplug<V: super::Variant>(
     ctx: &Ctx,
     setup: &PortSetup<'_, '_, Pci, FchPerst<'_>>,
@@ -502,8 +486,6 @@ impl Silicon {
         Ok(())
     }
 
-    /// CCX on the BSP and the driver every thread runs ([`Cores::driver`]);
-    /// each socket's PSP BAR is IOHC0's.
     pub fn cpu_driver<V: super::Variant>(
         ctx: &mut Ctx,
         si: &mut Silicon,
@@ -526,8 +508,6 @@ impl Silicon {
         si.cores.release::<V>(&si.smus, aps)
     }
 
-    /// Every thread ran its CCX steps: the BSP's last ones, then the SMU's
-    /// CCX-done.
     pub fn cpus_up<V: super::Variant>(
         ctx: &mut Ctx,
         si: &mut Silicon,
@@ -583,7 +563,6 @@ impl Silicon {
         Ok(())
     }
 
-    /// After enumeration: NBIF HW-init lock, IOMMU enable.
     pub fn pci_post(_ctx: &Ctx, si: &Silicon) -> Result<(), &'static str> {
         for n in &si.nbios {
             n.nbif_hw_init_lock();
@@ -606,7 +585,6 @@ impl Silicon {
         Ok(())
     }
 
-    /// The USB SMI acknowledges go to every socket's primary IOD.
     pub fn usb_buses(ctx: &Ctx, _si: &Silicon) -> Result<[u8; 8], &'static str> {
         let mut buses = [0; 8];
         for s in 0..ctx.topology.sockets {

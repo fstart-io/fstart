@@ -81,7 +81,6 @@ pub enum Error {
     Status000C,
 }
 
-/// Bring the SerDes behind `phy` out of reset.
 pub fn init(phy: MmioWindow, timer: &dyn Timer) -> Result<(), Error> {
     phy.reg(REG_0004).modify(REG_0004::BIT0::SET);
     phy.reg(REG_C100).modify(REG_C100::BIT0::SET);

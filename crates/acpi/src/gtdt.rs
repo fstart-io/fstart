@@ -1,18 +1,8 @@
-//! GTDT (Generic Timer Description Table) builder.
-//!
-//! ACPI 6.5 section 5.2.24. Describes the ARM generic timer
-//! interrupts and optional platform timers (watchdog, GT block).
-//!
-//! The upstream `acpi_tables` crate does not provide a GTDT builder;
-//! this module fills that gap using the [`Sdt`] generic table type.
+//! GTDT (Generic Timer Description Table, ACPI 6.5 §5.2.24) builder.
 
 use acpi_tables::sdt::Sdt;
 use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
-
-// ---------------------------------------------------------------------------
-// Wire-format structs — alignment-one LE zerocopy mirrors of ACPI 6.5.
-// ---------------------------------------------------------------------------
 
 /// GTDT fixed body after the 36-byte ACPI SDT header (revision 3).
 #[repr(C)]

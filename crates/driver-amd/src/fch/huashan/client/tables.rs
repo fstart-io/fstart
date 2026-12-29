@@ -1,5 +1,3 @@
-//! Literal client Huashan task tables.
-
 use crate::window::Op;
 
 /// Client ResetHwAcpi, FchHuashanPei 21073ef1-ff66-41ff-9bf4-a3e936db1901

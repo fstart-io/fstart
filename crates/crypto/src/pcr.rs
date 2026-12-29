@@ -1,6 +1,4 @@
-//! The hashes of TPM PCR banks, selected by TPM 2.0 algorithm ID
-//! (`TPM_ALG_ID`): SHA-1 (the only bank of TPM 1.2), SHA-256, SHA-384 and
-//! SHA-512.
+//! TPM PCR bank hash algorithms indexed by TPM 2.0 `TPM_ALG_ID`.
 
 use sha2::Digest;
 
@@ -9,10 +7,8 @@ pub const ALG_SHA256: u16 = 0x000B;
 pub const ALG_SHA384: u16 = 0x000C;
 pub const ALG_SHA512: u16 = 0x000D;
 
-/// Largest digest of a supported bank.
 pub const MAX_DIGEST_SIZE: usize = 64;
 
-/// Digest size of `alg`, or `None` when it is not supported.
 pub const fn digest_size(alg: u16) -> Option<usize> {
     match alg {
         ALG_SHA1 => Some(20),
@@ -23,7 +19,6 @@ pub const fn digest_size(alg: u16) -> Option<usize> {
     }
 }
 
-/// A running hash for one bank.
 #[derive(Clone)]
 pub enum BankHasher {
     Sha1(sha1::Sha1),

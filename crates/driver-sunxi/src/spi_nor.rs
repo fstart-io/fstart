@@ -1,16 +1,4 @@
-//! Generic SPI NOR flash read layer.
-//!
-//! Coreboot splits SPI flash into a controller driver (full-duplex bursts
-//! with chip-select handling, cf. `spi-generic.c`) and a NOR framing layer
-//! (opcodes, addressing, vendor quirks, cf. `spi_flash.c`). This module is
-//! the framing layer: it issues Read (0x03) / Fast Read (0x0B) commands over
-//! any [`SpiBus`](embedded_hal::spi::SpiBus) controller and presents the chip
-//! as a read-only [`BlockDevice`], which plugs into `BlockDeviceMedia` for
-//! stage loading without touching the platform boot code.
-//!
-//! Only reads are implemented: the SRAM bootblock never writes flash.
-//! Erase/write, 4-byte addressing, SFDP and vendor quirks are follow-ups;
-//! `rflasher-core` is the opcode/quirk reference when they are needed.
+//! Read-only SPI NOR flash framing layer over `embedded_hal::spi::SpiBus`.
 
 use core::cell::RefCell;
 
@@ -36,15 +24,11 @@ pub const NOR_FAST_READ_THRESHOLD_HZ: u32 = 25_000_000;
 /// Largest flash reachable with 3-byte addressing (16 MiB).
 pub const NOR_MAX_3BYTE_SIZE: u32 = 0x0100_0000;
 
-/// Controller failure, shared by the sunxi [`SpiBus`] implementations so
-/// this layer can map errors without knowing the controller type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SunxiSpiError {
-    /// Hardware did not complete the transfer in time.
     Timeout,
-    /// FIFO overrun/underrun or other controller protocol error.
     Hardware,
-    /// A single transfer exceeded the FIFO depth.
+    /// Single transfer exceeded the controller FIFO depth.
     TooLong,
 }
 
@@ -62,23 +46,12 @@ fn service_error(error: SunxiSpiError) -> ServiceError {
     }
 }
 
-/// Controller capability reporting whether the bus clock requires Fast Read.
-///
-/// Implemented by the sunxi [`SpiBus`] controllers; lets [`SpiNorFlash`]
-/// take its framing flag from the controller instead of trusting the caller
-/// to pair it correctly (plain Read above ~25 MHz clocks in garbage).
+/// Reports whether the achieved SPI bus clock requires Fast Read (plain Read
+/// above ~25 MHz clocks in garbage).
 pub trait SpiClockReport: SpiBus<u8> {
-    /// Whether the achieved bus clock exceeds [`NOR_FAST_READ_THRESHOLD_HZ`].
     fn fast_read(&self) -> bool;
 }
 
-/// Read-only SPI NOR flash on any [`SpiBus`] controller.
-///
-/// Commands are framed in a stack buffer and executed with a single
-/// `transfer_in_place`: the command bytes clock out while the data bytes
-/// clock in, so the controller stays a dumb full-duplex burst engine with
-/// no NOR knowledge. Large reads are split into FIFO-sized chunks, each
-/// with its own chip-select assertion.
 pub struct SpiNorFlash<B> {
     bus: RefCell<B>,
     size: u32,
@@ -86,10 +59,8 @@ pub struct SpiNorFlash<B> {
 }
 
 impl<B> SpiNorFlash<B> {
-    /// Wrap an initialized controller. `fast_read` must match the bus
-    /// clock (see [`NOR_FAST_READ_THRESHOLD_HZ`]); prefer
-    /// [`from_controller`](Self::from_controller), which takes the flag
-    /// from the controller's own clock report.
+    /// `fast_read` must match the bus clock (see [`NOR_FAST_READ_THRESHOLD_HZ`]);
+    /// prefer [`from_controller`](Self::from_controller).
     #[must_use]
     pub fn new(bus: B, size: u32, fast_read: bool) -> Self {
         Self {
@@ -99,8 +70,6 @@ impl<B> SpiNorFlash<B> {
         }
     }
 
-    /// Wrap an initialized controller, taking the Fast Read flag from its
-    /// reported bus clock. This is the safe constructor for platform flows.
     #[must_use]
     pub fn from_controller(bus: B, size: u32) -> Self
     where
@@ -110,14 +79,11 @@ impl<B> SpiNorFlash<B> {
         Self::new(bus, size, fast_read)
     }
 
-    /// Command overhead: opcode + 3 address bytes (+ dummy for fast read).
     const fn cmd_len(&self) -> usize {
         if self.fast_read { 5 } else { 4 }
     }
 
-    /// Read the JEDEC ID and reject absent/broken flash (all-zero/all-FF).
-    /// Logs the ID for board bringup; size stays board-configured (RDID
-    /// alone does not encode capacity — that needs SFDP).
+    /// Read the JEDEC ID and reject absent/broken flash (all-00 / all-FF).
     pub fn probe(&self) -> Result<[u8; 3], ServiceError>
     where
         B: SpiBus<u8, Error = SunxiSpiError>,
@@ -160,7 +126,6 @@ impl<B> SpiNorFlash<B> {
         Ok(id)
     }
 
-    /// Single NOR read command, up to FIFO capacity minus the overhead.
     fn read_chunk(&self, addr: u32, buf: &mut [u8]) -> Result<usize, ServiceError>
     where
         B: SpiBus<u8, Error = SunxiSpiError>,
@@ -215,8 +180,6 @@ impl<B> SpiNorFlash<B> {
 // across execution contexts. Send-ness follows the owned controller.
 unsafe impl<B: Send> Sync for SpiNorFlash<B> {}
 
-/// Bound to [`SunxiSpiError`] so timeout diagnostics survive as
-/// [`ServiceError::Timeout`] instead of collapsing into `HardwareError`.
 impl<B> BlockDevice for SpiNorFlash<B>
 where
     B: SpiBus<u8, Error = SunxiSpiError> + Send,
@@ -225,7 +188,6 @@ where
         if offset >= self.size as u64 {
             return Err(ServiceError::InvalidParam);
         }
-        // Clamp to the flash end; offset < size (u32) so this fits in u32.
         let read_len = buf.len().min((self.size as u64 - offset) as usize);
         let mut pos = 0;
         let mut addr = offset as u32;
@@ -258,7 +220,6 @@ mod tests {
     use super::*;
     use embedded_hal::spi::{ErrorKind, ErrorType};
 
-    /// In-memory NOR: backing store answers Read/RDID commands.
     struct MockBus {
         backing: [u8; 256],
         transfers: usize,
@@ -316,7 +277,6 @@ mod tests {
                     let addr = (u32::from(words[1]) << 16)
                         | (u32::from(words[2]) << 8)
                         | u32::from(words[3]);
-                    // Wipe the command echo like real full-duplex RX would.
                     words[..cmd_len].fill(0);
                     let data_len = words.len() - cmd_len;
                     for (i, slot) in words[cmd_len..].iter_mut().enumerate() {
@@ -339,7 +299,6 @@ mod tests {
         let flash = SpiNorFlash::new(MockBus::new(), 256, false);
         let mut buf = [0u8; 100];
         assert_eq!(flash.read(0, &mut buf), Ok(100));
-        // 60 + 40 data bytes per 64-byte transfer.
         assert_eq!(flash.bus.borrow().transfers, 2);
         let mut expect = [0u8; 100];
         for (i, slot) in expect.iter_mut().enumerate() {

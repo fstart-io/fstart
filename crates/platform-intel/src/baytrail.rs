@@ -1,9 +1,3 @@
-//! Bay Trail SoC platform: the board's policy built into the north and
-//! south cluster configurations the fixed Intel flow binds.
-//!
-//! The SoC integrates the CPU, so unlike the legacy chipset pairs there is
-//! no CPU-package parameter: Silvermont is the CPU.
-
 pub use fstart_driver_intel::baytrail::devices::gfx::{GfxConfig, PanelPipe};
 pub use fstart_driver_intel::baytrail::devices::lpe::{CodecClock, LpeConfig};
 pub use fstart_driver_intel::baytrail::devices::pcie::PcieConfig;
@@ -18,8 +12,6 @@ pub use fstart_driver_intel::baytrail::punit::VrPs2;
 pub use fstart_driver_intel::baytrail::{NorthConfig, SouthConfig};
 pub use fstart_driver_intel::southbridge::pirq::PirqRouting;
 
-/// Board policy for a Bay Trail SoC (coreboot's `soc/intel/baytrail`
-/// chip config and the devicetree's function switches).
 #[derive(Debug, Clone, Copy)]
 pub struct BaytrailConfig {
     north: NorthConfig,
@@ -43,7 +35,6 @@ impl BaytrailConfig {
         self
     }
 
-    /// Where raminit finds the SPD.
     #[must_use]
     pub const fn spd(mut self, spd: SpdSource) -> Self {
         self.north.spd = spd;
@@ -80,7 +71,6 @@ impl BaytrailConfig {
         self
     }
 
-    /// Turn several south cluster functions off.
     #[must_use]
     pub const fn disable_all<const N: usize>(mut self, functions: [Function; N]) -> Self {
         let mut i = 0;
@@ -199,7 +189,6 @@ impl Default for BaytrailConfig {
     }
 }
 
-/// Built Bay Trail policy: the cluster configs the fixed flow binds.
 #[derive(Debug, Clone, Copy)]
 pub struct BaytrailPlatform {
     pub north: NorthConfig,
@@ -207,11 +196,8 @@ pub struct BaytrailPlatform {
     pub max_cpus: u16,
 }
 
-/// The Bay Trail SoC.
 pub struct Baytrail;
 
-/// The Bay Trail devices boards attach to, from the names the drivers give
-/// them.
 impl fstart_acpi::PcNamespace for Baytrail {
     const LPC: fstart_acpi::AcpiPath = fstart_driver_intel::namespace::lpc::<
         fstart_driver_intel::baytrail::BaytrailNorth,

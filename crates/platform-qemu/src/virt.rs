@@ -1,12 +1,10 @@
-//! Shared QEMU virt policy and fixed-flow helpers.
-
 use fstart_core::description::Range;
 use fstart_core::{DigestAlgorithm, SecurityConfig, SignatureAlgorithm};
 use fstart_pci::PciRole::Window;
 use fstart_pci::{PciEcamError, PciRoot, PciRootInfo};
 
 pub const QEMU_RISCV64_ECAM_BASE: u64 = 0x3000_0000;
-/// Generic ECAM host description used by QEMU's architecture machines.
+
 #[derive(Debug, Clone, Copy)]
 pub struct QemuPciRootConfig {
     pub ecam_base: u64,
@@ -52,7 +50,6 @@ impl QemuPciRootConfig {
 }
 
 impl QemuPciRootConfig {
-    /// The root bridge's fixed identity.
     pub fn root_info(&self) -> PciRootInfo {
         PciRootInfo {
             segment: 0,
@@ -77,11 +74,8 @@ impl QemuPciRootConfig {
     }
 }
 
-/// One QEMU `virt` machine: where its RAM and PCI root are, and what its
-/// payload is told.
 #[derive(Debug, Clone, Copy)]
 pub struct QemuVirtConfig {
-    /// Log prefix, such as `qemu-riscv64`.
     pub name: &'static str,
     pub ram_base: u64,
     pub bootargs: &'static str,
@@ -89,7 +83,6 @@ pub struct QemuVirtConfig {
     /// Where QEMU leaves the DTB when the boot register carries none: the
     /// base of RAM for Arm `-bios` boots. RISC-V always passes it in `a1`.
     pub dtb_fallback: u64,
-    /// Device MMIO a UEFI payload maps.
     pub mmio: &'static [Range],
 }
 
@@ -161,7 +154,6 @@ pub fn qemu_virt_security_config() -> SecurityConfig {
     }
 }
 
-/// Enumerate one generic QEMU ECAM root and allocate its device resources.
 #[cfg(all(
     feature = "stage",
     any(
@@ -182,7 +174,6 @@ pub(crate) fn enumerate_pci(
     Ok(pci)
 }
 
-/// The RISC-V virt machine's NS16550.
 pub const QEMU_RISCV64_UART_BASE: u64 = 0x1000_0000;
 
 /// RISC-V virt device MMIO a UEFI payload maps: the UART, CLINT, PLIC and
@@ -193,7 +184,5 @@ pub const QEMU_RISCV64_MMIO: [Range; 4] = [
     Range::new(0x0c00_0000, 0x0400_0000),
     Range::new(0x4000_0000, 0x4000_0000),
 ];
-/// The AArch64 virt machine's PL011.
 pub const QEMU_AARCH64_UART_BASE: u64 = 0x0900_0000;
-/// The ARMv7 virt machine's PL011.
 pub const QEMU_ARMV7_UART_BASE: u64 = 0x0900_0000;

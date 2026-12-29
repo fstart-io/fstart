@@ -1,15 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Turin on the shared boot flow (`soc::Init` and `flow::Soc`).
-//!
-//! | POST | Step |
-//! |---|---|
-//! | 20 | PSP tOS wait, DF4 topology, MMIO and I/O routes, FCH |
-//! | 38 | MPIO link training |
-//! | 3a | Retained Kunlun USB, NBIO IOHC/NBIF/IOAPIC/IOMMU/PSP BAR |
-//! | 50 | MP init (x2APIC, Zen 5 AP launch) |
-//! | 58 | SMM, PSP SmmInfo and optional EINJ |
-//! | 60 | PCI enumeration, legacy VGA, INTx routing |
-//! | 70 | SMU features, ACPI and SMBIOS |
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -57,7 +46,6 @@ fn step<V: Variant>(code: u8, name: &str) {
     fstart_log::info!("{}: [{:#x}] {}", V::NAME, code, name);
 }
 
-/// The handles of the Turin flow.
 pub struct Hw {
     pub fch: Native<Tsc>,
     pub clock: Tsc,
@@ -65,8 +53,6 @@ pub struct Hw {
     pub ecam_segments: u8,
 }
 
-/// Per-root-bridge NBIO state gathered during chipset init and consumed by
-/// INTx routing and ACPI table generation.
 pub(super) struct Root {
     pub socket: u8,
     pub segment: u16,
@@ -77,11 +63,9 @@ pub(super) struct Root {
     pub rb: u8,
 }
 
-/// The plan of the Brh DF4.5 fabric: up to 16 root bridges, 32 MMIO and 16 I/O pairs.
 pub(super) type BrhPlan =
     plan::Plan<16, { df::brh::MMIO_PAIRS as usize }, { df::brh::IO_PAIRS as usize }>;
 
-/// What the Turin silicon steps hand from phase to phase.
 pub struct State {
     pub(super) sockets: u8,
     roots: heapless::Vec<df::brh::Root, 16>,
@@ -98,8 +82,6 @@ pub struct State {
     pub(super) einj: Option<rs::Einj>,
 }
 
-/// Wait for the PSP's tOS to set `READY` on Brh's SMN C2P mailbox before
-/// DF, MPIO, or MP init begins.
 #[inline]
 fn wait_for_tos(timer: &Tsc) -> Result<(), &'static str> {
     // SAFETY: single-socket Brh's primary root is on bus zero; BSP owns SMN.
@@ -290,7 +272,6 @@ impl<V: Variant> Init for Brh<V> {
     type Cpu = Fam17hCpu<Self, cpu::Threads>;
     type State = State;
 
-    /// Retain the ABL's live aligned ECAM (below or above 4 GiB) and eSPI setup.
     fn enter(_: &Config, msr: &NativeMsr) -> Entered<Self> {
         let ecam = msr.reg(MMIO_CFG_BASE);
         let base = ecam.read(MmioCfgBase::ADDRESS) << MmioCfgBase::ADDRESS.shift;
@@ -831,9 +812,6 @@ impl<V: Variant> Init for Brh<V> {
         psp::boot::lock(psp, &ctx.clock).map_err(|(name, _)| name)
     }
 
-    /// The memory training for the ABL of the next boot
-    /// ([`crate::restore`]): this boot got here on it. Then the PSP's
-    /// ReadyToBoot.
     fn boot_done(ctx: &Ctx<'_, Self>, state: &mut State) -> Result<(), &'static str> {
         if let Some(apob) = ctx.memory.apob {
             let fch = &ctx.hw.fch;
@@ -849,7 +827,6 @@ impl<V: Variant> Init for Brh<V> {
     }
 }
 
-/// The booted flash half, with Turin's EFS.
 #[inline]
 fn booted() -> crate::media::Booted {
     let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;

@@ -1,9 +1,3 @@
-//! What the ACPI tables of the SP3 generations differ in from the other
-//! AMD SoCs' ([`crate::acpi`]), and the tables only SP3 has: the PCCT with
-//! `_CPC` for the SMU-served CPPC of Rome and Milan ([`crate::iod::cppc`]) and EINJ,
-//! restricted correctable-memory injection through the native SMM backend
-//! ([`einj`]). Not built (OS-first): HEST/BERT/ERST, CRAT/CDIT.
-
 use crate::sp3::silicon::Generation;
 use fstart_acpi::fadt::{Flags, PmProfile};
 use fstart_acpi::platform::{ResetReg, X86Fadt, x86::IAPC_LEGACY_DEVICES};
@@ -14,7 +8,6 @@ use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, Wake, prt};
 
 pub mod einj;
 
-/// The FCH's UARTs, I2C controllers and GPIO as the FCH tasks left them.
 pub use fstart_driver_amd::fch::aml::FchAcpi;
 
 /// The donor FADT flags (pins `fadt-flags-*`): 0x305AD on Naples and Rome,
@@ -109,7 +102,6 @@ pub fn ivrs_devices(
     }
 }
 
-/// What the tables of `generation` differ in.
 pub const fn of(generation: Generation) -> &'static SocAcpi {
     match generation {
         Generation::Naples => &const { soc(Generation::Naples) },

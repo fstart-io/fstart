@@ -255,7 +255,6 @@ impl PowerPolicy {
     }
 }
 
-/// `(enable, value)` of an optional width.
 fn width(w: Option<u8>) -> (u8, u8) {
     w.map_or((0, 0), |w| (1, w))
 }
@@ -268,7 +267,6 @@ pub(super) fn cppc_map(ids: &[u16]) -> (U16, [U16; 256]) {
 }
 
 impl RomePpTable {
-    /// Build the table from `p` and the socket's thread APIC IDs.
     pub fn new(p: &PowerPolicy, cppc_apic_ids: &[u16]) -> Self {
         let mut t = Self::new_zeroed();
         (t.limits, t.platform) = p.limits();
@@ -282,7 +280,6 @@ impl RomePpTable {
 }
 
 impl MilanPpTable {
-    /// Build the table from `p` and the socket's thread APIC IDs.
     pub fn new(p: &PowerPolicy, cppc_apic_ids: &[u16]) -> Self {
         let mut t = Self::new_zeroed();
         (t.limits, t.platform) = p.limits();

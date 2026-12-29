@@ -6,7 +6,6 @@
 
 extern crate alloc;
 
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 mod smm;
 pub mod wiring;

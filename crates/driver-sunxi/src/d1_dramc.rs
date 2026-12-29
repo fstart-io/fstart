@@ -2,30 +2,12 @@
     clippy::identity_op,
     reason = "`x << 0` keeps the field positions readable"
 )]
-//! Allwinner D1/T113 (sun20i) DRAM controller driver.
-//!
-//! Performs full DDR3 DRAM initialization: PLL_DDR0 setup, PHY training,
-//! ZQ calibration, MBUS master configuration, eye delay compensation,
-//! address/command remapping, and optional auto-detection of rank/width/size.
-//!
-//! Ported from U-Boot `drivers/ram/sunxi/dram_sun20i_d1.c` (DDR3 paths).
-//!
-//! Memory-mapped regions:
-//! - CCU:  `0x0200_1000` (PLL_DDR0, DRAM clocks, MBUS)
-//! - MCTL COM:  `0x0310_2000` (memory controller configuration)
-//! - MCTL PHY:  `0x0310_3000` (PHY training, timing, ZQ)
-//! - SYS_CFG:   `0x0300_0150` (DRAM LDO voltage)
-//! - SID:       `0x0300_6000` (eFuse for AC remapping / LDO cal)
-//! - DRAM physical base: `0x4000_0000`
+//! Allwinner D1/T113 (sun20i) DDR3 DRAM controller driver (U-Boot `dram_sun20i_d1.c`).
 
 use fstart_arch::udelay;
 use fstart_core::description::Range;
 use fstart_core::services::{MemoryInit, ServiceError};
 use fstart_log::{info, warn};
-
-// ---------------------------------------------------------------------------
-// Register base addresses
-// ---------------------------------------------------------------------------
 
 const CCU_BASE: usize = 0x0200_1000;
 const MCTL_COM_BASE: usize = 0x0310_2000;
@@ -38,19 +20,11 @@ const SYS_CFG_250: usize = 0x0701_0254;
 const SYS_CFG_250_2: usize = 0x0701_0250;
 const DRAM_BASE: usize = 0x4000_0000;
 
-// ---------------------------------------------------------------------------
-// CCU registers (clock/PLL control)
-// ---------------------------------------------------------------------------
-
 const CCU_PLL_CPU_CTRL: usize = CCU_BASE + 0x0;
 const CCU_PLL_DDR0_CTRL: usize = CCU_BASE + 0x10;
 const CCU_MBUS_CLK: usize = CCU_BASE + 0x540;
 const CCU_DRAM_CLK: usize = CCU_BASE + 0x800;
 const CCU_DRAM_BGR: usize = CCU_BASE + 0x80C;
-
-// ---------------------------------------------------------------------------
-// MCTL_COM registers (memory controller common)
-// ---------------------------------------------------------------------------
 
 const MC_WORK_MODE: usize = MCTL_COM_BASE;
 const MC_WORK_MODE2: usize = MCTL_COM_BASE + 0x4;
@@ -64,10 +38,6 @@ const AC_REMAP0: usize = MCTL_COM_BASE + 0x500;
 const AC_REMAP1: usize = MCTL_COM_BASE + 0x504;
 const AC_REMAP2: usize = MCTL_COM_BASE + 0x508;
 const AC_REMAP3: usize = MCTL_COM_BASE + 0x50C;
-
-// ---------------------------------------------------------------------------
-// MCTL_PHY registers (PHY control)
-// ---------------------------------------------------------------------------
 
 /// PHY Init Register
 const PIR: usize = MCTL_PHY_BASE;
@@ -123,10 +93,6 @@ const DX1DM: usize = MCTL_PHY_BASE + 0x3BC;
 const DX1GCR0: usize = MCTL_PHY_BASE + 0x3C4;
 const DX1GSR0: usize = MCTL_PHY_BASE + 0x3C8;
 
-// ---------------------------------------------------------------------------
-// Bit flags
-// ---------------------------------------------------------------------------
-
 const PLL_EN: u32 = 1 << 31;
 const PLL_LDO_EN: u32 = 1 << 30;
 const PLL_LOCK_EN: u32 = 1 << 29;
@@ -136,25 +102,10 @@ const PGSR0_IDONE: u32 = 1 << 0;
 const PGSR0_DQSGE: u32 = 1 << 22;
 const PGSR0_ZQERR: u32 = 1 << 20;
 
-// ---------------------------------------------------------------------------
-// DRAM type constants
-// ---------------------------------------------------------------------------
-
 const DRAM_TYPE_DDR3: u32 = 3;
-
-// ---------------------------------------------------------------------------
-// Poll timeout
-// ---------------------------------------------------------------------------
-
-/// Maximum iterations for MMIO poll loops before giving up.
 const POLL_TIMEOUT: u32 = 100_000;
 
-// ---------------------------------------------------------------------------
-// AC remapping tables (from U-Boot dram_sun20i_d1.c)
-// ---------------------------------------------------------------------------
-
-/// AC remapping table entries, indexed by eFuse value.
-/// Table 0 = no remapping. Tables 1-7 are die-specific.
+/// AC remapping table entries, indexed by eFuse value (0 = no remapping, 1..=7 die-specific).
 static AC_REMAP_TABLES: [[u8; 22]; 8] = [
     // [0] = no remapping
     [
@@ -190,20 +141,12 @@ static AC_REMAP_TABLES: [[u8; 22]; 8] = [
     ],
 ];
 
-// ---------------------------------------------------------------------------
-// Helper: nanoseconds to DRAM clock ticks
-// ---------------------------------------------------------------------------
-
 /// Convert nanoseconds to controller clock ticks (DRAM_CLK / 2 MHz).
 #[inline]
 fn ns_to_t(ns: u32, dram_clk: u32) -> u32 {
     let ctrl_freq = dram_clk / 2;
     (ctrl_freq * ns).div_ceil(1000)
 }
-
-// ---------------------------------------------------------------------------
-// MMIO helpers (barrier-aware via fstart_mmio)
-// ---------------------------------------------------------------------------
 
 #[inline(always)]
 fn read32(addr: usize) -> u32 {
@@ -219,41 +162,22 @@ fn write32(addr: usize, val: u32) {
     unsafe { fstart_core::mmio::write32(addr as *mut u32, val) }
 }
 
-/// Set bits in an MMIO register (read-modify-write).
-///
-/// Safe wrapper around barrier-aware `read32`/`write32`; the caller is
-/// responsible for passing a valid MMIO address.
 #[inline(always)]
 fn setbits(addr: usize, bits: u32) {
     write32(addr, read32(addr) | bits);
 }
 
-/// Clear bits in an MMIO register (read-modify-write).
-///
-/// Safe wrapper around barrier-aware `read32`/`write32`; the caller is
-/// responsible for passing a valid MMIO address.
 #[inline(always)]
 fn clrbits(addr: usize, bits: u32) {
     write32(addr, read32(addr) & !bits);
 }
 
-/// Clear and set bits in an MMIO register (read-modify-write).
-///
-/// Safe wrapper around barrier-aware `read32`/`write32`; the caller is
-/// responsible for passing a valid MMIO address.
 #[inline(always)]
 fn clrsetbits(addr: usize, clear: u32, set: u32) {
     write32(addr, (read32(addr) & !clear) | set);
 }
 
-/// Read-modify-write with poll: clears `clear` bits, sets `set` bits,
-/// then spins until the register reads back the written value.
-/// Used for MC_WORK_MODE changes where the controller needs time to reconfigure.
-///
-/// Returns `true` on success, `false` on timeout.
-///
-/// Safe wrapper around barrier-aware `read32`/`write32`; the caller is
-/// responsible for passing a valid MMIO address.
+/// RMW and poll until readback matches (MC_WORK_MODE needs time to reconfigure).
 #[inline(always)]
 fn clrsetbits_poll(addr: usize, clear: u32, set: u32) -> bool {
     let val = (read32(addr) & !clear) | set;
@@ -261,8 +185,6 @@ fn clrsetbits_poll(addr: usize, clear: u32, set: u32) -> bool {
     poll_reg(addr, !0, val)
 }
 
-/// Poll a register until `(read32(addr) & mask) == expected`, with timeout.
-/// Returns `true` on success, `false` on timeout.
 #[inline(always)]
 fn poll_reg(addr: usize, mask: u32, expected: u32) -> bool {
     for _ in 0..POLL_TIMEOUT {
@@ -274,24 +196,14 @@ fn poll_reg(addr: usize, mask: u32, expected: u32) -> bool {
     false
 }
 
-// ---------------------------------------------------------------------------
-// Configuration types
-// ---------------------------------------------------------------------------
-
-/// Typed configuration for the D1/T113 DRAM controller.
-///
-/// Parameters from U-Boot defconfig (MangoPi MQ-R / Lichee RV defaults).
 #[derive(Debug, Clone, Copy)]
 pub struct D1DramcConfig {
     /// DRAM clock frequency in MHz (e.g., 792).
     pub dram_clk: u32,
     /// DRAM type: 2=DDR2, 3=DDR3, 6=LPDDR2, 7=LPDDR3.
     pub dram_type: u32,
-    /// ZQ impedance calibration value.
     pub dram_zq: u32,
-    /// ODT enable (0 or 1).
     pub dram_odt_en: u32,
-    /// Mode register 1 value.
     pub dram_mr1: u32,
     /// TPR11: eye delay compensation (byte lane 0/1, DQS/DM).
     pub dram_tpr11: u32,
@@ -301,18 +213,15 @@ pub struct D1DramcConfig {
     pub dram_tpr13: u32,
 }
 
-/// Runtime DRAM configuration — mutated during auto-scan.
 #[derive(Clone, Copy)]
 struct DramConfig {
     /// Geometry: page_size[3:0], row[7:4], bank[12], rank[15:12] per rank.
     dram_para1: u32,
     /// Rank info: bits [12]=dual_rank_different, [15:12]=second_rank, [31:16]=size_mb.
     dram_para2: u32,
-    /// Control bitfield.
     dram_tpr13: u32,
 }
 
-/// Allwinner D1/T113 DRAM controller driver.
 pub struct D1Dramc {
     config: D1DramcConfig,
 }
@@ -321,12 +230,7 @@ pub struct D1Dramc {
 unsafe impl Send for D1Dramc {}
 unsafe impl Sync for D1Dramc {}
 
-// ---------------------------------------------------------------------------
-// DRAM initialization implementation
-// ---------------------------------------------------------------------------
-
 impl D1Dramc {
-    /// Set DRAM LDO voltage.
     fn dram_voltage_set(&self) {
         let vol: u32 = match self.config.dram_type {
             2 => 47, // DDR2: 1.8V
@@ -338,7 +242,6 @@ impl D1Dramc {
         self.sid_read_ldob_cal();
     }
 
-    /// Adjust LDO voltage from SID eFuse calibration.
     fn sid_read_ldob_cal(&self) {
         let reg = (read32(SID_BASE + 0x1C) & 0xFF00) >> 8;
         if reg == 0 {
@@ -359,7 +262,6 @@ impl D1Dramc {
         }
     }
 
-    /// ZQ pad setup (internal vs external ZQ).
     fn zq_init(&self, tpr13: u32) {
         if tpr13 & (1 << 16) != 0 {
             // Internal ZQ only
@@ -379,12 +281,10 @@ impl D1Dramc {
         }
     }
 
-    /// Set PLL_DDR0 clock.
-    ///
-    /// PLL_DDR = 24MHz * n, DRAM controller = PLL_DDR / 2.
+    /// PLL_DDR = 24 MHz * n, DRAM controller = PLL_DDR / 2.
     fn ccu_set_pll_ddr_clk(&self, config: &DramConfig) -> u32 {
         let clk = if config.dram_tpr13 & (1 << 6) != 0 {
-            0 // tpr9 override — not used in typical configs
+            0
         } else {
             self.config.dram_clk
         };
@@ -392,21 +292,19 @@ impl D1Dramc {
         let n = (clk * 2) / 24;
 
         let mut val = read32(CCU_PLL_DDR0_CTRL);
-        val &= !0x0007_FF03; // clear dividers
-        val |= (n - 1) << 8; // set N factor
-        val |= PLL_EN | PLL_LDO_EN; // enable PLL + LDO
-        write32(CCU_PLL_DDR0_CTRL, val | PLL_LOCK_EN); // + lock enable
+        val &= !0x0007_FF03;
+        val |= (n - 1) << 8;
+        val |= PLL_EN | PLL_LDO_EN;
+        write32(CCU_PLL_DDR0_CTRL, val | PLL_LOCK_EN);
 
-        // Wait for PLL lock
         if !poll_reg(CCU_PLL_DDR0_CTRL, PLL_LOCK_STATUS, PLL_LOCK_STATUS) {
             warn!("D1 DRAMC: PLL_DDR0 lock timeout");
         }
         udelay(20);
 
-        // Enable PLL output
         setbits(CCU_PLL_CPU_CTRL, PLL_OUT_EN);
 
-        // Configure DRAM clock: source=DDR PLL, N=1, M=1, gate=on
+        // DRAM clock: source=DDR PLL, N=1, M=1, gate=on.
         let mut val = read32(CCU_DRAM_CLK);
         val &= !0x0300_0303;
         val |= PLL_EN;
@@ -415,56 +313,41 @@ impl D1Dramc {
         n * 24
     }
 
-    /// Disable all DRAM masters (MBUS).
     fn dram_disable_all_master(&self) {
         write32(MAER0, 0);
         write32(MAER1, 0);
         write32(MAER2, 0);
     }
 
-    /// Enable all DRAM masters (MBUS).
     fn dram_enable_all_master(&self) {
         write32(MAER0, 0xFFFF_FFFF);
         write32(MAER1, 0xFF);
         write32(MAER2, 0xFFFF);
     }
 
-    /// System-level clock and reset init for DRAM.
     fn mctl_sys_init(&self, config: &DramConfig) {
-        // Assert MBUS reset
         clrbits(CCU_MBUS_CLK, 1 << 30);
-
-        // Turn off DRAM clock gate, assert DRAM reset
         clrbits(CCU_DRAM_BGR, 0x0001_0001);
         clrsetbits(CCU_DRAM_CLK, PLL_EN | PLL_LDO_EN, PLL_OUT_EN);
         udelay(10);
 
-        // Set PLL_DDR0 clock
         self.ccu_set_pll_ddr_clk(config);
         udelay(100);
         self.dram_disable_all_master();
 
-        // Release DRAM reset
         setbits(CCU_DRAM_BGR, 1 << 16);
-
-        // Release MBUS reset, enable DRAM clock source
         setbits(CCU_MBUS_CLK, 1 << 30);
         setbits(CCU_DRAM_CLK, PLL_LDO_EN);
         udelay(5);
 
-        // Turn on DRAM clock gate
         setbits(CCU_DRAM_BGR, 1 << 0);
-
-        // Turn DRAM clock gate on, trigger update
         setbits(CCU_DRAM_CLK, PLL_EN | PLL_OUT_EN);
         udelay(5);
 
-        // mCTL clock enable
         write32(PHY_CLK_EN, 0x8000);
         udelay(10);
     }
 
-    /// Set Vref and ZQ PHY configuration.
     fn mctl_vrefzq_init(&self, config: &DramConfig) {
         if config.dram_tpr13 & (1 << 17) != 0 {
             return;
@@ -478,7 +361,6 @@ impl D1Dramc {
         }
     }
 
-    /// Configure DRAM type, width, rank, bank, row, and column.
     fn mctl_com_init(&self, config: &DramConfig) {
         clrsetbits(MC_R1, 0x3F00, 0x2000);
 
@@ -538,7 +420,6 @@ impl D1Dramc {
         }
     }
 
-    /// Apply address/command remapping from SID eFuse.
     fn mctl_phy_ac_remapping(&self, config: &DramConfig) {
         if self.config.dram_type != 2 && self.config.dram_type != DRAM_TYPE_DDR3 {
             return;
@@ -608,11 +489,9 @@ impl D1Dramc {
         write32(AC_REMAP0, val);
     }
 
-    /// Program DDR3 timing parameters.
     fn mctl_set_timing_params(&self) {
         let clk = self.config.dram_clk;
 
-        // DDR3 timing for clk <= 800 MHz
         let trfc = ns_to_t(350, clk);
         let trefi = ns_to_t(7800, clk) / 32 + 1;
         let twtr = ns_to_t(8, clk) + 2;
@@ -671,14 +550,12 @@ impl D1Dramc {
 
         let mr1 = self.config.dram_mr1;
 
-        // Write mode registers
         write32(MR0, mr0);
         write32(MR1, mr1);
         write32(MR2, mr2);
         write32(MR3, 0);
         write32(DTCR, (self.config.dram_odt_en >> 4) & 0x3);
 
-        // DRAMTMG0-5
         write32(
             DRAMTMG0,
             (twtp << 24) | (tfaw << 16) | (trasmax << 8) | tras,
@@ -695,7 +572,6 @@ impl D1Dramc {
             (tcksrx << 24) | (tcksrx << 16) | (tckesr << 8) | tcke,
         );
 
-        // Dual rank timing
         let drk = if clk < 800 {
             0xF000_6610u32
         } else {
@@ -703,22 +579,18 @@ impl D1Dramc {
         };
         clrsetbits(DRAMTMG8, 0xF000_FFFF, drk);
 
-        // PITMG0: phy interface timing
         write32(
             PITMG0,
             (0x2 << 24) | (t_rdata_en << 16) | (1 << 8) | wr_latency,
         );
 
-        // PTR3 / PTR4: initialization timers
         write32(PTR3, tdinit0 | (tdinit1 << 20));
         write32(PTR4, tdinit2 | (tdinit3 << 20));
 
-        // Refresh timing
         write32(RFSHTMG, (trefi << 16) | trfc);
         write32(RFSHTMG1, (trefi << 15) & 0x0FFF_0000);
     }
 
-    /// Eye delay compensation from tpr10/tpr11/tpr12.
     fn eye_delay_compensation(&self) {
         let tpr11 = self.config.dram_tpr11;
         let tpr12 = self.config.dram_tpr12;
@@ -758,14 +630,10 @@ impl D1Dramc {
         udelay(1);
     }
 
-    /// PHY initialization and training.
     fn mctl_channel_init(&self, config: &DramConfig) -> bool {
         let dqs_gating_mode = (config.dram_tpr13 & 0xC) >> 2;
 
-        // Set DDR clock to half of CPU clock
         clrsetbits(MC_CLKDIV, 0xFFF, (self.config.dram_clk / 2) - 1);
-
-        // MRCTRL0
         clrsetbits(DSGCR, 0xF00, 0x300);
 
         let dx_val = if self.config.dram_odt_en != 0 {
@@ -774,14 +642,12 @@ impl D1Dramc {
             1 << 5
         };
 
-        // DX0GCR0
         if self.config.dram_clk > 672 {
             clrsetbits(DX0GCR0, 0xF63E, dx_val);
         } else {
             clrsetbits(DX0GCR0, 0xF03E, dx_val);
         }
 
-        // DX1GCR0
         if self.config.dram_clk > 672 {
             setbits(DX0GCR0, 0x400);
             clrsetbits(DX1GCR0, 0xF63E, dx_val);
@@ -793,7 +659,6 @@ impl D1Dramc {
 
         self.eye_delay_compensation();
 
-        // DQS gating mode setup
         if dqs_gating_mode == 1 {
             clrsetbits(DSGCR, 0xC0, 0);
             clrbits(DXCCR, 0x107);
@@ -808,7 +673,6 @@ impl D1Dramc {
             setbits(DSGCR, 0xC0);
         }
 
-        // Set controller configuration
         clrsetbits(
             DTCR0,
             0x0FFF_FFFF,
@@ -824,16 +688,13 @@ impl D1Dramc {
             udelay(10);
         }
 
-        // ZQ config
         clrsetbits(
             ZQ0CR,
             0x03FF_FFFF,
             (self.config.dram_zq & 0x00FF_FFFF) | (1 << 25),
         );
 
-        // PHY initialization sequence
         if dqs_gating_mode == 1 {
-            // Gating mode: two-phase init
             write32(PIR, 0x53); // PHY reset + PLL init + z-cal + GO
             if !poll_reg(PGSR0, PGSR0_IDONE, PGSR0_IDONE) {
                 warn!("D1 DRAMC: PHY init phase-1 timeout");
@@ -846,7 +707,6 @@ impl D1Dramc {
                 write32(PIR, 0x520);
             }
         } else if read32(RTC_STATUS) & (1 << 16) == 0 {
-            // Normal mode
             if self.config.dram_type == DRAM_TYPE_DDR3 {
                 write32(PIR, 0x1F2); // Full init + DRAM reset
             } else {
@@ -856,11 +716,9 @@ impl D1Dramc {
             write32(PIR, 0x62); // PHY reset + d-cal + z-cal
         }
 
-        // GO
         setbits(PIR, 0x1);
         udelay(10);
 
-        // Wait for IDONE
         if !poll_reg(PGSR0, PGSR0_IDONE, PGSR0_IDONE) {
             warn!("D1 DRAMC: PHY init IDONE timeout");
         }
@@ -891,17 +749,14 @@ impl D1Dramc {
             }
         }
 
-        // Check for ZQ calibration error
         if read32(PGSR0) & PGSR0_ZQERR != 0 {
             return false;
         }
 
-        // Wait for controller status 'normal'
         if !poll_reg(STATR, 0x1, 0x1) {
             warn!("D1 DRAMC: controller normal-status timeout");
         }
 
-        // Refresh sequence
         setbits(RFSHCTL3, 1 << 31);
         udelay(10);
         clrbits(RFSHCTL3, 1 << 31);
@@ -918,7 +773,6 @@ impl D1Dramc {
         true
     }
 
-    /// Full DRAM controller init: clocks -> vref -> config -> remap -> timing -> PHY.
     fn mctl_core_init(&self, config: &DramConfig) -> bool {
         self.mctl_sys_init(config);
         self.mctl_vrefzq_init(config);
@@ -1115,12 +969,9 @@ impl D1Dramc {
         }
     }
 
-    /// Post-initialization configuration: power management, PGCR0 tuning,
-    /// ZQ trigger, VT/DSGCR settings, and master enable.
     fn post_init_config(&self, config: &DramConfig, mem_size: u32) {
-        let _ = mem_size; // Currently unused, reserved for future size-dependent config.
+        let _ = mem_size;
 
-        // Post-init: auto self-refresh control
         if config.dram_tpr13 & (1 << 30) != 0 {
             write32(PWRCTL, 0x1000_0200);
             write32(PWRTMG, 0x40A);
@@ -1130,7 +981,6 @@ impl D1Dramc {
             clrbits(PGCR1, 0x1);
         }
 
-        // PGCR0 tuning
         if config.dram_tpr13 & (1 << 9) != 0 {
             clrsetbits(PGCR0, 0xF000, 0x5000);
         } else if self.config.dram_type != 6 {
@@ -1153,7 +1003,6 @@ impl D1Dramc {
         self.dram_enable_all_master();
     }
 
-    /// Top-level DRAM initialization entry point.
     fn init_dram(&self) -> u32 {
         let mut config = DramConfig {
             dram_para1: 0x0000_10D2,
@@ -1161,20 +1010,15 @@ impl D1Dramc {
             dram_tpr13: self.config.dram_tpr13,
         };
 
-        // ZQ setup
         self.zq_init(config.dram_tpr13);
-
-        // Set DRAM voltage
         self.dram_voltage_set();
 
-        // Auto-scan if tpr13 bit 0 is clear
+        // Auto-scan when tpr13 bit 0 is clear.
         if config.dram_tpr13 & 1 == 0 {
-            // Auto scan rank/width
             if config.dram_tpr13 & (1 << 14) == 0 && !self.auto_scan_dram_config(&mut config) {
                 return 0;
             }
 
-            // Auto scan DRAM size
             if !self.mctl_core_init(&config) {
                 return 0;
             }
@@ -1182,12 +1026,10 @@ impl D1Dramc {
             self.auto_scan_dram_size(&mut config);
         }
 
-        // Final DRAM init with detected/configured geometry
         if !self.mctl_core_init(&config) {
             return 0;
         }
 
-        // Get DRAM size
         let mem_size = if config.dram_para2 & (1 << 31) != 0 {
             (config.dram_para2 >> 16) & !0x8000
         } else {
@@ -1203,7 +1045,6 @@ impl D1Dramc {
 }
 
 impl D1Dramc {
-    /// Construct the DRAM controller driver from its board policy.
     #[must_use]
     pub const fn new_from_config(config: &D1DramcConfig) -> Self {
         Self { config: *config }
@@ -1214,7 +1055,6 @@ impl MemoryInit for D1Dramc {
     type Input<'a> = ();
     type Output = Range;
 
-    /// Run full DDR3 init; fails when training fails or finds no memory.
     fn bring_up(&mut self, (): ()) -> Result<Range, ServiceError> {
         let mem_mb = self.init_dram();
         if mem_mb == 0 {

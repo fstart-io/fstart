@@ -1,16 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMN, the indirect register network of every AMD SoC since Family
-//! 17h: typed register descriptors
-//! ([`SmnReg`]) and the space that resolves them to tock registers
-//! ([`Smn`]). The index/data pair is exclusively owned by the BSP during
-//! silicon init.
-//!
-//! Every die has its own SMN space, reached through D0F0 0xb8/0xbc of the
-//! die's root bus. Single-die parts (Raven/Picasso) use bus 0.
-//!
-//! ```ignore
-//! smn.reg(IOAPIC_BASE_LO).write(IoapicBase::ADDRESS.val(base >> 8) + IoapicBase::ENABLE::SET);
-//! ```
+//! AMD SMN indirect register access via D0F0 0xb8/0xbc.
 use crate::table;
 use core::marker::PhantomData;
 use fstart_core::indexed::Indexed;
@@ -68,14 +57,11 @@ pub const SMN_DATA: u16 = 0xbc;
 pub const SMN_INDEX_0: u16 = 0x60;
 pub const SMN_INDEX_5: u16 = 0xe0;
 
-/// An SMN address (dword aligned for register accesses).
 pub type SmnAddr = u32;
 
-/// An SMN register of a die as a tock register.
 pub type SmnRegister<'a, P, R> = Indexed<ConfigRegister<&'a P>, ConfigRegister<&'a P>, R>;
 
-/// 00.0 of `bus` ([`fstart_pci::address`]: no panic path, which an SMM
-/// image reaching SMN may not link).
+/// Uses `fstart_pci::address` to avoid panic paths in SMM images.
 const fn host_bridge(segment: u16, bus: u8) -> PciAddress {
     fstart_pci::address(segment, bus, 0)
 }
@@ -119,15 +105,12 @@ impl<P: ConfigRegionAccess> Smn<P> {
             root: host_bridge(root.segment(), root.bus()),
         }
     }
-    /// The root bus whose host bridge carries the accesses.
     pub fn bus(&self) -> u8 {
         self.root.bus()
     }
-    /// The PCI segment of [`Self::bus`].
     pub fn segment(&self) -> u16 {
         self.root.segment()
     }
-    /// The host bridge (`segment:bus:00.0`) that carries the accesses.
     pub fn root(&self) -> PciAddress {
         self.root
     }
@@ -141,8 +124,6 @@ impl<P: ConfigRegionAccess> Smn<P> {
         };
         Indexed::new(index, data, reg.address)
     }
-    /// The dword at `address`, for the vendor tables that name registers
-    /// by address only.
     pub fn read32(&self, address: SmnAddr) -> u32 {
         // SAFETY: the constructor's contract covers the index/data pair.
         unsafe {
@@ -157,7 +138,6 @@ impl<P: ConfigRegionAccess> Smn<P> {
             self.pci.write(self.root, SMN_DATA, value)
         }
     }
-    /// Clear `clear`, then set `set`.
     pub fn modify32(&self, address: SmnAddr, clear: u32, set: u32) {
         self.write32(address, (self.read32(address) & !clear) | set)
     }
@@ -216,9 +196,6 @@ impl<S: SmnAccess + ?Sized> SmnAccess for &S {
     }
 }
 
-// ---- Vendor register tables ([`crate::table`]) ----
-
-/// A vendor SMN table record.
 pub type Reg = table::Record<SmnReg, u32>;
 pub const fn rmw(address: u32, clear: u32, set: u32) -> Reg {
     table::rmw(SmnReg::new(address), clear, set)
@@ -226,26 +203,20 @@ pub const fn rmw(address: u32, clear: u32, set: u32) -> Reg {
 pub const fn write(address: u32, value: u32) -> Reg {
     table::write(SmnReg::new(address), value)
 }
-/// `SMN[address] = SMN[from]`
 pub const fn copy(address: u32, from: u32) -> Reg {
     table::copy(SmnReg::new(address), SmnReg::new(from))
 }
-/// Apply a vendor SMN table in order.
 pub fn apply(smn: &Smn<impl ConfigRegionAccess>, records: impl IntoIterator<Item = Reg>) {
     table::apply(records, |reg| smn.reg(reg));
 }
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
-    //! An SMN space for tests, behind the D0F0 index/data pair as the
-    //! hardware has it.
     extern crate std;
     use super::*;
     use core::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
-    /// SMN registers of one die; unset registers read as zero. `on_write`
-    /// models side effects (e.g. a mailbox answering).
     #[derive(Default)]
     pub struct SmnSpace {
         index: Cell<u32>,
@@ -268,8 +239,6 @@ pub mod testing {
             unsafe { Smn::new(self) }
         }
     }
-    /// A test model of an SMN space with side effects, behind the index/data
-    /// pair of [`SmnTest`].
     pub trait SmnModel {
         fn read(&mut self, address: u32) -> u32;
         fn write(&mut self, address: u32, value: u32);
@@ -332,7 +301,6 @@ pub mod testing {
 
 #[cfg(test)]
 pub(crate) mod model {
-    //! A config-space model with an SMN behind every host bridge, for tests.
     extern crate std;
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -342,9 +310,6 @@ pub(crate) mod model {
 
     use super::{SMN_DATA, SMN_INDEX};
 
-    /// Shared state: config dwords and SMN dwords per bus. Segment 0's
-    /// config space is `config`, the other segments' `segments`; the SMN
-    /// is per bus whatever the segment.
     #[derive(Default)]
     pub struct State {
         pub config: BTreeMap<(u8, u8, u8, u16), u32>,
@@ -354,7 +319,6 @@ pub(crate) mod model {
         pub log: std::vec::Vec<(u8, u32, u32)>,
     }
 
-    /// Cloneable handle on the model.
     #[derive(Clone, Default)]
     pub struct Model(pub Rc<RefCell<State>>);
 

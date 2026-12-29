@@ -17,7 +17,6 @@ use zerocopy::IntoBytes;
 /// high) before an injection changed them.
 type SavedNbio = (u8, [u32; 3]);
 
-/// Injections a boot may attempt.
 const MAX_ATTEMPTS: u8 = 4;
 
 #[derive(Clone, Copy)]
@@ -125,7 +124,6 @@ pub unsafe fn init(
     }
 }
 
-/// Close the operation and restore what its injection changed.
 unsafe fn end(
     saved_nbio: Option<SavedNbio>,
     mailbox: &Mailbox<impl C2pTransport>,

@@ -1,4 +1,3 @@
-//! Cold and cached task schedules and CAR-owned cache payload.
 use super::{
     ber_margin::LimitParam,
     centering::{Eye, EyeMargins},
@@ -81,8 +80,6 @@ impl BootState {
         })
     }
 }
-/// Inputs to the native algorithm. PEG, PCH USB routing and SPD strap
-/// decoding are consumed by the platform, not the DDR3 controller.
 pub struct Board<'a> {
     pub config: Config,
     pub reservations: Reservations,
@@ -136,7 +133,6 @@ impl Board<'_> {
         h.finalize().into()
     }
 }
-/// Physical channel, physical slot, SPD EEPROM byte.
 pub type Spds = [[[u8; 256]; 2]; 2];
 #[repr(C)]
 #[derive(IntoBytes, Immutable, KnownLayout)]
@@ -186,7 +182,6 @@ impl Frame {
         Some((c, ModeRegisters(mrs), &input[regs_off..]))
     }
 }
-/// Named eye margin slots so stages cannot overwrite another stage's eye.
 pub(super) struct Margins {
     pub(super) wr_t: EyeMargins,
     pub(super) rd_t: EyeMargins,
@@ -227,7 +222,6 @@ impl Workspace {
 }
 pub struct Initialized<'a> {
     pub mode: BootMode,
-    /// DRAM was in self-refresh on entry but this schedule reset it.
     pub memory_lost: bool,
     pub map: MemoryMap,
     pub clock: Clock,

@@ -1,44 +1,19 @@
-//! Per-thread topology: APIC ID layout and the table scope predicates
-//! (CCX_SP3 §3.1, §3.6).
-//!
-//! The APIC IDs are assigned by the PSP/ABL before reset release; this code
-//! only decodes them. The layouts are those of the PPRs (54945 §2.1.12.2.1.3
-//! for Naples; the CPUID Fn0000_000B shifts of 55803/55898 for Rome and
-//! Milan) and of the donors' CRAT/SRAT helpers:
-//!
-//! | | SMT | no SMT |
-//! |---|---|---|
-//! | Naples | `socket<<6 \| die<<4 \| ccx<<3 \| core<<1 \| thread` | `socket<<6 \| die<<4 \| ccx<<3 \| core` |
-//! | Rome | `socket<<7 \| ccd<<4 \| ccx<<3 \| core<<1 \| thread` | `socket<<6 \| ccd<<3 \| ccx<<2 \| core` |
-//! | Milan | `socket<<7 \| ccd<<4 \| core<<1 \| thread` | `socket<<6 \| ccd<<3 \| core` |
-//!
-//! Matisse and Vermeer match Rome and Milan in the low APIC-ID fields;
-//! AM4 has one socket and up to two CCDs. Vermeer's second CCD starts at
-//! APIC ID 0x10 with SMT, though the PEI scope-3 mask is socket-wide.
-//!
-//! IDs are 32-bit (x2APIC wide, CPUID Fn8000_001E_EAX) even though SP3 never
-//! exceeds 0xff: a 2P 64-core part uses 0xff, the xAPIC broadcast ID, which
-//! is why it needs x2APIC.
+//! Per-thread APIC ID topology and table scope predicates (CCX_SP3 §3.1, §3.6; PPR 54945/55803/55898).
 
 use crate::cpu::Silicon;
 
-/// The table scopes of the AGESA engine. Only `Thread`, `Core` and
-/// `Complex` carry records on SP3; the dispatcher stops at the first scope
+/// Table scopes in AGESA dispatch order; execution stops at the first scope
 /// whose predicate fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scope {
-    /// 0: every thread.
     Thread,
-    /// 1: the first thread of a core.
     Core,
-    /// 2: the first thread of an L3 complex (CCX; on Milan the CCD).
+    /// First thread of an L3 complex (CCX; on Milan, the CCD).
     Complex,
-    /// 3: the first thread of a die (Naples) or CCD (Rome); Milan's engine
-    /// uses the socket mask here.
+    /// First thread of a die (Naples) or CCD (Rome); Milan's engine uses
+    /// the socket mask here.
     Die,
-    /// 4: the first thread of a socket.
     Socket,
-    /// 5: the BSP.
     Bsp,
 }
 
@@ -53,14 +28,12 @@ pub struct Location {
     pub thread: u8,
 }
 
-/// The APIC ID layout of a generation with or without SMT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApicLayout {
     pub generation: Silicon,
     pub smt: bool,
 }
 
-/// Field widths from the least significant bit up.
 struct Widths {
     thread: u32,
     core: u32,
@@ -116,18 +89,15 @@ impl ApicLayout {
         }
     }
 
-    /// Bit position of the socket field.
     pub const fn socket_shift(self) -> u32 {
         let w = self.widths();
         w.thread + w.core + w.pad + w.ccx + w.die
     }
 
-    /// Cores per L3 complex the layout has room for.
     pub const fn cores_per_complex(self) -> u32 {
         1 << self.widths().core
     }
 
-    /// Decode an APIC ID.
     pub const fn decode(self, apic_id: u32) -> Location {
         let w = self.widths();
         const fn field(v: u32, shift: u32, bits: u32) -> u8 {
@@ -148,7 +118,6 @@ impl ApicLayout {
         }
     }
 
-    /// Encode a location (inverse of [`decode`](Self::decode)).
     pub const fn encode(self, l: Location) -> u32 {
         let w = self.widths();
         let core = w.thread;
@@ -181,11 +150,9 @@ impl ApicLayout {
     }
 }
 
-/// The executing thread as the CCX code sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thread {
     pub layout: ApicLayout,
-    /// x2APIC-wide APIC ID.
     pub apic_id: u32,
     pub bsp: bool,
 }
@@ -205,7 +172,6 @@ impl Thread {
         Self::new(generation, ext_eax, (ext_ebx >> 8) & 0xff != 0, bsp)
     }
 
-    /// The executing thread on `generation`'s die.
     pub fn current<M: fstart_arch::x86::cpu::msr::MsrAccess + ?Sized>(
         generation: Silicon,
         cpu: &M,
@@ -233,7 +199,6 @@ impl Thread {
         self.layout.decode(self.apic_id)
     }
 
-    /// The scope predicate of the table engine.
     pub const fn in_scope(&self, scope: Scope) -> bool {
         match scope {
             Scope::Bsp => self.bsp,
@@ -244,7 +209,6 @@ impl Thread {
         }
     }
 
-    /// The first (or only) thread of its core: owner of core-wide MSRs.
     pub const fn primary(&self) -> bool {
         self.in_scope(Scope::Core)
     }
@@ -287,7 +251,6 @@ mod tests {
 
     #[test]
     fn complex_scope_is_the_first_thread_of_the_l3() {
-        // The engine's literal masks agree with the layouts.
         for (g, smt) in [Zp, Ssp, Gn]
             .into_iter()
             .flat_map(|g| [(g, true), (g, false)])

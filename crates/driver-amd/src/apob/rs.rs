@@ -1,16 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The RS (Genoa, Siena) APOB records that differ from Milan's. The
-//! container, the 9/9 memory map and the 9/13h NPS are Milan's: an RS APOB
-//! is read as [`super::Variant::Gn`]'s (version 5 and later; a hole type
-//! Milan does not define, such as RS's 11, 14 and 15, stays reserved).
-//!
-//! - [`core_map`]: 3/3 with twelve CCD slots of two complexes of eight
-//!   cores. The AP release addresses a thread by its logical slots (the
-//!   record positions) on its physical CCD, so both are kept.
-//! - [`memory`]: Genoa's 1/17h DDR5 SPD copies and 8/8 DIMM positions.
-//!
-//! Recovered from the S8040's ApobRsPei and its memory consumers; the
-//! S8040 and the Onyx boot with them.
+//! RS (Genoa, Siena) APOB 3/3 and 9/9 definitions (S8040 ApobRsPei).
 use super::{Apob, ApobError, topology};
 
 pub use super::ddr5 as memory;
@@ -19,7 +8,6 @@ pub use super::ddr5 as memory;
 /// `ReservedRasEinj`, `xUSL/Include/ApobCmn.h:429`; [`crate::psp::einj`]).
 pub const HOLE_RAS_EINJ: u32 = 15;
 
-/// CCD slots of the 3/3 record.
 pub const CCDS: usize = 12;
 const CCXS: usize = 2;
 const CORES: usize = 8;

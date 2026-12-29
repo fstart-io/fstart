@@ -73,7 +73,6 @@ register_structs! {
 }
 
 impl SunxiA20CcuRegs {
-    /// Return an MMC module-clock register.
     pub fn mmc_clk(&self, index: u8) -> &MmioReadWrite<u32, MMC_CLK::Register> {
         match index {
             0 => &self.mmc_clk0,
@@ -101,9 +100,6 @@ impl SunxiA20CcuRegs {
         24_000_000 * n * k / 2
     }
 }
-
-// H3/H2+ (sun8i) CCU register bitfield definitions
-// ===================================================================
 
 register_bitfields! [u32,
     /// H3 PLL_CPUX configuration (PLL1).
@@ -176,18 +172,8 @@ register_bitfields! [u32,
     ]
 ];
 
-// ===================================================================
-// H3/H2+ (sun8i) CCU register block
-// ===================================================================
-
 register_structs! {
-    /// Allwinner H3/H2+ CCU register block (sun6i family).
-    ///
-    /// Covers the subset of registers used by the CCU, DRAM, and MMC
-    /// drivers. The H3 has separate bus-reset registers (unlike the A20
-    /// which only has gate registers).
-    ///
-    /// Base address: `0x01C2_0000`.
+    /// Allwinner H3/H2+ CCU register block (base `0x01C2_0000`).
     pub SunxiH3CcuRegs {
         /// PLL_CPUX (CPU PLL) configuration.
         (0x000 => pub pll_cpux: MmioReadWrite<u32, H3_PLL_CPUX::Register>),
@@ -276,19 +262,16 @@ register_structs! {
 }
 
 impl SunxiH3CcuRegs {
-    /// Get a reference to the MMC module clock register by index (0-2).
     pub fn mmc_clk(&self, index: u8) -> &MmioReadWrite<u32, MMC_CLK::Register> {
         match index {
             0 => &self.mmc_clk0,
             1 => &self.mmc_clk1,
             2 => &self.mmc_clk2,
-            _ => &self.mmc_clk0, // unreachable in practice
+            _ => &self.mmc_clk0,
         }
     }
 
-    /// Read PLL6 (PERIPH0) frequency in Hz.
-    ///
-    /// PLL6 output = 24MHz * N * K / 2
+    /// PLL6 (PERIPH0) frequency in Hz (`24 MHz * N * K / 2`).
     pub fn pll6_freq(&self) -> u32 {
         use tock_registers::interfaces::Readable;
         let n = self.pll6_cfg.read(H3_PLL6_CFG::N) + 1;
@@ -296,10 +279,6 @@ impl SunxiH3CcuRegs {
         24_000_000 * n * k / 2
     }
 }
-
-// ===================================================================
-// D1/T113 (sun20i) CCU register bitfield definitions
-// ===================================================================
 
 register_bitfields! [u32,
     /// D1 PLL_CPUX configuration.
@@ -530,18 +509,8 @@ register_bitfields! [u32,
     ]
 ];
 
-// ===================================================================
-// D1/T113 (sun20i) CCU register block
-// ===================================================================
-
 register_structs! {
-    /// Allwinner D1/T113 CCU register block (NCAT2 generation).
-    ///
-    /// Covers the subset of registers used by the CCU, DRAM, and MMC
-    /// drivers. The D1 uses combined gate+reset registers (unlike H3
-    /// which has separate reset registers).
-    ///
-    /// Base address: `0x0200_1000`.
+    /// Allwinner D1/T113 CCU register block (base `0x0200_1000`).
     pub SunxiD1CcuRegs {
         /// PLL_CPUX configuration.
         (0x000 => pub pll_cpux: MmioReadWrite<u32, D1_PLL_CPUX::Register>),
@@ -591,20 +560,16 @@ register_structs! {
 }
 
 impl SunxiD1CcuRegs {
-    /// Get a reference to the MMC module clock register by index (0-2).
     pub fn mmc_clk(&self, index: u8) -> &MmioReadWrite<u32, D1_MMC_CLK::Register> {
         match index {
             0 => &self.mmc0_clk,
             1 => &self.mmc1_clk,
             2 => &self.mmc2_clk,
-            _ => &self.mmc0_clk, // unreachable in practice
+            _ => &self.mmc0_clk,
         }
     }
 
-    /// Read PLL_PERIPH0 frequency in Hz.
-    ///
-    /// PLL_PERIPH0 = 24MHz * N / P0 / 2
-    /// Default: N=100, P0=2 → 24*100/2/2 = 600 MHz
+    /// PLL_PERIPH0 frequency in Hz (`24 MHz * N / P0 / 2`).
     pub fn pll_periph0_freq(&self) -> u32 {
         use tock_registers::interfaces::Readable;
         let n = self.pll_periph0.read(D1_PLL_PERIPH0::N) + 1;

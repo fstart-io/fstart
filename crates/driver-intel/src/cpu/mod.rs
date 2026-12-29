@@ -1,5 +1,3 @@
-//! Legacy Intel CPU support shared by the GMCH northbridges.
-
 pub(crate) mod core2_aml;
 mod cstates;
 pub mod model_2065x_aml;

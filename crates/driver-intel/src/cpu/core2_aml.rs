@@ -1,11 +1,3 @@
-//! Intel Core/Core 2 processor power-management AML helpers.
-//!
-//! Mirrors coreboot's legacy Intel SpeedStep ACPI generator for Merom/Penryn
-//! systems used with GM965/GM45/i945-era northbridges: `_PCT`, `_PSD`, `_PSS`,
-//! and MWAIT `_CST` under ACPI0007 CPU devices, encoded by
-//! [`fstart_acpi::processor`]. The P-states come from the CPU architecture
-//! module's SpeedStep generator, which Penryn's EMTTM tables share.
-
 extern crate alloc;
 
 use super::{CState, Core2Cstates};
@@ -20,11 +12,6 @@ use fstart_acpi::processor::{
 use fstart_arch::x86::cpu::intel::speedstep::model_id;
 use fstart_arch::x86::cpu::intel::speedstep::{current_pstates, fsb_x3};
 
-/// Generate Core/Core 2 CPU power-management devices for the DSDT, with
-/// the board's MWAIT C-states.
-///
-/// Uses the same generic SpeedStep MSR probing as coreboot's
-/// `cpu/intel/speedstep` code. Penryn coordinates P-states in hardware.
 pub fn cpu_devices_aml(logical_cpus: usize, cstates: &Core2Cstates) -> Vec<u8> {
     let coordination = if model_id() == 0x1067 {
         Coordination::HwAll
@@ -34,7 +21,6 @@ pub fn cpu_devices_aml(logical_cpus: usize, cstates: &Core2Cstates) -> Vec<u8> {
     build_cpu_devices_aml(logical_cpus, Some(cstates), coordination)
 }
 
-/// Generate the Pineview CPU namespace (SpeedStep without board C-states).
 pub(crate) fn pineview_cpu_devices_aml(logical_cpus: usize) -> Vec<u8> {
     build_cpu_devices_aml(logical_cpus, None, Coordination::SwAny)
 }
@@ -55,8 +41,6 @@ fn mwait(state: &CState) -> PowerState {
     }
 }
 
-/// coreboot `write_cst_entries()`: a plain `_CST` package, or a method
-/// choosing the battery table when `\PWRS` reports no AC power.
 fn cst(cstates: &Core2Cstates) -> Vec<u8> {
     let ac: Vec<PowerState> = cstates.ac.iter().map(mwait).collect();
     if cstates.battery.is_empty() {
@@ -95,8 +79,6 @@ fn build_cpu_devices_aml(
             }
         })
         .collect();
-    // coreboot's acpigen_write_empty_PCT(): the OS uses the architectural
-    // IA32_PERF_CTL/STATUS.
     let ffh = GAS::new(
         AddressSpace::FunctionalFixedHardware,
         0,
@@ -132,7 +114,6 @@ fn build_cpu_devices_aml(
                 .expect("required CPU AML device exceeds length limit"),
         );
     }
-    // PPKG: the processors; CNOT(n): notify each of them.
     let paths: Vec<Path> = names.iter().map(|name| Path::new(name.as_str())).collect();
     let mut package = PackageBuilder::new();
     paths.iter().for_each(|path| package.add_element(path));
@@ -172,11 +153,9 @@ mod tests {
         ] {
             assert_eq!(count(&aml, name), 2, "{name:?}");
         }
-        // Two devices, PPKG and CNOT name both.
         assert_eq!(count(&aml, b"C001"), 3);
         assert_eq!(count(&aml, b"PPKG"), 1);
         assert_eq!(count(&aml, b"CNOT"), 1);
-        // A battery table turns _CST into a method choosing on \\PWRS.
         const BATTERY: Core2Cstates = Core2Cstates {
             ac: super::super::CORE2_MOBILE_CSTATES.ac,
             battery: super::super::CORE2_MOBILE_CSTATES.ac,
@@ -184,7 +163,6 @@ mod tests {
         let aml = cpu_devices_aml(2, &BATTERY);
         assert_eq!(count(&aml, b"_CST"), 2);
         assert_eq!(count(&aml, b"PWRS"), 2);
-        // Pineview: no C-states.
         let aml = pineview_cpu_devices_aml(2);
         assert_eq!(count(&aml, b"_CST"), 0);
         assert_eq!(count(&aml, b"_PSS"), 2);

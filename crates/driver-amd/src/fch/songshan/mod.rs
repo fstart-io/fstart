@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Songshan, the FCH of the RS I/O die (Genoa, Siena): what it does
-//! differently from the other FCHs. The registers it shares with them are
-//! the common ones of [`crate::fch`].
+//! Songshan FCH (RS I/O die: Genoa, Siena).
 pub mod uart;
 pub mod usb;
 
@@ -111,8 +109,6 @@ pub fn spread_spectrum(fch: &impl FchHw, enable: bool) -> Spread {
     }
 }
 
-/// What [`spread_spectrum`] left: whether the PLL spreads, and whether
-/// that changed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spread {
     pub on: bool,
@@ -212,11 +208,9 @@ mod tests {
 
     use super::{Spread, spread_spectrum};
     const MISC: u32 = crate::fch::acpimmio::MISC;
-    /// MISCx82 with the internal clock strap.
     fn internal_clock(hw: &crate::fch::model::TestFch) {
         hw.acpi.put(MISC + 0x82, 1, 0x02);
     }
-    /// The MISC writes, as `(offset, value)`.
     fn writes(hw: &crate::fch::model::TestFch) -> Vec<(u32, u32)> {
         hw.acpi
             .writes()
@@ -227,8 +221,6 @@ mod tests {
     const CHANGED: fn(bool) -> Spread = |on| Spread { on, changed: true };
     const KEPT: fn(bool) -> Spread = |on| Spread { on, changed: false };
 
-    /// An external clock is never spread: on is turned off, and off is
-    /// left as it is.
     #[test]
     fn spread_spectrum_never_spreads_an_external_clock() {
         let hw = fch();
@@ -246,7 +238,6 @@ mod tests {
         assert_eq!(off.timer.now(), 0);
     }
 
-    /// Already as wanted: nothing written, no stall.
     #[test]
     fn spread_spectrum_changes_only_what_differs() {
         let hw = fch();

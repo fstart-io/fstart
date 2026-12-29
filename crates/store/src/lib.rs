@@ -1,19 +1,4 @@
-//! Firmware store: tagged, persistent firmware data in one RAM window.
-//!
-//! Like coreboot's CBMEM, the store keeps data that outlives a stage —
-//! S3 stage caches, the memory-training record, ACPI and SMBIOS tables,
-//! timestamps — as ID-tagged entries in one platform-chosen window. The
-//! platform picks the window base; the used size is decided at boot and
-//! the platform hands everything above it back to the OS.
-//!
-//! The wire format is the Arm Firmware Handoff transfer list (TL, spec
-//! v1.0, version 1), the format TF-A, OP-TEE and U-Boot use, so later
-//! stages built on those projects can read it. fstart entries use tags
-//! from the spec's non-standard range (see [`tag`]). The checksum is not
-//! used: entries such as the timestamp table are updated in place.
-//!
-//! Allocation only appends. Entries are addressed by their offset from
-//! the list base, which [`Store::relocate`] preserves.
+//! Firmware store backed by an Arm Firmware Handoff transfer list (spec v1.0, v1).
 
 #![no_std]
 
@@ -24,13 +9,9 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 #[cfg(test)]
 mod tests;
 
-/// TL header signature.
 pub const SIGNATURE: u32 = 0x4a0f_b10b;
-/// TL format version written and accepted.
 pub const VERSION: u8 = 1;
-/// TL header size, also the offset of the first entry.
 pub const HEADER_SIZE: usize = 0x18;
-/// Transfer entry header size.
 pub const ENTRY_HEADER_SIZE: usize = 8;
 /// Entries start at multiples of this.
 const GRANULE: usize = 8;
@@ -91,13 +72,10 @@ impl Tag {
     }
 }
 
-/// fstart's entry tags, the counterpart of coreboot's `cbmem_id.h`.
 pub mod tag {
     use super::Tag;
 
-    /// Boot timestamp table.
     pub const TIMESTAMPS: Tag = Tag::vendor(0x000);
-    /// In-memory console log.
     pub const CONSOLE: Tag = Tag::vendor(0x001);
     /// S3 copy of the stored postcar body.
     pub const STAGE_CACHE_POSTCAR: Tag = Tag::vendor(0x002);
@@ -105,9 +83,7 @@ pub mod tag {
     pub const STAGE_CACHE_RAMSTAGE: Tag = Tag::vendor(0x003);
     /// Memory-training record awaiting its flash commit.
     pub const TRAINING: Tag = Tag::vendor(0x004);
-    /// ACPI tables, starting with the RSDP.
     pub const ACPI: Tag = Tag::vendor(0x005);
-    /// SMBIOS entry point and structure table.
     pub const SMBIOS: Tag = Tag::vendor(0x006);
     /// Raminit's installed-DRAM inventory for SMBIOS.
     pub const MEMORY_INFO: Tag = Tag::vendor(0x007);
@@ -127,12 +103,9 @@ pub mod tag {
     pub const MEMORY_HANDOFF: Tag = Tag::vendor(0x00e);
 }
 
-/// Location of one entry's data within its store. Wire arithmetic stays at
-/// `u32`; conversion to `usize` is lossless on every supported target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     tag: Tag,
-    /// Data offset from the list base.
     offset: u32,
     size: u32,
 }
@@ -142,7 +115,6 @@ impl Entry {
         self.tag
     }
 
-    /// Data size in bytes.
     pub const fn len(&self) -> usize {
         self.size as usize
     }
@@ -151,7 +123,6 @@ impl Entry {
         self.size == 0
     }
 
-    /// End of this entry's footprint, which is where the next entry starts.
     fn end(&self) -> Option<u32> {
         self.size
             .checked_next_multiple_of(GRANULE as u32)
@@ -161,21 +132,14 @@ impl Entry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// The base breaks the requested or recorded alignment.
     Misaligned,
-    /// The window cannot hold the list or its recorded maximum.
     TooSmall,
-    /// No valid transfer list at this base.
     Invalid,
-    /// The entry does not fit below the maximum size.
     Full,
-    /// Only the last entry can be resized.
     NotLast,
-    /// Void or out-of-range tag.
     BadTag,
 }
 
-/// A transfer list in firmware-owned memory.
 pub struct Store {
     base: NonNull<u8>,
 }
@@ -272,28 +236,22 @@ impl Store {
         Ok(store)
     }
 
-    /// Physical address of the list header.
     pub fn base(&self) -> usize {
         self.base.as_ptr() as usize
     }
 
-    /// Bytes in use, header included.
     pub fn used(&self) -> usize {
         self.header().used_size.get() as usize
     }
 
-    /// Size the list may grow to.
     pub fn max_size(&self) -> usize {
         self.header().max_size.get() as usize
     }
 
-    /// Address of an entry's data.
     pub fn address(&self, entry: &Entry) -> usize {
         self.base() + entry.offset as usize
     }
 
-    /// An entry's data.
-    ///
     /// # Safety
     ///
     /// The entry belongs to this list and nothing else accesses its data
@@ -329,7 +287,6 @@ impl Store {
         })
     }
 
-    /// First entry with `tag`.
     pub fn find(&self, tag: Tag) -> Option<Entry> {
         self.entries().find(|entry| entry.tag == tag)
     }
@@ -376,7 +333,6 @@ impl Store {
         Ok(entry)
     }
 
-    /// Grow or shrink the last entry to `size` bytes.
     pub fn resize_last(&mut self, entry: Entry, size: usize) -> Result<Entry, Error> {
         let header_offset = entry
             .offset
@@ -480,8 +436,6 @@ impl Store {
         self.write(0, header);
     }
 
-    /// The entry whose header starts at `offset`, if it lies within the
-    /// used size.
     fn entry_at(&self, offset: usize) -> Option<Entry> {
         let used = self.used();
         if !offset.is_multiple_of(GRANULE) || offset.checked_add(ENTRY_HEADER_SIZE)? > used {

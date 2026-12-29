@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The ACPI and SMBIOS tables of an RS SoC, gathered for the shared
-//! builders ([`crate::acpi`], [`crate::smbios`]): an IOS per root bridge
-//! with its IOAPIC and IOMMU, the threads, the DRAM of the APOB's memory
-//! map.
 extern crate alloc;
 
 use super::init::State;
@@ -16,7 +12,6 @@ use fstart_pci::PciEcam;
 
 pub use super::acpi::{FCH_IOAPIC_ID, ioapic_id};
 
-/// Build the ACPI tables; returns the RSDP.
 pub fn acpi<V: Variant>(
     ctx: &Ctx<'_, Rs<V>>,
     silicon: &Silicon<Rs<V>>,
@@ -90,7 +85,6 @@ pub fn acpi<V: Variant>(
         .collect();
     // SAFETY: the BSP, reading the architectural C-state MSRs.
     let msr = unsafe { fstart_arch::x86::cpu::msr::NativeMsr::new() };
-    // The FCH's UARTs, I2C and GPIO controllers as they were left.
     let fch = &ctx.hw.fch;
     let mut sb_aml = fstart_driver_amd::fch::aml::FchAcpi::read(fch.mmio(), fch.io())
         .sb_aml()
@@ -127,7 +121,6 @@ pub fn acpi<V: Variant>(
             tables: &silicon.tables,
             abl: &abl,
         },
-        // Direct ACPI mode: no SMI command port.
         None,
         ctx.board,
         board,
@@ -137,9 +130,6 @@ pub fn acpi<V: Variant>(
     .ok()
 }
 
-/// The NUMA domains of the threads (in MP order: the BSP, then the APs in
-/// release order) and of the RAM; `None`, and no SRAT, if the APOB's NPS
-/// or the DF's DRAM map doesn't give them.
 fn numa<V: Variant>(
     ctx: &Ctx<'_, Rs<V>>,
     state: &State,
@@ -182,7 +172,6 @@ fn numa<V: Variant>(
     .ok()
 }
 
-/// Build the SMBIOS tables; returns their entry point's address.
 pub fn smbios<V: Variant>(
     ctx: &Ctx<'_, Rs<V>>,
     silicon: &Silicon<Rs<V>>,
@@ -238,8 +227,6 @@ pub fn smbios<V: Variant>(
             let core = (apic_id & ((1u32 << socket_shift) - 1)) >> u32::from(smt);
             (socket, core)
         },
-        // The DDR5 SPD copies and positions of the RS APOB, of the board's
-        // channels.
         || {
             let channels = ctx.config.memory_channels;
             let dimms = ctx

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! AMD Milan (EPYC 7003) in the SP3 socket: a GN I/O die and CCDs
-//! ([`crate::iod`]).
 
-/// The GN die.
 pub enum Gn {}
 
 impl crate::iod::Variant for Gn {
@@ -12,5 +9,4 @@ impl crate::iod::Variant for Gn {
     const SIGNATURES: &'static [u32] = &[0x00a0_0f00, 0x00a0_0f10];
 }
 
-/// The Milan SoC.
 pub type Milan = crate::iod::Iod<Gn>;

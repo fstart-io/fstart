@@ -1,11 +1,3 @@
-//! Persistent display-output state modeled after libgfxinit `Update_Outputs`.
-//!
-//! The state object keeps the currently active pipe/output configuration and
-//! hotplug wait flags separate from board policy.  The legacy `init()` entry
-//! uses a temporary state for backwards compatibility, while chipset drivers
-//! that need repeated display updates can retain [`GmaDisplayState`] and call
-//! [`GmaDisplayState::update_outputs`].
-
 use crate::gma::config::OutputConfig;
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::SurfaceConfig;
@@ -24,16 +16,11 @@ const PIPE_COUNT: usize = 3;
 /// libgfxinit waits roughly 333ms between hotplug re-probes.
 pub const HPD_RECHECK_DELAY_US: u64 = 333_000;
 
-/// Current or requested configuration for one display pipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipeOutputConfig {
-    /// Pipe programmed for this output.
     pub pipe: Pipe,
-    /// Output port driven by the pipe.
     pub port: Port,
-    /// Active mode.
     pub mode: Mode,
-    /// Framebuffer surface used by the primary plane.
     pub surface: SurfaceConfig,
 }
 
@@ -47,35 +34,25 @@ impl PipeOutputConfig {
     }
 }
 
-/// Generation state that outlives one output, like libgfxinit's package
-/// state: the panel sequencer's timers and the split-PCH PLL use counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct GenerationState {
-    /// libgfxinit `Panel` state.
     pub panel: crate::gma::panel::PanelState,
-    /// Ironlake-generation PCH PLL allocation.
     pub dplls: crate::gma::generation::ironlake::DpllState,
 }
 
-/// Result of one `update_outputs` transition.
 #[derive(Debug, Clone, Copy)]
 pub struct UpdateOutputsResult {
-    /// First successfully enabled framebuffer, suitable for payload handoff.
     pub primary: Option<GmaInitResult>,
-    /// Number of outputs enabled by the transition.
     pub enabled_outputs: usize,
 }
 
-/// Persistent output state for repeated display updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmaDisplayState {
     current: [Option<PipeOutputConfig>; PIPE_COUNT],
     wait_for_hpd: [Option<Port>; MAX_PORTS],
     wait_for_hpd_deadline_us: [u64; MAX_PORTS],
     wait_for_hpd_len: usize,
-    /// Whether the one-time libgfxinit `Initialize` has run.
     clean: bool,
-    /// Generation state kept across updates.
     generation: GenerationState,
 }
 
@@ -93,7 +70,6 @@ const fn is_gen9<G: GenerationOps>() -> bool {
 }
 
 impl GmaDisplayState {
-    /// Create an empty display state.
     pub const fn new() -> Self {
         Self {
             current: [None; PIPE_COUNT],
@@ -108,12 +84,10 @@ impl GmaDisplayState {
         }
     }
 
-    /// Return the current config for a pipe.
     pub const fn current(&self, pipe: Pipe) -> Option<PipeOutputConfig> {
         self.current[PipeOutputConfig::pipe_index(pipe)]
     }
 
-    /// Return true when the state is waiting for a hotplug event before trying `port` again.
     pub const fn waits_for_hpd(&self, port: Port) -> bool {
         let mut index = 0usize;
         while index < self.wait_for_hpd_len {
@@ -127,7 +101,6 @@ impl GmaDisplayState {
         false
     }
 
-    /// Return the next scheduled hotplug re-probe deadline in microseconds.
     pub const fn next_hpd_poll_deadline_us(&self) -> Option<u64> {
         if self.wait_for_hpd_len == 0 {
             return None;
@@ -260,7 +233,6 @@ impl GmaDisplayState {
                 let mode = if is_gen9::<G>()
                     && let Some(mmio) = &gen9
                 {
-                    // The first EDID mode Gen9 can drive on this port.
                     let mode = crate::gma::choose_mode_where(resources, &candidate, |mode| {
                         skylake::supports_mode(mmio, *mode)
                             && (!matches!(port, Port::HdmiB | Port::HdmiC | Port::HdmiD)
@@ -759,7 +731,6 @@ impl GmaDisplayState {
     }
 }
 
-/// Whether the port sharing `sibling`'s pins has a readable EDID.
 fn sibling_has_edid(resources: &GmaResources, config: &GmaInitConfig<'_>, sibling: Port) -> bool {
     if crate::gma::validate_outputs(
         config.cpu,
@@ -792,7 +763,6 @@ fn full_update(current: PipeOutputConfig, new_config: PipeOutputConfig) -> bool 
         || current.surface != new_config.surface
 }
 
-/// Map a pipe array index back to a pipe.
 const fn pipe_from_index(index: usize) -> Result<Pipe, GmaError> {
     match index {
         0 => Ok(Pipe::A),
@@ -818,7 +788,6 @@ mod tests {
     use fstart_core::typed::mmio32;
 
     impl GmaDisplayState {
-        /// Plan with the executor of `config.cpu`'s own generation.
         fn resolve_for_cpu(
             &self,
             resources: &GmaResources,
@@ -879,8 +848,6 @@ mod tests {
 
     #[test]
     fn resolves_two_legacy_outputs_on_distinct_pipes() {
-        // libgfxinit `Scan_Ports`: probed outputs take the pipes in order;
-        // gen4 LVDS may use either pipe.
         for (first, second) in [(Port::Lvds, Port::Vga), (Port::Vga, Port::Lvds)] {
             let outputs = [
                 OutputConfig {
@@ -986,9 +953,7 @@ mod tests {
                 .map(|config| config.port)
                 .collect::<heapless::Vec<_, PIPE_COUNT>>()
         };
-        // Only one of DP2/HDMI2 has a display: DP2 and VGA light up.
         assert_eq!(ports(resolve(false)), [Port::DpB, Port::Vga]);
-        // Both have one: neither is driven.
         assert_eq!(ports(resolve(true)), [Port::Vga]);
     }
 
@@ -1077,8 +1042,6 @@ mod tests {
                 assert_eq!(output.surface, first.surface);
             }
             assert_eq!(planned[1].unwrap().mode, native_mode(1024, 768));
-            // Unimplemented backends remain explicit about scaling:
-            // successful common planning is not hardware enablement.
             if !legacy_cpu {
                 let expected = if cpu.is_haswell() {
                     Ok(())
@@ -1113,7 +1076,6 @@ mod tests {
             },
         ];
         let config = edid_config(Cpu::HaswellUlt, &outputs);
-        // DDI-A (Edp/DpA) has the internal panel's EDID; DDI-B (HdmiA/DpB) has only HDMI.
         let planned = GmaDisplayState::new()
             .resolve_for_cpu(
                 &resources(),
@@ -1148,7 +1110,6 @@ mod tests {
             Ok(())
         );
 
-        // If DDI-B's actual sibling (DpB) also reports an EDID, HdmiA is rejected.
         let conflicted = GmaDisplayState::new()
             .resolve_for_cpu(
                 &resources(),
@@ -1322,8 +1283,6 @@ mod tests {
 
     #[test]
     fn unscalable_vga_mirrors_the_panel_at_a_standard_timing() {
-        // i945 pipe A has no fitter: a larger VGA monitor runs the DMT
-        // timing of the panel's size instead of dropping the panel.
         let outputs = [
             OutputConfig {
                 port: Port::Vga,
@@ -1360,9 +1319,6 @@ mod tests {
 
     #[test]
     fn default_pipe_without_fitter_keeps_its_native_framebuffer() {
-        // Without a standard timing of the panel's size, coreboot's rule
-        // applies: the unscalable VGA pipe keeps its mode, and the panel,
-        // which would have to downscale, is dropped.
         let outputs = [
             OutputConfig {
                 port: Port::Vga,

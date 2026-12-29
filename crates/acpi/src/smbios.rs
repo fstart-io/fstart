@@ -1,46 +1,4 @@
-//! SMBIOS 3.0 table generation for fstart firmware.
-//!
-//! Writes SMBIOS structures directly to a target physical address.
-//! No heap allocation — uses a cursor-based writer over a bounded memory slice.
-//! The safe [`assemble_into`] API separates storage from its physical address.
-//!
-//! # Supported table types
-//!
-//! | Type | Name                        |
-//! |------|-----------------------------|
-//! | 0    | BIOS Information            |
-//! | 1    | System Information          |
-//! | 2    | Baseboard Information       |
-//! | 3    | System Enclosure            |
-//! | 4    | Processor Information       |
-//! | 7    | Cache Information           |
-//! | 9    | System Slots                |
-//! | 11   | OEM Strings                 |
-//! | 16   | Physical Memory Array       |
-//! | 17   | Memory Device               |
-//! | 19   | Memory Array Mapped Address |
-//! | 32   | System Boot Information     |
-//! | 41   | Onboard Devices Extended    |
-//! | 127  | End-of-Table                |
-//!
-//! # Usage
-//!
-//! A platform gathers its inventory with a [`Builder`], which writes the
-//! structures in a fixed order. The writer is for one-off tables:
-//!
-//! ```ignore
-//! let total = fstart_acpi::smbios::assemble_into(&mut storage, 0x10000090000, |w| {
-//!     w.add_bios_info(&BiosInfo {
-//!         vendor: "fstart",
-//!         version: "0.1.0",
-//!         release_date: "03/10/2026",
-//!         rom_size: 16 << 20,
-//!         uefi: true,
-//!     });
-//!     w.add_system_info("QEMU", "SBSA Reference", "1.0", None, None);
-//!     w.add_end_of_table();
-//! })?;
-//! ```
+//! SMBIOS 3.0 table generation without heap allocation.
 
 pub use fstart_core::smbios::{
     Attached, ChassisType, OnboardDevice, OnboardType, SlotUsage, SystemSlot,
@@ -60,16 +18,11 @@ mod package;
 #[cfg(feature = "x86")]
 pub use package::{LEGACY_ENTRY_POINT, Package, publish_legacy_entry_point};
 
-/// SMBIOS 3.0 64-bit entry point signature.
 const SM3_MAGIC: [u8; 5] = *b"_SM3_";
 
-/// Size of the SMBIOS 3.0 entry point structure (24 bytes).
-/// Size of an SMBIOS 3.x entry point (its address is not encoded within it).
 pub const ENTRY_POINT_SIZE: usize = 24;
 
-/// Maximum SMBIOS table area (64 KiB is generous for firmware).
 const MAX_TABLE_AREA: usize = 64 * 1024;
-/// Recommended storage for a complete entry point and structure table.
 pub const BUFFER_SIZE: usize = ENTRY_POINT_SIZE + MAX_TABLE_AREA;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,10 +31,6 @@ pub enum WriteError {
     AddressOverflow,
     TableTooLarge,
 }
-
-// ---------------------------------------------------------------------------
-// SMBIOS structure type constants
-// ---------------------------------------------------------------------------
 
 const TYPE_BIOS_INFO: u8 = 0;
 const TYPE_SYSTEM_INFO: u8 = 1;
@@ -99,14 +48,6 @@ const TYPE_IPMI_DEVICE: u8 = 38;
 const TYPE_ONBOARD_DEVICE: u8 = 41;
 const TYPE_END_OF_TABLE: u8 = 127;
 
-// ---------------------------------------------------------------------------
-// Static descriptors shared by board metadata and stage code
-// ---------------------------------------------------------------------------
-
-/// Static descriptor for SMBIOS table generation.
-///
-/// All strings are `&str` and slices so board crates can define a single
-/// const descriptor that is usable by both host metadata and no_std stage code.
 #[derive(Clone, Copy)]
 pub struct SmbiosIdentity<'a> {
     /// Type 0: BIOS vendor string.
@@ -324,14 +265,6 @@ const BIOS_EXT1_ACPI: u8 = 1 << 0;
 const BIOS_EXT2_TARGETED_CONTENT: u8 = 1 << 2;
 const BIOS_EXT2_UEFI: u8 = 1 << 3;
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Cap a `u16` to `u8`, returning `0xFF` if the value exceeds 255.
-///
-/// Used for SMBIOS fields that have a 1-byte "legacy" field with a separate
-/// 2-byte extended field for values > 255 (e.g., core count, thread count).
 fn cap_u8(val: u16) -> u8 {
     if val > 255 { 0xFF } else { val as u8 }
 }
@@ -348,25 +281,6 @@ fn string_indices<const N: usize>(strings: [&str; N]) -> [u8; N] {
         }
     })
 }
-
-// ---------------------------------------------------------------------------
-// Wire-format structures
-// ---------------------------------------------------------------------------
-//
-// Each structure's fixed formatted area is a `repr(C)` struct over zerocopy
-// little-endian integers, emitted with a single bounds-checked volatile
-// copy. All multi-byte fields use explicit `U16`/`U32`/`U64` (alignment 1),
-// so `repr(C)` has no padding by construction; the `size_of` assertions
-// keep the Length byte honest. Every historical length mismatch in this
-// file becomes a compile error instead of a corrupt table:
-//
-// - Type 2 omitted its trailing contained-count byte while declaring 0x0F,
-//   so parsers ate the first manufacturer string byte as a count.
-// - Type 17 wrote SMBIOS 3.3 extended-speed dwords while declaring the 3.2
-//   length 0x54, so parsers treated them as string data.
-//
-// Variable-length string sections are still appended by `SmbiosWriter`
-// after the fixed area (`write_string` / `end_strings`).
 
 /// 4-byte header shared by every SMBIOS structure.
 #[repr(C)]
@@ -677,36 +591,17 @@ struct RawEntryPoint {
 }
 const _: () = assert!(size_of::<RawEntryPoint>() == ENTRY_POINT_SIZE);
 
-// ---------------------------------------------------------------------------
-// Writer
-// ---------------------------------------------------------------------------
-
-/// Cursor-based writer that serializes SMBIOS structures into memory.
-///
-/// Tracks the current write position, handle counter, string count per
-/// structure, overflow status, and the handle of the most recently created
-/// physical memory array (for linking Type 17 → Type 16 → Type 19).
 pub struct SmbiosWriter<'a> {
-    /// The table area (after the entry point).
     buffer: &'a mut [u8],
-    /// Current write offset into `buffer`.
     offset: usize,
-    /// Maximum writable size.
     limit: usize,
-    /// Next handle to assign.
     next_handle: u16,
-    /// Handle of the most recent Type 16 (Physical Memory Array).
     last_phys_mem_array_handle: u16,
-    /// Number of strings written in the current structure.
-    ///
-    /// Reset by [`write_header`] and incremented by [`write_string`].
     string_count: u8,
-    /// Set to `true` if any write exceeds the buffer limit.
     overflow: bool,
 }
 
 impl<'a> SmbiosWriter<'a> {
-    /// A writer over the first `limit` bytes of `buffer`.
     fn new(buffer: &'a mut [u8], limit: usize) -> Self {
         let limit = limit.min(buffer.len());
         Self {
@@ -720,27 +615,20 @@ impl<'a> SmbiosWriter<'a> {
         }
     }
 
-    /// Current write position (bytes from table base).
     fn pos(&self) -> usize {
         self.offset
     }
 
-    /// Whether any write exceeded the buffer limit.
     fn has_overflow(&self) -> bool {
         self.overflow
     }
 
-    /// Allocate and return the next handle.
     fn alloc_handle(&mut self) -> u16 {
         let h = self.next_handle;
         self.next_handle += 1;
         h
     }
 
-    /// Copy raw bytes at the current position with a single bounds check.
-    ///
-    /// Tables live in OS-visible DRAM the CPU never reads back; stores
-    /// through the borrowed buffer outlive this writer, so they stay.
     fn write_raw(&mut self, bytes: &[u8]) {
         if self.offset + bytes.len() > self.limit {
             self.overflow = true;
@@ -750,16 +638,6 @@ impl<'a> SmbiosWriter<'a> {
         self.offset += bytes.len();
     }
 
-    // -----------------------------------------------------------------------
-    // Structure framing helpers
-    // -----------------------------------------------------------------------
-
-    /// Allocate a handle for a new structure and reset the string counter.
-    ///
-    /// Returns the header prefix plus the handle for cross-references; the
-    /// caller fills the remaining fields and passes the complete value to
-    /// [`emplace`]. The Length byte comes from `size_of`, so it cannot
-    /// drift from the fields.
     fn begin<T>(&mut self, ty: u8) -> (RawHeader, u16) {
         let handle = self.alloc_handle();
         self.string_count = 0;
@@ -773,40 +651,28 @@ impl<'a> SmbiosWriter<'a> {
         )
     }
 
-    /// Emit a complete wire-format structure with one bounds check.
     fn emplace<T: IntoBytes + Immutable>(&mut self, val: &T) {
         self.write_raw(val.as_bytes());
     }
 
-    /// Write a null-terminated string and return its 1-based string index.
-    ///
-    /// If the string is empty, writes nothing and returns 0 (meaning "no
-    /// string" in SMBIOS).  The string counter is automatically incremented
-    /// for non-empty strings.
     fn write_string(&mut self, s: &str) -> u8 {
         if s.is_empty() {
             return 0;
         }
         self.string_count += 1;
         self.write_raw(s.as_bytes());
-        self.write_raw(&[0]); // null terminator
+        self.write_raw(&[0]);
         self.string_count
     }
 
-    /// Terminate the string section with a final null byte.
-    ///
-    /// SMBIOS requires the string area to end with a double null.  If no
-    /// strings were written, two null bytes are needed (empty string section).
-    /// Uses the internally tracked `string_count`.
+    /// SMBIOS string sections end with a double NUL (two NULs when empty).
     fn end_strings(&mut self) {
         if self.string_count == 0 {
-            // No strings: need two null bytes to terminate.
             self.write_raw(&[0]);
         }
-        self.write_raw(&[0]); // second null (or first if no strings)
+        self.write_raw(&[0]);
     }
 
-    /// Write the strings of one structure in order and terminate the set.
     fn write_strings(&mut self, strings: &[&str]) {
         for string in strings {
             self.write_string(string);
@@ -907,11 +773,6 @@ impl<'a> SmbiosWriter<'a> {
         });
     }
 
-    // -----------------------------------------------------------------------
-    // Type 0: BIOS Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 0 (BIOS Information) structure.
     pub fn add_bios_info(&mut self, bios: &BiosInfo) {
         let [vendor, version, release_date] =
             string_indices([bios.vendor, bios.version, bios.release_date]);
@@ -942,11 +803,6 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(&[bios.vendor, bios.version, bios.release_date]);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 1: System Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 1 (System Information) structure.
     pub fn add_system_info(
         &mut self,
         manufacturer: &str,
@@ -973,12 +829,6 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(&strings);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 2: Baseboard Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 2 (Baseboard Information) structure inside the Type 3
-    /// enclosure `chassis`.
     pub fn add_baseboard_info(
         &mut self,
         manufacturer: &str,
@@ -1007,13 +857,7 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(&strings);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 3: System Enclosure
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 3 (System Enclosure / Chassis) structure.
-    ///
-    /// Returns the handle for the Type 2 chassis reference.
+    /// Returns the Type 3 handle for the Type 2 chassis reference.
     pub fn add_enclosure(
         &mut self,
         chassis_type: ChassisType,
@@ -1046,11 +890,7 @@ impl<'a> SmbiosWriter<'a> {
         handle
     }
 
-    // -----------------------------------------------------------------------
-    // Type 38: IPMI Device Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 38 (IPMI Device Information) structure (DSP0134 §7.39).
+    /// Type 38 (IPMI Device Information, DSP0134 §7.39).
     pub fn add_ipmi_device(&mut self, ipmi: &IpmiDeviceInfo) {
         let (header, _) = self.begin::<RawType38>(TYPE_IPMI_DEVICE);
         self.emplace(&RawType38 {
@@ -1066,22 +906,7 @@ impl<'a> SmbiosWriter<'a> {
         self.end_strings();
     }
 
-    // -----------------------------------------------------------------------
-    // Type 7: Cache Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 7 (Cache Information) structure.
-    ///
-    /// Returns the assigned handle for use in Type 4 (Processor) cache
-    /// handle fields (L1, L2, L3).
-    ///
-    /// # Arguments
-    ///
-    /// * `designation` — Cache socket designation (e.g., "L1 Data Cache").
-    /// * `level` — Cache level: 1, 2, or 3.
-    /// * `size_kb` — Cache size in KiB.
-    /// * `associativity` — SMBIOS associativity byte.
-    /// * `cache_type` — SMBIOS system cache type byte.
+    /// Returns the Type 7 handle for Type 4 cache handle fields.
     pub fn add_cache_info(
         &mut self,
         designation: &str,
@@ -1129,11 +954,6 @@ impl<'a> SmbiosWriter<'a> {
         handle
     }
 
-    // -----------------------------------------------------------------------
-    // Type 4: Processor Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 4 (Processor Information) structure.
     pub fn add_processor(&mut self, cpu: &ProcessorInfo) {
         let strings = [cpu.socket, cpu.manufacturer, cpu.version];
         let [socket, manufacturer, version] = string_indices(strings);
@@ -1219,11 +1039,7 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(&[slot.designation]);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 11: OEM Strings
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 11 (OEM Strings) structure. Empty strings are skipped.
+    /// Type 11 (OEM Strings). Empty strings are skipped.
     pub fn add_oem_strings(&mut self, strings: &[&str]) {
         let count = strings.iter().filter(|string| !string.is_empty()).count();
         let (header, _) = self.begin::<RawType11>(TYPE_OEM_STRINGS);
@@ -1234,17 +1050,7 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(strings);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 16: Physical Memory Array
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 16 (Physical Memory Array) structure.
-    ///
-    /// `max_capacity_kb` is the maximum memory capacity in kilobytes.
-    /// `num_devices` is the number of memory devices (Type 17) that
-    /// belong to this array. `ecc` is the SMBIOS error-correction type.
-    ///
-    /// Returns the handle for use in Type 17/19 references.
+    /// Returns the Type 16 handle for Type 17/19 references.
     pub fn add_physical_memory_array(
         &mut self,
         max_capacity_kb: u64,
@@ -1279,17 +1085,11 @@ impl<'a> SmbiosWriter<'a> {
             ext_max_capacity_bytes: U64::new(extended),
         });
 
-        // No strings
         self.end_strings();
 
         handle
     }
 
-    // -----------------------------------------------------------------------
-    // Type 17: Memory Device
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 17 (Memory Device) structure to the last Type 16 array.
     pub fn add_memory_device(&mut self, dimm: &MemoryDeviceInfo) {
         // Size field: if size_mb fits in 15 bits, use directly.
         // Otherwise set 0x7FFF and use extended size.
@@ -1362,12 +1162,6 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(&strings);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 19: Memory Array Mapped Address
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 19 (Memory Array Mapped Address) structure.
-    ///
     /// `start_addr` and `end_addr` are physical byte addresses (end inclusive).
     pub fn add_memory_array_mapped_address(
         &mut self,
@@ -1393,18 +1187,11 @@ impl<'a> SmbiosWriter<'a> {
             ext_end: U64::new(ext_end),
         });
 
-        // No strings
         self.end_strings();
     }
 
-    // -----------------------------------------------------------------------
-    // Type 41: Onboard Devices Extended Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 41 (Onboard Device) structure for a PCI function, all
-    /// ones if the device is not one or was not found.
-    ///
-    /// `instance` is 1-based and unique per device type.
+    /// Type 41 (Onboard Device); `instance` is 1-based and unique per device type.
+    /// Use all-ones PCI coordinates if not a PCI device or not found.
     pub fn add_onboard_device(
         &mut self,
         device: &OnboardDevice<'_>,
@@ -1429,44 +1216,25 @@ impl<'a> SmbiosWriter<'a> {
         self.write_strings(&[device.designation]);
     }
 
-    // -----------------------------------------------------------------------
-    // Type 32: System Boot Information
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 32 (System Boot Information) structure.
     pub fn add_system_boot_info(&mut self) {
         let (header, _) = self.begin::<RawType32>(TYPE_SYSTEM_BOOT);
         self.emplace(&RawType32 {
             header,
             reserved: [0; 6],
-            boot_status: 0, // no errors detected
+            boot_status: 0,
         });
 
-        // No strings
         self.end_strings();
     }
 
-    // -----------------------------------------------------------------------
-    // Type 127: End-of-Table
-    // -----------------------------------------------------------------------
-
-    /// Add a Type 127 (End-of-Table) structure.
     pub fn add_end_of_table(&mut self) {
-        // Header only: Length comes out as 4 via `size_of::<RawHeader>`.
         let (header, _) = self.begin::<RawHeader>(TYPE_END_OF_TABLE);
         self.emplace(&header);
 
-        // String area: double null
         self.write_raw(&[0, 0]);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Entry point and public API
-// ---------------------------------------------------------------------------
-
-/// Compute a checksum byte such that the sum of all bytes in the structure
-/// (including the checksum field) wraps to zero.
 fn compute_checksum(data: &[u8]) -> u8 {
     0u8.wrapping_sub(fstart_core::checksum::sum8(data))
 }
@@ -1530,16 +1298,11 @@ pub fn assemble_into(
     Ok(ENTRY_POINT_SIZE + table_size)
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{vec, vec::Vec};
 
-    /// Allocate a buffer on the heap and assemble into it.
     fn write_to_buffer(f: impl FnOnce(&mut SmbiosWriter<'_>)) -> (Vec<u8>, usize) {
         let mut buf = vec![0u8; ENTRY_POINT_SIZE + MAX_TABLE_AREA];
         let addr = buf.as_mut_ptr() as u64;
@@ -1753,15 +1516,12 @@ mod tests {
 
     #[test]
     fn test_overflow_detection() {
-        // Allocate a real buffer but limit the writer to 8 bytes.
         let mut buf = vec![0u8; 128];
         let mut writer = SmbiosWriter::new(&mut buf, 8);
 
-        // Write exactly 8 bytes: should succeed.
         writer.write_raw(&[0xAA; 8]);
         assert!(!writer.has_overflow(), "should not overflow at limit");
 
-        // Write one more: should trigger overflow.
         writer.write_raw(&[0xBB]);
         assert!(writer.has_overflow(), "should detect overflow past limit");
     }
@@ -1770,10 +1530,9 @@ mod tests {
     fn overflow_publishes_no_entry_point() {
         let mut buf = vec![0u8; ENTRY_POINT_SIZE + MAX_TABLE_AREA];
         let result = assemble_into(&mut buf, 0x1000, |w| {
-            // Shrink the limit to force overflow without writing 64 KiB.
             w.limit = 4;
-            w.write_raw(&[0u8; 4]); // exactly at limit
-            w.write_raw(&[0xFF]); // overflow
+            w.write_raw(&[0u8; 4]);
+            w.write_raw(&[0xFF]);
         });
         assert_eq!(result, Err(WriteError::TableTooLarge));
         assert!(buf[..ENTRY_POINT_SIZE].iter().all(|&b| b == 0));

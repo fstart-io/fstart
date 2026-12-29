@@ -1,10 +1,3 @@
-//! The Intel southbridges' DSDT fragments have to be well-formed AML.
-//!
-//! Every chipset driver composes its PCI root namespace from the fragments
-//! in `fstart_driver_intel::southbridge::acpi`, and a board build only checks
-//! that the bytes fit. `iasl` is what proves they decode, so render both ICH
-//! generations and the Bay Trail SoC here and let it disassemble them.
-
 use fstart_acpi::AcpiPath;
 use fstart_driver_intel::IntelSouthbridgeDriver;
 use fstart_driver_intel::ich7::{IntelIch7, IntelIch7Config};
@@ -13,7 +6,6 @@ use fstart_driver_intel::namespace::SouthbridgeAcpi;
 use std::path::Path;
 use std::process::Command;
 
-/// The PCI root every Intel northbridge names.
 const PCI_ROOT: AcpiPath = AcpiPath::SB.child("PCI0");
 
 // One fixture binds a simulated bus to the stage-global ECAM base.
@@ -21,7 +13,6 @@ static ECAM: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[path = "fixtures/haswell.rs"]
 mod haswell;
 
-/// Disassemble `aml` as the DSDT `iasl` would see it on a booted machine.
 fn iasl_round_trip(chipset: &str, aml: &[u8]) -> String {
     let dsdt = fstart_acpi::platform::build_dsdt(aml);
     let dir =

@@ -1,21 +1,4 @@
-//! Stage-local build-layout wire format.
-//!
-//! This describes pre-link physical reservations, not actual ELF section sizes,
-//! an image directory, a memory-discovery result or an authentication authority.
-//! The host encoder lives in `fstart-image-build`; firmware borrows these bytes
-//! directly from initialized read-only storage. `Header`/`RegionRecord` below are zerocopy mirrors of the wire bytes; the public [`Region`] is not a wire ABI.
-//!
-//! Version 1 uses little-endian scalars:
-//! - 16-byte header: magic `[u8; 4]`, version `u16`, encoded length `u16`,
-//!   stage index `u16`, region count `u16`, reserved `[u8; 4]` (zero).
-//! - Each 24-byte region: kind `u16`, reserved `[u8; 6]` (zero), physical base
-//!   `u64`, size `u64`. Ranges are nonempty and half-open, with checked ends.
-//!
-//! A descriptor must contain 1..=32 regions. Singleton roles cannot repeat;
-//! `Reserved` can repeat for platform-specific exclusions. Containment and
-//! permitted overlap (e.g. an image inside flash, a stack inside writable RAM)
-//! are the host resolver's responsibility. Actual RAM availability is checked
-//! after memory discovery. The wire parser checks structure, not those policies.
+//! Stage-local build-layout wire format (`FSLY` v1).
 
 use zerocopy::byteorder::{LE, U16, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};

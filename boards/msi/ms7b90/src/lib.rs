@@ -8,7 +8,6 @@ pub mod fch;
 pub mod gpio;
 pub mod links;
 pub mod power;
-/// The SMM handler, built into the separate SMM image.
 #[cfg(feature = "smm")]
 pub mod smm;
 pub mod superio;

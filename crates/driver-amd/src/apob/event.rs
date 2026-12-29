@@ -1,10 +1,4 @@
-//! APOB 7/6: the ABL event log (PSP_APOB §3.5), the only training
-//! diagnostics the x86 side gets.
-//!
-//! `+0x30` count (u16), events from `+0x34`, 0x10 bytes each
-//! `{class, info, data A, data B}` (PspPeiV2Ssp `ffe17252` replays them into
-//! the AGESA error log; decompiler-only). Naples and Rome read any instance,
-//! Milan's memory modules read the per-socket ones (`socket << 8`).
+//! APOB 7/6 ABL event log (PSP_APOB §3.5).
 
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
@@ -22,12 +16,10 @@ struct RawEvent {
     data_b: U32,
 }
 
-/// One event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// Severity class as the ABL reports it.
     pub class: u32,
-    /// Event id.
     pub info: u32,
     pub data_a: u32,
     pub data_b: u32,
@@ -69,7 +61,6 @@ pub enum AblError {
     },
 }
 
-/// The ABL event ids [`AblError`] reads.
 pub mod id {
     pub const PMU_TRAINING: u32 = 0x4001;
     pub const MEMORY_TEST: u32 = 0x4003;
@@ -182,7 +173,6 @@ fn events<'a>(entry: Entry<'a>) -> Result<impl Iterator<Item = Event> + 'a, Apob
     }))
 }
 
-/// The events of the 7/6 entry `instance`.
 pub fn event_log<'a>(
     apob: &Apob<'a>,
     instance: u32,

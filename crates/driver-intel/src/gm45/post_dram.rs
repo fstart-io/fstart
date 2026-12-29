@@ -1,6 +1,3 @@
-//! GM45 romstage work following DDR3 training (coreboot gm45/pm.c,
-//! pcie.c and iommu.c). ICH9 DMI setup follows training/PM and precedes this.
-
 use super::IntelGm45;
 use super::regs::{
     Deven, DmiBar, DmiCap2, DmiCtl, DmiE1c, DmiE2c, DmiF00, DmiF0, DmiF4, DmiF14, DmiFc,
@@ -21,20 +18,15 @@ const PEG_PCIE_CAP: u16 = 0xa0;
 impl IntelGm45 {
     fn init_peg(&self, stepping: Stepping, peg_x16: bool) {
         let peg = EcamDevice::new(0, 1, 0);
-        // Coreboot gm45/pcie.c init_pcie() + setup_aspm() PEG sequence.
         self.hostbridge().deven.modify(Deven::PEG::SET);
 
         peg.and8_or8(0x224, !31, if peg_x16 { 16 } else { 0 } | 1);
         peg.and16(0x224, !(1 << 8));
-        // Slot 0, power limit 75 * 10^0 W.
         peg.write32(PEG_PCIE_CAP + PCI_EXP_SLTCAP, 75 << 7);
-        // GPEs.
         peg.or8(0xec, 7);
-        // VC0: TC0 only, VC0 only.
         peg.and8(0x114, 1);
         peg.and8(0x104, !7);
 
-        // Prerequisites for PEG ASPM (coreboot gm45/pcie.c setup_aspm()).
         peg.or32(0x200, 3 << 13);
         peg.and32(0x0f0, !((1 << 27) | (1 << 26)));
         peg.or32(0x0f0, 3 << 24);
@@ -52,7 +44,6 @@ impl IntelGm45 {
             peg.and32(0x0fc, !(1 << 10));
             peg.or32(0x0fc, 1 << 14);
         }
-        // All supported GM45 steppings are B1 (5) or later.
         peg.and32(0x0fc, !(1 << 13));
 
         peg.and32(0xa08, !(1 << 15));

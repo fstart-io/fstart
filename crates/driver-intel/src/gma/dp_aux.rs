@@ -1,9 +1,3 @@
-//! DisplayPort AUX, DPCD, and link-training helpers.
-//!
-//! This module mirrors libgfxinit's DP AUX framing and provides live AUX
-//! transactions for DPCD and DDC-over-AUX reads used during display probing and
-//! link training.
-
 use tock_registers::interfaces::{Readable, Writeable};
 
 use crate::gma::edid::EDID_BLOCK_LEN;
@@ -14,62 +8,34 @@ use crate::gma::regs::{DP_AUX_CTL, DpAuxRegs};
 
 use crate::gma::types::Port;
 
-/// Maximum raw AUX message size handled by Intel GMA AUX data registers.
 pub const AUX_MAX_MESSAGE_LEN: usize = 20;
-/// Maximum accepted AUX response length (libgfxinit `Aux_Response_Length`).
 pub const AUX_MAX_RESPONSE_LEN: usize = 17;
-/// Maximum native AUX payload bytes after the four-byte AUX header.
 pub const AUX_MAX_PAYLOAD_LEN: usize = AUX_MAX_MESSAGE_LEN - AUX_HEADER_LEN;
-/// Raw AUX request header length.
 pub const AUX_HEADER_LEN: usize = 4;
-/// Number of Intel AUX data registers.
 pub const AUX_DATA_REG_COUNT: usize = 5;
-/// Native AUX write command nibble.
 pub const AUX_NATIVE_WRITE: u8 = 0x8;
-/// Native AUX read command nibble.
 pub const AUX_NATIVE_READ: u8 = 0x9;
-/// I2C-over-AUX write command nibble.
 pub const AUX_I2C_WRITE: u8 = 0x0;
-/// I2C-over-AUX read command nibble.
 pub const AUX_I2C_READ: u8 = 0x1;
-/// I2C-over-AUX write-status-update request command nibble.
 pub const AUX_I2C_WR_STATUS_REQ: u8 = 0x2;
-/// I2C-over-AUX middle-of-transaction bit.
 pub const AUX_I2C_MOT: u8 = 0x4;
-/// Standard 7-bit DDC EDID I2C address used over AUX.
 pub const AUX_DDC_EDID_ADDRESS: u8 = 0x50;
-/// EDID extension segment pointer I2C address used over AUX.
 pub const AUX_DDC_SEGMENT_ADDRESS: u8 = 0x30;
-/// AUX ACK bits in a reply header (bits 5:4).
 pub const AUX_REPLY_ACK: u8 = 0x00;
-/// AUX DEFER bits in a reply header (bits 5:4).
 pub const AUX_REPLY_DEFER: u8 = 0x20;
-/// AUX reply status mask (bits 5:4).
 pub const AUX_REPLY_MASK: u8 = 0x30;
-/// I2C-over-AUX ACK bits in a reply header (bits 7:6).
 pub const AUX_I2C_REPLY_ACK: u8 = 0x00;
-/// I2C-over-AUX NACK bits in a reply header (bits 7:6).
 pub const AUX_I2C_REPLY_NAK: u8 = 0x40;
-/// I2C-over-AUX DEFER bits in a reply header (bits 7:6).
 pub const AUX_I2C_REPLY_DEFER: u8 = 0x80;
-/// I2C-over-AUX reply status mask (bits 7:6).
 pub const AUX_I2C_REPLY_MASK: u8 = 0xc0;
 
-/// DPCD receiver capability base address.
 pub const DPCD_RECEIVER_CAPS: u32 = 0x00000;
-/// DPCD link bandwidth set register.
 pub const DPCD_LINK_BW_SET: u32 = 0x00100;
-/// DPCD lane count set register.
 pub const DPCD_LANE_COUNT_SET: u32 = 0x00101;
-/// DPCD training pattern set register.
 pub const DPCD_TRAINING_PATTERN_SET: u32 = 0x00102;
-/// DPCD first per-lane training set register.
 pub const DPCD_TRAINING_LANE0_SET: u32 = 0x00103;
-/// DPCD downspread control register.
 pub const DPCD_DOWNSPREAD_CTRL: u32 = 0x00107;
-/// DPCD main-link channel coding register.
 pub const DPCD_MAIN_LINK_CHANNEL_CODING_SET: u32 = 0x00108;
-/// DPCD link status base address.
 pub const DPCD_LINK_STATUS: u32 = 0x00202;
 
 const DP_AUX_CTL_SEND_BUSY: u32 = DP_AUX_CTL::SEND_BUSY::SET.value;
@@ -96,12 +62,9 @@ const AUX_BUSY_POLL_US: u32 = 10;
 const AUX_BUSY_TIMEOUT_POLLS: u32 = 1_000;
 const AUX_DEFAULT_2X_CLOCK_DIV: u16 = 0;
 
-/// Native AUX command kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxNativeCommand {
-    /// Native AUX write.
     Write,
-    /// Native AUX read.
     Read,
 }
 
@@ -114,12 +77,9 @@ impl AuxNativeCommand {
     }
 }
 
-/// I2C-over-AUX command kind used for EDID/DDC probing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxI2cCommand {
-    /// I2C write.
     Write,
-    /// I2C read.
     Read,
 }
 
@@ -132,19 +92,14 @@ impl AuxI2cCommand {
     }
 }
 
-/// Decoded raw AUX reply status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxReplyStatus {
-    /// Request was acknowledged.
     Ack,
-    /// Sink deferred the request.
     Defer,
-    /// Negative acknowledgement or unknown reply status.
     NakOrUnknown(u8),
 }
 
 impl AuxReplyStatus {
-    /// Decode native AUX status bits (5:4) from the first response byte.
     pub const fn decode(byte: u8) -> Self {
         match byte & AUX_REPLY_MASK {
             AUX_REPLY_ACK => Self::Ack,
@@ -154,19 +109,14 @@ impl AuxReplyStatus {
     }
 }
 
-/// Decoded I2C-over-AUX reply status (bits 7:6 of the reply header byte).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuxI2cReplyStatus {
-    /// I2C transaction was acknowledged.
     Ack,
-    /// Sink deferred the I2C transaction (bridge still clocking I2C).
     Defer,
-    /// I2C NACK or reserved status.
     NakOrUnknown(u8),
 }
 
 impl AuxI2cReplyStatus {
-    /// Decode I2C-over-AUX status bits (7:6) from the first response byte.
     pub const fn decode(byte: u8) -> Self {
         match byte & AUX_I2C_REPLY_MASK {
             AUX_I2C_REPLY_ACK => Self::Ack,
@@ -176,20 +126,15 @@ impl AuxI2cReplyStatus {
     }
 }
 
-/// GMCH AUX register offsets for one DP port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuxRegs {
-    /// AUX control register.
     pub ctl: usize,
-    /// AUX data registers, in hardware order.
     pub data: [usize; AUX_DATA_REG_COUNT],
-    /// Optional DDI AUX mutex register.
     pub mutex: Option<usize>,
     gen9: bool,
 }
 
 impl AuxRegs {
-    /// Return GMCH AUX registers for fstart's logical G45 DP ports.
     pub const fn gmch_for_port(port: Port) -> Result<Self, GmaError> {
         match port {
             Port::DpA => Ok(aux_regs(0x64110, 0x64114, Some(0x6412c))),
@@ -199,7 +144,6 @@ impl AuxRegs {
         }
     }
 
-    /// Return split-PCH AUX registers for Ironlake/Sandy Bridge/Ivy Bridge DP ports.
     pub const fn pch_for_port(port: Port) -> Result<Self, GmaError> {
         match port {
             Port::DpB => Ok(aux_regs(0xe4110, 0xe4114, None)),
@@ -209,8 +153,6 @@ impl AuxRegs {
         }
     }
 
-    /// Return Ironlake/Sandy Bridge/Ivy Bridge AUX registers for logical
-    /// split-PCH ports (`Edp` on CPU channel A, `DpA`..`DpC` on PCH channels B..D).
     pub const fn ironlake_for_port(port: Port) -> Result<Self, GmaError> {
         match port {
             Port::Edp => Ok(aux_regs(0x64010, 0x64014, None)),
@@ -235,7 +177,6 @@ impl AuxRegs {
         }
     }
 
-    /// Return DDI AUX registers for Skylake/Broxton and later DDI platforms.
     pub const fn ddi_for_port(port: Port) -> Result<Self, GmaError> {
         match port {
             Port::Edp | Port::DpA => Ok(aux_regs(0x64010, 0x64014, Some(0x6402c))),
@@ -282,7 +223,6 @@ fn aux_block(mmio: &Mmio, regs: AuxRegs) -> &'static DpAuxRegs {
     unsafe { mmio.reg_block::<DpAuxRegs>(regs.ctl) }
 }
 
-/// Encode the AUX_CTL message-size field for a raw message length.
 pub const fn aux_ctl_message_size(message_len: usize) -> Result<u32, GmaError> {
     if message_len == 0 || message_len > AUX_MAX_MESSAGE_LEN {
         Err(GmaError::InvalidConfig)
@@ -291,24 +231,18 @@ pub const fn aux_ctl_message_size(message_len: usize) -> Result<u32, GmaError> {
     }
 }
 
-/// Decode the AUX_CTL response message length field after a completed request.
 pub const fn aux_ctl_response_len(ctl: u32) -> usize {
     ((ctl & DP_AUX_CTL_MESSAGE_SIZE_MASK) >> DP_AUX_CTL_MESSAGE_SIZE_SHIFT) as usize
 }
 
-/// AUX channel timing parameters encoded into `DP_AUX_CTL`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuxCtlTiming {
-    /// Timeout timer field (shifted into bits 27:26).
     pub timeout_timer: u32,
-    /// Precharge time field (unshifted 4-bit value, bits 19:16).
     pub precharge_time: u8,
-    /// 2x bit clock divider (11-bit value, bits 10:0).
     pub clock_div: u16,
 }
 
 impl AuxCtlTiming {
-    /// Legacy GMCH/Ironlake timing (600 us timeout, 0 precharge, 0 divider).
     pub const LEGACY: Self = Self {
         timeout_timer: DP_AUX_CTL_TIME_OUT_TIMER_600US,
         precharge_time: 0,
@@ -350,7 +284,6 @@ pub const fn haswell_aux_clock_div(
     }
 }
 
-/// Return the `DP_AUX_CTL` start value for explicit [`AuxCtlTiming`] parameters.
 pub const fn aux_ctl_start_value_with_timing(
     message_len: usize,
     timing: AuxCtlTiming,
@@ -372,7 +305,6 @@ pub const fn aux_ctl_start_value_with_timing(
     }
 }
 
-/// Return the libgfxinit-style AUX_CTL value used to start a raw transaction.
 pub const fn aux_ctl_start_value(message_len: usize, clock_div: u16) -> Result<u32, GmaError> {
     aux_ctl_start_value_with_timing(
         message_len,
@@ -383,7 +315,6 @@ pub const fn aux_ctl_start_value(message_len: usize, clock_div: u16) -> Result<u
     )
 }
 
-/// Return the Haswell `DP_AUX_CTL` start value (1600 us timeout, precharge 5, 2x clock divider).
 pub const fn haswell_aux_ctl_start_value(
     message_len: usize,
     clock_div: u16,
@@ -426,7 +357,6 @@ impl AuxRequestHeader {
     }
 }
 
-/// Build a raw native AUX request into `out` and return the message length.
 pub fn build_native_aux_request(
     command: AuxNativeCommand,
     address: u32,
@@ -448,7 +378,6 @@ pub fn build_native_aux_request(
     }
 }
 
-/// Build a native AUX read request.
 pub fn build_native_read_request(
     address: u32,
     len: usize,
@@ -458,7 +387,6 @@ pub fn build_native_read_request(
     build_native_aux_request(AuxNativeCommand::Read, address, &payload[..len], out)
 }
 
-/// Build an I2C-over-AUX request into `out` and return the message length.
 pub fn build_i2c_aux_request(
     command: AuxI2cCommand,
     address: u8,
@@ -485,7 +413,6 @@ pub fn build_i2c_aux_request(
     }
 }
 
-/// Build an I2C-over-AUX EDID read request for one DDC chunk.
 pub fn build_i2c_edid_read_request(
     len: usize,
     mot: bool,
@@ -504,25 +431,17 @@ pub fn build_i2c_edid_read_request(
     )
 }
 
-/// Data-only I2C-over-AUX EDID request plan for one chunk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuxEdidReadChunkPlan {
-    /// Optional segment-pointer write request length.
     pub segment_write_len: Option<usize>,
-    /// Offset write request length.
     pub offset_write_len: usize,
-    /// EDID data read request length.
     pub read_len: usize,
-    /// Packed optional segment-pointer write request.
     pub segment_write: [u8; AUX_MAX_MESSAGE_LEN],
-    /// Packed offset write request.
     pub offset_write: [u8; AUX_MAX_MESSAGE_LEN],
-    /// Packed EDID data read request.
     pub read: [u8; AUX_MAX_MESSAGE_LEN],
 }
 
 impl AuxEdidReadChunkPlan {
-    /// Build libgfxinit-style I2C-over-AUX DDC requests for an EDID chunk.
     pub fn new(segment: u8, offset: u8, len: usize) -> Result<Self, GmaError> {
         if len == 0 || len > AUX_MAX_PAYLOAD_LEN {
             return Err(GmaError::InvalidConfig);
@@ -564,7 +483,6 @@ const fn if_bool_u8(condition: bool, value: u8) -> u8 {
     if condition { value } else { 0 }
 }
 
-/// Pack up to 20 AUX bytes into Intel AUX DATA register values, big-endian.
 pub fn pack_aux_data(bytes: &[u8]) -> Result<[u32; AUX_DATA_REG_COUNT], GmaError> {
     if bytes.len() > AUX_MAX_MESSAGE_LEN {
         return Err(GmaError::InvalidConfig);
@@ -578,7 +496,6 @@ pub fn pack_aux_data(bytes: &[u8]) -> Result<[u32; AUX_DATA_REG_COUNT], GmaError
     Ok(regs)
 }
 
-/// Unpack Intel AUX DATA register values into bytes, big-endian.
 pub fn unpack_aux_data(
     regs: [u32; AUX_DATA_REG_COUNT],
     len: usize,
@@ -596,7 +513,6 @@ pub fn unpack_aux_data(
     Ok(())
 }
 
-/// Perform one raw AUX transaction against explicit AUX registers using legacy timing.
 pub(crate) fn raw_aux_request(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -606,7 +522,6 @@ pub(crate) fn raw_aux_request(
     raw_aux_request_with_timing(mmio, regs, AuxCtlTiming::LEGACY, request, response)
 }
 
-/// Perform one raw AUX transaction with explicit [`AuxCtlTiming`].
 pub(crate) fn raw_aux_request_with_timing(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -688,7 +603,6 @@ fn raw_aux_request_once(
     Ok(response_len)
 }
 
-/// Perform a native AUX read with ACK/DEFER retry handling.
 pub(crate) fn native_aux_read(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -698,7 +612,6 @@ pub(crate) fn native_aux_read(
     native_aux_read_with_timing(mmio, regs, AuxCtlTiming::LEGACY, address, out)
 }
 
-/// Perform a native AUX read with explicit [`AuxCtlTiming`].
 pub(crate) fn native_aux_read_with_timing(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -738,7 +651,6 @@ pub(crate) fn native_aux_read_with_timing(
     Err(GmaError::Timeout)
 }
 
-/// Perform a native AUX write with ACK/DEFER retry handling.
 pub(crate) fn native_aux_write(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -748,7 +660,6 @@ pub(crate) fn native_aux_write(
     native_aux_write_with_timing(mmio, regs, AuxCtlTiming::LEGACY, address, payload)
 }
 
-/// Perform a native AUX write with explicit [`AuxCtlTiming`].
 pub(crate) fn native_aux_write_with_timing(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -783,7 +694,6 @@ pub(crate) fn native_aux_write_with_timing(
     Err(GmaError::Timeout)
 }
 
-/// Perform a native AUX read on a Haswell AUX channel with CDCLK/RAWCLK divider timing.
 pub(crate) fn haswell_native_aux_read(
     mmio: &Mmio,
     port: Port,
@@ -797,7 +707,6 @@ pub(crate) fn haswell_native_aux_read(
     native_aux_read_with_timing(mmio, regs, AuxCtlTiming::haswell(clock_div), address, out)
 }
 
-/// Perform a native AUX write on a Haswell AUX channel with CDCLK/RAWCLK divider timing.
 pub(crate) fn haswell_native_aux_write(
     mmio: &Mmio,
     port: Port,
@@ -817,7 +726,6 @@ pub(crate) fn haswell_native_aux_write(
     )
 }
 
-/// Perform a native AUX read on the GMCH AUX channel associated with `port`.
 pub(crate) fn gmch_native_aux_read(
     mmio: &Mmio,
     port: Port,
@@ -827,7 +735,6 @@ pub(crate) fn gmch_native_aux_read(
     native_aux_read(mmio, AuxRegs::gmch_for_port(port)?, address, out)
 }
 
-/// Perform a native AUX write on the GMCH AUX channel associated with `port`.
 pub(crate) fn gmch_native_aux_write(
     mmio: &Mmio,
     port: Port,
@@ -837,7 +744,6 @@ pub(crate) fn gmch_native_aux_write(
     native_aux_write(mmio, AuxRegs::gmch_for_port(port)?, address, payload)
 }
 
-/// Hardware DDC-over-AUX reader for DisplayPort/eDP connectors.
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareDpAuxDdc {
     mmio: Mmio,
@@ -846,7 +752,6 @@ pub struct HardwareDpAuxDdc {
 }
 
 impl HardwareDpAuxDdc {
-    /// Create a DP AUX DDC reader over an already-validated GMA [`Mmio`] window.
     pub(crate) const fn with_mmio(mmio: Mmio, regs: AuxRegs, timing: AuxCtlTiming) -> Self {
         Self { mmio, regs, timing }
     }
@@ -919,13 +824,11 @@ fn read_edid_block_over_aux(
         aux_i2c_write(transport, AUX_DDC_SEGMENT_ADDRESS, &[segment], false)?;
         aux_i2c_write(transport, address, &[block_offset], false)?;
     } else {
-        // Standard DDC block 0/1 sequence matching libgfxinit `I2C_Read`.
         aux_i2c_write(transport, address, &[block_offset], true)?;
     }
     aux_i2c_read(transport, address, block)
 }
 
-/// Send one AUX transaction, retrying on native `AUX_DEFER` (bits 5:4 = 0b10).
 fn aux_request_acked(
     transport: &mut impl RawAuxTransport,
     request: &[u8],
@@ -945,7 +848,6 @@ fn aux_request_acked(
     Err(GmaError::Timeout)
 }
 
-/// Send an address-only (3-byte, zero-length) I2C-over-AUX packet (START/STOP).
 fn aux_i2c_empty_packet(
     transport: &mut impl RawAuxTransport,
     cmd: u8,
@@ -964,8 +866,6 @@ fn aux_i2c_empty_packet(
     Err(GmaError::Timeout)
 }
 
-/// Write `data` over I2C-over-AUX (matching libgfxinit `Do_I2C_Write` / `I2C_Out_Packet`),
-/// handling both `AUX_DEFER` and `I2C_DEFER` (`WR_STATUS_REQ` polling).
 fn aux_i2c_write(
     transport: &mut impl RawAuxTransport,
     address: u8,
@@ -1011,7 +911,6 @@ fn aux_i2c_write(
             }
             AuxI2cReplyStatus::NakOrUnknown(_) => break Err(GmaError::HardwareError),
         }
-        // Poll write status with a 3-byte address-only WR_STATUS_REQ packet.
         request[0] = (AUX_I2C_WR_STATUS_REQ | AUX_I2C_MOT) << 4;
         request[1] = 0;
         request[2] = address;
@@ -1025,8 +924,6 @@ fn aux_i2c_write(
     result
 }
 
-/// Read `out.len()` bytes over I2C-over-AUX (matching libgfxinit `Do_I2C_Read` / `I2C_In_Packet`),
-/// handling `I2C_DEFER` retries and short/partial chunk replies from slow I2C bridges.
 fn aux_i2c_read(
     transport: &mut impl RawAuxTransport,
     address: u8,
@@ -1099,7 +996,6 @@ fn aux_i2c_read(
     }
 }
 
-/// Read a small register window on an I2C device behind DP AUX.
 pub(crate) fn read_i2c_registers(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -1122,7 +1018,6 @@ pub(crate) fn read_i2c_registers(
     result
 }
 
-/// Write one register on an I2C device behind DP AUX, with a STOP.
 pub(crate) fn write_i2c_register(
     mmio: &Mmio,
     regs: AuxRegs,
@@ -1198,21 +1093,15 @@ fn i2c_aux_read(
     Err(GmaError::Timeout)
 }
 
-/// DisplayPort link bandwidth code from DPCD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DpLinkRate {
-    /// 1.62 Gbit/s per lane.
     Rbr,
-    /// 2.7 Gbit/s per lane.
     Hbr,
-    /// 5.4 Gbit/s per lane.
     Hbr2,
-    /// Unknown but preserved DPCD code.
     Unknown(u8),
 }
 
 impl DpLinkRate {
-    /// Decode a DPCD link-rate code.
     pub const fn decode(raw: u8) -> Self {
         match raw {
             0x06 => Self::Rbr,
@@ -1225,7 +1114,6 @@ impl DpLinkRate {
         }
     }
 
-    /// Return the DPCD code for this rate.
     pub const fn dpcd_code(self) -> u8 {
         match self {
             Self::Rbr => 0x06,
@@ -1236,22 +1124,14 @@ impl DpLinkRate {
     }
 }
 
-/// Parsed DPCD receiver capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReceiverCaps {
-    /// Raw DPCD revision byte.
     pub dpcd_revision: u8,
-    /// Maximum supported link rate.
     pub max_link_rate: DpLinkRate,
-    /// Maximum supported lane count: 1, 2, or 4 for normal sinks.
     pub max_lane_count: u8,
-    /// Sink supports TPS3 training pattern.
     pub tps3_supported: bool,
-    /// Sink supports enhanced framing.
     pub enhanced_framing: bool,
-    /// Sink requires no AUX handshake during training.
     pub no_aux_handshake: bool,
-    /// Raw AUX read interval field.
     pub aux_rd_interval: u8,
 }
 
@@ -1292,7 +1172,6 @@ tock_registers::register_bitfields![u8,
 ];
 
 impl ReceiverCaps {
-    /// Parse the 15-byte DPCD receiver caps block.
     pub fn parse(bytes: &[u8]) -> Result<Self, GmaError> {
         use zerocopy::FromBytes;
         let (wire, _) =
@@ -1309,16 +1188,11 @@ impl ReceiverCaps {
     }
 }
 
-/// DP voltage-swing training level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VoltageSwing {
-    /// Level 0.
     Level0,
-    /// Level 1.
     Level1,
-    /// Level 2.
     Level2,
-    /// Level 3.
     Level3,
 }
 
@@ -1328,16 +1202,11 @@ impl VoltageSwing {
     }
 }
 
-/// DP pre-emphasis training level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PreEmphasis {
-    /// Level 0.
     Level0,
-    /// Level 1.
     Level1,
-    /// Level2.
     Level2,
-    /// Level 3.
     Level3,
 }
 
@@ -1347,17 +1216,13 @@ impl PreEmphasis {
     }
 }
 
-/// One DP lane training set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrainSet {
-    /// Voltage swing request.
     pub voltage_swing: VoltageSwing,
-    /// Pre-emphasis request.
     pub pre_emphasis: PreEmphasis,
 }
 
 impl TrainSet {
-    /// Encode a DPCD TRAINING_LANEx_SET byte.
     pub const fn encode(self, max_vs: VoltageSwing, max_pe: PreEmphasis) -> u8 {
         let vs = self.voltage_swing.raw();
         let pe = self.pre_emphasis.raw();
@@ -1372,21 +1237,15 @@ impl TrainSet {
     }
 }
 
-/// Training pattern value written to DPCD TRAINING_PATTERN_SET.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrainingPattern {
-    /// Disable training pattern.
     None,
-    /// Training pattern 1 with scrambling disabled.
     Pattern1,
-    /// Training pattern 2 with scrambling disabled.
     Pattern2,
-    /// Training pattern 3 with scrambling disabled.
     Pattern3,
 }
 
 impl TrainingPattern {
-    /// Encode DPCD TRAINING_PATTERN_SET like libgfxinit.
     pub const fn encode(self) -> u8 {
         match self {
             Self::None => 0x00,
@@ -1418,14 +1277,12 @@ struct DpcdLinkStatus {
     adjust_request: [u8; 2],
 }
 
-/// Parsed six-byte DPCD link status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkStatus {
     wire: DpcdLinkStatus,
 }
 
 impl LinkStatus {
-    /// Parse a six-byte link status block from DPCD 0x202.
     pub fn parse(bytes: &[u8]) -> Result<Self, GmaError> {
         use zerocopy::FromBytes;
         let (wire, _) =
@@ -1433,7 +1290,6 @@ impl LinkStatus {
         Ok(Self { wire })
     }
 
-    /// Raw six-byte DPCD 0x202..0x207 status block.
     pub const fn raw_bytes(self) -> [u8; 6] {
         [
             self.wire.lane_status[0],
@@ -1445,12 +1301,10 @@ impl LinkStatus {
         ]
     }
 
-    /// Return true when all active lanes have clock recovery done.
     pub const fn clock_recovery_done(self, lane_count: u8) -> bool {
         self.lanes_satisfy(lane_count, 0x01)
     }
 
-    /// Return true when all active lanes have channel EQ, symbol lock, and align done.
     pub const fn channel_eq_done(self, lane_count: u8) -> bool {
         self.lanes_satisfy(lane_count, 0x06) && (self.wire.lane_align_status_updated & 0x01) != 0
     }
@@ -1468,7 +1322,6 @@ impl LinkStatus {
         true
     }
 
-    /// Decode requested train set for a lane from ADJUST_REQUEST bytes.
     pub const fn requested_train_set(self, lane: u8) -> TrainSet {
         let byte = self.wire.adjust_request[(lane / 2) as usize];
         let shift = (lane % 2) * 4;
@@ -1644,7 +1497,6 @@ mod tests {
 
     #[test]
     fn unknown_dpcd_link_rates_are_normalised_like_libgfxinit() {
-        // 0x14 is HBR2; codes above it collapse to HBR2, everything else to RBR.
         assert_eq!(DpLinkRate::decode(0x14), DpLinkRate::Hbr2);
         assert_eq!(DpLinkRate::decode(0x15), DpLinkRate::Hbr2);
         assert_eq!(DpLinkRate::decode(0x20), DpLinkRate::Hbr2);
@@ -1678,7 +1530,6 @@ mod tests {
             AuxI2cReplyStatus::decode(0x40),
             AuxI2cReplyStatus::NakOrUnknown(0x40)
         );
-        // Native AUX bits [5:4] stay independent of I2C bits [7:6].
         assert_eq!(AuxReplyStatus::decode(0x80), AuxReplyStatus::Ack);
     }
 
@@ -1713,25 +1564,19 @@ mod tests {
             *b = i as u8;
         }
         let mut replies = VecDeque::new();
-        // 1. Offset write START: AUX_DEFER then I2C_DEFER then ACK.
         replies.push_back(alloc::vec![0x20]);
         replies.push_back(alloc::vec![0x80]);
         replies.push_back(alloc::vec![0x00]);
-        // 2. Offset write payload: I2C_DEFER -> WR_STATUS_REQ -> ACK.
         replies.push_back(alloc::vec![0x80]);
         replies.push_back(alloc::vec![0x00]);
-        // 3. Offset write STOP: ACK.
         replies.push_back(alloc::vec![0x00]);
-        // 4. Read START: ACK.
         replies.push_back(alloc::vec![0x00]);
-        // 5. Read 128 bytes in 4-byte partial chunks (with I2C_DEFER on the first chunk).
         replies.push_back(alloc::vec![0x80]);
         for chunk in expected.chunks(4) {
             let mut r = alloc::vec![0x00];
             r.extend_from_slice(chunk);
             replies.push_back(r);
         }
-        // 6. Read STOP: ACK.
         replies.push_back(alloc::vec![0x00]);
 
         let mut transport = MockTransport {
@@ -1742,13 +1587,11 @@ mod tests {
         let mut block = [0u8; EDID_BLOCK_LEN];
         read_edid_block_over_aux(&mut transport, AUX_DDC_EDID_ADDRESS, 0, &mut block).unwrap();
         assert_eq!(block, expected);
-        // Verify START, data write, WR_STATUS_REQ poll, STOP, read START, and final read STOP.
         assert_eq!(transport.requests[0], [0x40, 0x00, 0x50]);
         assert_eq!(transport.requests[3], [0x40, 0x00, 0x50, 0x00, 0x00]);
         assert_eq!(transport.requests[4], [0x60, 0x00, 0x50]);
         assert_eq!(transport.requests[5], [0x00, 0x00, 0x50]);
         assert_eq!(transport.requests[6], [0x50, 0x00, 0x50]);
-        // First read asks for 16 bytes; after 4-byte short reply, subsequent reads ask for 4.
         assert_eq!(transport.requests[7], [0x50, 0x00, 0x50, 0x0f]);
         assert_eq!(transport.requests[9], [0x50, 0x00, 0x50, 0x03]);
         assert_eq!(transport.requests.last().unwrap(), &[0x10, 0x00, 0x50]);

@@ -1,5 +1,3 @@
-//! QEMU platform flows and QEMU-only hardware blocks.
-
 #![no_std]
 
 #[cfg(any(feature = "host", feature = "stage"))]
@@ -17,37 +15,23 @@ mod boot;
 ))]
 mod dtb_memory;
 
-/// QEMU bochs-display init. Platform-owned like coreboot's
-/// `drivers/emulation/qemu/bochs.c`: it programs this platform's exact
-/// display device and advertises the mode via the common [`FramebufferInfo`]
-/// handoff, it is not a generic display driver.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub mod display;
 
-/// How the FFS stores what this platform's stages load. The host plan
-/// compresses each image with its constant and the stage loading it passes
-/// `codec` of the same constant, so a stage links only the decoders it uses.
 pub mod compression {
     use fstart_core::Compression;
-    /// The payload's files, loaded by the stage.
     pub const PAYLOAD: Compression = Compression::Lz4;
 }
 
 /// Lines the platform logs and its boot tests (`host::boot_tests`) look for.
 pub mod messages {
-    /// `<machine> ramstage: entered`, once the console is available.
     pub const RAMSTAGE_ENTERED: &str = "ramstage: entered";
-    /// `<machine> ramstage: ready for payload`, just before the payload.
     pub const READY: &str = "ramstage: ready for payload";
-    /// `<machine>: PCI root ready (N devices)`.
     pub const PCI_ROOT_READY: &str = "PCI root ready";
-    /// Logged when q35 runs its monolithic stage under the above-4 GiB XIP alias.
     pub const XIP_ALIAS_SMM_SKIPPED: &str = "skipping SMM relocation under monolithic XIP alias";
-    /// Region tags logged on q35 entry (`region=<label>`).
     pub const REGION_SLOT_A: &str = "region=slot A";
     pub const REGION_SLOT_B: &str = "region=slot B";
     pub const REGION_RO_RECOVERY: &str = "region=RO recovery";
-    /// Prefix for the physical code address translated from the live XIP alias page tables.
     pub const XIP_ALIAS_CODE_PHYS: &str = "XIP alias code phys=";
 }
 
@@ -145,10 +129,6 @@ pub mod q35;
     any(target_arch = "x86", target_arch = "x86_64")
 ))]
 mod q35_smm;
-/// SMM image ABI and handler binding for the q35 SMM flow.
-///
-/// Mirrors `fstart-platform-intel`'s `bundle-smm` re-export: board `smm.rs`
-/// binds its handler through `fstart_platform_qemu::smm::smm_bin!`.
 #[cfg(feature = "smm")]
 pub use fstart_smm as smm;
 
@@ -233,7 +213,6 @@ pub const QEMU_Q35_UART_CLOCK_FREQ: u32 = 1_843_200;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const QEMU_Q35_UART_BAUD_RATE: u32 = 115_200;
 
-/// Closed QEMU q35 platform facts consumed by the handwritten QEMU flow.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[derive(Debug, Clone, Copy)]
 pub struct QemuQ35Config {
@@ -737,7 +716,6 @@ mod stage {
     static mut COREBOOT_WINDOW: CorebootWindow = CorebootWindow([0; COREBOOT_WINDOW_SIZE]);
 
     impl QemuQ35Mainstage {
-        /// Describe the machine to the build's payload launcher and boot it.
         fn hand_off(&self) -> ! {
             use fstart_payload::{AcpiTables, Description, Handoff, PciRootInfo, Placement, Range};
             let acpi_buffer = Range::new(
@@ -832,7 +810,6 @@ mod stage {
     type PflashLock =
         fn(&mut crate::pflash::Pflash) -> Result<(), fstart_core::services::ServiceError>;
 
-    /// The variable store and the slots on pflash, for the UEFI payload.
     #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
     fn slot_flash() -> (
         fstart_payload::crabefi::settings::FlashStorage<crate::pflash::Pflash>,
@@ -1067,9 +1044,6 @@ mod stage {
         ))
     }
 
-    /// The QEMU q35 stage: optional RO slot selection, console, memory map and
-    /// ACPI from fw_cfg, boot media, PCI, display, MP and SMM, then the payload.
-    /// QEMU boards have no board work; their `main` calls this.
     pub fn run_q35(config: &'static QemuQ35Config, console: Ns16550Config) -> ! {
         fstart_stage::anchor::initial_stage();
         let Ok(mut early_console) = Ns16550::new(console) else {

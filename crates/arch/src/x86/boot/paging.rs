@@ -1,15 +1,4 @@
-//! Identity page tables built in Rust: the map every platform installs in
-//! its memory phase, before APs start and before the payload.
-//!
-//! The entry tables (ROM tables or ones the reset path generates) cover too
-//! little, and ROM tables cost a flash read per page walk. An application
-//! processor started with INIT+SIPI begins with no cache configured,
-//! inherits the BSP's CR3, and needs DRAM-backed tables.
-//!
-//! [`IdentityTables`] always maps the low 4 GiB plus the spans it is given
-//! (RAM, PCI memory BARs), with 1 GiB leaves when the CPU has them (PDPE1GB)
-//! and 2 MiB leaves otherwise. PTEs request write-back uniformly; MTRRs stay
-//! the source of truth for RAM versus MMIO cacheability.
+//! x86_64 identity page tables (`IdentityTables`) and XIP alias tables (`XipAliasTables`).
 
 /// The worst case for the low 4 GiB alone: PML4, PDPT and four page
 /// directories of 2 MiB leaves. A fixed buffer of this size suffices for
@@ -298,7 +287,6 @@ pub unsafe fn copy_entry_tables(tables: &mut EntryTables) -> Option<u64> {
     Some(root)
 }
 
-/// Read CR3.
 #[inline]
 pub fn read_cr3() -> u64 {
     let value: u64;
@@ -309,7 +297,6 @@ pub fn read_cr3() -> u64 {
     value
 }
 
-/// Load CR3.
 #[inline]
 pub fn load_cr3(value: u64) {
     // SAFETY: writing CR3 is side-effect free apart from switching the address

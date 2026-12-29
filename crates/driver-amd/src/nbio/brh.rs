@@ -475,7 +475,6 @@ pub fn enable_iommu_bar(bus: u8, base: iommu::Base) -> Result<bool, &'static str
     enable_iommu_bar_at(0, bus, base)
 }
 
-/// Segment-aware [`enable_iommu_bar`].
 pub fn enable_iommu_bar_at(segment: u16, bus: u8, base: iommu::Base) -> Result<bool, &'static str> {
     // SAFETY: D0F2's IOMMU capability on the root bus; the BSP owns it.
     let capability = unsafe { iommu::Capability::on_bus(&GlobalEcam, segment, bus) };
@@ -497,7 +496,6 @@ pub unsafe fn capture_iommu(bus: u8, base: iommu::Base) -> Result<iommu::Iommu, 
     unsafe { capture_iommu_at(0, bus, base) }
 }
 
-/// Segment-aware [`capture_iommu`].
 /// # Safety
 /// `base` is an enabled, reserved uncached, routed below-4-GiB IOMMU MMIO window.
 pub unsafe fn capture_iommu_at(
@@ -556,19 +554,16 @@ mod tests {
         init_nbif(&smn, 2, 0x00);
         init_nbif(&smn, 3, 0x40);
 
-        // Upstream Requester IDs (Bus:07.1 / Bus:07.2) + port numbers on RB 0/2.
         assert_eq!(hw.get(SmnReg::<()>::new(0x1013_101c)), 0x27e0_0071);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1013_121c)), 0x47e0_0072);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1053_101c)), 0x27e0_0000);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1023_101c)), 0x27a0_0000);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1043_101c)), 0x2740_0000);
 
-        // INTR_LINE_ENABLE includes Dev0 F4 (xHCI) and Dev1 F0/F1 (SATA).
         for rb in 0..4u32 {
             assert_eq!(hw.get(SmnReg::<()>::new(0x1013_a008 + (rb << 20))), 0x0333);
         }
 
-        // USB visible only on RB 0 and RB 3; PSP visible only on RB 1.
         assert_ne!(hw.get(SmnReg::<()>::new(0x1013_4800)) & (1 << 28), 0);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1023_4800)) & (1 << 28), 0);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1033_4800)) & (1 << 28), 0);
@@ -578,7 +573,6 @@ mod tests {
         assert_eq!(hw.get(SmnReg::<()>::new(0x1013_480c)) & (1 << 30), 1 << 30);
         assert_eq!(hw.get(SmnReg::<()>::new(0x1043_4808)) & (1 << 16), 1 << 16);
 
-        // Unconnected SATA bridge 7.2 hidden on RB 1/2, untouched on RB 0/3.
         assert_eq!(hw.get(SmnReg::<()>::new(0x13b3_8404)), 0);
         assert_eq!(hw.get(SmnReg::<()>::new(0x13c3_8404)), 0x0004_0005);
         assert_eq!(hw.get(SmnReg::<()>::new(0x13d3_8404)), 0x0004_0005);
@@ -589,21 +583,17 @@ mod tests {
     fn init_iommu_programs_l1_l2_clock_gating_and_efr_shadow() {
         let hw = SmnSpace::default();
         let smn = hw.smn();
-        // Small RB (>= 4) is a no-op.
         init_iommu(&smn, 4);
         assert_eq!(hw.get(SmnReg::<()>::new(0x13f0_1200)), 0);
 
         init_iommu(&smn, 2);
         let stride = 2 * 0x10_0000;
-        // L1s (IOAGR, PCIE0, PCIE1) get L1_CNTRL_4, clock gating, and 0x274.
         for &l1 in &IOMMU_L1S {
             assert_eq!(hw.get(SmnReg::<()>::new(l1 + 0x00c8 + stride)), 0x5);
             assert_eq!(hw.get(SmnReg::<()>::new(l1 + 0x00cc + stride)), 0x8010_7f70);
             assert_eq!(hw.get(SmnReg::<()>::new(l1 + 0x0274 + stride)), 0x0001_ffff);
-            // Credit enable bit was cleared after IOAGR credit setup.
             assert_eq!(hw.get(SmnReg::<()>::new(l1 + 0x010c + stride)), 0);
         }
-        // L2A/L2B page-size control and EFR shadow XT + GA (GAM cleared).
         assert_eq!(hw.get(SmnReg::<()>::new(0x1570_00d0 + stride)), 0x4949);
         assert_eq!(hw.get(SmnReg::<()>::new(0x13f0_1250 + stride)), 0x4949);
         assert_eq!(hw.get(iommu::EFR_SHADOW0.offset(stride)), 0x0000_0084);

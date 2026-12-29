@@ -1,12 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Framework's EC: a ChromeEC derivative on eSPI. Its memory map is at
-//! [`MEMMAP`], not at the Chromebooks' [`crate::MEMMAP`], with a second
-//! block of Framework's own bytes above it ([`EXTENSION`]), and it has
-//! host commands of its own, which the firmware sends at boot and at the
-//! OS's ACPI-mode switch.
-//!
-//! A board states its policy only: which host events raise an SCI and
-//! which wake ([`Events`]), and what it makes of the registers it reads.
 #[cfg(feature = "acpi")]
 pub mod acpi;
 
@@ -15,7 +7,6 @@ use core::ops::{Deref, DerefMut};
 use fstart_core::services::Timer;
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
-/// The memory map's I/O port.
 pub const MEMMAP: u16 = 0xE00;
 /// Framework's own bytes of the memory map, the 256 after ChromeEC's.
 pub const EXTENSION: u16 = MEMMAP + 0x100;
@@ -37,7 +28,6 @@ pub const IO: [(u16, u16); 5] = [
     (crate::PACKET, 0x100),
 ];
 
-/// The registers below by their offset from [`EXTENSION`].
 mod offset {
     pub const GPU_CONTROL: u16 = 0x50;
     pub const MODULE_TYPE: u16 = 0x57;
@@ -74,7 +64,6 @@ register_bitfields![u8,
 
 /// A POST diagnosis code for the EC's diagnostic LEDs.
 const DIAGNOSIS: u16 = 0x3E0B;
-/// The diagnosis code that says the firmware finished POST.
 const POST_COMPLETE: u8 = 0xFF;
 
 /// The mode the system runs the EC in, each a host command without
@@ -91,18 +80,12 @@ pub enum Mode {
     Acpi = 0x3E10,
 }
 
-/// The board's host events ([`crate::HostEvent::mask`]) for the EC's
-/// masks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Events {
-    /// The events that raise the EC's SCI.
     pub sci: u32,
-    /// The events that wake the system.
     pub wake: u32,
 }
 
-/// A Framework EC: the ChromeEC it derives from ([`crate::Ec`], which it
-/// dereferences to), with Framework's host commands and registers.
 pub struct Ec<I>(crate::Ec<I>);
 
 impl<I> Deref for Ec<I> {
@@ -126,7 +109,6 @@ impl<I: Io> Ec<I> {
         crate::Ec::discover_at(io, Host::Framework).map(Self)
     }
 
-    /// Tell the EC the system runs in `mode`.
     pub fn set_mode(&mut self, mode: Mode, timer: &impl Timer) -> Result<(), Error> {
         self.command(mode as u16, 0, &[], &mut [], timer)
             .map(|_| ())
@@ -148,13 +130,10 @@ impl<I: Io> Ec<I> {
         mut delay_us: impl FnMut(u32),
     ) -> Result<(), Error> {
         let result = self.short_write(mode as u16, &[], &mut delay_us);
-        // Nothing to take unless the command was sent and went unanswered.
         let finished = self.finish_owned(delay_us);
         result.and(finished)
     }
 
-    /// What the EC needs at boot, once its I/O decodes: that the system
-    /// runs without ACPI, then the board's SCI and wake events.
     pub fn boot(&mut self, events: Events, timer: &impl Timer) -> Result<(), Error> {
         self.set_mode(Mode::NonAcpi, timer)?;
         let masks = EventMasks::detect(&mut self.0, timer)?;
@@ -162,7 +141,6 @@ impl<I: Io> Ec<I> {
         masks.set(&mut self.0, LegacyMask::Wake, events.wake, timer)
     }
 
-    /// Tell the EC the firmware finished POST, right before the payload.
     pub fn post_complete(&mut self, timer: &impl Timer) -> Result<(), Error> {
         self.command(DIAGNOSIS, 0, &[POST_COMPLETE], &mut [], timer)
             .map(|_| ())
@@ -174,7 +152,6 @@ impl<I: Io> Ec<I> {
         LocalRegisterCopy::new(self.extension(offset::GPU_CONTROL))
     }
 
-    /// The module in the expansion bay.
     pub fn module_type(&mut self) -> LocalRegisterCopy<u8, MODULE_TYPE::Register> {
         LocalRegisterCopy::new(self.extension(offset::MODULE_TYPE))
     }

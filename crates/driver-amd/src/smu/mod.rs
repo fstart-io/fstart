@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMU (MP1): the six-dword mailbox protocol,
-//! and the thread release ([`threads`]). The register addresses and the
-//! message numbers differ per SMU version; the protocol does not. The
-//! versions, by their AGESA names: [`v9`] (AmdNbioSmuV9, Zeppelin and
-//! Naples), [`v10`] (AmdNbioSmuV10, Raven/Picasso), `v11` (Rome, Milan)
-//! and [`v13_0_4`] (the Phoenix die).
-//!
-//! [`SmuMessages`] is the contract the blocks that talk to the SMU program
-//! against; [`Smu`] implements it for one mailbox.
+//! AMD SMU (MP1) six-dword mailbox protocol and thread release.
 use crate::smn::{Smn, SmnAccess, SmnReg};
 use core::future::{Future, poll_fn};
 use core::pin::Pin;
@@ -49,12 +41,9 @@ pub const DOWNCORE: SmnReg = SmnReg::new(0x0005_a860);
 pub const TEST: u32 = 0x01;
 
 const POLL_US: u32 = 100;
-/// How long a message may take by default.
 pub const DEFAULT_TIMEOUT_US: u32 = 10_000_000;
-/// A message that takes longer is logged.
 const SLOW_MS: u32 = 100;
 pub const ARGUMENT_COUNT: usize = 6;
-/// Response of a successfully completed message.
 pub const OK: u32 = 1;
 
 /// Mailbox responses (names as in Oxide's public `zen/smu.h`).
@@ -94,7 +83,6 @@ pub struct Mailbox {
     pub wait_before: bool,
 }
 impl Reply {
-    /// The reply arguments of a message the SMU completed with [`OK`].
     pub fn ok(self) -> Result<[u32; ARGUMENT_COUNT], Error> {
         if self.status != OK {
             return Err(Error::Rejected(self.status));
@@ -103,20 +91,12 @@ impl Reply {
     }
 }
 
-/// What bounds a wait for the mailbox, and what a poll without a response
-/// costs: the two ways the one protocol ([`Mailbox::exchange`]) waits.
 trait Wait {
-    /// A wait begins.
     fn begin(&mut self);
-    /// A poll found no response: whether there is time for another.
     fn again(&mut self) -> bool;
-    /// How long the wait took, for the log.
     fn took_ms(&mut self) -> u64;
 }
 
-/// Counted polls a delay apart, for a caller that holds a delay and no
-/// clock: `timeout_us / poll_us` of them (a nominal bound: the accesses
-/// take time too). The delay blocks.
 struct Polls<F> {
     delay_us: F,
     poll_us: u32,
@@ -148,7 +128,6 @@ impl<F: FnMut(u32)> Wait for Polls<F> {
     }
 }
 
-/// A deadline on a clock, for a caller that yields between polls.
 struct Deadline<'a, T: ?Sized> {
     timer: &'a T,
     timeout_us: u32,
@@ -178,13 +157,10 @@ impl<T: Timer + ?Sized> Wait for Deadline<'_, T> {
     }
 }
 
-/// The waits of one message.
 #[derive(Clone, Copy)]
 enum Exchange {
     New,
-    /// For the previous message's response ([`Mailbox::wait_before`]).
     Previous,
-    /// For this message's response.
     Response,
 }
 
@@ -322,13 +298,11 @@ impl Mailbox {
         self.request_raw(smn, message, arguments, delay)?.ok()
     }
 
-    /// [`TEST`].
     pub fn test(&self, smn: &impl SmnAccess, delay: &mut impl DelayNs) -> Result<(), Error> {
         self.request(smn, TEST, [0xaa55_aa55, 0, 0, 0, 0, 0], delay)
             .map(drop)
     }
 
-    /// [`TEST`] as a future that yields between polls.
     pub async fn test_async(
         &self,
         smn: &impl SmnAccess,
@@ -368,7 +342,6 @@ pub fn send1<M: SmuMessages + ?Sized>(smu: &M, id: u32, arg0: u32) -> Result<u32
     Ok(args[0])
 }
 
-/// [`send1`] as a future.
 pub async fn send1_async<M: SmuMessages + ?Sized>(
     smu: &M,
     id: u32,
@@ -386,7 +359,6 @@ pub fn send_addr<M: SmuMessages + ?Sized>(smu: &M, id: u32, addr: u64) -> Result
     smu.send(id, &mut args)
 }
 
-/// [`send_addr`] as a future.
 pub async fn send_addr_async<M: SmuMessages + ?Sized>(
     smu: &M,
     id: u32,
@@ -396,7 +368,6 @@ pub async fn send_addr_async<M: SmuMessages + ?Sized>(
     smu.send_async(id, &mut args).await
 }
 
-/// One SMU's mailbox, reached through `smn`.
 pub struct Smu<P, D> {
     smn: Smn<P>,
     mailbox: Mailbox,
@@ -419,7 +390,6 @@ impl<P: ConfigRegionAccess, D: Timer> Smu<P, D> {
             id_limit,
         }
     }
-    /// Replace the bound of each wait.
     pub fn with_timeout_us(self, timeout_us: u32) -> Self {
         Self { timeout_us, ..self }
     }
@@ -435,7 +405,6 @@ impl<P: ConfigRegionAccess, D: Timer> SmuMessages for Smu<P, D> {
         id: u32,
         args: &'a mut [u32; ARGUMENT_COUNT],
     ) -> impl Future<Output = Result<(), Error>> + 'a {
-        // An ID past the limit is not sent at all.
         let mut exchange = (id < self.id_limit).then(|| {
             self.mailbox.request_raw_within_async(
                 &self.smn,
@@ -484,9 +453,6 @@ impl<P: ConfigRegionAccess, D: Timer> SmuMessages for Smu<P, D> {
 
 #[cfg(test)]
 pub(crate) mod model {
-    //! An SMU behind the SMN model: answers every message with a fixed
-    //! response and records `(id, args)`.
-
     extern crate std;
     use fstart_pci::{ConfigRegionAccess, PciAddress};
     use std::vec::Vec;
@@ -511,7 +477,6 @@ pub(crate) mod model {
         }
     }
 
-    /// Messages received: `(id, args)`.
     pub type Sent = std::rc::Rc<std::cell::RefCell<Vec<(u32, [u32; 6])>>>;
 
     #[derive(Clone)]
@@ -577,7 +542,6 @@ pub(crate) mod model {
     }
 
     impl SmuModel {
-        /// An [`Smu`] on this model.
         pub fn smu(&self, id_limit: u32) -> Smu<Self, FastTimer> {
             // SAFETY: a host model.
             let smn = unsafe { Smn::new(self.clone()) };

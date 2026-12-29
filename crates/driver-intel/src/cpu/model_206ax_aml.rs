@@ -1,9 +1,3 @@
-//! Sandy Bridge / Ivy Bridge processor objects (coreboot
-//! `cpu/intel/model_206ax/acpi.c`): FFixedHW `_PCT`, `_PPC`, `_PSD` and the
-//! ratio-based `_PSS`, MWAIT `_CST` from the board's C-state choice,
-//! T-states (`_TSD`, `_PTC`, `_TPC`, `_TSS`), and the `PPKG`/`CNOT`
-//! helpers with the `PNOT`/`PPCN`/`TNOT` notifications of `cpu.asl`.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -16,10 +10,8 @@ use fstart_acpi::processor::{
 };
 use fstart_arch::x86::cpu::intel::model_206ax::{self, CpuCstate, Pstate, PstateLimits};
 
-/// coreboot `PSS_LATENCY_TRANSITION` / `PSS_LATENCY_BUSMASTER`.
 const PSS_LATENCY: u32 = 10;
 
-/// coreboot `cstate_map`: (latency us, power mW, MWAIT hint).
 const fn cstate(state: CpuCstate) -> Option<(u16, u32, u8)> {
     match state {
         CpuCstate::Disabled => None,
@@ -42,8 +34,6 @@ const ORDER: [CpuCstate; 7] = [
     CpuCstate::C7S,
 ];
 
-/// coreboot `get_supported_cstate`: the state, or the next lower one the
-/// CPU's CPUID.5 MWAIT sub-states support. `substates` is CPUID.5:EDX.
 fn supported(mut state: CpuCstate, substates: u32) -> CpuCstate {
     while state != CpuCstate::Disabled {
         let (_, _, hint) = cstate(state).expect("enabled C-state");
@@ -57,7 +47,6 @@ fn supported(mut state: CpuCstate, substates: u32) -> CpuCstate {
     state
 }
 
-/// coreboot `generate_C_state_entries`.
 fn cst_entries(requested: &[CpuCstate; 3], substates: u32) -> Vec<PowerState> {
     let mut chosen = [CpuCstate::Disabled; 3];
     for (i, state) in requested.iter().enumerate() {
@@ -90,7 +79,6 @@ fn cst_entries(requested: &[CpuCstate; 3], substates: u32) -> Vec<PowerState> {
         .collect()
 }
 
-/// coreboot T-state tables: (percent, power, control).
 const TSS_FINE: [(u32, u32, u32); 15] = [
     (100, 1000, 0x00),
     (94, 940, 0x1f),
@@ -129,11 +117,9 @@ fn ffh() -> GAS {
     )
 }
 
-/// coreboot `generate_T_state_entries`.
 fn tstates(domain: u32, processors: u32, fine: bool) -> Vec<u8> {
     use fstart_acpi::aml::{ResourceTemplate, Return};
     let mut out = Vec::new();
-    // _TSD: SW_ALL coordination.
     let mut entry = PackageBuilder::new();
     [5u32, 0, domain, Coordination::SwAll as u32, processors]
         .iter()
@@ -141,14 +127,12 @@ fn tstates(domain: u32, processors: u32, fine: bool) -> Vec<u8> {
     let mut tsd = PackageBuilder::new();
     tsd.add_element(&entry);
     Name::new("_TSD".into(), &tsd).to_aml_bytes(&mut out);
-    // _PTC: FFixedHW, the OS uses IA32_CLOCK_MODULATION.
     let reg = fstart_acpi::processor::RegisterDescriptor(ffh());
     let template = ResourceTemplate::new(alloc::vec![&reg]);
     let mut ptc = PackageBuilder::new();
     ptc.add_element(&template);
     ptc.add_element(&template);
     Name::new("_PTC".into(), &ptc).to_aml_bytes(&mut out);
-    // _TPC: the limit in \TLVL.
     let tlvl = Path::new("\\TLVL");
     let ret = Return::new(&tlvl);
     Method::new("_TPC".into(), 0, false, alloc::vec![&ret]).to_aml_bytes(&mut out);
@@ -169,9 +153,6 @@ fn tstates(domain: u32, processors: u32, fine: bool) -> Vec<u8> {
     out
 }
 
-/// The CPU namespace for `logical_cpus` processors of one package: devices
-/// `C000`.., `PPKG`, `CNOT`, and root `PNOT`/`PPCN`/`TNOT`, `PPCM`, `TLVL`.
-/// `limits` and `substates` (CPUID.5:EDX) are read from the CPU in firmware.
 pub fn cpu_devices_aml(
     logical_cpus: usize,
     cores_per_package: u32,
@@ -208,7 +189,6 @@ pub fn cpu_devices_aml(
             control: ffh(),
             status: ffh(),
             pstates: &pstates,
-            // coreboot `acpigen_write_PPC_NVS`: the GNVS limit, here PPCM.
             ppc: None,
             dependency: Some(Dependency {
                 domain: package,
@@ -245,8 +225,6 @@ pub fn cpu_devices_aml(
         notifies.iter().map(|n| n as &dyn Aml).collect(),
     )
     .to_aml_bytes(&mut out);
-    // cpu.asl helpers and the GNVS P-/T-state limits they read. `PNOT`,
-    // the power-source notification, is the EC's (H8 `ac.asl`).
     Name::new("PPCM".into(), &0u32).to_aml_bytes(&mut out);
     Name::new("TLVL".into(), &0u32).to_aml_bytes(&mut out);
     out.extend_from_slice(&fstart_acpi_macros::acpi_dsl! {
@@ -256,8 +234,6 @@ pub fn cpu_devices_aml(
     out
 }
 
-/// Read the P-state facts, C-state support and throttling granularity from
-/// the running CPU and build the namespace (firmware only).
 #[cfg(target_os = "none")]
 pub fn current_cpu_devices_aml(logical_cpus: usize, cstates: &[CpuCstate; 3]) -> Vec<u8> {
     let substates = fstart_arch::x86::cpuid(5).3;
@@ -282,13 +258,11 @@ mod tests {
 
     #[test]
     fn cstates_downgrade_and_deduplicate_like_coreboot() {
-        // C1 (2 substates), C3 (1), C6 (1), no C7.
         let substates = 0x0000_1120;
         let entries = cst_entries(&[CpuCstate::C1, CpuCstate::C3, CpuCstate::C7], substates);
         let hints: Vec<u64> = entries.iter().map(|e| e.register.address.get()).collect();
         assert_eq!(hints, [0x00, 0x10, 0x20]);
         assert_eq!(entries[2].kind, 3);
-        // Without C6/C7, C7 falls back to C3, a duplicate.
         let entries = cst_entries(&[CpuCstate::C1, CpuCstate::C3, CpuCstate::C7], 0x0000_0120);
         assert_eq!(entries.len(), 2);
     }

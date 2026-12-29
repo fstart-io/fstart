@@ -1,122 +1,73 @@
-//! Panel-fitter/scaler planning helpers.
-//!
-//! libgfxinit decides whether a framebuffer requires scaling before reserving a
-//! panel fitter or pipe scaler. Gen3 and GM965 program their shared GMCH
-//! fitter; newer generations expose per-pipe planning, with hardware
-//! enablement remaining explicit in their generation-specific backends.
-
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::SurfaceConfig;
 use crate::gma::mode::Mode;
 use crate::gma::regs::{PF_CTL, PF_WIN, PFIT_CONTROL, PFIT_PGM_RATIOS};
 use crate::gma::types::{Cpu, Pipe};
 
-/// Board policy for framebuffer-to-mode scaling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ScalingPolicy {
-    /// Require framebuffer dimensions to exactly match the display mode.
     #[default]
     None,
-    /// Preserve the framebuffer aspect ratio using letterbox/pillarbox as needed.
     PreserveAspect,
-    /// Stretch the framebuffer to the full mode active area.
     Stretch,
-    /// Do not scale; center the source inside the target active area.
     Center,
 }
 
-/// libgfxinit-style aspect classification for a scaled framebuffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalingAspect {
-    /// Source and destination aspect ratios match.
     Uniform,
-    /// Destination is relatively wider/shorter than source; horizontal letterbox bars would be used.
     Letterbox,
-    /// Destination is relatively taller/narrower than source; vertical pillarbox bars would be used.
     Pillarbox,
 }
 
-/// Hardware scaler family that would be used by a future implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScalerKind {
-    /// Pre-i965 GMCH panel fitter family used by i9xx/Pineview-style display blocks.
     GmchPanelFitterPreI965,
-    /// i965/G45 GMCH global panel fitter, selected by `GMCH_PFIT_CONTROL`.
     GmchPanelFitterI965,
-    /// Ironlake/PCH-style per-pipe panel fitter.
     IronlakePanelFitter,
-    /// Skylake+ pipe scaler.
     PipeScaler,
 }
 
-/// Static scaler capabilities for a platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScalerCaps {
-    /// Hardware scaler family, when known and supported by the hardware.
     pub kind: Option<ScalerKind>,
-    /// Whether fstart currently programs this scaler family.
     pub implemented: bool,
-    /// Whether scaler reservation is global to one pipe.
     pub single_global_scaler: bool,
 }
 
-/// Destination rectangle class produced by scaling policy resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DestinationKind {
-    /// Source exactly fills the target active area.
     Exact,
-    /// Source is stretched to fill the target active area.
     Stretch,
-    /// Source is aspect-scaled to full width with horizontal bars above/below.
     Letterbox,
-    /// Source is aspect-scaled to full height with vertical bars left/right.
     Pillarbox,
-    /// Source is unscaled and centered inside the target active area.
     Centered,
 }
 
-/// Data-only source-to-target active-area rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DestinationRect {
-    /// Horizontal offset from target active-area origin.
     pub x: u32,
-    /// Vertical offset from target active-area origin.
     pub y: u32,
-    /// Destination width inside the target active area.
     pub width: u32,
-    /// Destination height inside the target active area.
     pub height: u32,
-    /// Classification of how the rectangle was selected.
     pub kind: DestinationKind,
 }
 
-/// Resolved scaler decision for one pipe/framebuffer/mode combination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScalerPlan {
-    /// Pipe that would own the scaler.
     pub pipe: Pipe,
-    /// Board scaling policy.
     pub policy: ScalingPolicy,
-    /// Whether source and destination active sizes differ.
     pub requires_scaling: bool,
-    /// Aspect classification when scaling is required.
     pub aspect: ScalingAspect,
-    /// Hardware scaler family for this platform, if any.
     pub kind: Option<ScalerKind>,
-    /// Whether fstart currently programs this scaler family for this platform.
     pub implemented: bool,
-    /// Framebuffer/source active width.
     pub source_width: u32,
-    /// Framebuffer/source active height.
     pub source_height: u32,
-    /// Display mode/destination active width.
     pub target_width: u16,
-    /// Display mode/destination active height.
     pub target_height: u16,
 }
 
 impl ScalerPlan {
-    /// Build a scaler plan without programming hardware.
     pub fn resolve(
         cpu: Cpu,
         pipe: Pipe,
@@ -189,7 +140,6 @@ impl ScalerPlan {
         Ok(())
     }
 
-    /// Resolve the future destination rectangle for this scaler plan.
     pub const fn destination_rect(self) -> Result<DestinationRect, GmaError> {
         plan_destination_rect(
             self.source_width,
@@ -200,7 +150,6 @@ impl ScalerPlan {
         )
     }
 
-    /// Resolve the future destination rectangle after applying generation constraints.
     pub const fn constrained_destination_rect(self) -> Result<DestinationRect, GmaError> {
         if let Err(err) = self.validate_future_enablement() {
             return Err(err);
@@ -230,7 +179,6 @@ impl ScalerPlan {
         Ok(rect)
     }
 
-    /// Return whether a single-global GMCH panel fitter can be reserved.
     pub const fn can_reserve_global(self, already_reserved_for: Option<Pipe>) -> bool {
         match already_reserved_for {
             Some(pipe) => pipe as u8 == self.pipe as u8,
@@ -239,19 +187,14 @@ impl ScalerPlan {
     }
 }
 
-/// MMIO offsets used by the legacy GMCH panel fitter block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmchPfitRegs {
-    /// `PFIT_CONTROL` / `GMCH_PFIT_CONTROL`.
     pub control: usize,
-    /// `PFIT_PGM_RATIOS`.
     pub pgm_ratios: usize,
-    /// `PFIT_AUTO_RATIOS`.
     pub auto_ratios: usize,
 }
 
 impl GmchPfitRegs {
-    /// Legacy GMCH panel fitter registers from Linux/libgfxinit.
     pub const DEFAULT: Self = Self {
         control: 0x61230,
         pgm_ratios: 0x61234,
@@ -259,19 +202,14 @@ impl GmchPfitRegs {
     };
 }
 
-/// Encoded legacy GMCH panel-fitter state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GmchPfitEncoding {
-    /// Value for `PFIT_CONTROL`.
     pub control: u32,
-    /// Value for `PFIT_PGM_RATIOS`.
     pub pgm_ratios: u32,
-    /// LVDS border bit requested by pre-i965 aspect-preserving paths.
     pub lvds_border: bool,
 }
 
 impl GmchPfitEncoding {
-    /// Return disabled GMCH panel-fitter register values.
     pub const fn disabled() -> Self {
         Self {
             control: 0,
@@ -281,19 +219,14 @@ impl GmchPfitEncoding {
     }
 }
 
-/// Ironlake/PCH panel fitter register offsets for one pipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IronlakePfitRegs {
-    /// `PF_WIN_POS(pipe)`.
     pub win_pos: usize,
-    /// `PF_WIN_SZ(pipe)`.
     pub win_size: usize,
-    /// `PF_CTL(pipe)`.
     pub control: usize,
 }
 
 impl IronlakePfitRegs {
-    /// Return the PCH panel-fitter registers used by Linux/libgfxinit for a pipe.
     pub const fn for_pipe(pipe: Pipe) -> Self {
         match pipe {
             Pipe::A => Self {
@@ -315,14 +248,10 @@ impl IronlakePfitRegs {
     }
 }
 
-/// Encoded Ironlake/PCH-style panel-fitter state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IronlakePfitEncoding {
-    /// Value for `PF_CTL(pipe)`.
     pub control: u32,
-    /// Value for `PF_WIN_POS(pipe)`.
     pub win_pos: u32,
-    /// Value for `PF_WIN_SZ(pipe)`.
     pub win_size: u32,
 }
 
@@ -338,7 +267,6 @@ pub const fn pipe_can_scale(cpu: Cpu, pipe: Pipe) -> bool {
         }
 }
 
-/// Return scaler capabilities for a CPU/platform.
 pub const fn caps_for(cpu: Cpu) -> ScalerCaps {
     match cpu {
         // libgfxinit `Has_GMCH_PFIT_CONTROL` (up to G45): one fitter any
@@ -384,12 +312,10 @@ pub const fn caps_for(cpu: Cpu) -> ScalerCaps {
     }
 }
 
-/// Return whether the framebuffer active area differs from the mode active area.
 pub const fn requires_scaling(surface: SurfaceConfig, mode: Mode) -> bool {
     surface.width != mode.hdisplay as u32 || surface.height != mode.vdisplay as u32
 }
 
-/// Classify source/destination aspect ratio like libgfxinit's `Scaling_Type`.
 pub const fn scaling_aspect(
     width: u32,
     height: u32,
@@ -407,7 +333,6 @@ pub const fn scaling_aspect(
     }
 }
 
-/// Encode the i965+/G45 `PFIT_CONTROL` value used for GMCH panel fitting.
 pub const fn encode_gmch_i965_control(
     pipe: Pipe,
     aspect: ScalingAspect,
@@ -425,7 +350,6 @@ pub const fn encode_gmch_i965_control(
     PFIT_ENABLE | pfit_pipe(pipe) | scaling
 }
 
-/// Encode a conservative i965+/G45 GMCH panel-fitter plan.
 pub const fn encode_gmch_i965(
     pipe: Pipe,
     source_width: u32,
@@ -452,7 +376,6 @@ pub const fn encode_gmch_i965(
     })
 }
 
-/// Encode the Linux pre-i965 panel-fitter programmed-scale ratio.
 pub const fn panel_fitter_scaling(source: u32, target: u32) -> u32 {
     if target == 0 {
         return 0;
@@ -462,7 +385,6 @@ pub const fn panel_fitter_scaling(source: u32, target: u32) -> u32 {
     (FACTOR.saturating_mul(ratio) + FACTOR / 2) / FACTOR
 }
 
-/// Encode pre-i965 `PFIT_PGM_RATIOS` horizontal/vertical fields.
 pub const fn encode_gmch_pre_i965_ratios(horizontal: u32, vertical: u32) -> u32 {
     PFIT_PGM_RATIOS::PRE_I965_VERTICAL
         .val(vertical & 0x0fff)
@@ -472,7 +394,6 @@ pub const fn encode_gmch_pre_i965_ratios(horizontal: u32, vertical: u32) -> u32 
             .value
 }
 
-/// Encode i965+ `PFIT_PGM_RATIOS` horizontal/vertical fields.
 pub const fn encode_gmch_i965_ratios(horizontal: u32, vertical: u32) -> u32 {
     PFIT_PGM_RATIOS::I965_VERTICAL.val(vertical & 0x1fff).value
         | PFIT_PGM_RATIOS::I965_HORIZONTAL
@@ -701,7 +622,6 @@ pub const fn plan_destination_rect(
     }
 }
 
-/// Resolve the Ironlake/PCH-style destination rectangle with hardware quirks applied.
 pub const fn plan_pch_destination_rect(
     source_width: u32,
     source_height: u32,
@@ -939,7 +859,6 @@ mod tests {
             Mode::XGA_1024X768_60,
             ScalingPolicy::PreserveAspect,
         );
-        // libgfxinit `Validate_Config`: the Ironlake fitter only upscales.
         assert_eq!(
             pch_downscale.validate_future_enablement(),
             Err(GmaError::InvalidConfig)
@@ -1229,7 +1148,6 @@ mod tests {
 
     #[test]
     fn ironlake_pfit_centres_like_libgfxinit() {
-        // 1024x768 on 1366x768: pillarbox 1024 wide, centred at 171.
         let fit = encode_ironlake_pfit(
             Pipe::A,
             1024,
@@ -1242,14 +1160,12 @@ mod tests {
         .unwrap();
         assert_eq!(fit.win_pos, 171 << 16);
         assert_eq!(fit.win_size, (1024 << 16) | 768);
-        // An unscaled odd source is rounded up and centred with gap / 2.
         let center =
             encode_ironlake_pfit(Pipe::C, 801, 599, 1024, 768, ScalingPolicy::Center, true)
                 .unwrap();
         assert_eq!(center.control, (1 << 31) | (2 << 29) | (1 << 23));
         assert_eq!(center.win_pos, (111 << 16) | 84);
         assert_eq!(center.win_size, (802 << 16) | 600);
-        // A gap of up to three pixels is closed.
         let narrow =
             encode_ironlake_pfit(Pipe::A, 1364, 768, 1366, 768, ScalingPolicy::Center, false)
                 .unwrap();

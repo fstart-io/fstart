@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The boot's session with the PSP. The boot needs the handler's
-//! registration, the DF lock and BootDone; the commands here only tell or
-//! ask the PSP something, so a refusal is logged.
 use super::init::Context;
 use crate::silicon::hw::Tsc;
 use fstart_driver_amd::psp::{MmioTransport, PspError, Storage, client};
 
 pub(super) type Psp = client::Psp<MmioTransport>;
 
-/// The session, its command buffer in firmware data. Once per boot.
 pub(super) fn open(ctx: &Context) -> Result<Psp, &'static str> {
     static mut STORAGE: Storage = Storage::new();
     // SAFETY: the BAR the NBIO decodes; the flow owns the mailbox.
@@ -19,14 +15,12 @@ pub(super) fn open(ctx: &Context) -> Result<Psp, &'static str> {
     Psp::new(transport, storage).map_err(|error| failed(("mailbox", error)))
 }
 
-/// Log what failed and why.
 pub(super) fn failed((what, error): (&'static str, PspError)) -> &'static str {
     let (why, value) = error.parts();
     fstart_log::error!("PSP: {}: {} {:#x}", what, why, value);
     what
 }
 
-/// What the PSP and its firmware TPM can do.
 pub(super) fn query(psp: &mut Psp, timer: &Tsc) {
     match psp.query(timer) {
         Ok(caps) => fstart_log::info!("PSP: capabilities {:#x}, fTPM {:#x}", caps.psp, caps.ftpm),
@@ -36,14 +30,12 @@ pub(super) fn query(psp: &mut Psp, timer: &Tsc) {
     }
 }
 
-/// The vendor's configuration command at the end of PEI.
 pub(super) fn end_of_early_init(psp: &mut Psp, timer: &Tsc) {
     if let Err(error) = psp.end_of_pei(timer) {
         failed(error);
     }
 }
 
-/// The IVRS among the tables at `rsdp`, if the IOMMU is on.
 pub(super) fn send_ivrs(psp: &mut Psp, timer: &Tsc, rsdp: u64) {
     let read = |address: u64, bytes: &mut [u8]| {
         for (offset, byte) in bytes.iter_mut().enumerate() {

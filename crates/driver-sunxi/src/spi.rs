@@ -1,12 +1,4 @@
-//! Allwinner sunxi SPI0 controller driver (A20 sun4i, H3/H2+/H5 sun6i).
-//!
-//! Minimal boot driver: burst engine implementing
-//! [`SpiBus`](embedded_hal::spi::SpiBus) plus board-policy construction.
-//! NOR framing (opcodes, chunking) lives in [`crate::spi_nor`]; per-SoC
-//! differences (register layout, clock gating/reset, CDR1 passthrough, and
-//! chip-select pin mux) are captured in [`SpiVariant`].
-//!
-//! Ported from U-Boot `arch/arm/mach-sunxi/spl_spi_sunxi.c`.
+//! Allwinner sunxi SPI0 controller driver (A20 sun4i, H3/H2+/H5 sun6i; U-Boot `spl_spi_sunxi.c`).
 
 use core::marker::PhantomData;
 
@@ -25,23 +17,16 @@ use crate::spi_nor::{
     NOR_FAST_READ_THRESHOLD_HZ, NOR_MAX_3BYTE_SIZE, SpiClockReport, SpiNorFlash, SunxiSpiError,
 };
 
-// ---------------------------------------------------------------------------
-// Board policy
-// ---------------------------------------------------------------------------
-
-/// Sunxi SPI0 NOR flash policy. Fixed controller/CCU/PIO addresses are not
-/// configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct SunxiSpiConfig {
-    /// Desired SPI bus clock in Hz. The achieved frequency is at or below
-    /// this; above 25 MHz the NOR layer switches to Fast Read.
+    /// Desired SPI bus clock in Hz. Achieved frequency is at or below this;
+    /// above 25 MHz the NOR layer switches to Fast Read.
     pub spi_freq: u32,
     /// SPI NOR flash capacity in bytes (3-byte addressing: max 16 MiB).
     pub flash_size: u32,
 }
 
 impl SunxiSpiConfig {
-    /// Construct the SPI0 policy for the board's flash and speed.
     #[must_use]
     pub const fn new(spi_freq: u32, flash_size: u32) -> Self {
         Self {
@@ -50,7 +35,6 @@ impl SunxiSpiConfig {
         }
     }
 
-    /// Validate the SPI0 policy.
     #[must_use]
     pub const fn build(self) -> Self {
         if self.spi_freq == 0 {
@@ -63,17 +47,11 @@ impl SunxiSpiConfig {
     }
 }
 
-/// A20 SPI0 defaults: 6 MHz on OSC24M (plain Read), 16 MiB max window.
+/// A20 SPI0 default: 6 MHz on OSC24M (plain Read).
 pub const A20_SPI_DEFAULT_FREQ: u32 = 6_000_000;
-/// H3 SPI0 defaults: 24 MHz on OSC24M (plain Read, CDR1 passthrough),
-/// 16 MiB max window.
+/// H3 SPI0 default: 24 MHz on OSC24M (plain Read, CDR1 passthrough).
 pub const H3_SPI_DEFAULT_FREQ: u32 = 24_000_000;
-/// Default 3-byte-addressed SPI NOR window (16 MiB).
 pub const SUNXI_SPI_DEFAULT_SIZE: u32 = NOR_MAX_3BYTE_SIZE;
-
-// ---------------------------------------------------------------------------
-// Sun4i register definitions (A10/A20)
-// ---------------------------------------------------------------------------
 
 register_bitfields![u32,
     /// Sun4i Control Register (offset 0x08, 32-bit): global + transfer + FIFO control.
@@ -133,10 +111,6 @@ register_structs! {
         (0x2C => @END),
     }
 }
-
-// ---------------------------------------------------------------------------
-// Sun6i register definitions (H3/H2+/A64)
-// ---------------------------------------------------------------------------
 
 register_bitfields![u32,
     /// Sun6i Global Control Register (offset 0x04, 32-bit).
@@ -212,28 +186,15 @@ register_structs! {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-/// SPI FIFO depth (64 bytes).
 const SPI_FIFO_DEPTH: usize = 64;
-
-/// OSC24M crystal frequency (always available, no PLL dependency).
 const OSC24M_FREQ: u32 = 24_000_000;
-
-/// PLL_PERIPH frequency. The CCU driver enables it before this driver runs.
 const PLL_PERIPH_FREQ: u32 = 600_000_000;
-
-/// Poll iterations for FIFO completion and soft reset (~5 us per 64-byte
-/// transfer at 100 MHz; 1M iterations is ample margin on a 1 GHz core).
 const SPI_POLL_TIMEOUT: u32 = 1_000_000;
 
 /// AHB gate bit for SPI0 (CCU + 0x060) and bus-reset bit (CCU + 0x2C0).
 const AHB_GATE_SPI0: u32 = 1 << 20;
 const BUS_RESET_SPI0: u32 = 1 << 20;
 
-/// CCU register offsets.
 const CCU_AHB_GATE_OFFSET: usize = 0x060;
 const CCU_SPI0_CLK_OFFSET: usize = 0x0A0;
 const CCU_BUS_RESET0_OFFSET: usize = 0x2C0;
@@ -241,19 +202,12 @@ const CCU_BUS_RESET0_OFFSET: usize = 0x2C0;
 /// SPI0 alternate function on port C.
 const SPI0_PIN_FUNC: u8 = 3;
 
-// ---------------------------------------------------------------------------
-// Per-SoC variant parameterization (sealed)
-// ---------------------------------------------------------------------------
-
 mod sealed {
     use fstart_core::services::ServiceError;
 
     pub trait Sealed {
-        /// SPI0 register block physical base address.
         const BASE: u64;
-        /// CCU physical base address.
         const CCU_BASE: u64;
-        /// PIO physical base address.
         const PIO_BASE: u64;
         /// Chip-select 0 pin on Port C (`23` on A20 sun4i, `3` on H3 sun6i).
         const CS_PIN: u8;
@@ -262,26 +216,17 @@ mod sealed {
         /// Whether `clk_ctl = 0` provides a 1:1 CDR1 passthrough.
         const HAS_CDR1_PASSTHROUGH: bool;
 
-        /// Program the controller clock-divider register.
         fn set_clk_ctl(clk_ctl: u32);
-        /// Enable the controller (and perform soft reset on sun6i).
         fn enable_controller(clk_ctl: u32) -> Result<(), ServiceError>;
-        /// Drive CS0 active (low).
         fn cs_assert();
-        /// Drive CS0 inactive (high).
         fn cs_deassert();
-        /// Reset TX and RX FIFOs.
         fn reset_fifos();
-        /// Program transfer counts, load TX bytes into the FIFO, and kick `XCH`.
-        ///
         /// # Safety
         ///
         /// Caller must ensure `tx.len() <= rx_len <= SPI_FIFO_DEPTH` and own the
         /// SPI0 controller.
         unsafe fn start_burst(tx: &[u8], rx_len: usize);
-        /// Current number of bytes available in the RX FIFO.
         fn rx_fifo_count() -> u32;
-        /// Pop a single byte from the RX FIFO.
         fn pop_rx_byte() -> u8;
     }
 }
@@ -456,20 +401,11 @@ impl sealed::Sealed for H3 {
 
 impl SpiVariant for H3 {}
 
-/// Allwinner A20 SPI0 controller.
 pub type A20Spi = SunxiSpi<A20>;
-/// Allwinner H3/H2+/H5 SPI0 controller.
 pub type H3Spi = SunxiSpi<H3>;
-/// NOR flash behind an A20 SPI0 controller.
 pub type A20SpiFlash = SpiNorFlash<A20Spi>;
-/// NOR flash behind an H3 SPI0 controller.
 pub type H3SpiFlash = SpiNorFlash<H3Spi>;
 
-// ---------------------------------------------------------------------------
-// Driver struct
-// ---------------------------------------------------------------------------
-
-/// Parameterized sunxi SPI0 controller.
 pub struct SunxiSpi<V: SpiVariant> {
     spi_clk_ctl: u32,
     ccu_spi_clk: u32,
@@ -478,7 +414,6 @@ pub struct SunxiSpi<V: SpiVariant> {
 }
 
 impl<V: SpiVariant> SunxiSpi<V> {
-    /// Construct without touching hardware.
     #[must_use]
     pub fn new_from_config(config: &'static SunxiSpiConfig) -> Self {
         let (ccu_spi_clk, spi_clk_ctl, achieved_hz) =
@@ -497,13 +432,11 @@ impl<V: SpiVariant> SunxiSpi<V> {
         self.achieved_hz
     }
 
-    /// Whether the bus runs fast enough to require Fast Read (0x0B).
     #[must_use]
     pub const fn fast_read(&self) -> bool {
         self.achieved_hz > NOR_FAST_READ_THRESHOLD_HZ
     }
 
-    /// Configure pins/clocks and enable the controller.
     pub fn init(&mut self) -> Result<(), ServiceError> {
         self.setup_gpio();
         self.setup_clocks();
@@ -533,7 +466,6 @@ impl<V: SpiVariant> SunxiSpi<V> {
         pio.set_function(PORT_C, V::CS_PIN, SPI0_PIN_FUNC);
     }
 
-    /// Deassert bus reset (if present), open the AHB gate, and program dividers.
     fn setup_clocks(&self) {
         if V::HAS_BUS_RESET {
             Self::ccu_write(
@@ -575,9 +507,6 @@ impl<V: SpiVariant> SunxiSpi<V> {
             }
             timeout -= 1;
             if timeout == 0 {
-                // Quiesce the FIFOs so a later re-init starts clean. The
-                // controller still needs re-init() after a timeout; the
-                // bootblock halts on error, so no retry path exists today.
                 V::reset_fifos();
                 return Err(SunxiSpiError::Timeout);
             }
@@ -589,7 +518,6 @@ impl<V: SpiVariant> SunxiSpi<V> {
         Ok(())
     }
 
-    /// Full-duplex transfer, chunked to the FIFO, CS held throughout.
     fn transact_in_place(&self, words: &mut [u8]) -> Result<(), SunxiSpiError> {
         let mut mirror = [0u8; SPI_FIFO_DEPTH];
         for chunk in words.chunks_mut(SPI_FIFO_DEPTH) {
@@ -599,8 +527,6 @@ impl<V: SpiVariant> SunxiSpi<V> {
         Ok(())
     }
 
-    /// Unequal-length full-duplex under one CS assertion: chunk over the
-    /// longer side, pad short TX with `0xFF`, keep only fitting RX bytes.
     fn duplex_bursts(&self, read: &mut [u8], write: &[u8]) -> Result<(), SunxiSpiError> {
         let mut tx = [0xFFu8; SPI_FIFO_DEPTH];
         let mut rx = [0u8; SPI_FIFO_DEPTH];
@@ -624,27 +550,11 @@ impl<V: SpiVariant> SunxiSpi<V> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Clock computation (pure — unit tested)
-// ---------------------------------------------------------------------------
-
-/// Compute CCU source/N/M dividers and the controller CDR divider for a
-/// bus frequency at or below `target`. Returns
-/// `(ccu_spi_clk_reg, spi_clk_ctl_reg, actual_hz)`.
-///
-/// The result is safe but not necessarily closest: the smallest CCU divider
-/// is tried first, so CDR2 may undershoot where a larger divider would land
-/// nearer the target. Never exceeds `target`.
-///
-/// - **<= 24 MHz**: OSC24M (no PLL dependency).
-/// - **> 24 MHz**: PLL_PERIPH (600 MHz) via CCU N/M plus CDR2.
-/// - When `cdr1_passthrough` is true (sun6i), `clk_ctl = 0` passes the
-///   module clock through 1:1 whenever `target >= mod_clk`.
+/// Returns `(ccu_spi_clk_reg, spi_clk_ctl_reg, actual_hz)` with `actual_hz <= target`.
+/// Uses OSC24M for `<= 24 MHz`, PLL_PERIPH (600 MHz) above; `cdr1_passthrough`
+/// (sun6i) uses `clk_ctl = 0` for 1:1 when `target >= mod_clk`.
 fn compute_clock(target: u32, cdr1_passthrough: bool) -> (u32, u32, u32) {
-    // Rejected by SunxiSpiConfig::build(); 0 would divide by zero below.
     debug_assert!(target > 0);
-    // u64 math: validated policies stay far below u32::MAX, but the
-    // divider search must not wrap on absurd inputs either.
     if target <= OSC24M_FREQ {
         let ccu_val = 1u32 << 31;
         if cdr1_passthrough && target >= OSC24M_FREQ {
@@ -692,10 +602,6 @@ fn find_ccu_nm(min_div: u64) -> (u32, u32) {
     (3, 15)
 }
 
-// ---------------------------------------------------------------------------
-// embedded-hal SpiBus — dumb full-duplex bursts, no NOR knowledge
-// ---------------------------------------------------------------------------
-
 impl<V: SpiVariant> ErrorType for SunxiSpi<V> {
     type Error = SunxiSpiError;
 }
@@ -735,9 +641,6 @@ impl<V: SpiVariant> SpiBus<u8> for SunxiSpi<V> {
         result
     }
 
-    /// Full-duplex over `max(read.len(), write.len())` clocks per the
-    /// embedded-hal contract: the short TX side is padded with `0xFF` and
-    /// RX beyond `read.len()` is discarded.
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error> {
         if read.is_empty() {
             return self.write(write);

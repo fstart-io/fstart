@@ -1,5 +1,3 @@
-//! Late command training: a 2D CTL/CLK sweep, then clock, command and
-//! grouped control centering under CA Vref stress. DDR3 CKE2/3 share a PI.
 use super::{
     change_margin::{set_rx, set_tx, update_vref},
     configure_mc::{TrainingState, io},
@@ -9,7 +7,6 @@ use super::{
     testing_io::{Profile, Stepping, select_ranks},
     *,
 };
-/// CLK sweep step and last sampled PI of the 0..=127 clock range.
 const CLK_STEP: i32 = 6;
 const LAST_CLK_SAMPLE: i32 = 127 / CLK_STEP * CLK_STEP;
 use DDR_DATA_RX_TRAIN_RANK as rx;
@@ -34,7 +31,6 @@ pub(super) fn encode(values: &[i32]) -> u32 {
         .enumerate()
         .fold(0, |w, (i, v)| w | ((*v as u32) & 127) << (7 * i))
 }
-/// Write CTL (`0x1c18`) and paired CKE (`0x1218`) PI codes for a channel.
 pub(super) fn write_ctl_cke(m: MchBar, ch: usize, mut pi: [i32; 4]) {
     m.write32(io(0x1c18, ch, 0, 0), encode(&pi));
     pi[2] = (pi[2] + pi[3]) / 2;

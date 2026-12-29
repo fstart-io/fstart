@@ -1,11 +1,4 @@
-//! The KCS state machine of IPMI 2.0 section 9, polled.
-//!
-//! One implementation serves the callers that overlap a request with other
-//! work ([`Kcs::request_async`]) and those that block, SMM among them
-//! ([`Kcs::request`]). SMM links no panic, so it is no `async fn` but a
-//! [`poll_fn`] state machine (`fstart_core::task`): `Transfer` and
-//! `ErrorExit` name the waits of the specification's flow charts, and
-//! `poll_transfer` and `poll_error_exit` are those charts.
+//! Polled IPMI 2.0 §9 KCS state machine (sync and async, panic-free for SMM).
 use crate::Error;
 use core::future::{Future, poll_fn};
 use core::task::{Poll, ready};
@@ -63,7 +56,6 @@ const ABORT_ATTEMPTS: u32 = 2;
 /// never more than the budget leaves.
 const ABORT_SHARE: u32 = 4;
 
-/// A KCS interface: its data register and its status/command register.
 pub struct Kcs<D, P = PioRegister<u8>, S = PioRegister<u8, Status::Register>> {
     data: P,
     status: S,
@@ -94,7 +86,6 @@ where
     P: Readable<T = u8> + Writeable<T = u8>,
     S: Readable<T = u8, R = Status::Register> + Writeable<T = u8, R = Status::Register>,
 {
-    /// The interface behind `data` and `status`.
     pub fn with_registers(data: P, status: S, delay: D) -> Self {
         Self {
             data,
@@ -140,7 +131,6 @@ where
         self.idle_or_status().is_ok()
     }
 
-    /// Drop a stale output byte.
     fn clear_output(&self) {
         if self.status.is_set(Status::OBF) {
             self.data.get();
@@ -168,7 +158,6 @@ where
     }
 }
 
-/// When a transaction's time is up.
 #[derive(Clone, Copy)]
 struct Deadline {
     start: u64,
@@ -279,12 +268,10 @@ where
         }
     }
 
-    /// The BMC took what was written.
     fn poll_input_empty(&self, deadline: Deadline) -> Poll<Result<(), Error>> {
         self.poll_status(deadline, |status| !status.is_set(Status::IBF))
     }
 
-    /// The BMC has a byte to read.
     fn poll_output_full(&self, deadline: Deadline) -> Poll<Result<(), Error>> {
         self.poll_status(deadline, |status| status.is_set(Status::OBF))
     }
@@ -545,7 +532,6 @@ mod tests {
     use core::cell::RefCell;
     use std::{collections::VecDeque, vec, vec::Vec};
 
-    /// A BMC: collects the request, then answers with `response`.
     #[derive(Default)]
     struct Bmc {
         state: u8,
@@ -770,8 +756,6 @@ mod tests {
         assert_eq!((streaming.state, streaming.output), (IDLE, None));
     }
 
-    /// A transaction that fails in any phase is aborted, and the interface
-    /// is idle for the OS again; one whose BMC ignores the abort is stuck.
     #[test]
     fn a_failed_transaction_leaves_the_interface_idle_or_says_it_is_stuck() {
         let answer = vec![0x05 << 2, 0x02, 0, 1, 2, 3];
@@ -838,11 +822,6 @@ mod tests {
         assert_eq!(aborts, 2);
     }
 
-    /// One deadline for a request and its cleanup: a BMC that stalls the
-    /// request and ignores its aborts costs the poll budget once, not a
-    /// budget for the request and another for each abort; the aborts keep
-    /// their share of it. A request whose WRITE_START never went out (the
-    /// interface busy) is not aborted: the interface is not this caller's.
     #[test]
     fn a_request_and_its_abort_share_one_deadline() {
         let timer = fstart_core::services::ManualTimer::ticking();
@@ -881,8 +860,6 @@ mod tests {
         );
     }
 
-    /// A request dropped while the BMC is busy leaves its transaction
-    /// open; [`Kcs::abort`] closes it and returns the BMC's status code.
     #[test]
     fn abort_closes_the_transaction_of_a_dropped_request() {
         let bmc = RefCell::new(Bmc::default());

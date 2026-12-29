@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NBIO base initialization of the vendor AmdNbioBaseZPPei and the late
-//! settings of AmdNbioBaseZPDxe/AmdNbioPcieZPDxe, per die (sp4r2 report
-//! NBIO_BASE_ZP and nbio-base-contracts.json; the SP3 PEIM is the same
-//! code with renumbered PCDs, NBIO_SMU §3.3).
+//! ZP die NBIO PEI/DXE initialization (AmdNbioBaseZPPei/Dxe).
 use super::{LegacyEntry, property, tables};
 use crate::cpu::Revision;
 use crate::nbio::{
@@ -52,10 +49,8 @@ impl ZpPolicy {
     };
 }
 
-/// The property word of the ZP tables on a Zeppelin SoC.
 pub const PROPERTY: u32 = ZpPolicy::SP4.property;
 
-/// The records of `table` under the live `property`, in order.
 fn records(table: &'static [LegacyEntry], property: u32) -> impl Iterator<Item = Reg> {
     table
         .iter()
@@ -63,7 +58,6 @@ fn records(table: &'static [LegacyEntry], property: u32) -> impl Iterator<Item =
         .map(LegacyEntry::record)
 }
 
-/// AmdNbioBaseZPPei's base table as a Zeppelin SoC runs it.
 pub fn base() -> impl Iterator<Item = Reg> {
     records(tables::BASE, PROPERTY)
 }
@@ -113,7 +107,6 @@ const fn nbif_hwinit_lock(n: u32) -> SmnReg<NbifHwinitLock::Register> {
 }
 const NBIF_REV_STRAP: SmnReg<NbifRevStrap::Register> = SmnReg::new(0x1013_460c);
 
-/// The NBIF parity workaround.
 fn parity() -> impl Iterator<Item = Reg> {
     (0..NBIF_COUNT).map(|n| rmw(nbif_reg(n, 0x39004), 0, 0x77))
 }
@@ -167,7 +160,6 @@ pub fn base_init(
     }
     apply(smn, records(tables::IOMMU, policy.property));
 
-    // ZP A0/B0/B1 only.
     if matches!(revision, Revision::ZpA0 | Revision::ZpB0 | Revision::ZpB1) {
         smn.reg(NBIF_REV_STRAP)
             .modify(NbifRevStrap::PCD_B9.val(policy.rev_strap.into()));

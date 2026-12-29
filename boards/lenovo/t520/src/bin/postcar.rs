@@ -7,7 +7,6 @@ use fstart_board_lenovo_t520::Board;
 use fstart_core::services::NoConsole;
 use fstart_log::StaticConsole;
 
-// The platform installs the debug consoles selected by `fbuild --debug`.
 static CONSOLE: StaticConsole<NoConsole> = StaticConsole::new();
 
 fstart_platform_intel::entry!(main);

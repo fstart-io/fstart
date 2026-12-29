@@ -1,6 +1,3 @@
-//! Mainstage PCH device init: coreboot `ibexpeak/{lpc,sata,azalia,usb_ehci,
-//! smbus,thermal}.c`, `bd82x6x/pci.c` and the common finalize/SPI lockdown.
-
 use super::regs::{FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, PRSTS, SERIRQ_CNTL, TCLOCKDN};
 use super::{IntelIbexPeak, SataConfig, SataMode};
 use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController};
@@ -95,9 +92,6 @@ const MOBILE5_PM: &[(u32, &[u32])] = &[
 ];
 
 impl IntelIbexPeak {
-    /// coreboot `lpc_init()`, without `pch_pirq_init()` (run once every
-    /// function is initialized) and `pch_set_acpi_mode()` (the SMM
-    /// installer owns `SCI_EN`).
     pub(super) fn lpc_init(&self) {
         self.enable_ioapic();
         self.enable_serial_irqs();
@@ -115,7 +109,6 @@ impl IntelIbexPeak {
         self.fixups();
     }
 
-    /// coreboot `pch_enable_ioapic()`.
     fn enable_ioapic(&self) {
         // SAFETY: the PCH I/O APIC is decoded at its fixed base (OIC.AEN).
         let ioapic = unsafe { fstart_arch::x86::ioapic::IoApic::new(super::IOAPIC_BASE) };
@@ -123,8 +116,6 @@ impl IntelIbexPeak {
         ioapic.setup_gsi0(0, fstart_arch::x86::lapic::Lapic::from_msr().id() as u8);
     }
 
-    /// coreboot `pch_enable_serial_irqs()`: 21-frame packets, one
-    /// continuous frame, then quiet mode.
     fn enable_serial_irqs(&self) {
         let lpc = self.lpc_regs();
         let quiet = SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::FRAME_SIZE.val(21 - 17);
@@ -132,7 +123,6 @@ impl IntelIbexPeak {
         lpc.serirq_cntl.write(quiet);
     }
 
-    /// coreboot `pch_power_options()`.
     fn power_options(&self) {
         use super::regs::GEN_PMCON_3 as P3;
         let lpc = self.lpc_regs();
@@ -188,7 +178,6 @@ impl IntelIbexPeak {
         raw.write32(0x3f02, raw.read32(0x3f02) & !0xf);
     }
 
-    /// coreboot `mobile5_pm_init()`.
     fn mobile5_pm_init(&self) {
         self.lpc_regs().cir4.set(0x47);
         let raw = self.rcba_raw();
@@ -201,7 +190,6 @@ impl IntelIbexPeak {
         }
     }
 
-    /// coreboot `pch_rtc_init()`.
     fn rtc_init(&self) {
         let lpc = self.lpc_regs();
         let failed = lpc
@@ -214,7 +202,6 @@ impl IntelIbexPeak {
         fstart_driver_rtc::init_clock("ibexpeak", failed);
     }
 
-    /// coreboot `enable_clock_gating()`.
     fn enable_clock_gating(&self) {
         let raw = self.rcba_raw();
         raw.setbits32(0x2234, 0xf);
@@ -235,12 +222,10 @@ impl IntelIbexPeak {
         raw.setbits32(0x3564, 0x3);
     }
 
-    /// coreboot `setup_i8259()` and the IRQ9 (SCI) level trigger.
     fn setup_i8259(&self) {
         crate::southbridge::ich::init_i8259_sci_irq9();
     }
 
-    /// coreboot `pch_fixups()`: DMI ASPM in the PCH.
     fn fixups(&self) {
         let raw = self.rcba_raw();
         raw.clrbits32(0x2304, 1 << 10);
@@ -248,8 +233,6 @@ impl IntelIbexPeak {
         raw.setbits32(0x21a8, 0x3);
     }
 
-    /// coreboot `pch_pirq_init()`: every PIRQ to IRQ11 in PIC mode, and
-    /// every enabled function's INTERRUPT_LINE to match.
     pub(super) fn pirq_init(&self) {
         let lpc = self.lpc_regs();
         for route in lpc.pirq_a_d.iter().chain(lpc.pirq_e_h.iter()) {
@@ -274,13 +257,11 @@ impl IntelIbexPeak {
         }
     }
 
-    /// coreboot `usb_ehci_init()`.
     pub(super) fn ehci_init(&self, devfn: u8) {
         let ehci = EcamDevice::from_devfn(0, devfn);
         if !ehci.is_present() {
             return;
         }
-        // Disable wake on disconnect in the rate-matching hub.
         let rcba = self.rcba();
         rcba.rmhwkctl.set(rcba.rmhwkctl.get() | 0x22);
         ehci.write32(0x84, 0x130c_8911);
@@ -302,8 +283,6 @@ impl IntelIbexPeak {
         });
     }
 
-    /// HD Audio: the DMI virtual channel, the HDMI codec link, codec
-    /// discovery and the board's verb tables.
     pub(super) fn hda_init(&self, config: &HdaConfig) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::HDA);
         let hda = EcamDevice::new(0, dev, func);
@@ -315,7 +294,6 @@ impl IntelIbexPeak {
             return;
         };
         let raw = self.rcba_raw();
-        // DMI VC1, as the PCH virtual channel was negotiated.
         let v1ctl = raw.read32(0x2030);
         if v1ctl & (1 << 31) != 0 {
             let vc1 = (hda.read32(0x120) & 0xf8ff_ff01) | (1 << 24) | (v1ctl & 0xfe);
@@ -326,7 +304,6 @@ impl IntelIbexPeak {
         }
         hda.and32(0x114, !0xfe);
         hda.or32(0x120, 1 << 31);
-        // Enable the HDMI codec.
         hda.or32(0xc4, 1 << 1);
         hda.or8(0x43, 1 << 6);
         hda.and32(0xd0, !(1 << 31));
@@ -363,11 +340,9 @@ impl IntelIbexPeak {
         } else {
             fstart_log::info!("ibexpeak: HDA has no codec");
         }
-        // Dynamic clock gating.
         hda.and8_or8(0x43, !0x07, (1 << 2) | 1);
     }
 
-    /// coreboot `pci_init()` of the PCI-to-PCI bridge (00:1e.0).
     pub(super) fn pci_bridge_init(&self) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::PCI_BRIDGE);
         let bridge = EcamDevice::new(0, dev, func);
@@ -377,9 +352,7 @@ impl IntelIbexPeak {
         // SAFETY: a present type-1 PCH function.
         let header = unsafe { bridge.regs::<PciType1Config>() };
         header.command.modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
-        // This device has no interrupt.
         header.interrupt_line.set(0xff);
-        // No parity error response or SERR forwarding.
         header
             .bridge_control
             .set(header.bridge_control.get() & !0x3);
@@ -391,8 +364,6 @@ impl IntelIbexPeak {
             .set(header.secondary_status_raw.get());
     }
 
-    /// coreboot `sata_enable()`: the controller mode before allocation, so
-    /// the BARs the mode exposes are sized.
     pub(super) fn sata_enable(&self, config: &SataConfig) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::SATA1);
         let sata = EcamDevice::new(0, dev, func);
@@ -402,7 +373,6 @@ impl IntelIbexPeak {
         sata.write16(0x90, sata_map(config));
     }
 
-    /// coreboot `sata_init()`.
     pub(super) fn sata_init(&self, config: &SataConfig) {
         const IDE_DECODE_ENABLE: u16 = 1 << 15;
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::SATA1);
@@ -438,7 +408,6 @@ impl IntelIbexPeak {
                 fstart_log::info!("ibexpeak: SATA in IDE mode");
                 header.bar[5].set(0);
                 header.command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR);
-                // Native mode on both channels.
                 sata.write8(0x09, 0x8f);
                 header.interrupt_line.set(0xff);
                 sata.write16(0x40, IDE_DECODE_ENABLE);
@@ -447,7 +416,6 @@ impl IntelIbexPeak {
                 sata.write32(0x94, ((ports ^ 0x3f) << 24) | 0x183);
             }
         }
-        // Additional programming requirements (SIRI/SIRD indexed).
         let sir_write = |index: u32, value: u32| {
             sata.write32(0xa0, index);
             sata.write32(0xa4, value);
@@ -470,21 +438,18 @@ impl IntelIbexPeak {
         sir_write(0xd4, 0x1000_0000);
     }
 
-    /// coreboot `pch_smbus_init()`.
     pub(super) fn smbus_init(&self) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::SMBUS);
         let smbus = EcamDevice::new(0, dev, func);
         if !smbus.is_present() {
             return;
         }
-        // Clock gating.
         smbus.and16(0x80, !((1 << 8) | (1 << 10) | (1 << 12) | (1 << 14)));
         if let Some(bus) = self.smbus.as_ref() {
             bus.set_slave_address(super::SMBUS_SLAVE_ADDR);
         }
     }
 
-    /// coreboot `thermal_init()`.
     pub(super) fn thermal_init(&self) {
         let (dev, func) = fstart_pci::devfn_parts(super::regs::dev::THERMAL);
         let thermal = EcamDevice::new(0, dev, func);
@@ -514,8 +479,6 @@ impl IntelIbexPeak {
         unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
     }
 
-    /// coreboot `intel_pch_finalize_smm()`, run from the ramstage before
-    /// the payload rather than from the `APM_CNT_FINALIZE` SMI.
     pub(super) fn finalize(&self) {
         let raw = self.rcba_raw();
         let rcba = self.rcba();
@@ -541,7 +504,6 @@ impl IntelIbexPeak {
     }
 }
 
-/// SATA MAP: the mode and the disabled ports, before allocation.
 fn sata_map(config: &SataConfig) -> u16 {
     let mode = if config.mode == SataMode::Ahci {
         0x60
@@ -551,7 +513,6 @@ fn sata_map(config: &SataConfig) -> u16 {
     mode | (u16::from(config.ports ^ 0x3f) << 8)
 }
 
-/// AHCI memory-mapped init (coreboot `sata_init()` AHCI branch).
 fn ahci_init(abar: usize, config: &SataConfig) {
     use crate::southbridge::ahci::{AhciRegs, CAP, CAP2};
     // SAFETY: ABAR is the controller's assigned and decoded MMIO window.

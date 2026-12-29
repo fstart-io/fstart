@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Sandstone FCH of Raven/Picasso (AGESA FchSandstone): the
-//! A-Link and clock init, the
-//! legacy/RTC/IRQ policy ([`legacy`]), the pre-console LPC/SPI/SMBus setup
-//! ([`preinit`]), the USB controllers ([`usb`]) and the pin functions
-//! ([`pinmux`]).
+//! Sandstone FCH (Raven/Picasso, AGESA FchSandstone).
 mod init;
 pub mod legacy;
 #[cfg(test)]
@@ -16,7 +12,6 @@ mod usb_tests;
 
 pub use init::{alink_init, clock_init};
 
-/// The GPIO pads of the Sandstone FCH.
 pub const GPIO_BANK: &crate::fch::gpio::Bank = &crate::fch::gpio::Bank {
     pins: 145,
     reserved: &[63],
@@ -34,7 +29,6 @@ pub const I2C: &[usize] = &[
     0xfedc_6000,
 ];
 
-/// Sandstone's ACPI I/O blocks (ACPI_IO_BASE = 0x400).
 pub const ACPI_PORTS: crate::fch::acpimmio::AcpiPorts = crate::fch::acpimmio::AcpiPorts {
     event: 0x400,
     control: 0x404,

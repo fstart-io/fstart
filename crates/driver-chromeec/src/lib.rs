@@ -22,14 +22,12 @@ pub const MEMMAP: u16 = 0x900;
 const MEMMAP_ID: u16 = 0x20;
 /// The memory map's host command protocols, a bit each.
 const MEMMAP_HOST_CMD_FLAGS: u16 = 0x27;
-/// Whose ChromeEC host interface the EC has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Host {
     Chromebook,
     Framework,
 }
 impl Host {
-    /// The I/O port of the EC's memory map.
     const fn memmap(self) -> u16 {
         match self {
             Self::Chromebook => MEMMAP,
@@ -160,7 +158,6 @@ impl<I: Io> Ec<I> {
         Self::discover_at(io, Host::Chromebook)
     }
 
-    /// [`Self::discover`] through the memory map of `host`.
     fn discover_at(mut io: I, host: Host) -> Result<Self, Error> {
         let memmap = host.memmap();
         if io.read8(memmap + MEMMAP_ID) != b'E' || io.read8(memmap + MEMMAP_ID + 1) != b'C' {
@@ -560,7 +557,6 @@ impl HostEvent {
         | Self::ThrottleStart.mask()
         | Self::ThrottleStop.mask();
 
-    /// The event's bit in a host-event mask.
     pub const fn mask(self) -> u32 {
         1 << (self as u8 - 1)
     }

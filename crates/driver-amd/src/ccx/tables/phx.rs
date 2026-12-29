@@ -1,27 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Phoenix die's (Zen 4, Family 19h models 70h-7Fh) reset MSR table:
-//! what every thread is programmed with after it leaves reset. A record
-//! writes `msr = (msr & !clear) | set`; the scopes run in order.
-//!
-//! The CPU guards are [`crate::ccx::phx::logical`]'s. The vendor
-//! firmware's table has these records and two more. For Phoenix, the L3
-//! banks' MCA_CTL_MASK bit 7 (C001_0407..040E) on the first thread of a
-//! complex, which is left as it is here. And DC_CFG (C001_1022) \[55\],
-//! \[57\], \[58\] and \[63\] set on the first thread of a core: the
-//! prefetcher setup of [`crate::ccx::phx::thread_init`] owns that
-//! register and clears the four bits on every thread.
+//! Phoenix (Zen 4, Family 19h models 70h-7Fh) reset MSR table.
+//! Omits vendor L3 MCA_CTL_MASK bit 7 (C001_0407..040E) and DC_CFG[55,57,58,63]
+//! (owned by prefetcher setup in [`crate::ccx::phx::thread_init`]).
 use crate::ccx::phx::logical::{ALL, CORE, CPU, ZEN4_AX};
 use crate::ccx::table::{Platform, Record};
 use crate::ccx::topology::Scope;
 
-/// The platform runs in x2APIC mode.
 const X2APIC: u32 = 1 << 4;
-/// The platform runs in xAPIC mode.
 const XAPIC: u32 = 1 << 5;
 
 #[rustfmt::skip]
 pub static RECORDS: &[Record] = &[
-    // Every thread.
     Record::new(Scope::Thread, 0x1b, 0x800, 0x800),
     Record::new(Scope::Thread, 0x1b, 0x400, 0x400).platform(Platform::any(X2APIC)),
     Record::new(Scope::Thread, 0xc001_0015, 0x800_0000, 0x800_0000),
@@ -37,7 +26,6 @@ pub static RECORDS: &[Record] = &[
     Record::new(Scope::Thread, 0xc001_10dc, 0x40_0000, 0),
     Record::new(Scope::Thread, 0xc001_0140, u64::MAX, 5),
     Record::new(Scope::Thread, 0xc001_0141, u64::MAX, 0),
-    // The first thread of a core.
     Record::new(Scope::Core, 0xc001_1020, 0x005c_4000_0000_0000, 0x0004_4000_0000_0000),
     Record::new(Scope::Core, 0xc001_1028, 0x0010_0000_0000_0000, 0x0010_0000_0000_0000).core(CORE, ZEN4_AX),
     Record::new(Scope::Core, 0xc001_1028, 0x0000_0800_0000_0000, 0).cpu(CPU, ALL),
@@ -48,6 +36,5 @@ pub static RECORDS: &[Record] = &[
     Record::new(Scope::Core, 0xc001_10e5, 0x1100_0000_0400_0000, 0x1100_0000_0400_0000),
     Record::new(Scope::Core, 0xc001_10e5, 0x1800_0000_0000, 0x0800_0000_0000).cpu(CPU, ALL),
     Record::new(Scope::Core, 0xc001_10e7, 0x88, 0x80),
-    // The first thread of a complex.
     Record::new(Scope::Complex, 0xc001_1093, 0xdc_1f80, 0x50_1680).cpu(CPU, ALL),
 ];

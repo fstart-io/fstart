@@ -1,6 +1,3 @@
-//! Low power subsystem: DMA, I2C 1-7, PWM, HS-UART and SPI (00:18.x and
-//! 00:1e.x) (coreboot `lpss.c`).
-
 use super::{AcpiModeDevice, Function, bar0};
 use crate::baytrail::iosf::{Iosf, LPSS};
 use fstart_pci::ConfigRegionAccess;
@@ -11,7 +8,6 @@ const CTL_NOSNOOP: u32 = 1 << 19;
 const CTL_PCI_CFG_DIS: u32 = 1 << 20;
 const CTL_ACPI_INT_EN: u32 = 1 << 21;
 
-/// The LPSS functions.
 pub const FUNCTIONS: [Function; 14] = [
     Function::SioDma1,
     Function::I2c(1),
@@ -29,7 +25,6 @@ pub const FUNCTIONS: [Function; 14] = [
     Function::Spi,
 ];
 
-/// The function's control register on the LPSS sideband port.
 const fn ctl_reg(function: Function) -> Option<u32> {
     Some(match function {
         Function::SioDma1 => 0x280,
@@ -44,8 +39,6 @@ const fn ctl_reg(function: Function) -> Option<u32> {
     })
 }
 
-/// Snoop and PM capability for every present function, I2C out of reset,
-/// optionally ACPI mode; `record` receives each function switched to it.
 pub fn init<P: ConfigRegionAccess>(
     iosf: &Iosf<P>,
     acpi_mode: bool,
@@ -74,7 +67,6 @@ pub fn init<P: ConfigRegionAccess>(
         }
         if acpi_mode {
             let entry = AcpiModeDevice::capture(function, &device);
-            // PCI interrupt off, memory and bus master on, then hide it.
             device.or16(0x04, 1 << 1 | 1 << 2 | 1 << 10);
             iosf.modify(LPSS, ctl, 0, CTL_PCI_CFG_DIS | CTL_ACPI_INT_EN);
             record(entry);

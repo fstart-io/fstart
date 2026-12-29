@@ -1,12 +1,3 @@
-//! Skylake/Kaby Lake processor power objects (coreboot
-//! `soc/intel/common/block/acpi/acpi.c` `generate_cpu_entries()` with the
-//! Skylake `soc_get_cstate_map()`): `_CST`, `_CPC` (CPPC v2 over the HWP
-//! MSRs), and with EIST `_PCT`/`_PPC`/`_PSD`/`_PSS`, under one `ACPI0007`
-//! device per logical CPU; then `PPKG` and `CNOT`.
-//!
-//! `_PPC` returns 0 where coreboot reads the GNVS `PPCM` its firmware never
-//! changes. Skylake has no T-state table.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -18,7 +9,6 @@ use fstart_acpi::processor::{
     cpc_aml, processor_device,
 };
 
-/// The ratio, power and capability facts the tables derive from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// `MSR_PLATFORM_INFO[47:40]`, the maximum efficiency ratio.
@@ -26,18 +16,15 @@ pub struct Limits {
     /// The nominal TDP ratio with config TDP levels, else
     /// `MSR_PLATFORM_INFO[15:8]` (coreboot `cpu_get_max_ratio()`).
     pub max: u32,
-    /// The single-core turbo ratio when turbo is enabled.
     pub turbo: Option<u32>,
     /// `MSR_PKG_POWER_SKU` TDP in mW (coreboot `cpu_get_power_max()`).
     pub tdp_mw: u32,
     /// `CPUID.6:EAX[7]`: HWP, which the CPPC registers describe.
     pub hwp: bool,
-    /// The board enables EIST (coreboot `eist_enable`).
     pub eist: bool,
 }
 
 impl Limits {
-    /// Read the running CPU (firmware only: the MSRs are the live ones).
     #[must_use]
     pub fn current() -> Self {
         use crate::skylake::package_power::{NOMINAL, Nominal, SKU, Sku, UNITS, Units};
@@ -64,13 +51,10 @@ impl Limits {
 }
 
 const BCLK_MHZ: u32 = 100;
-/// Skylake `pm.h` `PSS_MAX_ENTRIES`, `PSS_RATIO_STEP`, `PSS_LATENCY_*`.
 const PSS_MAX_ENTRIES: u32 = 8;
 const PSS_RATIO_STEP: u32 = 2;
 const PSS_LATENCY: u32 = 10;
 
-/// coreboot `generate_p_state_entries()`'s `_PSS`: control is the
-/// `IA32_PERF_CTL` ratio field, `ratio << 8`.
 #[must_use]
 pub fn pstates(limits: &Limits) -> Vec<PerformanceState> {
     let span = limits.max.saturating_sub(limits.min);
@@ -125,12 +109,8 @@ const fn irtl_latency(limit: u32) -> u16 {
     ((1024 * limit) / 1000) as u16
 }
 
-/// A C-state of ACPI type `kind` that `MWAIT` with `hint` enters, coordinated
-/// by the hardware.
 pub(crate) fn mwait_state(kind: u8, hint: u8, latency_us: u16, milliwatts: u32) -> PowerState {
     PowerState {
-        // FFixedHW: width = vendor 1 (Intel), offset = class 2 (MWAIT), access
-        // size = hardware coordination.
         register: GAS::new(
             AddressSpace::FunctionalFixedHardware,
             1,
@@ -144,8 +124,6 @@ pub(crate) fn mwait_state(kind: u8, hint: u8, latency_us: u16, milliwatts: u32) 
     }
 }
 
-/// Skylake `cstate_set_non_s0ix`: C1E, C3, C8 as ACPI C1-C3 (`cstate_map`
-/// latencies and `C*_POWER`), MWAIT hints with hardware coordination.
 #[must_use]
 pub fn cstates() -> Vec<PowerState> {
     let states: [(u16, u32, u8); 3] = [
@@ -161,7 +139,6 @@ pub fn cstates() -> Vec<PowerState> {
         .collect()
 }
 
-/// coreboot `cpu_init_cppc_config()`, version 2.
 #[must_use]
 pub fn cppc_entries() -> Vec<CpcEntry> {
     const HWP_CAPABILITIES: u64 = 0x771;
@@ -204,8 +181,6 @@ pub fn cppc_entries() -> Vec<CpcEntry> {
     ]
 }
 
-/// The processor devices, `PPKG` and `CNOT` for `logical_cpus` threads, which
-/// have the same `cstates`.
 #[must_use]
 pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits, cstates: &[PowerState]) -> Vec<u8> {
     let ffh = GAS::new(
@@ -226,7 +201,6 @@ pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits, cstates: &[PowerSta
         .collect();
     let mut out = Vec::new();
     for (uid, name) in names.iter().enumerate() {
-        // acpigen_write_PSD_package(core, 1, HW_ALL): one domain per thread.
         let mut body = PowerObjects {
             control: ffh,
             status: ffh,
@@ -270,7 +244,6 @@ pub fn cpu_devices_aml(logical_cpus: usize, limits: &Limits, cstates: &[PowerSta
 mod tests {
     use super::*;
 
-    /// An i5-6500T: ratios 8..25, turbo 31, 35 W, HWP.
     const I5_6500T: Limits = Limits {
         min: 8,
         max: 25,
@@ -283,8 +256,6 @@ mod tests {
     #[test]
     fn pss_matches_coreboot() {
         let states = pstates(&I5_6500T);
-        // Span 17: step 2 needs 8+1+1+1 = 11 entries, step 3 needs
-        // 5+1+1+1 = 8: turbo, P1, then 23 down to 8 in steps of 3.
         assert_eq!(states.len(), 8);
         assert_eq!(states[0].control, 31 << 8);
         assert_eq!(states[0].mhz, 2501);

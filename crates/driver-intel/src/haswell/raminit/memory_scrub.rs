@@ -1,4 +1,3 @@
-//! Destructive cold-boot alias check and ECC parity initialization.
 use super::{
     activate::normal,
     reut::write_qword,

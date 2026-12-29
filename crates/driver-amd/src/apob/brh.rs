@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Breithorn's APOB group/type 3/3: 16 CCD slots, one complex per CCD,
-//! 16 cores per complex, two thread flags per core. The 0x320-byte body
-//! (0x350 including the record header) is from the S4056 V241 ApobBrhPei
-//! accessors and agrees with the public Turin openSIL APOB layout.
+//! Breithorn (Turin) APOB records (V241 ApobBrhPei / openSIL).
 use super::{Apob, ApobError, group, sysmap, topology};
 use zerocopy::little_endian::U32;
 

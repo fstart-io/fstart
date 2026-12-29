@@ -1,22 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Tacoma FCH's reset tasks, as the vendor firmware runs them before
-//! memory is up, and the device setup that follows: the I2C/I3C AOAC
-//! devices and their pads, SD, the HPET and IOAPIC decode.
-//!
-//! The vendor's task list, and where each is here:
-//!
-//! | Task | What | Here |
-//! |---|---|---|
-//! | 0 | PM/AOAC early bits | [`early`] |
-//! | 1 | A-Link index `CD8h` | [`crate::fch::tasks::reset::ab_bar`] |
-//! | 2 | SPI controller | not ported: the PSP set the SPI up and fstart runs from DRAM |
-//! | 3 | ACPI I/O, SMBus decode, AOAC/pads | [`acpi_io`], [`i2c_power`] |
-//! | 4 | LPC (none on Phoenix) | - |
-//! | 5 | eSPI's AOAC device | [`super::power_devices`], for a board with eSPI |
-//! | 6, 7 | xHCI and USB4 straps | [`super::usb`] |
-//!
-//! The vendor's AOAC polls are bounded ([`acpimmio::power_off`]); its PM
-//! timer delay has no stuck-timer bound.
+//! Tacoma FCH reset tasks and early device setup.
 use crate::fch::acpimmio::{
     self, AOAC_94, AcpiPorts, Aoac94, AoacControl, AoacDevice, CgPllConfig0, ClkGateDCntl, Decode,
     DecodeLow, IsaControl, MISC_CGPLL_CONFIG0, MISC_CLK_GATE_CNTL, PM, PM_0A, PM_ACPI_CPU_CNT,
@@ -68,7 +51,6 @@ const SHADOW_TIMER: At<u32> = At::new(0x1110);
 /// SMBus I/O 14h, 8 bits: the SMBus host's automatic poll.
 const SMBUS_AUTO_POLL: At<u8> = At::new(SMBUS_IO as u32 + 0x14);
 
-/// AOAC device `device`'s bit of [`ShadowReplay`].
 const fn replayed(device: AoacDevice) -> Field<u32, ShadowReplay::Register> {
     Field::new(1, device.0 as usize)
 }
@@ -89,9 +71,6 @@ impl AcpiIo {
     }
 }
 
-/// Task 0: ACPI MMIO decode, the AOAC Sx bits off,
-/// PMx0A\[4\], PMx70\[15\] off, PMx94 low nibble 0Dh, PMxD2\[6\] off and
-/// the four-second power button status cleared.
 pub fn early(acpi: &impl Window) {
     acpi.at(PM_ISA_CONTROL).modify(IsaControl::MMIO_EN::SET);
     acpi.at(AOAC_94).modify(Aoac94::SX::CLEAR);
@@ -103,8 +82,6 @@ pub fn early(acpi: &impl Window) {
         .write(S5ResetStatus::FOUR_SECOND_PWR_BTN::SET);
 }
 
-/// Task 3: the SMBus decode at [`SMBUS_IO`], the board's ACPI
-/// I/O, SMBUS0_SEL off, the SMBus host's automatic poll off.
 pub fn acpi_io(acpi: &impl Window, io: &impl Window, board: &AcpiIo) {
     let [base, _] = SMBUS_IO.to_be_bytes();
     acpi.at(PM_DECODE_LOW)
@@ -137,17 +114,12 @@ pub enum Bus {
     I3c,
 }
 
-/// A pad pair's SCL and SDA pins, and for its I2C and its I3C controller
-/// the AOAC device and the IOMUX function that gives it the pads.
 struct Pads {
     pins: [u16; 2],
     i2c: (AoacDevice, u8),
     i3c: (AoacDevice, u8),
 }
 impl Pads {
-    /// The pads of I2C controller `n`, which are those of the Family 17h
-    /// FCHs' ([`smbus::I2C`]), with the IOMUX function that gives them to
-    /// I3C controller `n`.
     const fn new(n: usize, i3c_function: u8) -> Self {
         let (_, pins, i2c_function, _) = smbus::I2C[n];
         Self {
@@ -157,7 +129,6 @@ impl Pads {
         }
     }
 }
-/// The pads of I2C0-3, which are those of I3C0-3.
 const I2C_I3C: [Pads; 4] = [
     Pads::new(0, 1),
     Pads::new(1, 1),
@@ -189,7 +160,6 @@ pub fn i2c_power(
     Ok(())
 }
 
-/// SD off: its decode and its AOAC power.
 pub fn sd_off(acpi: &impl Window, delay: &mut impl DelayNs) -> Result<(), acpimmio::Error> {
     acpimmio::legacy_sd_decode_off(acpi);
     acpimmio::power_off(acpi, AoacDevice::SD, delay)
@@ -241,17 +211,12 @@ const ZSTATE_TIMING: &[Op] = &[
     Op::store(PM + 0x4b, 1, 0x59),
     Op::store(PM + 0x4c, 1, 0x09),
     Op::store(PM + 0xa8, 4, 0x0823_0885),
-    // PMx10[5] off.
     Op::rmw(PM + 0x10, 1, 0x20, 0x00),
-    // PMxB8[21] on, PMxBC[25] off.
     Op::rmw(PM + 0xb8, 4, 0, 0x0020_0000),
     Op::rmw(PM + 0xbc, 4, 0x0200_0000, 0),
-    // PMx3F, the high byte of PMx3C, then PMx3C[18] on.
     Op::store(PM + 0x3f, 1, 0x06),
     Op::rmw(PM + 0x3c, 4, 0, 0x0004_0000),
-    // PMx8E[7:6] off.
     Op::rmw(PM + 0x8e, 1, 0xc0, 0x00),
-    // PMx50[31:16] = 0100h and bit 0 on; bits 15:1 stay.
     Op::rmw(PM + 0x50, 4, 0xffff_0001, 0x0100_0001),
 ];
 

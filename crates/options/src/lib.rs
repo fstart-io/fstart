@@ -1,34 +1,4 @@
-//! User overrides of a board's configuration.
-//!
-//! A board's configuration is resolved in layers: the SoC defaults, the
-//! board's constants, what the board detects (straps, risers, fuses), then
-//! the user's overrides, then the SoC's validation of the whole set. This
-//! crate is the override layer:
-//!
-//! - A [`Knob`] is one overridable field of a configuration type `C`: its
-//!   description ([`Meta`]), how to read and write it, and whether the
-//!   running machine allows changing it ([`Availability`]). The SoC code
-//!   that consumes a field says which values are legal ([`Kind`]); a board
-//!   picks the knobs it offers and narrows them.
-//! - A [`Source`] reads stored overrides by [`Meta::key`]. Backends are
-//!   anything that stores small numbers by name: a flash variable store,
-//!   CMOS, a BMC, a secure-world service. Reading is all a boot needs; the
-//!   writer is whatever owns the backend (the setup menu, the OS).
-//! - [`resolve_each`] applies the stored values to a configuration, runs
-//!   the consumer's whole-set validation and drops every override of the
-//!   set if it fails, so a bad combination never stops the boot. It hands
-//!   each knob's outcome ([`Setting`]) to the caller and allocates nothing:
-//!   pre-DRAM stages resolve their knobs with it.
-//! - With the `alloc` feature, [`resolve_checked`] keeps the outcomes in a
-//!   [`Report`], and [`cfr`] describes a report as a coreboot CFR form,
-//!   which setup menus (CrabEFI, edk2) render and store under
-//!   [`Meta::key`].
-//! - `varstore` (feature) reads options from an EDK2 variable store.
-//! - [`cmos`] keeps overrides in a window of CMOS RAM, by key, without a
-//!   layout; [`Layered`] reads one backend before another.
-//!
-//! Values are `u32`, as coreboot's `get_uint_option()` and CFR store them:
-//! a bool is 0 or 1, an enum value is its [`Choice::value`].
+//! User configuration overrides (`u32` values by key) with whole-set validation.
 
 #![no_std]
 
@@ -46,13 +16,10 @@ pub mod varstore;
 #[cfg(feature = "alloc")]
 use alloc::vec::Vec;
 
-/// What a knob is, independent of the configuration it changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Meta {
-    /// Storage name: the CFR option name, the EFI variable name under the
-    /// CFR GUID, the CMOS layout entry. Stable across builds; ASCII.
+    /// Storage name: stable across builds, ASCII.
     pub key: &'static str,
-    /// The menu form (page) the knob is shown on.
     pub form: &'static str,
     pub label: &'static str,
     pub help: &'static str,
@@ -60,7 +27,6 @@ pub struct Meta {
 }
 
 impl Meta {
-    /// An on/off knob.
     pub const fn bool(
         key: &'static str,
         form: &'static str,
@@ -77,19 +43,19 @@ impl Meta {
     }
 }
 
-/// The values a knob takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// 0 or 1.
     Bool,
-    /// One of the listed values.
     Enum(&'static [Choice]),
     /// `min..=max` in steps of `step` from `min`.
-    Number { min: u32, max: u32, step: u32 },
+    Number {
+        min: u32,
+        max: u32,
+        step: u32,
+    },
 }
 
 impl Kind {
-    /// Whether `value` is one of the kind's values.
     pub fn contains(&self, value: u32) -> bool {
         match *self {
             Self::Bool => value <= 1,
@@ -101,7 +67,6 @@ impl Kind {
     }
 }
 
-/// One value of an enum knob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Choice {
     pub value: u32,
@@ -114,7 +79,6 @@ impl Choice {
     }
 }
 
-/// Whether the running machine lets the user change a knob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
     Editable,
@@ -122,19 +86,15 @@ pub enum Availability {
     Inactive(&'static str),
 }
 
-/// One overridable field of a configuration `C`.
 pub struct Knob<C: 'static> {
     pub meta: Meta,
-    /// The field's value.
     pub get: fn(&C) -> u32,
-    /// Set the field; only called with a value of [`Meta::kind`].
+    /// Only called with a value accepted by [`Meta::kind`].
     pub set: fn(&mut C, u32),
-    /// Whether this machine, as `C` describes it, lets the user change it.
     pub available: fn(&C) -> Availability,
 }
 
 impl<C> Knob<C> {
-    /// An always available knob.
     pub const fn new(meta: Meta, get: fn(&C) -> u32, set: fn(&mut C, u32)) -> Self {
         Self {
             meta,
@@ -144,23 +104,18 @@ impl<C> Knob<C> {
         }
     }
 
-    /// The knob, available as `available` decides.
     pub const fn when(self, available: fn(&C) -> Availability) -> Self {
         Self { available, ..self }
     }
 }
 
-/// What a board offers of one knob before any override: the knob, the
-/// board's value and whether the board has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     pub meta: &'static Meta,
-    /// The board's value.
     pub default: u32,
     pub availability: Availability,
 }
 
-/// Each of `knobs` over the board's `config`, in order.
 pub fn describe<C>(knobs: &'static [Knob<C>], config: &C, each: &mut dyn FnMut(Entry)) {
     for knob in knobs {
         each(Entry {
@@ -209,29 +164,20 @@ where
     None
 }
 
-/// Why a source could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceError {
-    /// The backend is absent or not set up (an erased store).
     Unavailable,
-    /// The stored data is malformed.
     Corrupt,
 }
 
-/// Stored overrides, by [`Meta::key`].
 pub trait Source {
-    /// For the log.
     fn name(&self) -> &'static str;
-    /// The names of the backends read, in order: [`Self::name`], or each
-    /// layer's.
     fn names(&self, each: &mut dyn FnMut(&'static str)) {
         each(self.name())
     }
-    /// The stored value of `key`; `Ok(None)` when none is stored.
     fn read(&self, key: &str) -> Result<Option<u32>, SourceError>;
 }
 
-/// The source of a build without stored overrides.
 pub struct NoSource;
 
 impl Source for NoSource {
@@ -255,7 +201,6 @@ impl<S: Source + ?Sized> Source for &S {
     }
 }
 
-/// An absent backend stores nothing.
 impl<S: Source> Source for Option<S> {
     fn name(&self) -> &'static str {
         self.as_ref().map_or("no store", Source::name)
@@ -284,43 +229,30 @@ impl<A: Source, B: Source> Source for Layered<A, B> {
     }
 }
 
-/// Why a stored value was not applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
-    /// Not one of the knob's values.
     OutOfRange,
-    /// The knob is [`Availability::Inactive`] on this machine.
     Inactive,
-    /// The source failed.
     Source(SourceError),
-    /// The configuration with every override failed the consumer's check.
     Conflict(&'static str),
 }
 
-/// Where a knob's effective value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
-    /// The board's value: its constant or what it detected.
     Board,
-    /// The stored override.
     Override,
-    /// A stored value (`stored`) that was not applied.
     Rejected { stored: u32, why: Rejection },
 }
 
-/// The outcome of one knob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Setting {
     pub meta: &'static Meta,
-    /// The board's value, what the knob has without an override.
     pub default: u32,
-    /// The effective value.
     pub value: u32,
     pub provenance: Provenance,
     pub availability: Availability,
 }
 
-/// Apply the stored value of one knob to `config`.
 pub fn resolve_knob<C: 'static>(
     knob: &'static Knob<C>,
     source: &dyn Source,
@@ -399,13 +331,11 @@ pub fn resolve_each<C, K>(
     }
 }
 
-/// The outcome of every resolved knob, in resolution order.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub settings: Vec<Setting>,
-    /// Knobs not resolved because an earlier knob has their key: two
-    /// fields would share one stored value.
+    /// Knobs skipped because an earlier knob already claimed their key.
     pub duplicates: Vec<&'static Meta>,
 }
 
@@ -418,7 +348,6 @@ impl Report {
         }
     }
 
-    /// The settings whose value is not the board's.
     pub fn overrides(&self) -> impl Iterator<Item = &Setting> {
         self.settings
             .iter()
@@ -426,7 +355,6 @@ impl Report {
     }
 }
 
-/// [`resolve_checked`] without a whole-set check.
 #[cfg(feature = "alloc")]
 pub fn resolve<C: Clone + 'static>(
     knobs: &'static [Knob<C>],

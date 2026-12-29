@@ -1,21 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! PCI interrupt routing of one NBIO: which IOAPIC pin a root-bus device or
-//! a device behind a bridge reaches (ACPI_SMM §3.7, NBIO_SMU §3.6).
-//!
-//! The model is the hardware routing itself, `IOAPIC_BR_INTERRUPT_ROUTING`
-//! as the NBIO base tables program it:
-//!
-//! * bridge `i`'s own INTx (function `f` uses INT\[(f − 1) mod 4\]) goes to
-//!   pin `map`;
-//! * INTx of the device behind it goes to pin `4·group + (x − swizzle) mod
-//!   4`.
-//!
-//! Against the SP3 donor DSDTs this reproduces every socket-0 `_PRT` entry
-//! of the S8026 (Naples) and S8030 (Rome, Milan) except PCI0 8.2 on
-//! Rome/Milan (GSI 128 in the ASL, pin 17 here), and the socket-1 entries
-//! apart from three CRB slips (S1D1 `AR06` GSI 40, S1D3 dev 1/3 swapped,
-//! Naples S1D0 7.1): those are generic CRB ASL never run on these 1P
-//! boards, while the routing registers are identical on every NBIO.
+//! PCI INTx routing from `IOAPIC_BR_INTERRUPT_ROUTING` (ACPI_SMM §3.7, NBIO_SMU §3.6).
 
 extern crate alloc;
 
@@ -23,31 +7,26 @@ use alloc::vec::Vec;
 
 use fstart_driver_amd::nbio::ioapic::{ROUTES_RV, ROUTES_SP3, ROUTES_ZP, Route};
 
-/// One bridge of a root bus and its route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bridge {
     pub device: u8,
     pub function: u8,
     pub route: Route,
-    /// An internal bridge (devices 7 and 8): the SoC's own controllers
-    /// are behind it, not a port the board wires.
+    /// Internal bridge (devices 7 and 8).
     pub internal: bool,
 }
 
 impl Bridge {
-    /// The bridge's own interrupt pin (0 = INTA).
+    /// Bridge's own interrupt pin (`0` = INTA).
     pub const fn intx(&self) -> u8 {
         (self.function + 3) % 4
     }
 
-    /// IOAPIC pin of INTx `intx` of a device behind the bridge.
     pub const fn secondary_pin(&self, intx: u8) -> u8 {
         4 * self.route.group + (intx + 4 - self.route.swizzle % 4) % 4
     }
 }
 
-/// The bridges `at` (`device, function`) with the routes of their routing
-/// registers.
 const fn bridges<const N: usize>(at: [(u8, u8); N], routes: [Route; N]) -> [Bridge; N] {
     let mut bridges = [Bridge {
         device: 0,
@@ -61,8 +40,6 @@ const fn bridges<const N: usize>(at: [(u8, u8); N], routes: [Route; N]) -> [Brid
             device: at[i].0,
             function: at[i].1,
             route: routes[i],
-            // The GPP bridges of the PCIe cores are devices 1-5; the
-            // internal ones 7 and 8.
             internal: at[i].0 >= 7,
         };
         i += 1;
@@ -70,7 +47,6 @@ const fn bridges<const N: usize>(at: [(u8, u8); N], routes: [Route; N]) -> [Brid
     bridges
 }
 
-/// Raven/Picasso: the PCIe ports and the internal bridges 8.1 and 8.2.
 pub const BRIDGES_RV: [Bridge; 9] = bridges(
     [
         (1, 1),
@@ -86,8 +62,6 @@ pub const BRIDGES_RV: [Bridge; 9] = bridges(
     ROUTES_RV,
 );
 
-/// The ZP die (Zeppelin, Naples): two PCIe cores and the internal bridges
-/// 7.1 (xHCI) and 8.1 (SATA, xGbE).
 pub const BRIDGES_ZP: [Bridge; 18] = bridges(
     [
         (1, 1),
@@ -112,7 +86,6 @@ pub const BRIDGES_ZP: [Bridge; 18] = bridges(
     ROUTES_ZP,
 );
 
-/// A Rome/Milan NBIO.
 pub const BRIDGES_SP3: [Bridge; 22] = bridges(
     [
         (1, 1),
@@ -141,8 +114,6 @@ pub const BRIDGES_SP3: [Bridge; 22] = bridges(
     ROUTES_SP3,
 );
 
-/// Root-bus `_PRT` entries `(device, intx, ioapic pin)`, one per device and
-/// pin (functions sharing a pin share the route).
 pub fn root_entries(bridges: &[Bridge]) -> Vec<(u8, u8, u8)> {
     bridges.iter().fold(Vec::new(), |mut v, b| {
         let e = (b.device, b.intx(), b.route.map);
@@ -175,8 +146,6 @@ mod tests {
             .collect()
     }
 
-    /// Rome/Milan S8030 DSDT `\_SB.S0D0` (GSI 24–55): `AR03`, `G003` (3.1),
-    /// `G015` (7.1), `G019` (8.1), `G01F` (8.2).
     #[test]
     fn sp3_matches_the_donor_s0d0() {
         let ar03: BTreeSet<_> = [
@@ -208,8 +177,6 @@ mod tests {
         assert_eq!(behind(b, 24, 1, 2)[0], 28);
     }
 
-    /// Naples S8026 DSDT `\_SB.PCI0` (GSI 24–55): `AR00`, `G003` (1.1),
-    /// `G00B` (3.1), `G013` (7.1), `G017` (8.1).
     #[test]
     fn zp_matches_the_naples_donor_pci0() {
         let ar00: BTreeSet<_> = [
@@ -236,8 +203,6 @@ mod tests {
         assert_eq!(behind(b, 24, 8, 1)[..3], [41, 42, 43]);
     }
 
-    /// The internal bridges are devices 7 and 8: two on Picasso and
-    /// Zeppelin, four on a Rome/Milan NBIO.
     #[test]
     fn internal_bridges() {
         let internal = |b: &[Bridge]| {
@@ -251,8 +216,6 @@ mod tests {
         assert_eq!(internal(&BRIDGES_SP3), [(7, 1), (8, 1), (8, 2), (8, 3)]);
     }
 
-    /// Picasso's internal bridges: 8.1 on group 7 as the last PCIe port's
-    /// register has it, 8.2 on the next register's.
     #[test]
     fn rv_internal_bridges() {
         let b = &BRIDGES_RV;

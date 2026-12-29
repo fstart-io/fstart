@@ -1,5 +1,3 @@
-//! Allwinner A20 fixed SRAM and DRAM stage flow.
-
 use fstart_core::handoff::HANDOFF_MAX_SIZE;
 use fstart_driver_sunxi::a20_ccu::{A20CcuConfig, A20Uart};
 use fstart_driver_sunxi::a20_dramc::A20DramcConfig;
@@ -15,7 +13,6 @@ use fstart_driver_sunxi::spi::{
 pub const A20_DRAM_BASE: u64 = 0x4000_0000;
 pub const A20_DRAM_END: u64 = 0x8000_0000;
 
-/// Closed, board-owned A20 policy consumed by the handwritten flow.
 #[derive(Debug, Clone, Copy)]
 pub struct A20Config {
     pub ccu: A20CcuConfig,
@@ -31,7 +28,6 @@ pub struct A20Config {
 }
 
 impl A20Config {
-    /// Start an A20 board policy with fixed clock and MMC0 policies.
     #[must_use]
     pub const fn new(dram: A20DramcConfig, mainstage_load_addr: u64, handoff_addr: u64) -> Self {
         Self {
@@ -46,56 +42,48 @@ impl A20Config {
         }
     }
 
-    /// Set the Linux kernel command line.
     #[must_use]
     pub const fn bootargs(mut self, bootargs: &'static str) -> Self {
         self.bootargs = bootargs;
         self
     }
 
-    /// Set the DRAM scratch address for the patched Linux FDT.
     #[must_use]
     pub const fn fdt_dst_addr(mut self, fdt_dst_addr: u64) -> Self {
         self.fdt_dst_addr = fdt_dst_addr;
         self
     }
 
-    /// Replace the fixed A20 clock policy. Present for uniform POD builders.
     #[must_use]
     pub const fn ccu(mut self, ccu: A20CcuConfig) -> Self {
         self.ccu = ccu;
         self
     }
 
-    /// Select the boot MMC controller. The initial A20 flow permits MMC0 only.
     #[must_use]
     pub const fn mmc0(mut self, mmc0: A20MmcConfig) -> Self {
         self.mmc0 = mmc0;
         self
     }
 
-    /// Replace the SPI0 NOR flash policy used on SPI boot.
     #[must_use]
     pub const fn spi(mut self, spi: A20SpiConfig) -> Self {
         self.spi = spi;
         self
     }
 
-    /// Set the DRAM mainstage destination.
     #[must_use]
     pub const fn mainstage_load_addr(mut self, mainstage_load_addr: u64) -> Self {
         self.mainstage_load_addr = mainstage_load_addr;
         self
     }
 
-    /// Set the DRAM handoff buffer location.
     #[must_use]
     pub const fn handoff_addr(mut self, handoff_addr: u64) -> Self {
         self.handoff_addr = handoff_addr;
         self
     }
 
-    /// Validate the static A20 policy.
     #[must_use]
     pub const fn build(self) -> Self {
         if !in_a20_dram(self.mainstage_load_addr) {
@@ -155,10 +143,8 @@ mod stage {
     use crate::egon::{BootDevice, boot_device_at};
     use crate::stage::{BootMedia, DramStage};
 
-    /// The A20's boot media: eGON MMC0 or SPI NOR.
     pub type A20BootMedia = BootMedia<A20Mmc, A20SpiFlash>;
 
-    /// Open the medium the BROM booted from, and the image's offset on it.
     fn boot_media(config: &'static A20Config) -> Result<(A20BootMedia, u64), ServiceError> {
         match boot_device_at(A20_SRAM_BASE as usize) {
             BootDevice::Mmc0 => {
@@ -180,9 +166,6 @@ mod stage {
         }
     }
 
-    /// The A20 SRAM bootblock: clocks and UART0's pins (the CCU), the
-    /// console, DRAM, then the DRAM stage from the BROM's boot medium. Boards
-    /// have no work here; their bootblock `main` calls this.
     #[inline(always)]
     pub fn bootblock(
         config: &'static A20Config,
@@ -216,8 +199,6 @@ mod stage {
         )
     }
 
-    /// The A20 DRAM stage: console, the verified boot media, then the
-    /// payload. Boards have no work here; their DRAM-stage `main` calls this.
     pub fn main_stage(
         config: &'static A20Config,
         slot: &'static StaticConsole<Ns16550>,

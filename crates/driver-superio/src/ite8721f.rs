@@ -1,7 +1,3 @@
-//! ITE IT8721F SuperIO driver descriptor.
-//!
-//! Foxconn D41S exposes the IT8721F at LPC PnP config port `0x2e`.
-
 use crate::{IoResource, IrqResource, SuperIo, SuperIoChip};
 
 pub use crate::{
@@ -9,7 +5,6 @@ pub use crate::{
     SuperIoConfig,
 };
 
-/// Zero-sized chip descriptor for the ITE IT8721F.
 pub struct Ite8721fChip;
 
 impl SuperIoChip for Ite8721fChip {
@@ -31,20 +26,16 @@ impl SuperIoChip for Ite8721fChip {
     }
 }
 
-/// IT8721F SuperIO driver.
 pub type Ite8721f = SuperIo<Ite8721fChip>;
 
-/// IT8721F uses the shared named-device resource configuration directly.
 pub type Ite8721fConfig = SuperIoConfig;
 
 impl Ite8721f {
-    /// Leave monitoring polled rather than routing it onto an ISA IRQ.
     pub fn disconnect_hwmon_irq(&mut self) {
         let session = self.config_mode();
         session.logical_device(4).set_irq(IrqResource::Primary(0));
     }
 
-    /// Disable the parallel port's secondary ECP address window.
     pub fn disable_parallel_ecp_decode(&mut self) {
         let session = self.config_mode();
         session

@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the ACPI tables of the RS SoCs differ in from the other AMD SoCs'
-//! ([`crate::acpi`]): the ACPI blocks at the SoC's PM base, the FADT the
-//! native flow hands over (direct ACPI mode: SCI_EN set, no SMI command
-//! port), and the 24 bridges of an IOS with the routes the NBIO tables
-//! program ([`fstart_driver_amd::nbio::rs::ROUTES`]).
 use crate::acpi::{S5_SLEEP_TYPE, SocAcpi, prt::Bridge};
 use fstart_acpi::fadt::{Flags, PmProfile};
 use fstart_acpi::platform::{ResetReg, X86Fadt};
@@ -12,7 +7,6 @@ use fstart_driver_amd::fch::acpimmio::AcpiPorts;
 use fstart_driver_amd::nbio::ioapic::nbio_ioapic_id;
 use fstart_driver_amd::nbio::rs::ROUTES;
 
-/// The ID the flow gives the FCH's IOAPIC.
 pub const FCH_IOAPIC_ID: u8 = 0;
 
 /// The IOAPIC ID of IOS `ios`: 0xF1 + IOS, as both vendors number them.
@@ -20,8 +14,6 @@ pub const fn ioapic_id(ios: u8) -> u8 {
     nbio_ioapic_id(fstart_driver_amd::cpu::Silicon::Gn, ios)
 }
 
-/// An IOS's bridges: its root-port slots at their native devfns, the
-/// internal ones (devices 7 and 8) with the SoC's own controllers.
 pub const BRIDGES: [Bridge; 24] = {
     let mut bridges = [Bridge {
         device: 0,
@@ -49,8 +41,6 @@ pub const BRIDGES: [Bridge; 24] = {
 const FADT_FLAGS: u32 =
     Flags::Wbinvd as u32 | Flags::ProcC1 as u32 | Flags::SlpButton as u32 | Flags::TmrValExt as u32;
 
-/// The tables of an RS SoC with its ACPI blocks at `pmbase`, and with
-/// `legacy` LPC or eSPI devices (a Super I/O).
 pub const fn soc(pmbase: u16, legacy: bool) -> SocAcpi {
     SocAcpi {
         ports: AcpiPorts {

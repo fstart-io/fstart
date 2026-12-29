@@ -1,7 +1,3 @@
-//! Build-script shim for fstart-platform-intel.
-//!
-//! Forwards the SMBIOS release date shared by RTC and Type 0 metadata.
-
 use std::env;
 use std::time::{SystemTime, UNIX_EPOCH};
 

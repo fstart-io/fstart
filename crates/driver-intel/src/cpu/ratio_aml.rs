@@ -1,7 +1,3 @@
-//! Shared Intel ratio-based processor power AML (`_PCT`, `_PPC`, `_PSD`,
-//! `_PSS`, `_CST`, `_TSD`, `_PTC`, `_TPC`, `_TSS`, `PPKG`, `CNOT`), used by
-//! Arrandale/Clarkdale (`model_2065x_aml`) and Haswell.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -13,7 +9,6 @@ use fstart_acpi::processor::{
     processor_device,
 };
 
-/// The ratio and turbo facts the processor tables derive from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RatioLimits {
     /// `MSR_PLATFORM_INFO[47:40]`.
@@ -31,7 +26,6 @@ pub struct RatioLimits {
 }
 
 impl RatioLimits {
-    /// Read the running CPU.
     #[cfg(target_os = "none")]
     #[must_use]
     pub fn current() -> Self {
@@ -58,7 +52,6 @@ impl RatioLimits {
     }
 }
 
-/// coreboot `calculate_power()`.
 pub(crate) fn calculate_power(tdp: u32, p1_ratio: u32, ratio: u32) -> u32 {
     let m = (110_000 - (p1_ratio - ratio) * 625) / 11;
     let m = (m * m) / 1000;
@@ -67,7 +60,6 @@ pub(crate) fn calculate_power(tdp: u32, p1_ratio: u32, ratio: u32) -> u32 {
     power / 1000
 }
 
-/// coreboot `generate_P_state_entries()`'s `_PSS`.
 #[must_use]
 pub(crate) fn ratio_states(
     limits: &RatioLimits,
@@ -113,7 +105,6 @@ pub(crate) fn ratio_states(
     states
 }
 
-/// coreboot `tss_table_fine`/`tss_table_coarse`: percent, power, control.
 const TSS_FINE: [(u32, u32, u32); 15] = [
     (100, 1000, 0x00),
     (94, 940, 0x1f),
@@ -143,8 +134,6 @@ const TSS_COARSE: [(u32, u32, u32); 8] = [
     (13, 125, 0x19),
 ];
 
-/// coreboot `generate_T_state_entries()`: `_TSD` (SW_ALL), an FFixedHW
-/// `_PTC`, `_TPC` and `_TSS`.
 fn tstates_aml(domain: u32, processors: u32, fine: bool, mutable_limit: bool) -> Vec<u8> {
     const SW_ALL: u32 = 0xfc;
     let mut aml = Vec::new();
@@ -155,7 +144,6 @@ fn tstates_aml(domain: u32, processors: u32, fine: bool, mutable_limit: bool) ->
     let mut tsd = PackageBuilder::new();
     tsd.add_element(&tsd_entry);
     Name::new("_TSD".into(), &tsd).to_aml_bytes(&mut aml);
-    // acpigen_write_empty_PTC(): FFixedHW control and status.
     let ffh = GAS::new(
         AddressSpace::FunctionalFixedHardware,
         0,
@@ -164,7 +152,6 @@ fn tstates_aml(domain: u32, processors: u32, fine: bool, mutable_limit: bool) ->
         0,
     );
     let mut ptc = fstart_acpi::processor::pct_aml(ffh, ffh);
-    // Same encoding as _PCT; only the name differs.
     ptc[1..5].copy_from_slice(b"_PTC");
     aml.extend(ptc);
     if mutable_limit {
@@ -189,7 +176,6 @@ fn tstates_aml(domain: u32, processors: u32, fine: bool, mutable_limit: bool) ->
     aml
 }
 
-/// Emit processor devices, `PPKG`, and `CNOT` for `logical_cpus` threads.
 #[must_use]
 pub(crate) fn package(
     logical_cpus: usize,

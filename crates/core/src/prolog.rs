@@ -1,19 +1,10 @@
 //! Assembly-patched x86_64 split prolog/body configuration block.
-//!
-//! Placed in the identity-mapped RO prolog below 4 GiB and patched by image
-//! assembly (`fstart-image-build`). Both the 32-bit/64-bit prolog assembly and
-//! the 64-bit stage body read this wire struct directly.
 
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-/// Magic identifying a patched [`PrologConfig`] block in `.prolog.config`.
 pub const PROLOG_CONFIG_MAGIC: [u8; 8] = *b"FSTPROLG";
-
-/// Current [`PrologConfig`] wire format version.
 pub const PROLOG_CONFIG_VERSION: u32 = 1;
-
-/// Encoded byte length of [`PrologConfig`].
 pub const PROLOG_CONFIG_SIZE: usize = core::mem::size_of::<PrologConfig>();
 
 /// Reserved prolog RAM layout (offsets relative to [`PrologConfig::tables_base`]).
@@ -31,60 +22,29 @@ pub const HANDOFF_OFFSET: u64 = SLOT_ALIAS_TABLES_OFFSET + SLOT_ALIAS_TABLES_SIZ
 pub const HANDOFF_SIZE: u64 = 4096;
 pub const PROLOG_RAM_MIN_SIZE: u64 = HANDOFF_OFFSET + HANDOFF_SIZE;
 
-/// Assembly-patched prolog configuration block (`_fstart_prolog_config`),
-/// placed in the identity-mapped RO prolog below 4 GiB.
-///
-/// RO writes this block once and is never updated in the field, while RW slots
-/// are updated later. Every later slot build must accept every version an RO in
-/// the field can carry.
-///
-/// The physical flash address of the body is `region_base + body_offset`, so
-/// relocating RO's FFS image requires updating only `region_base` (and
-/// `region_size` if the window size changes). When `slot_count` is `1` (RO/A)
-/// or `2` (RO/A/B), the slot fields carry the RO-owned flash window and
-/// `SLOT_STATE` / slot offsets so one compiled stage runs plain, RO/A, and
-/// RO/A/B images.
+/// Assembly-patched `_fstart_prolog_config` in identity-mapped RO prolog (< 4 GiB).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C, align(8))]
 pub struct PrologConfig {
-    /// Must equal [`PROLOG_CONFIG_MAGIC`].
     pub magic: [u8; 8],
-    /// Wire format version ([`PROLOG_CONFIG_VERSION`]).
     pub version: U32<LE>,
-    /// Reserved; must be zero in version 1.
     pub reserved: U32<LE>,
-    /// Physical flash address of RO's FFS region (4 KiB-aligned, below 4 GiB).
     pub region_base: U64<LE>,
-    /// Byte length of RO's FFS window in flash (nonzero, 4 KiB-aligned).
     pub region_size: U64<LE>,
-    /// Byte offset of the body within RO's FFS region (4 KiB-aligned).
     pub body_offset: U64<LE>,
-    /// Byte length of the body (nonzero).
     pub body_size: U64<LE>,
-    /// Virtual entry address of the body (DRAM address or XIP alias vaddr).
     pub body_entry: U64<LE>,
-    /// Reserved 4 KiB-aligned RAM/CAR address for the prolog's initial tables
-    /// and RO-to-slot handoff data.
     pub tables_base: U64<LE>,
-    /// Physical base address of the full flash window (`flash_base + flash_size == 4 GiB`).
     pub flash_base: U64<LE>,
-    /// Byte length of the full flash window (nonzero, 4 KiB-aligned).
     pub flash_size: U64<LE>,
-    /// `0` = plain (no slot layout), `1` = RO/A, `2` = RO/A/B.
+    /// `0` = plain, `1` = RO/A, `2` = RO/A/B.
     pub slot_count: U32<LE>,
-    /// Flash offset of `SLOT_STATE_0` (0 when `slot_count == 0`).
     pub state_sector_0: U32<LE>,
-    /// Flash offset of `SLOT_STATE_1` (0 when `slot_count == 0`).
     pub state_sector_1: U32<LE>,
-    /// Flash offset of `RW_A` (0 when `slot_count == 0`).
     pub slot_a_offset: U32<LE>,
-    /// Byte length of `RW_A` (0 when `slot_count == 0`).
     pub slot_a_size: U32<LE>,
-    /// Flash offset of `RW_B` (0 unless `slot_count == 2`).
     pub slot_b_offset: U32<LE>,
-    /// Byte length of `RW_B` (0 unless `slot_count == 2`).
     pub slot_b_size: U32<LE>,
-    /// Byte length of the reserved prolog RAM span starting at `tables_base`.
     pub prolog_ram_size: U32<LE>,
 }
 

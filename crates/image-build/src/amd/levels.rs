@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Two-level PSP partitions, as the AMD server and embedded SoCs boot them:
-//! the EFS, the `$PSP` directory with the `$PL2` behind its entry 0x40, and
-//! the `$BHD` with the `$BL2` behind its entry 0x70. The vendor images of
-//! Zeppelin, Naples, Rome and Milan all have this shape; the level-1
-//! directories are the recovery set, the PSP and the ABL look a file up in
-//! level 2 first.
-//!
-//! How the directories address their files depends on the boot ROM
-//! ([`Addressing`]): Zeppelin and Naples read physical addresses in the
-//! flash's mapping below 4 GiB (a first-generation EFS), Rome and Milan
-//! flash offsets (a second-generation EFS; Milan says so in the directory
-//! headers). An entry the SoC's table puts in both levels is stored once,
-//! in level 2's region, and both tables point at it.
-//!
-//! Signed AMD files are copied unchanged. The reset image (BIOS entry 0x62)
-//! lies outside the partition: the caller writes it where the entry says.
+//! Two-level AMD PSP/BIOS partition packer (`$PSP`/`$PL2`, `$BHD`/`$BL2`).
 use super::{Key, PackedImage, Result, Writer};
 use fstart_amdfw_format::{
     directory::{

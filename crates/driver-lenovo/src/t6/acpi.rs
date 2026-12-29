@@ -1,5 +1,4 @@
-//! T6 ACPI policy. Dock requests use the implemented TCO SMM mailbox rather
-//! than copying coreboot's GNVS/I/O-trap transport. ATI brightness is omitted.
+//! T6 ACPI dock and EC namespace.
 extern crate alloc;
 use crate::h8::H8Config;
 use crate::h8_acpi::ec;
@@ -24,7 +23,6 @@ pub fn dsdt_aml<N: PcNamespace>(h8: &H8Config, native_brightness: bool) -> Vec<u
     dsdt_aml_with_brightness::<N>(h8, &brightness)
 }
 
-/// Shared dock/EC namespace.
 pub fn dsdt_aml_with_brightness<N: PcNamespace>(h8: &H8Config, brightness: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let status_command = super::dock::SMI_DOCK_STATUS;

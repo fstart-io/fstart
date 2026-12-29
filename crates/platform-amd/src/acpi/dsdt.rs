@@ -1,22 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! DSDT body (placed in `\_SB` by the fstart assembler; root objects use
-//! absolute names): root bridges, interrupt routing, FCH devices, processor
-//! objects, `_PIC`, the sleep states and what the SoC and the board add
-//! (ACPI_SMM §3.4, §3.7).
-//!
-//! Only facts are taken from the vendors' ASL (HIDs, port lists, `_PRT`
-//! values, `_S5` = 5); the structure is fstart's own:
-//!
-//! * one `PNP0A08` per root bridge (die, Rome/Milan NBIO), `_UID` and name
-//!   `PCIn` (`PCI0`-`PCIF`) in bus order (the SP3 donors also number by
-//!   bus, which is why their `_UID`s run opposite to the GSI windows on
-//!   Rome/Milan);
-//! * `_OSC` grants the OS the native PCIe controls it asks for (OS-first; no
-//!   CPMRAS firmware-first AER) and nothing it does not know;
-//! * APIC-mode `_PRT` only, from [`super::prt`] and the MADT GSI windows;
-//! * `_PIC(1)` clears `IOAPIC::FEATURES_ENABLE.FCH` on every NBIO through
-//!   that NBIO's own SMN pair (the donor `NAPE` reaches all NBIOs of
-//!   socket 0 through bus 0 instead).
 
 extern crate alloc;
 
@@ -41,13 +23,10 @@ fn serialize(aml: &dyn Aml) -> Vec<u8> {
     v
 }
 
-/// `Name(path, value)`.
 pub(crate) fn name(path: &str, value: &dyn Aml) -> Vec<u8> {
     serialize(&Name::new(Path::new(path), value))
 }
 
-/// Root bridges in bus order, which numbers their `PCIn` names, with their
-/// index in [`Inputs::root_bridges`].
 fn ordered<'a>(bridges: &'a [RootBridgeAcpi<'a>]) -> Vec<(usize, &'a RootBridgeAcpi<'a>)> {
     let mut v: Vec<_> = bridges.iter().enumerate().collect();
     v.sort_unstable_by_key(|(_, r)| (r.root.info().segment, *r.root.buses().start()));
@@ -55,12 +34,8 @@ fn ordered<'a>(bridges: &'a [RootBridgeAcpi<'a>]) -> Vec<(usize, &'a RootBridgeA
 }
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
-
-/// The most root bridges a hexadecimal digit names.
 const MAX_ROOT_BRIDGES: usize = HEX.len();
 
-/// An object of root bridge `uid`, `prefix` and its hexadecimal digit: the
-/// bridge `PCIn`, its motherboard resources `MBRn`.
 fn root_name(prefix: &[u8; 3], uid: usize) -> [u8; 4] {
     [prefix[0], prefix[1], prefix[2], HEX[uid % MAX_ROOT_BRIDGES]]
 }
@@ -73,7 +48,6 @@ fn as_str(n: &[u8; 4]) -> &str {
     core::str::from_utf8(n).unwrap_or("PCI0")
 }
 
-/// `Name(_PRT, Package { {addr, pin, 0, gsi} ... })`.
 fn prt_aml(entries: impl Iterator<Item = (u8, u8, u32)>) -> Vec<u8> {
     let mut prt = PackageBuilder::new();
     entries.for_each(|(device, pin, gsi)| {
@@ -87,11 +61,8 @@ fn prt_aml(entries: impl Iterator<Item = (u8, u8, u32)>) -> Vec<u8> {
     name("_PRT", &prt)
 }
 
-/// The deepest sleep state a bridge's PME wakes the system from: S4.
 const WAKE_STATE: u8 = 4;
 
-/// The device object of the bridge at `device.function` of a root bus:
-/// `RPdf`.
 pub(crate) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
     [
         b'R',
@@ -101,12 +72,9 @@ pub(crate) fn bridge_name(device: u8, function: u8) -> [u8; 4] {
     ]
 }
 
-/// The FCH's devices on its root bus that interrupt through FCH INTA-D:
-/// the root complex with the IOMMU (device 0) and the FCH's own functions
-/// (device 0x14).
+/// Devices on the FCH root bus routed through FCH INTA-D (root complex / IOMMU and FCH).
 const FCH_INTX_DEVICES: [u8; 2] = [0x00, 0x14];
 
-/// The root bus `_PRT` and one device per bridge with its own.
 fn routing(
     soc: &SocAcpi,
     fch_intx_gsi: Option<[u8; 4]>,
@@ -154,8 +122,6 @@ fn routing(
     })
 }
 
-/// `\_GPE._Lxx` of the wake GPE: notify the wake bridges of every root
-/// bridge in `uids` (those with bridge devices).
 fn wake_gpe(wake: Option<Wake>, uids: impl Iterator<Item = usize>) -> Vec<u8> {
     let Some(wake) = wake else {
         return Vec::new();
@@ -175,9 +141,6 @@ fn wake_gpe(wake: Option<Wake>, uids: impl Iterator<Item = usize>) -> Vec<u8> {
     gpe::notify_wake(wake.gpe, false, &targets)
 }
 
-/// `_OSC` for PCI host bridges: the OS gets native hot plug, PME, AER, the
-/// PCIe capability structure, LTR and DPC when it asks for them (OS-first),
-/// and no control beyond those.
 fn osc() -> Vec<u8> {
     pci_host_osc(
         PciControl::NATIVE_HOT_PLUG::SET
@@ -190,7 +153,6 @@ fn osc() -> Vec<u8> {
     )
 }
 
-/// The LPC bridge (00:14.3): the FCH's ISA devices and the board's.
 fn lpc(board_aml: &[u8]) -> Result<Vec<u8>, AmlError> {
     let adr = name("_ADR", &0x0014_0003u32);
     device_vec(
@@ -199,11 +161,6 @@ fn lpc(board_aml: &[u8]) -> Result<Vec<u8>, AmlError> {
     )
 }
 
-/// Motherboard resources of the FCH and the CPUs inside what the root
-/// bridge with the FCH forwards: FCH/LAPIC/IOAPIC MMIO and FCH I/O. What
-/// the root bridges decode themselves (the ECAM window, the NBIO IOAPICs
-/// and IOMMUs in the non-PCI pools) is in the motherboard device of each
-/// root bridge.
 fn system_resources(soc: &SocAcpi, peripheral_io: &[(u16, u16)]) -> Result<Vec<u8>, AmlError> {
     let mut d = Vec::new();
     // Not the FCH IOAPIC: the MADT describes it and Linux claims it from
@@ -288,7 +245,6 @@ fn root_bridge(
     Ok(aml)
 }
 
-/// `\PICM`, `\_PIC` and the sleep states.
 fn root_objects(soc: &SocAcpi, uids: usize) -> Result<Vec<u8>, AmlError> {
     let nbios: Vec<alloc::string::String> = (0..uids)
         .map(|uid| alloc::format!("\\_SB_.{}.NBIO", as_str(&pci_name(uid))))
@@ -329,7 +285,6 @@ fn processors(inputs: &Inputs) -> Result<Vec<u8>, AmlError> {
         })
 }
 
-/// The DSDT body for `fstart_acpi::platform::assemble*` (inside `\_SB`).
 pub fn build(inputs: &Inputs, windows: &[GsiWindow]) -> Result<Vec<u8>, AmlError> {
     let bridges = ordered(inputs.root_bridges);
     if bridges.len() > MAX_ROOT_BRIDGES || inputs.cpus.len() > 0x1000 {

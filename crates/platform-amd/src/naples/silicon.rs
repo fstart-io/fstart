@@ -1,6 +1,3 @@
-//! Naples silicon steps: DF2, one NBIO and SMU V9 per ZP die, per-die
-//! DXIO, Taishan FCHs on every die and the per-die SMU thread release
-//! (INTEGRATION_NOTES §3–§9, the Naples paragraphs).
 extern crate alloc;
 use crate::memory::dma_alloc;
 use crate::silicon::cpu::{release_all, this_thread};
@@ -40,15 +37,10 @@ use tock_registers::interfaces::Readable;
 use tock_registers::interfaces::Writeable;
 use zerocopy::IntoBytes;
 pub type DfVersion = Df2;
-/// SMU V9 mailbox of one die.
 pub type Smu = SmuMailbox<Pci, Tsc>;
-/// Per-die handles, physical order (= `Topology::root_bridges`: one root
-/// bridge per die).
 pub struct Silicon {
     pub nbios: heapless::Vec<Nbio<Pci>, MAX_ROOT_BRIDGES>,
     pub smus: heapless::Vec<Smu, MAX_ROOT_BRIDGES>,
-    /// The threads MP brings up and the order the SMU releases them in,
-    /// once the CPU driver is made.
     threads: u16,
     order: heapless::Vec<Launch, { release::MAX_THREADS }>,
     cac: power::CacWeights,
@@ -301,8 +293,6 @@ impl Silicon {
         })
     }
 
-    /// Every thread ran its CCX steps: the BSP's last ones, then the SMU's
-    /// CCX-done.
     pub fn cpus_up(
         ctx: &mut Ctx,
         si: &mut Silicon,
@@ -318,8 +308,6 @@ impl Silicon {
         mca::init(&cpu, &bsp);
         power::write_cac_weights(&cpu, &cac);
         ctx.apic_ids = apic_ids.to_vec();
-        // TODO(naples): the QOS bit (PCD 0x17) and the per-revision removals
-        // are not decoded (NBIO_SMU open item); the SP3 base mask is sent.
         let features = v9::feature_mask(false, 0);
         for (i, smu) in si.smus.iter().enumerate() {
             v9::ccx_done(smu, features).step("SMU CCX done")?;
@@ -352,12 +340,10 @@ impl Silicon {
         Ok(())
     }
 
-    /// Taishan has no late task beyond the shared `common::late` one.
     pub fn fch_late(_ctx: &Ctx, _si: &Silicon) -> Result<(), &'static str> {
         Ok(())
     }
 
-    /// Every die's root bus: each die has its USB controllers.
     pub fn usb_buses(ctx: &Ctx, si: &Silicon) -> Result<[u8; 8], &'static str> {
         let mut buses = [0; 8];
         si.nbios
@@ -372,7 +358,6 @@ impl Silicon {
         ctx.topology.root_bridges.len() as u8
     }
 
-    /// Naples NUMA: one proximity domain per die when multi-die / 2P.
     pub fn numa(ctx: &Ctx, _si: &Silicon) -> Option<NumaPlan> {
         use fstart_driver_amd::ccx::topology::ApicLayout;
         use fstart_driver_amd::df::v2::Df2;

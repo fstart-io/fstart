@@ -1,17 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Generic host ACPI baseline builder for AMD SoCs.
-//!
-//! Each discovered AMD board builds one deterministic baseline image per entry
-//! in [`Board::SOCS`], exercising the board's real [`Board::acpi_board`]
-//! contributions, static SoC FCH/SB AML, `FACP`/`FACS`/`MADT`/`MCFG`/`HPET`,
-//! synthetic `IVRS`, discrete TPM (`TPM2` + `_SB_.TPM_`), and board extra
-//! tables (`SPMI`, `SPCR`, `DBG2`, `WSMT`).
-//!
-//! Runtime-discovered paths — P-state/C-state [`acpi::Power`], multi-root/NUMA
-//! (`SRAT`/`SLIT`/`MSCT`), APEI (`BERT`/`HEST`), SP3 `CPPC`/`PCCT`, and
-//! `SocId::Naples` (no current board lists Naples) — are intentionally omitted
-//! from board baselines and covered by unit tests here and in
-//! [`crate::sp3::acpi::tests`].
 
 use alloc::{format, string::String, vec, vec::Vec};
 use fstart_acpi::{
@@ -39,10 +26,8 @@ use crate::{
     sp3::silicon::{Generation, hw},
 };
 
-/// Matches production AMD ACPI storage (`TABLE_CAPACITY = 0x8_0000`).
 const BASELINE_TABLE_CAPACITY: usize = 512 * 1024;
 
-/// Representative enabled IOMMU with EFR support so `IVRS` is exercised in host checks.
 const SYNTHETIC_IOMMU: Iommu = Iommu {
     base: 0xfe60_0000,
     registers: IommuRegisters {
@@ -56,8 +41,6 @@ const SYNTHETIC_IOMMU: Iommu = Iommu {
     },
 };
 
-/// Representative powered FCH controllers (`FUR0`, `FUR1`, `GPIO`) for SP3 and RS
-/// baselines so board tables such as `DBG2` referencing `\_SB_.FUR1` resolve cleanly.
 fn fch_sb_aml() -> Result<Vec<u8>, String> {
     let mut fch = FchAcpi {
         gpio_irq: Some(7),
@@ -69,7 +52,6 @@ fn fch_sb_aml() -> Result<Vec<u8>, String> {
         .map_err(|e| format!("AMD FCH baseline AML: {e:?}"))
 }
 
-/// Build one deterministic ACPI baseline image per SoC listed in `B::SOCS`.
 pub fn baselines<B: Board>(base: u64) -> Result<Vec<AcpiBaseline>, String> {
     if B::SOCS.is_empty() {
         return Err(format!("AMD board {} lists no SoCs", B::NAME));
@@ -84,15 +66,12 @@ pub fn baselines<B: Board>(base: u64) -> Result<Vec<AcpiBaseline>, String> {
                 physical_base: base,
                 rsdp: base,
                 bytes,
-                // The root bridge above is made up for the baseline.
                 resources: None,
             })
         })
         .collect()
 }
 
-/// Build a deterministic baseline image for `soc` with `board`'s actual ACPI
-/// contributions and SMM/TPM policy.
 pub fn baseline_for_soc<B: Board>(
     soc: SocId,
     board: &acpi::Board,
@@ -100,8 +79,6 @@ pub fn baseline_for_soc<B: Board>(
 ) -> Result<Vec<u8>, String> {
     let rs_legacy = !board.lpc_aml.is_empty() || board.i8042;
     let phoenix_soc = B::PHOENIX.map(crate::phoenix::acpi::soc);
-    // The SMI command port the board's FCH setup programs, as the stage's
-    // FADT has it.
     let phoenix_smi = B::PHOENIX.map(crate::phoenix::smm::fch_smi);
     let phoenix_osc = B::PHOENIX.and_then(crate::phoenix::acpi::sb_osc);
     let genoa_soc = crate::rs::acpi::soc(crate::genoa::Stones::PMBASE, rs_legacy);
@@ -248,7 +225,6 @@ pub fn baseline_for_soc<B: Board>(
 
     let ecam_size = (u64::from(segment.bus_end) - u64::from(segment.bus_start) + 1) << 20;
     let mmio_window_base = segment.ecam_base.saturating_sub(0x1000_0000);
-    // Keep the synthetic single-root bus window aligned with the segment MCFG range.
     let root = PciRoot::new(
         segment,
         [

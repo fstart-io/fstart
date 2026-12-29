@@ -1,19 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The options the user may override (`fstart_options`), for every SoC:
-//! the overrides in the SoC's settings store, applied over the board's
-//! values ([`resolve`]). The store is CrabEFI's EFI variable store, which
-//! its menu writes. Every payload's boot reads it; only the UEFI payload
-//! can change it. A SoC without a store gets the board's values.
 
 use fstart_options::varstore::VarstoreOptions;
 use fstart_options::{Knob, Report, Source};
 
-/// The overrides stored in `nvram`, the ROM view of the settings store.
 pub fn source(nvram: Option<&'static [u8]>) -> impl Source {
     nvram.map(VarstoreOptions::new)
 }
 
-/// [`fstart_options::resolve_checked`] from the settings store, logged.
 pub fn resolve<C: Clone>(
     nvram: Option<&'static [u8]>,
     knobs: &'static [Knob<C>],
@@ -59,7 +52,6 @@ pub(crate) unsafe fn storage(
     Some(FlashStorage::new(flash, extent.size, ERASE_SIZE, writable))
 }
 
-/// The options' CFR form for the payload's menu.
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) fn settings(options: &Report) -> fstart_payload::crabefi::settings::FirmwareSettings {
     fstart_payload::crabefi::settings::FirmwareSettings {
@@ -68,9 +60,6 @@ pub(crate) fn settings(options: &Report) -> fstart_payload::crabefi::settings::F
     }
 }
 
-/// Bind `storage` (and the deferred variable buffer) to the payload's
-/// CrabEFI variable storage and attach the options' form. Without storage
-/// the variables stay volatile.
 #[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
 pub(crate) fn hand_off(
     handoff: &mut fstart_payload::Handoff<'_>,
@@ -79,7 +68,6 @@ pub(crate) fn hand_off(
     options: &Report,
 ) {
     use spin::mutex::{SpinMutex, SpinMutexGuard};
-    // Taken for good: the payload keeps the store for as long as it runs.
     static STORAGE: SpinMutex<Option<FlashStorage>> = SpinMutex::new(None);
     let slot = SpinMutexGuard::leak(STORAGE.lock());
     *slot = storage;

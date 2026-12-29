@@ -1,7 +1,4 @@
 //! The IGD of the CPUs whose display ports sit in the PCH (Ironlake, Sandy
-//! Bridge, Ivy Bridge): the devicetree GPU policy coreboot's
-//! `northbridge/intel/{ironlake,sandybridge}` share, the panel-power and
-//! backlight part of `gma_pm_init_post_vbios()` and `gma_enable_swsci()`.
 
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smi::ICH8_GPE0;

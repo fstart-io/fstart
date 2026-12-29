@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! P-states and C-states of the Zen cores as the OS gets them: the enabled
-//! P-states of PStateDef (`_PSS`), the C-state I/O of CStateBaseAddr
-//! (`_CST`), and with the `acpi` feature the power objects of every
-//! processor device ([`PowerAml`]). The formulas are the vendor CCX code's
-//! P-state service, which coreboot's `cpu_power_state.c` shares: MHz from
-//! FID/DID, SVI2 voltage, power from IddValue/IddDiv.
+//! Zen P-state (`_PSS`) and C-state (`_CST`) decoding and ACPI AML generation.
 use super::msr::{CSTATE_BASE_ADDR, CSTATE_CONFIG, CstateBaseAddr, CstateConfig};
 use fstart_arch::x86::cpu::amd::msr::{
     PSTATE_0, PSTATE_CURRENT_LIMIT, PstateCurLim, PstateDef, pstate_mhz,
@@ -14,7 +9,6 @@ use heapless::Vec;
 use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::Readable;
 
-/// One `_PSS` entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pstate {
     pub index: u8,
@@ -23,7 +17,6 @@ pub struct Pstate {
     pub milliwatts: u32,
 }
 
-/// Decode a PStateDef value (formulas of the donors' P-state protocol).
 pub fn decode_pstate(index: u8, raw: u64) -> Option<Pstate> {
     let r = LocalRegisterCopy::<u64, PstateDef::Register>::new(raw);
     if !r.is_set(PstateDef::PSTATE_EN) {
@@ -62,7 +55,6 @@ pub fn pstates_for_family<M: MsrAccess + ?Sized>(cpu: &M, family: u32) -> Vec<Ps
     }
 }
 
-/// What `_CST` needs (AmdCcx C-state info protocol).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CstateInfo {
     /// The I/O range trapped as C-state requests; C2 is a read of
@@ -71,8 +63,6 @@ pub struct CstateInfo {
     pub cc6: bool,
 }
 
-/// The C-states the CCX init left on the executing thread: none without a
-/// C-state I/O base.
 pub fn cstate_info<M: MsrAccess + ?Sized>(cpu: &M) -> Option<CstateInfo> {
     let io_base = cpu.reg(CSTATE_BASE_ADDR).read(CstateBaseAddr::CSTATE_ADDR) as u16;
     (io_base != 0).then(|| CstateInfo {
@@ -101,16 +91,13 @@ pub fn c3_latency_us(identity: fstart_arch::x86::mp::CpuIdentity) -> Option<u16>
     }
 }
 
-/// The power objects every processor device gets.
 #[derive(Debug, Clone, Copy)]
 pub struct Power<'a> {
     pub pstates: &'a [Pstate],
     pub cstates: Option<CstateInfo>,
     /// 2 with SMT, else 1 (`_PSD` domain = APIC ID / threads per core).
     pub threads_per_core: u8,
-    /// C2 (CC6) exit latency, [`c2_latency_us`].
     pub c2_latency_us: u16,
-    /// Optional C3 exit latency (`io_base + 2`), [`c3_latency_us`].
     pub c3_latency_us: Option<u16>,
 }
 
@@ -127,7 +114,6 @@ mod aml {
         Coordination, Dependency, PerformanceState, PowerObjects, PowerState,
     };
 
-    /// FFixedHW register `address` (an MSR, or 0).
     fn ffh(class: u8, offset: u8, access: AccessSize, address: u64) -> GAS {
         GAS::new(
             AddressSpace::FunctionalFixedHardware,
@@ -138,10 +124,6 @@ mod aml {
         )
     }
 
-    /// The power objects of the processor devices: `_PCT` on the P-state
-    /// control MSR and `_PSS`, `_CST` (C1 MWAIT through FFH, C2 an I/O read
-    /// of the C-state base + 1, as AGESA's CPU SSDT and coreboot have them;
-    /// C2 only with CC6 enabled) and the per-core `_PSD`.
     pub struct PowerAml {
         pstates: Vec<PerformanceState>,
         cstates: Vec<PowerState>,
@@ -212,8 +194,6 @@ mod aml {
             }
         }
 
-        /// The objects of the processor with `apic_id`: the threads of a
-        /// core share their P-state domain.
         pub fn for_cpu(&self, apic_id: u32) -> Vec<u8> {
             let threads = u32::from(self.threads_per_core);
             PowerObjects {
@@ -242,7 +222,6 @@ mod tests {
 
     #[test]
     fn pstate_decode() {
-        // FID 0x8c, DID 8, VID 0x48, Idd 0x5a / 10: 3500 MHz, 1.1 V.
         let raw = 1 << 63 | 1 << 30 | 0x5a << 22 | 0x48 << 14 | 8 << 8 | 0x8c;
         let p = decode_pstate(0, raw).unwrap();
         assert_eq!((p.mhz, p.microvolts, p.milliwatts), (3500, 1_100_000, 9900));
@@ -273,7 +252,6 @@ mod tests {
             vendor: CpuVendor::Amd,
             signature,
         };
-        // Zeppelin B2, Picasso, Rome, Milan.
         assert_eq!(c2_latency_us(cpu(0x0080_0f12)), 400);
         assert_eq!(c2_latency_us(cpu(0x0081_0f81)), 400);
         assert_eq!(c2_latency_us(cpu(0x0083_0f10)), 18);
@@ -300,10 +278,8 @@ mod tests {
         for name in [b"_PCT", b"_PSS", b"_CST", b"_PSD"] {
             assert!(cpu3.windows(4).any(|w| w == name), "{name:?}");
         }
-        // C2 reads 0x814; core 1's domain.
         assert!(cpu3.windows(2).any(|w| w == 0x814u16.to_le_bytes()));
         assert!(cpu3.windows(2).any(|w| w == [0x0b, 0x90]), "400 us");
-        // Without CC6 the I/O C-state is only C1.
         let c1 = PowerAml::new(&Power {
             pstates: &pstates,
             cstates: Some(CstateInfo {

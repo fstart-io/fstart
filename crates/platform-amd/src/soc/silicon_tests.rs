@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Family 17h silicon init, start to finish, against the host model of
-//! the dies ([`fstart_driver_amd::testing`]).
 extern crate std;
 use fstart_driver_amd::cpu::{Package, Revision};
 use fstart_driver_amd::testing::*;
@@ -75,7 +73,6 @@ mod zeppelin {
         hw.set_smn(0, fstart_driver_amd::smu::THREAD_ENABLE, 1);
         hw.set_smn(1, fstart_driver_amd::smu::THREAD_ENABLE, 0);
         hw.set_smn(0, 0x13f0_0040_u32, 0x1964_000f);
-        // Die 1's internal bridge 8.1 exists.
         hw.set_config(PciAddress::new(0, 0x40, 8, 1), 0, 0x1452_1022);
         hw
     }
@@ -87,7 +84,6 @@ mod zeppelin {
         let dies: Vec<Die<&Hw>> = unsafe { df::dies(pci) }.collect();
         let mut delay = hw.clock();
 
-        // Before the PCIe training
         df::zp::route_resources(&dies, (0xf000_0000, 128), 0xe000_0000, 0x4_2000_0000).unwrap();
         let nonpci: Vec<u32> = dies
             .iter()
@@ -119,7 +115,6 @@ mod zeppelin {
             iohc::dram_map(die, 0xe000_0000, Some(0x4_2000_0000));
         }
 
-        // PCIe training and after
         let ioapics: Vec<u32> = dies
             .iter()
             .map(|die| {
@@ -188,14 +183,12 @@ mod zeppelin {
             &mut delay,
         );
 
-        // MP
         let threads = threads::thread_count(&dies, Policy::DEFAULT).unwrap();
         assert_eq!(threads, 20);
         unsafe { threads::launch(&dies, Policy::DEFAULT, threads - 1, &mut delay) }.unwrap();
         smu::aps_ready(&dies, &mut delay).unwrap();
         smu::ccx_done_all(&dies, &mut delay).unwrap();
 
-        // ReadyToBoot
         taishan::multi::late(&dies, |die| {
             (die == 1).then(|| PciAddress::new(0, 0x40, 8, 2))
         });
@@ -205,12 +198,10 @@ mod zeppelin {
         }
     }
 
-    /// The DF routes disjoint buses and windows to the two root complexes.
     #[test]
     fn sp4_root_complexes() {
         let hw = sp4();
         let dies: Vec<Die<&Hw>> = unsafe { df::dies(&hw) }.collect();
-        // The PSP's bus maps, the last one up to bus 0xff.
         for node in 0..2 {
             let df = PciAddress::new(0, 0, 0x18 + node, 0);
             hw.set_config(df, 0xa0, 0x3f00_0043);

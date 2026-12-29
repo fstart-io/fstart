@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native src/soc/intel/skylake/xhci.c, cold PCH-H host mode. LP XRAM/SSIC,
 //! retained resume, device mode and a firmware USB/DMA stack are not emulated.
-//! xhci.c SHA256 8df910fe467bd94678d36167e212dc243faffecb0d84b539e0060aa0a5541e82.
 mod registers;
 mod xdci;
 pub(crate) use xdci::prepare;

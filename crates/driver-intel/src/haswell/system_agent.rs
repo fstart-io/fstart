@@ -1,10 +1,3 @@
-//! Haswell System Agent northbridge: ECAM, MCHBAR/DMIBAR/EPBAR, native DDR3
-//! bring-up, memory map, SMRAM, VT-d, PEG, and IGD orchestration.
-//!
-//! All addresses in this module are bytes; the native training API uses MiB.
-//! Southbridge resources and ME callbacks are injected via [`HaswellPch`] so
-//! this northbridge driver stays decoupled from any southbridge crate module.
-
 use super::{
     DMIBAR_SIZE, DmiBar, EPBAR_SIZE, EpBar, HaswellIgdConfig, MCHBAR_SIZE, MchBar,
     raminit::{
@@ -41,31 +34,19 @@ const VTD_GFX_BASE: u32 = 0xfed9_0000;
 const VTD_ALL_BASE: u32 = 0xfed9_1000;
 const VTD_BAR_SIZE: u32 = 0x1000;
 
-/// DIMM slot wiring across channels 0..2 and slots 0..2.
 pub type Slots = [[Slot<'static>; 2]; 2];
 
-/// Fixed PCH I/O and MMIO apertures owned by the companion southbridge.
-///
-/// Provided by the platform composition layer so Haswell never imports
-/// southbridge-specific modules directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PchResources {
-    /// Root Complex Base Address (`RCBA`, 16 KiB).
     pub rcba_base: u32,
-    /// ACPI PM I/O base (`PMBASE`).
     pub pm_base: u16,
-    /// ACPI PM I/O aperture length in bytes.
     pub pm_size: u16,
-    /// GPIO I/O base (`GPIOBASE`).
     pub gpio_base: u16,
-    /// GPIO I/O aperture length in bytes.
     pub gpio_size: u16,
-    /// True when the GPIO window is fixed (Lynx Point-LP 1 KiB I/O window).
     pub gpio_fixed: bool,
 }
 
 impl PchResources {
-    /// Standard Lynx Point-LP (ULT/ULX) apertures.
     pub const LP: Self = Self {
         rcba_base: 0xfed1_c000,
         pm_base: 0x1000,
@@ -75,7 +56,6 @@ impl PchResources {
         gpio_fixed: true,
     };
 
-    /// Standard Lynx Point-H (Traditional desktop/mobile) apertures.
     pub const TRADITIONAL: Self = Self {
         rcba_base: 0xfed1_c000,
         pm_base: 0x500,
@@ -98,23 +78,17 @@ fn no_me_done(_status: u32, _meseg_base_mib: u16) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// Companion southbridge resources and ME9 handshake callbacks injected into
-/// [`HaswellConfig`].
 #[derive(Clone, Copy, Debug)]
 pub struct HaswellPch {
-    /// Fixed PCH RCBA/PM/GPIO decode windows.
     pub resources: PchResources,
     /// Query pre-memory ME UMA size in MiB (zero when ME requests no UMA).
     pub me_uma: fn() -> Result<u32, ServiceError>,
-    /// Query whether ME detected a CPU replacement since the last boot.
     pub me_replaced: fn() -> bool,
     /// Send DRAM Init Done (DID) to ME with `MESEG_BASE[35:20]` in MiB.
     pub me_done: fn(status: u32, meseg_base_mib: u16) -> Result<(), ServiceError>,
 }
 
 impl HaswellPch {
-    /// Default PCH apertures for `ult` with no-op ME stubs (suitable for tests
-    /// and ME-less configurations; platform code wires real ME callbacks).
     #[must_use]
     pub const fn default_for_ult(ult: bool) -> Self {
         Self {
@@ -156,8 +130,6 @@ pub struct HaswellConfig {
 }
 
 impl HaswellConfig {
-    /// Construct default Haswell northbridge configuration for ULT (`true`) or
-    /// Traditional (`false`) silicon.
     #[must_use]
     pub const fn new(ult: bool) -> Self {
         Self {
@@ -191,7 +163,6 @@ impl HaswellConfig {
     }
 }
 
-/// Haswell System Agent northbridge driver.
 pub struct Haswell {
     config: &'static HaswellConfig,
     path: BootPath,
@@ -556,7 +527,6 @@ impl IntelNorthbridgeDriver for Haswell {
             let igd = gfx();
             self.igd_bars = igd::assigned_bars(&igd, false);
             if let Some(bars) = self.igd_bars {
-                // Enable memory decode and bus master before touching GTTMMADR.
                 igd.or16(0x04, (1 << 1) | (1 << 2));
                 let cpu_gen = fstart_arch::x86::cpu::intel::haswell::CpuGen::from_cpuid(
                     fstart_arch::x86::cpuid(1).0,
@@ -823,7 +793,6 @@ impl MemoryInit for Haswell {
         } else {
             ResetPin::SystemAgent
         };
-        /// The BSP's CAR workspace, taken for good by the first training.
         static WORK: spin::mutex::SpinMutex<Workspace> =
             spin::mutex::SpinMutex::new(Workspace::EMPTY);
         let work = WORK
@@ -896,9 +865,6 @@ impl MemoryDetector for Haswell {
     fn detect_memory(&self, entries: &mut [E820Entry]) -> Result<usize, ServiceError> {
         let m = self.map.ok_or(ServiceError::NotInitialized)?;
         let mut n = build_pc_compatible_e820(entries, m.usable, m.touud, m.tolud)?;
-        // Reserve Haswell fixed chipset MMIO apertures (ECAM, MCHBAR, DMIBAR,
-        // EPBAR, PCH RCBA, EDRAMBAR, GDXCBAR, and VT-d when enabled) so both
-        // E820 and EFI memory maps match coreboot `mc_read_resources()`.
         let fixed_mmio = [
             (ECAM, 64 << 20),
             (u64::from(MCH), MCHBAR_SIZE as u64),
@@ -1070,8 +1036,6 @@ mod tests {
                 .iter()
                 .any(|w| w.base == 0xfed2_4000 && w.size == 0x4000)
         );
-        // PMBASE is claimed by LPC LDRC (PNP0C02), so it is Fixed rather than
-        // duplicated in host-bridge PDRC.
         assert!(!root.motherboard().iter().any(|w| w.base == 0x1800));
         assert!(
             root.motherboard()
@@ -1082,7 +1046,6 @@ mod tests {
 
     #[test]
     fn meseg_base_mib_decodes_36_bit_address() {
-        // 0x0_fee0_0000 -> 0x0fee MiB; 0x3_f000_0000 -> 0x3f00 MiB.
         assert_eq!(meseg_base_mib(0xfee0_0000, 0), 0x0fee);
         assert_eq!(meseg_base_mib(0xf000_0000, 0x3), 0x3f00);
     }

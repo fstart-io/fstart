@@ -1,6 +1,3 @@
-//! Haswell GT power management, display clock, panel wiring, Mini-HD, OpRegion,
-//! and native `gma::Haswell` display bring-up.
-
 use crate::{
     gma::{
         panel::{HaswellBacklightPwmPlan, PanelPowerDelays, PanelPowerRegs, PanelRegisterOp},
@@ -24,7 +21,6 @@ pub(crate) const fn gttmmadr_size(cpu_gen: CpuGen) -> u32 {
     }
 }
 
-/// GT power-management recipe selected from CPU generation.
 #[derive(Clone, Copy, Debug)]
 enum GtPm {
     Haswell,
@@ -37,23 +33,19 @@ enum GtPm {
 /// Mini-HD (`00:03.0`) BAR0 aperture size (16 KiB).
 const MINIHD_BAR_SIZE: u32 = 0x4000;
 
-/// Board panel wiring and backlight policy for Haswell IGD.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Panel {
     /// Hotplug pulse programming for PCH ports B, C, and D (`SHOTPLUG_CTL`).
     pub hotplug: [u8; 3],
-    /// Panel power-sequencer delays (T1..T5 / T4).
     pub delays: Option<PanelPowerDelays>,
     /// PCH backlight PWM frequency in Hz (`0` leaves PWM untouched).
     pub backlight_pwm_hz: u32,
-    /// True when the backlight PWM output is active-low.
     pub backlight_active_low: bool,
     /// True when DDI-E is connected (leaves DDI-A at 2 lanes instead of 4).
     pub ddi_e_connected: bool,
 }
 
 impl Panel {
-    /// Empty default panel configuration.
     pub const DEFAULT: Self = Self {
         hotplug: [0; 3],
         delays: None,
@@ -63,16 +55,10 @@ impl Panel {
     };
 }
 
-/// Board IGD policy for Haswell (panel wiring, OpRegion VBT, native modeset,
-/// and ACPI brightness table).
 #[derive(Clone, Copy, Debug)]
 pub struct HaswellIgdConfig {
-    /// Panel hotplug, power delays, backlight PWM, and DDI-E wiring.
     pub panel: Panel,
-    /// Video BIOS Table source for OpRegion 2.0 publication and native modeset.
     pub vbt: Option<VbtSource>,
-    /// Outputs and framebuffer policy for native `gma::Haswell` modeset;
-    /// `None` leaves scanout to the payload/OS.
     pub display: Option<IgdDisplayPolicy>,
     /// Selectable LCD brightness percentages (ascending, including 0 and 100).
     /// Empty selects every percentage `0..=100`.
@@ -80,7 +66,6 @@ pub struct HaswellIgdConfig {
 }
 
 impl HaswellIgdConfig {
-    /// Default headless Haswell IGD configuration.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -98,8 +83,6 @@ impl Default for HaswellIgdConfig {
     }
 }
 
-/// Minimal GT/display MMIO abstraction over [`MmioWindow`] so host unit tests
-/// can record register writes without touching hardware.
 trait GtMmio: Copy {
     fn read32(self, offset: u32) -> u32;
     fn write32(self, offset: u32, value: u32);
@@ -131,8 +114,6 @@ impl GtMmio for MmioWindow {
     }
 }
 
-/// Classify the Haswell/Broadwell `gma::types::Cpu` SKU from CPU generation,
-/// ULT flag, and IGD PCI device ID (used only to identify ULX).
 #[must_use]
 pub(crate) const fn cpu_variant(cpu_gen: CpuGen, ult: bool, device_id: u16) -> Cpu {
     match cpu_gen {
@@ -165,8 +146,6 @@ pub(crate) const fn board_on_delays(delays: PanelPowerDelays) -> u32 {
         | (delays.power_up_to_backlight_on_us.div_ceil(100) & 0x1fff)
 }
 
-/// Validate that `hz` produces a representable 16-bit PWM period before
-/// building the [`HaswellBacklightPwmPlan`].
 fn backlight_pwm_plan(lp: bool, hz: u32, active_low: bool) -> Option<HaswellBacklightPwmPlan> {
     if hz == 0 {
         return None;
@@ -501,7 +480,6 @@ const DISPLAY_VERBS: [u32; 16] = [
     0x0087_8100,
 ];
 
-/// Initialize the CPU-integrated Haswell Mini-HD display audio controller (`00:03.0`).
 pub(super) fn minihd() {
     let d = EcamDevice::new(0, 3, 0);
     let Some(addr) = d.memory_bar(0x10).and_then(|bar| usize::try_from(bar).ok()) else {
@@ -555,7 +533,6 @@ mod tests {
             assert!(pos(0x45400).unwrap() < pos(PanelPowerRegs::PCH.off_delays as u32).unwrap());
             assert_eq!(pos(0xc8254).is_some(), hz == 200);
             if hz == 200 {
-                // 24 MHz / 128 / 200 Hz = 937; 50% duty = 468.
                 assert!(writes.contains(&(0xc8254, (937 << 16) | 468)));
                 assert!(writes.contains(&(0xc8250, 0xc000_0000)));
             }

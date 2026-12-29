@@ -1,5 +1,3 @@
-//! SPD collection and common parameters (`spd_bitmunching.c`).
-
 use super::{Error, PCI_CAPID0_A};
 use crate::generic::spd::ddr3::read_spd;
 use fstart_core::services::SmBus;
@@ -17,7 +15,6 @@ pub enum Slot<'a> {
 #[derive(Debug)]
 pub struct Topology {
     pub dimms: [[Option<Ddr3DimmInfo>; 2]; 2],
-    /// Physical slots wired on the board, including SMBus sockets that NAK.
     pub wired: [[bool; 2]; 2],
     pub rankmap: [u8; 2],
     pub mirrored: [u8; 2],

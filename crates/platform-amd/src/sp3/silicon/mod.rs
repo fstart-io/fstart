@@ -1,17 +1,9 @@
-//! CPU identification and the per-generation SoC constants.
-//!
-//! AGESA's SoC PEIMs accept one family/model each and treat an unknown
-//! stepping as the newest known one (SOC_DF §2.3, CCX §3). Here an unknown
-//! stepping, model, family or package is an error: each generation's code is
-//! only run on silicon it was recovered from.
-
 use fstart_amdfw_format::Profile;
 use fstart_amdfw_format::efs::BiosDirectorySlot;
 
 /// CPUID Fn8000_0001_EBX\[31:28\] package type of SP3 (all three generations).
 pub const PACKAGE_SP3: u8 = 4;
 
-/// The SP3 silicon generations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Generation {
     /// EPYC 7001, ZP: Family 17h models 00h–0Fh, four dies per socket.
@@ -23,7 +15,6 @@ pub enum Generation {
 }
 
 impl Generation {
-    /// The FCH generation of the sleep path.
     pub const fn fch(self) -> fstart_driver_amd::fch::sx::Version {
         use fstart_driver_amd::fch::sx::Version;
         match self {
@@ -33,7 +24,6 @@ impl Generation {
         }
     }
 
-    /// The silicon of this generation's dies.
     pub const fn silicon(self) -> fstart_driver_amd::cpu::Silicon {
         match self {
             Self::Naples => fstart_driver_amd::cpu::Silicon::Zp,
@@ -42,7 +32,6 @@ impl Generation {
         }
     }
 
-    /// The SP3 generation of `silicon`.
     pub const fn of(silicon: fstart_driver_amd::cpu::Silicon) -> Self {
         match silicon {
             fstart_driver_amd::cpu::Silicon::Zp => Self::Naples,
@@ -55,7 +44,6 @@ impl Generation {
         }
     }
 
-    /// The EFS slot this generation's PSP takes the BIOS directory from.
     pub const fn bios_directory(self) -> BiosDirectorySlot {
         match self {
             Self::Naples => BiosDirectorySlot::Family17hModel00,
@@ -64,13 +52,10 @@ impl Generation {
         }
     }
 
-    /// The flash format of this generation's boot ROM (EFS generation
-    /// word, PSP ID).
     pub const fn profile(self) -> Profile {
         Profile::for_slot(self.bios_directory())
     }
 
-    /// Maximum sockets on SP3.
     pub const MAX_SOCKETS: usize = 2;
 
     /// Dies with their own DF node per socket: four ZP dies on Naples, one
@@ -97,7 +82,6 @@ impl Generation {
         }
     }
 
-    /// Human readable name.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Naples => "Naples",
@@ -110,7 +94,6 @@ impl Generation {
 pub use fstart_driver_amd::cpu::Identity;
 use fstart_driver_amd::cpu::{Revision, Silicon, Unsupported};
 
-/// Identify the CPU from CPUID Fn0000_0001_EAX and Fn8000_0001_EBX.
 pub const fn identify(signature: u32, ext_ebx: u32) -> Result<Identity, Unsupported> {
     let revision = match Revision::from_signature(signature) {
         Ok(revision) => revision,

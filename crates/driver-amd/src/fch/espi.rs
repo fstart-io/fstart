@@ -82,7 +82,6 @@ pub enum Generation {
     Tacoma,
 }
 impl Generation {
-    /// The generic I/O windows the controller has.
     pub const fn io_windows(self) -> usize {
         match self {
             Self::Sandstone => 4,
@@ -93,14 +92,12 @@ impl Generation {
 /// The registers of each group of four I/O windows: the bases, 16 bits a
 /// window, and the sizes, 8 bits a window.
 const GROUPS: [(u16, u16); 4] = [(0x44, 0x4c), (0x80, 0x88), (0x8c, 0x94), (0xb0, 0xb8)];
-/// The registers of one I/O window.
 struct Window {
     base: u16,
     size: u16,
     enable: FieldValue<u32, DecodeEnable::Register>,
 }
 impl Window {
-    /// Window `n` of the sixteen.
     fn at(n: usize) -> Self {
         let (base, size) = GROUPS[n / 4];
         let i = (n % 4) as u16;
@@ -479,7 +476,6 @@ pub fn initialize(
         r.write8(window.size, (range.size - 1) as u8);
         update(r, DECODE_ENABLE, 0, window.enable.value)?;
     }
-    // Subtractive decode goes to slave 0, or is off.
     let (clear, set) = if config.subtractive {
         (
             GlobalControl1::SUBTRACTIVE_SLAVE.val(3).value,

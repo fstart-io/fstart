@@ -264,7 +264,6 @@ fn unified_masks_require_feature_and_command_and_program_lazy_s5_then_s3() {
 
 #[test]
 fn valid_header_result_is_not_ignored_when_legacy_status_claims_success() {
-    // Exercise the parser using a port proxy that returns a checksummed error.
     struct Rejected(Ports);
     impl Io for Rejected {
         fn read8(&mut self, port: u16) -> u8 {
@@ -312,11 +311,11 @@ fn smm_writes_are_bounded_and_never_wait_out_an_existing_transaction() {
     assert!(ec.is_poisoned());
     assert_eq!(ec.io.status_reads, 2);
     ec.io.timeout = false;
-    ec.io.stale = true; // Late output from the third (timed-out) command.
+    ec.io.stale = true;
     ec.finish_owned(|_| unreachable!()).unwrap();
     ec.finish_owned(|_| unreachable!()).unwrap();
     assert_eq!((ec.io.status_reads, ec.io.requests.len()), (3, 3));
-    assert!(ec.is_poisoned()); // discard a late result, never retry the mutation
+    assert!(ec.is_poisoned());
 }
 
 #[test]
@@ -386,8 +385,6 @@ fn acpi_query_requires_idle_then_output_not_just_an_empty_input_buffer() {
     ec.io.status.push_back(0xff);
     assert_eq!(ec.query_event(|_| unreachable!()), Err(Error::Unavailable));
     assert_eq!(ec.io.commands.len(), 1);
-    // A late output after QUERY must be consumed once, without issuing a
-    // second QUERY or treating an unrelated OBF as our own on next entry.
     ec.io.status.extend(core::iter::repeat_n(0, 101));
     assert_eq!(ec.query_event(|_| {}), Err(Error::Timeout));
     ec.io.status.extend([4, 1]);
@@ -428,7 +425,6 @@ fn event_masks_are_their_own_commands_with_a_32_bit_mask() {
 
 #[test]
 fn framework_ec_is_found_at_its_memory_map_and_told_non_acpi_before_its_masks() {
-    // Nothing for the mode, no unified masks among the features.
     let mut ports = Ports::new(&[&[], &[0; 8]]);
     ports.memmap = framework::MEMMAP;
     let mut ec = framework::Ec::discover(ports).unwrap();
@@ -449,7 +445,6 @@ fn framework_ec_is_found_at_its_memory_map_and_told_non_acpi_before_its_masks() 
 
 #[test]
 fn framework_mode_switch_in_smm_leaves_no_late_response_for_the_next_smi() {
-    /// An EC that answers only after `busy` polls of a sent command.
     struct Slow<'a> {
         ports: &'a mut Ports,
         busy: usize,
@@ -471,8 +466,6 @@ fn framework_mode_switch_in_smm_leaves_no_late_response_for_the_next_smi() {
     let mut ports = Ports::new(&[]);
     ports.memmap = framework::MEMMAP;
     ports.timeout = true;
-    // Each SMI has an `Ec` of its own. The first one's command is answered
-    // after the 100 polls it gets.
     let slow = Slow {
         ports: &mut ports,
         busy: 150,

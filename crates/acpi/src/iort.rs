@@ -1,14 +1,4 @@
-//! IORT (IO Remapping Table) builder for ARM platforms.
-//!
-//! ARM DEN 0049E.e (revision 6).  Describes the relationship between
-//! PCI devices and GIC ITS for MSI/MSI-X routing, and optionally
-//! SMMUv3 for DMA remapping.
-//!
-//! Minimum viable IORT for SBSA:
-//! - ITS Group node (references GIC ITS identifiers from MADT)
-//! - Root Complex node (references ITS Group via ID mapping)
-//!
-//! Without IORT, the OS cannot route PCI MSI/MSI-X through the GIC ITS.
+//! IORT (IO Remapping Table, ARM DEN 0049E.e rev 6) builder for ARM platforms.
 
 use acpi_tables::sdt::Sdt;
 use tock_registers::register_bitfields;
@@ -41,10 +31,6 @@ register_bitfields![u32,
         SINGLE OFFSET(0) NUMBITS(1) [],
     ],
 ];
-
-// ---------------------------------------------------------------------------
-// Wire-format structs — alignment-one LE zerocopy mirrors of the IORT spec.
-// ---------------------------------------------------------------------------
 
 /// IORT table fields after the 36-byte ACPI SDT header.
 #[repr(C)]
@@ -104,10 +90,6 @@ mod node_type {
     pub const ROOT_COMPLEX: u8 = 0x02;
     pub const SMMU_V3: u8 = 0x04;
 }
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
 
 /// IORT configuration: ITS Group + Root Complex.
 ///

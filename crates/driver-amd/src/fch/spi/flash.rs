@@ -1,17 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! One reserved region of the boot flash through the SPI100 command engine
-//! (rflasher's `amd_spi100` controller and SPI25 protocol), for data
-//! firmware keeps across boots.
-//!
-//! The region is bound at construction ([`Extent`]); every access is
-//! checked against it. Reads go through the command engine too, not the
-//! ROM windows: those may serve stale lines after a write.
-//!
-//! A part larger than 16 MiB may be in 4-byte address mode (the PSP puts
-//! the S8030's 32 MiB part there), where every legacy opcode takes four
-//! address bytes. [`Flash::new`] reads a range the caller has from the ROM
-//! window with 3- and with 4-byte addresses and uses whichever returns the
-//! same bytes; if neither does, the region stays read-only.
+//! Reserved SPI flash region via SPI100 command engine (not ROM windows, which may serve stale lines after writes).
 
 use core::cell::Cell;
 
@@ -44,10 +32,8 @@ fn now<T>(operation: impl Future<Output = rflasher_core::Result<T>>) -> Result<T
         Poll::Pending => Err(ServiceError::HardwareError),
     }
 }
-/// The SPI100 register window rflasher maps.
 const WINDOW: usize = 0x100;
 
-/// The SPI100 registers, forwarded to the canonical MMIO accessors.
 #[derive(Clone, Copy)]
 struct Registers;
 
@@ -150,7 +136,6 @@ unsafe fn claim(sharing: Sharing, mut delay: impl DelayNs) -> Result<Option<Clai
         .map(Some)
 }
 
-/// One flash region through the SPI100 command engine.
 pub struct Flash<D: DelayNs + Copy> {
     controller: Spi100Controller<Host<D>>,
     delay: D,
@@ -281,7 +266,6 @@ impl<D: DelayNs + Copy> Flash<D> {
         Ok((controller, addressing))
     }
 
-    /// Whether [`Self::new`] allowed writes.
     pub fn writable(&self) -> bool {
         self.addressing.is_some()
     }

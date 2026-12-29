@@ -1,7 +1,3 @@
-//! What SP3's part of the flow ([`crate::sp3::soc`]) is made of: the
-//! flash windows, the APOB, the memory map, EINJ's scratch pages, the
-//! tables and the slots.
-
 extern crate alloc;
 
 use crate::silicon::hw::{PrimaryFch, post};
@@ -20,15 +16,12 @@ use crate::sp3::layout;
 pub(crate) mod handoff;
 pub(crate) mod slots;
 
-/// Halt after logging a failed step; the POST code of the step stays on
-/// port 80h.
 pub(crate) fn fail(step: &str) -> ! {
     fstart_log::error!("sp3: {} failed, halting", step);
     fstart_log::flush();
     fstart_arch::x86::boot::halt()
 }
 
-/// `Result`/`Option` unwrapping that halts with the step's name.
 pub(crate) trait OrHalt<T> {
     fn or_halt(self, step: &str) -> T;
 }
@@ -45,14 +38,11 @@ impl<T> OrHalt<T> for Option<T> {
     }
 }
 
-/// Announce a step on port 80h and in the log.
 pub(crate) fn step(code: u8, name: &str) {
     post(code);
     fstart_log::info!("sp3: [{:#x}] {}", code, name);
 }
 
-/// What the tables read: the silicon steps' state and the SMM handler's
-/// configuration.
 pub(crate) struct Ctx<'a> {
     pub soc: &'a silicon::Ctx,
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
@@ -70,7 +60,6 @@ unsafe impl Sync for AnchorSite {}
 static FLASH_ANCHOR: AnchorSite =
     AnchorSite(core::cell::UnsafeCell::new(FlashAnchor::placeholder()));
 
-/// Physical memory the identity map covers, read byte-wise.
 fn read_phys(address: u64, buf: &mut [u8]) {
     buf.iter_mut().zip(address..).for_each(|(b, a)| {
         // SAFETY: the ROM2 window, read-only device memory, or the reset
@@ -79,25 +68,17 @@ fn read_phys(address: u64, buf: &mut [u8]) {
     });
 }
 
-/// `len` bytes of flash windows at `address` as a slice.
 fn flash_slice(address: u64, len: u32) -> &'static [u8] {
     // SAFETY: a range of the ROM2 window; nothing writes flash during boot.
     unsafe { core::slice::from_raw_parts(address as *const u8, len as usize) }
 }
 
-/// What [`flash`] found.
 pub(crate) struct Flash {
-    /// The half the PSP booted.
     pub booted: Booted,
-    /// The FFS in the CPU view.
     pub ffs: Region,
-    /// The signed root of the slot this boot runs from, if it runs from one.
     pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
 }
 
-/// The flash half the PSP booted, which ROM2 shows (AMD #55758 §4.1.7), and
-/// the FFS in it: the layout's, or the one of the slot an RO/A or RO/A/B
-/// flash runs from.
 pub(crate) fn flash(
     fch: &PrimaryFch,
     generation: Generation,
@@ -168,9 +149,6 @@ pub(crate) fn memory_regions(
     sysmap::memory_map(generation.silicon().into(), map.top, map.holes()).or_halt("memory map")
 }
 
-/// Select scratch pages using the live routing map, and name those the
-/// flow has to take out of the memory map (`reserved`) before
-/// [`clear_einj_scratch`] and the SMM installation.
 pub(crate) fn plan_einj(
     ctx: &silicon::Ctx,
     e820: &E820State,
@@ -234,7 +212,6 @@ pub(crate) fn plan_einj(
     None
 }
 
-/// The distinct scratch pages of `config`'s targets.
 fn scratch_pages(config: &crate::sp3::smm::EinjConfig) -> impl Iterator<Item = u64> + '_ {
     let page = |target: u64| target & !(crate::sp3::einj::SCRATCH_SIZE - 1);
     (config.targets.iter().enumerate())
@@ -247,8 +224,6 @@ fn scratch_pages(config: &crate::sp3::smm::EinjConfig) -> impl Iterator<Item = u
         .map(move |(_, &target)| page(target))
 }
 
-/// Clear the scratch pages of `config`, once they are out of the memory
-/// map ([`plan_einj`]) and before the SMM handler gets them.
 pub(crate) fn clear_einj_scratch(config: &crate::sp3::smm::EinjConfig) {
     for page in scratch_pages(config) {
         // SAFETY: the legacy reserved scratch or a page the flow removed

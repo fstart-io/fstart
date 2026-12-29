@@ -100,7 +100,6 @@ pub enum StartupType {
     State = 1,
 }
 
-/// The allocated PCR banks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Banks {
     algs: [u16; 8],
@@ -123,7 +122,6 @@ impl Banks {
     pub fn contains(&self, alg: u16) -> bool {
         self.iter().any(|a| a == alg)
     }
-    /// Whether firmware can hash for every allocated bank.
     pub fn all_supported(&self) -> bool {
         self.iter().all(|a| alg::digest_size(a).is_some())
     }
@@ -186,7 +184,6 @@ struct HierarchyControlBody {
     state: u8,
 }
 
-/// An empty password authorization (`TPMS_AUTH_COMMAND`).
 fn password_session(command: &mut Command) {
     command.write(&PasswordSession::EMPTY);
 }
@@ -217,7 +214,6 @@ pub fn startup<T: Transport + ?Sized>(tpm: &mut T, kind: StartupType) -> Result<
     result
 }
 
-/// `TPM2_Shutdown`.
 pub fn shutdown<T: Transport + ?Sized>(tpm: &mut T, kind: StartupType) -> Result<(), Error> {
     run(
         tpm,
@@ -344,7 +340,6 @@ pub fn clear<T: Transport + ?Sized>(tpm: &mut T, auth: u32) -> Result<(), Error>
     run(tpm, &mut command)
 }
 
-/// `TPM2_StirRandom`.
 pub fn stir_random<T: Transport + ?Sized>(tpm: &mut T, entropy: &[u8]) -> Result<(), Error> {
     run(
         tpm,
@@ -352,7 +347,6 @@ pub fn stir_random<T: Transport + ?Sized>(tpm: &mut T, entropy: &[u8]) -> Result
     )
 }
 
-/// Fill `out` from `TPM2_GetRandom`.
 pub fn get_random<T: Transport + ?Sized>(tpm: &mut T, out: &mut [u8]) -> Result<(), Error> {
     let mut filled = 0;
     while filled < out.len() {
@@ -387,7 +381,6 @@ pub fn nv_define_space<T: Transport + ?Sized>(
     let mut command = Command::new(ST_SESSIONS, CC_NV_DEFINE_SPACE);
     command.u32(auth_handle);
     password_session(&mut command);
-    // auth: empty TPM2B_AUTH
     command.sized(&[]);
     // publicInfo: TPM2B_NV_PUBLIC (14 bytes: nvIndex(4) + nameAlg(2) +
     // attributes(4) + authPolicy(2) + dataSize(2)).
@@ -401,7 +394,6 @@ pub fn nv_define_space<T: Transport + ?Sized>(
     run(tpm, &mut command)
 }
 
-/// Public metadata returned by `TPM2_NV_ReadPublic`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NvPublic {
     pub nv_index: u32,
@@ -410,16 +402,12 @@ pub struct NvPublic {
     pub data_size: u16,
 }
 
-/// Result of [`advance_rollback_floor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FloorAdvance {
-    /// NV floor was already `>= requested`.
     AlreadyAtOrAbove(u64),
-    /// NV floor was advanced and read back as this value.
     Advanced(u64),
 }
 
-/// `TPM2_NV_ReadPublic`: read and parse `TPMS_NV_PUBLIC` for `nv_index`.
 pub fn nv_read_public<T: Transport + ?Sized>(
     tpm: &mut T,
     nv_index: u32,
@@ -445,7 +433,6 @@ pub fn nv_read_public<T: Transport + ?Sized>(
     })
 }
 
-/// `TPM2_NV_Read`: read `out.len()` bytes starting at `offset` from `nv_index`.
 pub fn nv_read<T: Transport + ?Sized>(
     tpm: &mut T,
     auth_handle: u32,
@@ -477,7 +464,6 @@ pub fn nv_read<T: Transport + ?Sized>(
     Ok(())
 }
 
-/// `TPM2_NV_Write`: write `data` starting at `offset` into `nv_index`.
 pub fn nv_write<T: Transport + ?Sized>(
     tpm: &mut T,
     auth_handle: u32,
@@ -561,8 +547,6 @@ pub fn read_rollback_floor<T: Transport + ?Sized>(
     Ok(u64::from_le_bytes(buf))
 }
 
-/// Monotonically advance `nv_index` to `new_floor` (refusing any decrease) and
-/// verify the readback value.
 pub fn advance_rollback_floor<T: Transport + ?Sized>(
     tpm: &mut T,
     nv_index: u32,
@@ -620,7 +604,6 @@ pub fn resume_uninitialized_rollback_floor<T: Transport + ?Sized>(
     Ok(readback)
 }
 
-/// Lock the rollback-floor NV index against writes until the next TPM reset.
 pub fn lock_rollback_floor<T: Transport + ?Sized>(tpm: &mut T, nv_index: u32) -> Result<(), Error> {
     nv_write_lock(tpm, hierarchy::PLATFORM, nv_index)
 }
@@ -654,7 +637,6 @@ pub fn lock_platform_hierarchy<T: Transport + ?Sized>(tpm: &mut T) -> Result<(),
 mod tests {
     use super::*;
 
-    /// Answers each command with the next scripted (tag, code, body).
     struct Script(&'static [(u16, u32, &'static [u8])], usize);
 
     impl Transport for Script {
@@ -719,18 +701,14 @@ mod tests {
 
         let mut tpm = Script(
             &[
-                // advance_rollback_floor(9): read_public + read(5), write(9), read_public + readback(9)
                 (ST_NO_SESSIONS, 0, PUB_WRITTEN),
                 (ST_SESSIONS, 0, READ_5),
                 (ST_SESSIONS, 0, &[]),
                 (ST_NO_SESSIONS, 0, PUB_WRITTEN),
                 (ST_SESSIONS, 0, READ_9),
-                // advance_rollback_floor(7) refuses decrease: read_public + read(9) only
                 (ST_NO_SESSIONS, 0, PUB_WRITTEN),
                 (ST_SESSIONS, 0, READ_9),
-                // lock_rollback_floor
                 (ST_SESSIONS, 0, &[]),
-                // read_rollback_floor still succeeds after write-lock (WRITELOCKED bit set)
                 (ST_NO_SESSIONS, 0, PUB_LOCKED),
                 (ST_SESSIONS, 0, READ_9),
             ],
@@ -819,7 +797,6 @@ mod tests {
         );
         assert_eq!(tpm.1, 4);
 
-        // Refuses if WRITTEN is already set!
         let mut written_tpm = Script(&[(ST_NO_SESSIONS, 0, PUB_WRITTEN)], 0);
         assert_eq!(
             resume_uninitialized_rollback_floor(&mut written_tpm, ROLLBACK_NV_INDEX, 2),

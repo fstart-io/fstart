@@ -1,11 +1,4 @@
-//! S3 resume: what a cold boot keeps in reserved DRAM so a resume runs
-//! without the flash it may have been updated while suspended.
-//!
-//! The stage cache ([`stage_cache`]) holds the compressed bodies of the
-//! stages a resume runs again. A cold boot loads a stage from flash and
-//! caches it ([`load_stage`]); a resume loads it from the cache through the
-//! same verified loader. A platform advertises S3 only once every stage it
-//! needs is cached ([`cached`]).
+//! S3 resume stage cache.
 
 #![no_std]
 
@@ -18,35 +11,18 @@ use fstart_load::{Codec, Measurement, MemoryPolicy, VerifiedExecutable};
 use fstart_store::Store;
 use stage_cache::{CachedStage, STAGE_CACHE_HEADER_LEN};
 
-/// Why [`load_stage`] could not hand out a stage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum Error {
-    /// The cold boot load from flash failed.
     Load(fstart_load::LoadError),
-    /// A resume found no cached copy that verifies. Resuming a mixed or
-    /// corrupted image is never acceptable: the platform resets to a cold
-    /// boot.
     NotCached,
 }
 
-/// A store entry's bytes, read through the boot media interface.
 fn entry_media(store: &Store, entry: &fstart_store::Entry) -> MemoryMapped {
     // SAFETY: the entry lies in the store, which stays mapped and reserved;
     // only shared reads of it exist while this view lives.
     unsafe { MemoryMapped::from_raw_addr(store.address(entry) as u64, entry.len()) }
 }
 
-/// Load the bootstrap `stage` named by the authenticated `descriptor` and
-/// keep its S3 cache entry coherent.
-///
-/// Cold boot: verify the stage from `media` into `policy`'s window,
-/// measured as `measurement`, then
-/// copy the stored bytes it just verified in RAM into a store entry. A
-/// failed copy is logged; the platform then withholds S3 ([`cached`]).
-/// Resume: load the stage from that entry, which re-checks the stored
-/// digest against the freshly authenticated descriptor, and is not
-/// measured: the TPM keeps the PCRs the cold boot extended.
-///
 /// # Safety
 /// As [`fstart_load::load_bootstrap`]: `policy` describes exclusive writable
 /// RAM, and its reservations exclude live code, stack, heap and the store.
@@ -122,19 +98,11 @@ pub unsafe fn load_stage(
     Ok(verified)
 }
 
-/// Scratch buffer size (in bytes) required by [`load_blob`] for `descriptor`.
 pub fn blob_footprint(descriptor: &BootstrapDescriptor) -> Result<usize, Error> {
     let footprint = fstart_load::bootstrap_footprint(descriptor).map_err(Error::Load)?;
     usize::try_from(footprint).map_err(|_| Error::Load(fstart_load::LoadError::Bounds))
 }
 
-/// Load a verified data blob (such as `smm.bin`) into `output` and keep its
-/// S3 cache entry coherent.
-///
-/// Cold boot: verify the blob from `media` into `output`, then copy its
-/// verified stored bytes into a store entry; returns `(loaded_len, cached)`.
-/// Resume: load and re-authenticate the blob from that store entry without
-/// reading flash; returns `Err(Error::NotCached)` if missing or corrupt.
 #[expect(
     clippy::too_many_arguments,
     reason = "the loader's, plus the store and the path"
@@ -214,9 +182,7 @@ pub fn load_blob(
     Ok((loaded, cached))
 }
 
-/// Whether the store holds a complete cold-boot copy of every one of
-/// `stages`: what gates S3 advertisement. A resume still authenticates the
-/// whole cached body.
+/// Gates S3 advertisement; resume still authenticates the full cached body.
 pub fn cached(store: &Store, stages: &[CachedStage]) -> bool {
     stages.iter().all(|&stage| {
         store

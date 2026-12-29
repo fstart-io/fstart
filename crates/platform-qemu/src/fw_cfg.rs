@@ -1,5 +1,3 @@
-//! QEMU fw_cfg access used by the QEMU platform flow.
-
 #[cfg(test)]
 #[path = "fw_cfg_tests.rs"]
 mod tests;
@@ -78,13 +76,11 @@ struct AddChecksumCommand {
     length: U32<LE>,
 }
 
-/// Stateless fw_cfg transport selected at compile time.
 pub trait FwCfgTransport: Copy {
     fn select(self, selector: u16);
     fn read_byte(self) -> u8;
 }
 
-/// q35's legacy port-I/O fw_cfg window.
 #[derive(Debug, Clone, Copy)]
 pub struct QemuFwCfgIoConfig {
     pub ctl_port: u16,
@@ -124,7 +120,6 @@ impl FwCfgTransport for QemuFwCfgIoConfig {
     }
 }
 
-/// QEMU virt's MMIO fw_cfg window.
 #[derive(Debug, Clone, Copy)]
 pub struct QemuFwCfgMmioConfig {
     pub base: u64,
@@ -149,8 +144,6 @@ impl FwCfgTransport for QemuFwCfgMmioConfig {
     }
 }
 
-/// Typed QEMU fw_cfg client. The transport is static: q35 uses port I/O and
-/// virt uses MMIO without pulling x86 PIO into ARM/RISC-V builds.
 pub struct QemuFwCfg<T = QemuFwCfgIoConfig> {
     transport: T,
 }

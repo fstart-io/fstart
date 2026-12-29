@@ -1,13 +1,3 @@
-//! GM965 DDR2 raminit.
-//!
-//! The cold-boot flow follows coreboot's GM965 `raminit.c` POST order: SPD
-//! decode, frequency/CAS selection, timing derivation, CLKCFG/RCOMP setup,
-//! pre-JEDEC map, ODT/IO setup, DDR2 JEDEC commands, final map,
-//! receive-enable training, gated EPD decode programming, and DRAM power
-//! management. Receive-enable calibration tracks
-//! `raminit_receive_enable_calibration.c`; register constants and ordering are
-//! checked against coreboot's `gm965.h` and `raminit.c`.
-
 use crate::generic::spd::{ChipWidth, DimmInfo};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::{PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND};
@@ -91,19 +81,14 @@ const GEN_PMCON_2_STATUS_CLR: u8 = 0xe6;
 const GEN_PMCON_3_RTC_PWR_STS: u8 = 1 << 1;
 const GEN_PMCON_3_SLP_S3_STRETCH: u8 = 1 << 3;
 
-/// GM965 FSB clock strap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FsbClock {
-    /// FSB-533.
     Fsb533 = 1,
-    /// FSB-800.
     #[default]
     Fsb800 = 2,
-    /// FSB-667.
     Fsb667 = 3,
 }
 
-/// GM965 DDR2 clock selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum MemClock {
     /// DDR2-533 (266 MHz clock).
@@ -140,44 +125,31 @@ impl MemClock {
     }
 }
 
-/// GM965 channel mode selected from populated channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ChannelMode {
-    /// Only one channel is populated.
     #[default]
     Single = 0,
     /// Two populated channels are interleaved, matching GM965 vendor RAMINIT.
     DualInterleaved = 1,
 }
 
-/// One decoded GM965 DDR2 DIMM slot.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DimmSlot {
-    /// Whether a valid DDR2 SPD was found.
     pub present: bool,
-    /// SMBus SPD EEPROM address.
     pub spd_addr: u8,
-    /// Channel number, derived from the GM965 slot index.
     pub channel: u8,
-    /// True for dual-rank or better DIMMs.
     pub dual_rank: bool,
-    /// True when SDRAM devices are x16.
     pub x16: bool,
-    /// Row address bits.
     pub rows: u8,
-    /// Column address bits.
     pub cols: u8,
-    /// Banks per SDRAM device (4 or 8).
     pub banks: u8,
     /// Page size in bytes.
     pub page_size: u16,
-    /// Rank count reported by SPD.
     pub ranks: u8,
     /// Capacity of one rank in MiB.
     pub rank_capacity_mb: u32,
     /// Total DIMM capacity in MiB.
     pub capacity_mb: u32,
-    /// Supported CAS-latency bitmask.
     pub cas_supported: u8,
     /// Decoded tCK per CAS level, in units of 1/256 ns.
     pub cycle_time_256ns: [u32; 8],
@@ -261,10 +233,8 @@ impl DimmSlot {
     }
 }
 
-/// Computed GM965 timing parameters.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Timings {
-    /// Selected CAS latency.
     pub cas: u8,
     /// tRAS in clocks.
     pub tras: u8,
@@ -280,24 +250,18 @@ pub struct Timings {
     pub trrd: u8,
     /// tRTP in clocks.
     pub trtp: u8,
-    /// FSB strap.
     pub fsb_clock: FsbClock,
-    /// DDR2 clock.
     pub mem_clock: MemClock,
-    /// Channel mode.
     pub channel_mode: ChannelMode,
 }
 
-/// SPD-derived GM965 memory topology and selected timings.
 #[derive(Debug, Clone, Copy)]
 pub struct RaminitInfo {
     /// Full DDR2 payloads; zero denotes an absent/unwired slot.
     pub raw_spd: [[u8; 128]; 4],
     /// Slot 0/1 are channel 0, slot 2/3 are channel 1. X61 uses 0 and 2.
     pub dimms: [DimmSlot; 4],
-    /// Number of populated DIMMs.
     pub dimm_count: u8,
-    /// Number of populated channels.
     pub channels: u8,
     /// Total installed memory in MiB, before stolen/TSEG reservations.
     pub total_mb: u32,
@@ -305,13 +269,9 @@ pub struct RaminitInfo {
     pub tolud_mb: u32,
     /// Top of memory in MiB after final map programming.
     pub tom_mb: u32,
-    /// Receive-enable coarse delay per channel.
     pub rec_coarse: [u8; 2],
-    /// Receive-enable sub-coarse delay per channel.
     pub rec_coarse_low: [u8; 2],
-    /// Receive-enable fine delay per channel.
     pub rec_fine: [u8; 2],
-    /// Selected frequency/CAS/timing values.
     pub timings: Timings,
 }
 
@@ -408,7 +368,6 @@ impl RaminitInfo {
         Ok(bytes.len())
     }
 
-    /// The SPD a training record was captured with.
     fn cached_spd(bytes: &[u8]) -> Option<[[u8; 128]; 4]> {
         use zerocopy::FromBytes;
         TrainingWire::ref_from_bytes(bytes)
@@ -465,12 +424,10 @@ impl RaminitInfo {
         info
     }
 
-    /// Total installed memory in bytes.
     pub const fn total_bytes(&self) -> u64 {
         (self.total_mb as u64) * 1024 * 1024
     }
 
-    /// Compact rank-population bitmap in vendor EPD order.
     pub fn rank_bitmap(&self) -> u8 {
         let mut bitmap = 0u8;
         let mut bit = 0u8;
@@ -488,7 +445,6 @@ impl RaminitInfo {
         bitmap
     }
 
-    /// EPD DRA encodings for all four GM965 DIMM slots.
     pub fn epd_dra_encodings(&self) -> [u16; 4] {
         [
             self.dimms[0].epd_dra_encode(),
@@ -729,7 +685,6 @@ pub(super) fn prepare_resume_reset(mch: &MchBar) {
         .modify(CLKCFG_REG::POWER_UP.val(0) + CLKCFG_REG::UPDATE_RESET::SET);
 
     for ch in 0..2usize {
-        // Configure one populated rank (rank 0 of channel 0 only).
         let is_ch0 = ch == 0;
         mch.reg(MchBar::drc0(ch))
             .modify(DRC0_REG::RANKEN.val(u32::from(is_ch0)));
@@ -737,7 +692,6 @@ pub(super) fn prepare_resume_reset(mch: &MchBar) {
             .modify(DRC1_REG::NOT_POPULATED.val(if is_ch0 { 14 } else { 15 }));
         mch.reg(MchBar::drc2(ch))
             .modify(DRC2_REG::NOT_POPULATED.val(if is_ch0 { 14 } else { 15 }));
-        // Program rank boundaries to one 128 MiB rank.
         for r in (0..RANKS_PER_CHANNEL).step_by(2) {
             let bound = |rank: usize| -> u32 {
                 let shift = (rank % 2) * 16;
@@ -747,13 +701,11 @@ pub(super) fn prepare_resume_reset(mch: &MchBar) {
         }
     }
 
-    // Set DCC mode to no operation and do the magic 0xf0 toggle.
     mch.reg(MchBar::DCC).modify(DCC_REG::COMMAND::Nop);
     let hb = fstart_pci::ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC);
     hb.and8(0xf0, !(1 << 2));
     hb.or8(0xf0, 1 << 2);
 
-    // Normally we would set this after successful raminit.
     mch.reg(MchBar::DCC).modify(DCC_REG::INIT_COMPLETE::SET);
 }
 
@@ -1810,12 +1762,6 @@ pub fn probe_dimms<B: SmBus + ?Sized>(
     Ok(info)
 }
 
-/// Run GM965 DDR2 initialization, or replay `cached` training on resume.
-///
-/// The sequence follows coreboot's GM965 `raminit.c`: SPD/timing selection,
-/// CLKCFG PLL latch, temporary pre-JEDEC address map, RCOMP, timing/control
-/// programming, DDR2 JEDEC commands, final memory map, receive-enable
-/// calibration, guarded EPD channel population, and DRAM power-management setup.
 pub(super) fn initialize(
     info: &mut RaminitInfo,
     mch: &MchBar,
@@ -1824,7 +1770,6 @@ pub(super) fn initialize(
     cached: Option<&[u8]>,
 ) -> Result<(), ServiceError> {
     let warm = boot == crate::BootPath::S3Resume;
-    // Snapshot retained state before any initialization writes.
     let epd_state = mch.read8(EPD_2E) & 0x1f;
     // SSKPD and SLFRCS are reset by PWROK, which drops in S3, so they cannot
     // vouch for retained RAM. S3 is the southbridge's call (like coreboot GM45).
@@ -1959,7 +1904,6 @@ mod tests {
         info.rec_fine = [4, 15];
         let mut bytes = [0; 768];
         let length = info.capture_training(&mut bytes).unwrap();
-        // The record also serves as the SPD cache for the next probe.
         assert_eq!(
             RaminitInfo::cached_spd(&bytes[..length]),
             Some(info.raw_spd)
@@ -1969,7 +1913,6 @@ mod tests {
         fresh.rec_coarse = [0; 2];
         assert!(fresh.restore_training(&bytes[..length]));
         assert_eq!(fresh.rec_coarse, info.rec_coarse);
-        // Added/removed DIMMs, not merely previously populated slots.
         fresh.raw_spd[3][0] = 128;
         assert!(!fresh.restore_training(&bytes[..length]));
         fresh = info;
@@ -1996,7 +1939,6 @@ mod tests {
         assert_eq!(rcomp_population_code(&info), 0x51);
         info.dimms[0] = dimm(1024, 1, 8, true);
         assert_eq!(rcomp_population_code(&info), 0x50);
-        // The sparse population tables do not describe a second-slot DIMM.
         info.dimms[1] = dimm(1024, 1, 8, false);
         assert_eq!(rcomp_population_code(&info), 0x50);
     }
@@ -2066,7 +2008,6 @@ mod tests {
     #[test]
     fn spd_decode_flags_ecc_and_registered_ddr2() {
         use crate::generic::spd::ddr2;
-        // Minimal valid DDR2 SPD so decode_dimm returns Some.
         let mut spd = [0u8; 256];
         spd[0] = 128;
         spd[1] = 8;

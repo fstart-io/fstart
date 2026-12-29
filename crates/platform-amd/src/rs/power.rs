@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The late SMU boot sequence shared by the RS-family SoCs (Genoa, Siena,
-//! Turin): feature enablement, FLL boot-time calibration, the APML
-//! sync-flood policy, HSMP interrupts (`AmdNbioDxe` `InitializeSmu`) and
-//! MPIO clock gating (`MPIO_ENABLE_CG`, `SmuMpioClockGatingRTBCallBack`).
 
 use core::num::NonZeroU32;
 use fstart_core::services::Timer;
@@ -10,24 +6,19 @@ use fstart_driver_amd::dxio::mpio::mailbox::{Error as MpioError, Mailbox};
 use fstart_driver_amd::smn::SmnAccess;
 use fstart_driver_amd::smu::{self, SmuMessages, late};
 
-/// MPIO clock gating after the SMU features: the idle mailbox of the
-/// primary NBIO, its SMN space and the enable arguments.
 pub(crate) struct ClockGating<'a, S: SmnAccess> {
     pub mailbox: Mailbox,
     pub smn: &'a S,
     pub args: [u32; 3],
 }
 
-/// Late-init SMU feature masks and APML sync-flood policy.
 pub(crate) struct LateSmu {
     pub features: u32,
     pub features_ext: u32,
     pub sync_flood_to_apml: bool,
 }
 
-/// The late-init SMU messages and, if `clock_gating` is given and feature
-/// enablement succeeded, the MPIO clock gating. Runs before ACPI table
-/// emission so CPPC MSRs are live when `_CPC` is built.
+/// Runs before ACPI table emission so CPPC MSRs are live when `_CPC` is built.
 pub(crate) fn late_smu<S: SmnAccess>(
     prefix: &str,
     socket: u8,
@@ -86,7 +77,6 @@ pub(crate) fn late_smu<S: SmnAccess>(
     }
 }
 
-/// Log a rejected or timed-out SMU message.
 pub(crate) fn warn_smu_error(prefix: &str, what: &str, err: smu::Error) {
     match err {
         smu::Error::Rejected(status) => {

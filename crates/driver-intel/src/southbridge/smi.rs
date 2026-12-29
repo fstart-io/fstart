@@ -1,7 +1,4 @@
 //! ICH SMI routing for SMM installation (coreboot `southbridge/intel/common/smi.c`).
-//!
-//! One implementation covers ICH7 through ICH10: the register layout only
-//! differs in the GPE0 block, which [`Gpe0Block`] describes.
 
 use super::pmio_ich::{self as pmio, PmIo};
 pub use fstart_arch::x86::cpu::intel::smm::SmiControl;
@@ -445,10 +442,6 @@ impl SmiControl for IchSmi {
     }
 }
 
-// ---------------------------------------------------------------------------
-// SMI handler (runs inside the SMM image)
-// ---------------------------------------------------------------------------
-
 use fstart_smm::SmmContext;
 
 pub const APM_CNT_ACPI_DISABLE: u8 = 0x1e;
@@ -511,7 +504,6 @@ pub struct PendingSmi {
     /// The software TCO command (`TCO_DAT_IN`); answer with
     /// [`PendingSmi::tco_reply`].
     pub tco: Option<u8>,
-    /// GPE0 status, when GPE0 raised this SMI.
     pub gpe: u128,
     /// Enabled alternate GPI events, indexed by GPIO number (not GPE bit).
     pub gpi: u32,
@@ -683,13 +675,11 @@ impl PendingSmi {
         self.finish();
     }
 
-    /// Answer the software TCO command (`TCO_DAT_OUT`).
     #[inline(always)]
     pub fn tco_reply(&self, response: u8) {
         self.pm.tco().write_dat_out(response);
     }
 
-    /// Clear the handled sources and end the SMI (EOS).
     #[inline(always)]
     pub fn finish(self) {
         let pm = self.pm;

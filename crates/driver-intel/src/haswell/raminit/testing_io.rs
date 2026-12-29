@@ -1,5 +1,3 @@
-//! REUT profiles used by Haswell DDR3 training (B0 exponential and C0
-//! linear loop counts). The test address is in DRAM coordinates, not bytes.
 use super::{
     reut::{self, read_qword, write_qword},
     spd::Topology,
@@ -223,7 +221,6 @@ impl Profile {
     }
 }
 
-/// CADB subsequence command stream (B = base address, O = offset address).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Commands {
     WriteRead,
@@ -244,7 +241,6 @@ pub enum Pattern {
     ReadTurn,
     ReadTurnAll,
 }
-/// General test-I/O parameters as accepted by coreboot setup_io_test().
 pub struct IoTest {
     pub commands: Commands,
     pub cachelines: u32,

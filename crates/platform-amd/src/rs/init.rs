@@ -1,20 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The RS SoCs on the flow: their silicon steps at the flow's phases and
-//! the flow's services for them. The order is the vendor's where the flow
-//! lets it be: the fabric and the NBIO before the links, MPIO, then USB,
-//! the CPUs, PCI, the tables.
-//!
-//! | POST | Step |
-//! |---|---|
-//! | 20 | DF4 topology, MMIO and I/O routes |
-//! | 30 | NBIO, IOMMU, IOAPICs, CPM GPIO |
-//! | 31 | SMU |
-//! | 38 | MPIO |
-//! | 3a | USB |
-//! | 50 | MP |
-//! | 58 | SMM, the PSP's SMM info and EINJ |
-//! | 60 | PCI |
-//! | 70 | ACPI, SMBIOS |
 extern crate alloc;
 
 use super::power::{ClockGating, late_smu};
@@ -38,28 +22,23 @@ use fstart_pci::{PciAddress, PciEcam, ecam::GlobalEcam};
 use heapless::Vec;
 use tock_registers::interfaces::Readable;
 
-/// POST `code` and log the step. Generic, as every function with a string
-/// here: the SoC's code is only built for the boards that run it.
 fn step<V: Variant>(code: u8, name: &str) {
     fstart_driver_amd::fch::post_native(code);
     fstart_log::info!("{}: [{:#x}] {}", V::NAME, code, name);
 }
 
-/// The handles of the flow.
 pub struct Hw {
     pub fch: Native<Tsc>,
     pub clock: Tsc,
     pub revision: cpu::Revision,
 }
 
-/// What an IOS's NBIO placed in its non-PCI MMIO.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Bars {
     pub iommu: Option<nbio::iommu::Iommu>,
     pub ioapic: Option<u64>,
 }
 
-/// What the silicon steps hand on.
 pub struct State {
     sockets: u8,
     roots: Vec<RootBridge, 8>,
@@ -67,23 +46,13 @@ pub struct State {
     bars: [Bars; 8],
     cores: Vec<apob::rs::CoreMap, 2>,
     launch: Vec<(u8, cpu::Launch), MAX_THREADS>,
-    /// The trained ports in PCI (socket 0).
     ports: Vec<mpio::ask::Binding, 32>,
-    /// The root port of every board port, MPIO's and the PSP's, by its
-    /// first lane, and whether its link is up.
     lanes: Vec<(u8, PciAddress, bool), 32>,
-    /// Socket 0 IOS0's PSP BAR, below 4 GiB: the PSP answers there
-    /// ([`Init::init_fch`]).
     psp_bar: u32,
-    /// The normal-mode PSP mailbox's one owner, from the PSP BAR on: its
-    /// commands use retained storage, and none follows a failed one.
     psp: Option<psp::boot::Psp>,
-    /// The PSP's EINJ service, once SMM opened it.
     einj: Option<Einj>,
 }
 
-/// The PSP's ACPI EINJ service: its RAS mailbox register and its command
-/// buffer ([`psp::einj`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Einj {
     pub(crate) mailbox: u64,
@@ -130,8 +99,6 @@ impl State {
             .map(|rb| unsafe { Ios::new(GlobalEcam, rb.index, rb.bus_base) })
     }
 
-    /// The `(socket, physical CCD)` of every thread in MP order: the BSP's,
-    /// then the APs' in release order.
     #[inline]
     pub(super) fn thread_ccds(&self) -> alloc::vec::Vec<(u8, u8)> {
         let bsp = self
@@ -149,7 +116,6 @@ impl State {
         self.cores.iter().map(|m| m.threads()).sum()
     }
 
-    /// The root port of the board port whose first lane is `lane`.
     #[inline]
     pub(super) fn port(&self, lane: u8) -> Option<PciAddress> {
         self.lanes
@@ -158,15 +124,11 @@ impl State {
             .map(|&(_, port, _)| port)
     }
 
-    /// The FCH's IOS on socket 0; [`v4::system_root_bridges`] made sure there
-    /// is one.
     #[inline]
     pub(super) fn primary(&self) -> Ios<GlobalEcam> {
         self.primary_of(0)
     }
 
-    /// The FCH's IOS on `socket` (falling back to its first root bridge if
-    /// fused off).
     #[inline]
     pub(super) fn primary_of(&self, socket: u8) -> Ios<GlobalEcam> {
         self.ios_of(socket)
@@ -187,7 +149,6 @@ impl<V: Variant> Init for Rs<V> {
     type Config = Config;
     type Identity = cpu::Revision;
     type Hw = Hw;
-    /// The board's MPIO ports.
     type Lanes<'a> = super::Lanes<'a>;
     type Runtime = ();
     type FchUp = State;
@@ -196,7 +157,6 @@ impl<V: Variant> Init for Rs<V> {
     type Cpu = Fam17hCpu<Self, cpu::Threads>;
     type State = State;
 
-    /// ECAM at 0xE000_0000, the FCH taken over from the PSP.
     fn enter(_: &Config, msr: &NativeMsr) -> Entered<Self> {
         fstart_driver_amd::fch::post_native(0x10);
         ccx::msr::enable_ecam(msr, ECAM_BASE, ECAM_BUSES);
@@ -246,9 +206,6 @@ impl<V: Variant> Init for Rs<V> {
         psp::Variant::Gn
     }
 
-    /// The fabric (DF4: the IOS the part has, bound to the PSP's bus maps,
-    /// then the planner's MMIO and I/O routes), the NBIO of every IOS, its
-    /// IOMMU and IOAPIC, the board's GPIO, the ACPI blocks and the SMU.
     fn init_fch(ctx: &Ctx<'_, Self>) -> Result<State, &'static str> {
         let config = ctx.config;
         let fch = &ctx.hw.fch;
@@ -345,8 +302,6 @@ impl<V: Variant> Init for Rs<V> {
             };
             iohc::set_tom(&n, &slot1, tops, iohc::TopStyle::Tom3);
         }
-        // The IOMMU, the IOAPIC above it and on IOS0 the PSP in the root
-        // bridge's non-PCI MMIO. The PSP BAR is IOS0's IOHC register.
         let mut psp_bar = None;
         for rb in &state.plan.root_bridges {
             // SAFETY: as [`State::ios`].
@@ -421,9 +376,6 @@ impl<V: Variant> Init for Rs<V> {
         Ok(state)
     }
 
-    /// MPIO: the board's ports sent, mapped, placed in PCI, configured, the
-    /// board's PERST released, trained and updated; the untrained bridges
-    /// hidden.
     async fn train_dxio<'a, 'b>(
         ctx: &'a Ctx<'a, Self>,
         mut state: State,
@@ -436,8 +388,6 @@ impl<V: Variant> Init for Rs<V> {
         Ok(state)
     }
 
-    /// The board's reference clock spread, as the vendors' FCH DXE env sets
-    /// it after training; then the xHCIs through the SMU.
     fn init_chipset(ctx: &Ctx<'_, Self>, state: State, (): ()) -> Result<State, &'static str> {
         let spread = songshan::spread_spectrum(&ctx.hw.fch, ctx.config.spread_spectrum);
         fstart_log::info!(
@@ -522,7 +472,6 @@ impl<V: Variant> Init for Rs<V> {
         state.sockets > 1 || state.total_threads() > 254
     }
 
-    /// One AP at a time, each released once the previous one checked in.
     fn release_aps(_: &Ctx<'_, Self>, state: &State, aps: u16) -> Result<(), u32> {
         crate::mp::release_serial(&state.launch, aps, |(socket, ap)| {
             let primary = state.primary_of(socket);
@@ -594,8 +543,6 @@ impl<V: Variant> Init for Rs<V> {
         Ok(())
     }
 
-    /// What the board has soldered behind its ports is there, in the
-    /// topology it has it in ([`super::links::Soldered`]).
     fn ready_to_boot(
         ctx: &Ctx<'_, Self>,
         state: &mut State,
@@ -717,10 +664,6 @@ impl<V: Variant> Init for Rs<V> {
     }
 }
 
-/// The PSP's EINJ service once SMM opened it: its command buffer, which
-/// must be the ABL's `ReservedRasEinj` hole, laid out as `ApeiEinjInstall`
-/// leaves it for the EINJ table (the trigger action table in place, the
-/// parameters cleared, the vendor types naming DF F0).
 fn einj<V: Variant>(ctx: &Ctx<'_, Rs<V>>, bar: u64) -> Result<Einj, &'static str> {
     let map =
         sysmap::system_memory_map(ctx.memory.apob.ok_or("APOB")?).map_err(|_| "APOB memory map")?;
@@ -771,17 +714,12 @@ pub(crate) fn psp_einj(
     })
 }
 
-/// What the PSP's SMM handler reports ([`super::smm::Report`]), in the
-/// firmware's reserved DRAM.
 static mut SMM_REPORT: super::smm::Report = super::smm::Report::NONE;
 
-/// IOS0's PSP mailbox in normal mode at `bar` + [`psp::mailbox::C2P_MMIO_OFFSET`].
 pub(crate) fn psp_session(bar: u32) -> Result<psp::boot::Psp, &'static str> {
     psp_session_at(bar, psp::mailbox::C2P_MMIO_OFFSET)
 }
 
-/// IOS0's PSP mailbox in normal mode at `bar` + `offset`, its one owner.
-/// Once per boot: its storage is the session's.
 #[inline]
 pub(crate) fn psp_session_at(bar: u32, offset: u64) -> Result<psp::boot::Psp, &'static str> {
     static mut STORAGE: psp::Storage = psp::Storage::new();
@@ -796,7 +734,6 @@ pub(crate) fn psp_session_at(bar: u32, offset: u64) -> Result<psp::boot::Psp, &'
     psp::Session::new(mailbox, unsafe { &mut *core::ptr::addr_of_mut!(STORAGE) }).map_err(|_| "PSP")
 }
 
-/// The SMU of `socket`, through its primary IOS.
 fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, Tsc> {
     let primary = state.primary_of(socket);
     // SAFETY: the BSP owns the SMN pair of the socket's primary root bus.
@@ -816,8 +753,6 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
 
-    /// The APOB where the BIOS directory puts it, the memory map with the
-    /// firmware's DRAM and TSEG reserved, the cache plan and the FFS.
     fn map(
         _: &mut Hw,
         _: &mut Config,
@@ -951,9 +886,6 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
     }
 }
 
-/// Install the shared PSP SMM handler (`rs::smm::Smi`), trigger `PSP_SMM_INFO`,
-/// wait for `SmmInfo` (and optional `RasEinj ENABLE`), and return whether
-/// `RasEinj ENABLE` succeeded.
 #[expect(
     clippy::too_many_arguments,
     reason = "the PSP SMM install inputs, as the PSP takes them"

@@ -1,21 +1,4 @@
-//! Cache-as-RAM teardown and the postcar MTRR stash for x86 platforms.
-//!
-//! Cut-B stage model (see coreboot `postcar` + change 95145):
-//!
-//! 1. The bootblock (CAR) raw-copies the tiny postcar binary into DRAM with
-//!    uncached stores and writes the [`PostcarMtrrStash`] to fixed UC-DRAM
-//!    scratch. Both are `INVD`-proof by construction.
-//! 2. The postcar entry (fresh binary, still on the inherited CAR stack)
-//!    calls [`car_teardown`], programs variable MTRRs from the stash,
-//!    clears `CR0.CD`, executes `INVD`, switches to a fresh DRAM stack, and
-//!    jumps to its Rust main — which loads/decompresses the ramstage cached.
-//! 3. The ramstage entry never touches CAR teardown; it assumes caching is
-//!    already on.
-//!
-//! Post-`INVD` execution happens only in fresh programs (postcar, ramstage).
-//! No pre-transition program executes after the transition, so there is no
-//! stale stack/BSS/heap to audit — only the UC stash and ROM constants cross
-//! it.
+//! Cache-as-RAM teardown (`_car_teardown`) and the UC-DRAM postcar MTRR stash.
 
 use core::arch::global_asm;
 
@@ -26,17 +9,9 @@ global_asm!(
     ".text",
     ".code64",
     ".global _car_teardown",
-    // ------------------------------------------------------------------
-    // _car_teardown — Intel CAR teardown.
-    //
     // Core2/X61 uses MTRR-backed CAR and must not touch the no-evict MSR.
-    // Atom and integrated-memory-controller cores use no-evict mode and
-    // clear MSR 0x2e0 below after CPUID model gating.
-    //
-    // Callable from the postcar entry while still on the inherited CAR
-    // stack: capture the return address before disabling CAR, then touch
-    // only registers, MSRs, and CR0. Never read the old stack afterward.
-    // ------------------------------------------------------------------
+    // Atom and IMC cores use NEM and clear MSR 0x2e0 after CPUID gating.
+    // Captures return address before disabling CAR; never reads old stack after.
     "_car_teardown:",
     // Like coreboot non-evict/exit_car.S: consume the return address while
     // CAR is live. R11 is caller-saved and untouched by CPUID/RDMSR/WRMSR.

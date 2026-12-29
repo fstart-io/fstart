@@ -1,12 +1,4 @@
-//! Memory encryption controls: SYSCFG.SMEE and Milan's SEV-SNP reverse map
-//! table (CCX_SP3 §3.9, §3.12). Both are policy and off by default.
-//!
-//! - SMEE: Naples' donor never sets it, Rome's always (on the BSP, then
-//!   copied), Milan's per PCD. With SMEE set the OS may use the C-bit; off
-//!   until SME is supported end to end.
-//! - SNP: Milan's donor sizes and allocates the RMP and programs
-//!   RMP_BASE/RMP_END on every thread (DXE `0x26f8`, decompiler-only); it
-//!   never sets SYSCFG.SNPEn (erratum 1321's VM_HSAVE_PA rule is the OS's).
+//! Memory encryption controls: SYSCFG.SMEE and Milan SEV-SNP RMP (CCX_SP3 §3.9, §3.12).
 
 use fstart_arch::x86::cpu::amd::msr::{SYSCFG, Syscfg};
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
@@ -18,7 +10,6 @@ use crate::ccx::msr::{RMP_BASE, RMP_END};
 const RMP_KEEP: u64 = 0xfff0_0000_0000_1fff;
 const MIB: u64 = 1 << 20;
 
-/// Set or clear SYSCFG.SMEE (BSP; the APs get the BSP's SYSCFG).
 pub fn set_smee<M: MsrAccess + ?Sized>(cpu: &M, enable: bool) {
     let v = if enable {
         Syscfg::SMEE::SET
@@ -28,16 +19,15 @@ pub fn set_smee<M: MsrAccess + ?Sized>(cpu: &M, enable: bool) {
     cpu.reg(SYSCFG).modify(v);
 }
 
-/// Memory the RMP covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RmpCoverage {
-    /// All memory up to TOM2.
     Tom2,
     /// The first `mib` MiB (at least 16, at most TOM2).
-    Limit { mib: u32 },
+    Limit {
+        mib: u32,
+    },
 }
 
-/// Milan SNP policy; `None` (the donor default) means no RMP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnpPolicy {
     pub coverage: RmpCoverage,
@@ -64,7 +54,6 @@ pub fn rmp_plan(policy: &SnpPolicy, tom2: u64) -> RmpPlan {
     }
 }
 
-/// Program the RMP at `base` on the executing thread (BSP and every AP).
 pub fn program_rmp<M: MsrAccess + ?Sized>(cpu: &M, base: u64, plan: &RmpPlan) {
     let put = |msr: Msr, v: u64| {
         let reg = cpu.reg(msr);

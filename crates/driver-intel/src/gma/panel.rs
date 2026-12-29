@@ -1,10 +1,3 @@
-//! Panel metadata and power sequencing for Intel GMA display initialization.
-//!
-//! VBT/libgfxinit panel data is modeled as pure values. [`PanelSequencer`]
-//! ports libgfxinit's `Panel` package (VDD override, power on/off with its
-//! power-up and power-cycle timers, backlight gate) for the generations that
-//! drive their panel through it.
-
 use crate::gma::mmio::{Mmio, delay_until, delay_us, now_us};
 use crate::gma::mode::Mode;
 use crate::gma::regs::{
@@ -13,145 +6,90 @@ use crate::gma::regs::{
 };
 use crate::gma::types::Port;
 
-/// LVDS panel options from VBT block 40 (`BDB_LFP_OPTIONS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LvdsPanelOptions {
-    /// Selected panel type from the VBT, when it names one of the 16 LFP slots.
     pub panel_type: Option<u8>,
     /// Raw VBT panel type byte. Linux treats `0xff` as an unknown/PNP-selected panel.
     pub raw_panel_type: u8,
-    /// Panel fitter mode bits.
     pub pfit_mode: u8,
-    /// Enhanced text-mode fitting requested by the VBT.
     pub pfit_text_mode_enhanced: bool,
-    /// Enhanced graphics-mode fitting requested by the VBT.
     pub pfit_gfx_mode_enhanced: bool,
-    /// Automatic panel-fitter ratio requested by the VBT.
     pub pfit_ratio_auto: bool,
-    /// VBT requests pixel dithering.
     pub pixel_dither: bool,
-    /// VBT indicates EDID is available for the LVDS panel.
     pub lvds_edid: bool,
-    /// Per-panel LVDS channel bitfield, when present in the block.
     pub lvds_panel_channel_bits: Option<u32>,
-    /// Per-panel spread-spectrum clock bitfield, when present.
     pub ssc_bits: Option<u16>,
-    /// Spread-spectrum clock frequency field, when present.
     pub ssc_freq: Option<u16>,
-    /// Panel color-depth field, when present.
     pub panel_color_depth: Option<u16>,
-    /// Per-panel DRRS/DPS panel-type bitfield, when present.
     pub dps_panel_type_bits: Option<u32>,
-    /// Per-panel backlight-control type bitfield, when present.
     pub backlight_control_type_bits: Option<u32>,
 }
 
-/// Register values embedded in one VBT LFP FP-timing record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LfpFpTiming {
-    /// FP timing X resolution.
     pub x_res: u16,
-    /// FP timing Y resolution.
     pub y_res: u16,
-    /// LVDS register address named by the VBT.
     pub lvds_reg: u32,
-    /// LVDS register value named by the VBT.
     pub lvds_reg_val: u32,
-    /// Panel-power on-delay register address named by the VBT.
     pub pp_on_reg: u32,
-    /// Panel-power on-delay register value named by the VBT.
     pub pp_on_reg_val: u32,
-    /// Panel-power off-delay register address named by the VBT.
     pub pp_off_reg: u32,
-    /// Panel-power off-delay register value named by the VBT.
     pub pp_off_reg_val: u32,
-    /// Panel-power cycle-delay register address named by the VBT.
     pub pp_cycle_reg: u32,
-    /// Panel-power cycle-delay register value named by the VBT.
     pub pp_cycle_reg_val: u32,
-    /// Panel-fitter register address named by the VBT.
     pub pfit_reg: u32,
-    /// Panel-fitter register value named by the VBT.
     pub pfit_reg_val: u32,
 }
 
-/// Backlight control data from VBT block 43 for one panel slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LfpBacklightInfo {
     /// Raw backlight type from the legacy data entry (`2` is PWM in Linux).
     pub backlight_type: u8,
-    /// PWM polarity bit from the VBT.
     pub active_low_pwm: bool,
-    /// Legacy I2C pin field, retained only as parsed metadata.
     pub i2c_pin: u8,
-    /// Legacy I2C speed field, retained only as parsed metadata.
     pub i2c_speed: u8,
-    /// PWM frequency in Hz from the VBT.
     pub pwm_freq_hz: u16,
-    /// Minimum brightness byte from the VBT.
     pub min_brightness: u8,
-    /// Legacy I2C address field, retained only as parsed metadata.
     pub i2c_address: u8,
-    /// Legacy I2C command field, retained only as parsed metadata.
     pub i2c_command: u8,
 }
 
 impl LfpBacklightInfo {
-    /// Return true when the parsed backlight entry describes PWM control.
     pub const fn is_pwm(self) -> bool {
         self.backlight_type == 2
     }
 }
 
-/// Power-conservation feature bits from VBT block 44.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LfpPowerFeatures {
-    /// Display Power Saving Technology support bit.
     pub dpst_supported: bool,
-    /// VBT power-conservation preference field.
     pub power_conservation_preference: u8,
-    /// Local adaptive contrast enhancement enabled-status bit.
     pub lace_enabled_status: bool,
-    /// Local adaptive contrast enhancement support bit.
     pub lace_supported: bool,
-    /// Ambient light sensor enable bit.
     pub als_enabled: bool,
 }
 
-/// Selected panel metadata assembled from safe VBT/LFP blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LfpPanelMetadata {
-    /// Selected LFP panel type/slot.
     pub panel_type: u8,
-    /// Fixed panel mode from the selected DVO timing descriptor.
     pub fixed_mode: Mode,
-    /// LVDS options from block 40.
     pub options: LvdsPanelOptions,
-    /// FP timing/register metadata from block 42.
     pub fp_timing: Option<LfpFpTiming>,
-    /// Optional backlight metadata from block 43.
     pub backlight: Option<LfpBacklightInfo>,
-    /// Optional power-conservation metadata from block 44.
     pub power: Option<LfpPowerFeatures>,
 }
 
 /// Panel power-sequencer delay set in microseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelPowerDelays {
-    /// Delay from panel power target-on to usable panel power.
     pub power_up_us: u32,
-    /// Delay from panel power-up to backlight enable.
     pub power_up_to_backlight_on_us: u32,
-    /// Delay from panel target-off to panel power-down completion.
     pub power_down_us: u32,
-    /// Delay from backlight disable to panel power-down.
     pub backlight_off_to_power_down_us: u32,
-    /// Minimum delay between power cycles.
     pub power_cycle_us: u32,
 }
 
 impl PanelPowerDelays {
-    /// libgfxinit's default eDP delays.
     pub const DEFAULT_EDP: Self = Self {
         power_up_us: 210_000,
         power_up_to_backlight_on_us: 50_000,
@@ -160,7 +98,6 @@ impl PanelPowerDelays {
         power_cycle_us: 510_000,
     };
 
-    /// Decode panel delays from PP_ON_DELAYS, PP_OFF_DELAYS, and PP_DIVISOR-style registers.
     pub const fn from_registers(on_delays: u32, off_delays: u32, divisor: u32) -> Self {
         let cycle = divisor & PP_DIVISOR_PWR_CYC_DELAY_MASK;
         Self {
@@ -182,7 +119,6 @@ impl PanelPowerDelays {
             || self.power_cycle_us == 0
     }
 
-    /// Return delays with libgfxinit defaults substituted for zero fields.
     pub const fn with_defaults(self) -> Self {
         Self {
             power_up_us: default_if_zero(self.power_up_us, Self::DEFAULT_EDP.power_up_us),
@@ -204,40 +140,30 @@ impl PanelPowerDelays {
         port_select.bits() | pp_delay_100us(self.power_up_us, 16) | pp_delay_100us(100, 0)
     }
 
-    /// Encode PP_OFF_DELAYS.
     pub const fn encode_off_delays(self) -> u32 {
         pp_delay_100us(self.power_down_us, 16)
             | pp_delay_100us(self.backlight_off_to_power_down_us, 0)
     }
 
-    /// Encode the PP_DIVISOR power-cycle delay field.
     pub const fn encode_divisor_cycle_delay(self) -> u32 {
         self.power_cycle_us.div_ceil(100_000) + 1
     }
 
-    /// Encode Broxton-style PP_CONTROL power-cycle delay bits.
     pub const fn encode_bxt_control_cycle_delay(self) -> u32 {
         self.encode_divisor_cycle_delay() << BXT_PP_CONTROL_PWR_CYC_DELAY_SHIFT
     }
 }
 
-/// Panel power port-select values used in PP_ON_DELAYS on PCH platforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelPowerPortSelect {
-    /// LVDS panel power port select.
     Lvds,
-    /// eDP/DP-A panel power port select.
     DpA,
-    /// DP-C/HDMI-C panel power port select.
     DpC,
-    /// DP-D/HDMI-D panel power port select.
     DpD,
-    /// No port-select bits.
     None,
 }
 
 impl PanelPowerPortSelect {
-    /// Map fstart ports to libgfxinit's PCH PP_ON_DELAYS port select field.
     pub const fn from_port(port: Port) -> Self {
         match port {
             Port::Lvds => Self::Lvds,
@@ -248,7 +174,6 @@ impl PanelPowerPortSelect {
         }
     }
 
-    /// Encoded PP_ON_DELAYS port-select bits.
     pub const fn bits(self) -> u32 {
         match self {
             Self::Lvds | Self::None => 0,
@@ -259,40 +184,37 @@ impl PanelPowerPortSelect {
     }
 }
 
-/// Pure register operation used by panel/backlight sequence planners.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelRegisterOp {
-    /// Write a full 32-bit register value.
-    Write { register: usize, value: u32 },
-    /// Clear a mask and set selected bits.
+    Write {
+        register: usize,
+        value: u32,
+    },
     Update {
         register: usize,
         mask_unset: u32,
         mask_set: u32,
     },
-    /// Set selected bits.
-    Set { register: usize, mask: u32 },
-    /// Clear selected bits.
-    Clear { register: usize, mask: u32 },
+    Set {
+        register: usize,
+        mask: u32,
+    },
+    Clear {
+        register: usize,
+        mask: u32,
+    },
 }
 
-/// Register block for a panel power sequencer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelPowerRegs {
-    /// PP_STATUS register.
     pub status: usize,
-    /// PP_CONTROL register.
     pub control: usize,
-    /// PP_ON_DELAYS register.
     pub on_delays: usize,
-    /// PP_OFF_DELAYS register.
     pub off_delays: usize,
-    /// PP_DIVISOR register.
     pub divisor: usize,
 }
 
 impl PanelPowerRegs {
-    /// Legacy GMCH panel power register block.
     pub const GMCH: Self = Self {
         status: 0x61200,
         control: 0x61204,
@@ -301,7 +223,6 @@ impl PanelPowerRegs {
         divisor: 0x61210,
     };
 
-    /// PCH panel power register block.
     pub const PCH: Self = Self {
         status: 0xc7200,
         control: 0xc7204,
@@ -311,25 +232,18 @@ impl PanelPowerRegs {
     };
 }
 
-/// Plan for libgfxinit-style PP sequencer setup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelPowerSequencerPlan {
-    /// Effective delay values after applying defaults.
     pub delays: PanelPowerDelays,
     /// Whether the delay registers should be written at all. libgfxinit only
     /// writes them when it had to substitute a default (`Override_Delays`).
     pub override_delays: bool,
-    /// PP_ON_DELAYS operation.
     pub on_delays: PanelRegisterOp,
-    /// PP_OFF_DELAYS operation.
     pub off_delays: PanelRegisterOp,
-    /// PP_DIVISOR or PP_CONTROL cycle-delay operation.
     pub cycle_delay: PanelRegisterOp,
-    /// Final PP_CONTROL operation that sets power-down-on-reset and optional write-protect key.
     pub control: PanelRegisterOp,
 }
 
-/// Build a libgfxinit-style PP sequencer setup plan.
 pub const fn panel_power_sequencer_plan(
     regs: PanelPowerRegs,
     delays: PanelPowerDelays,
@@ -382,22 +296,16 @@ pub const fn panel_power_sequencer_plan(
     }
 }
 
-/// Plan for panel target on/off, VDD override, and backlight operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelPowerControlPlan {
-    /// Operation to request panel power on.
     pub panel_on: PanelRegisterOp,
-    /// Operation to clear target power/VDD override.
     pub panel_off: PanelRegisterOp,
-    /// Operation to enable panel-power-sequencer backlight gate.
     pub backlight_on: PanelRegisterOp,
-    /// Operation to disable panel-power-sequencer backlight gate.
     pub backlight_off: PanelRegisterOp,
     /// Operation used for VDD override; libgfxinit aliases this to panel on.
     pub vdd_override: PanelRegisterOp,
 }
 
-/// Build a libgfxinit-style panel power-control plan.
 pub const fn panel_power_control_plan(regs: PanelPowerRegs) -> PanelPowerControlPlan {
     PanelPowerControlPlan {
         panel_on: PanelRegisterOp::Set {
@@ -423,7 +331,6 @@ pub const fn panel_power_control_plan(regs: PanelPowerRegs) -> PanelPowerControl
     }
 }
 
-/// Backlight PWM register layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BacklightRegisterModel {
     /// Legacy split PWM control: `duty_ctl` holds the low-16-bit duty cycle,
@@ -431,7 +338,6 @@ pub enum BacklightRegisterModel {
     /// `BLC_PWM_CTL` (0x61254) and `BLC_PWM_CTL2` (0x61250); on PCH-era parts
     /// they are the CPU-side `BLC_PWM_CPU_CTL` and `BLC_PWM_PCH_CTL2`.
     Legacy { duty_ctl: usize, freq_ctl: usize },
-    /// Newer Broxton-style PWM control/frequency/duty registers.
     New {
         ctl: usize,
         freq: usize,
@@ -439,7 +345,6 @@ pub enum BacklightRegisterModel {
     },
 }
 
-/// Build a libgfxinit-style backlight duty operation.
 pub const fn set_backlight_op(model: BacklightRegisterModel, level: u32) -> PanelRegisterOp {
     match model {
         BacklightRegisterModel::Legacy { duty_ctl, .. } => PanelRegisterOp::Update {
@@ -468,7 +373,6 @@ pub const fn set_pnv_backlight_op(duty_ctl: usize, level: u32) -> PanelRegisterO
     }
 }
 
-/// Build the libgfxinit-style PWM-controller enable operation, if the model has one.
 pub const fn backlight_pwm_enable_op(model: BacklightRegisterModel) -> Option<PanelRegisterOp> {
     match model {
         BacklightRegisterModel::Legacy { .. } => None,
@@ -479,7 +383,6 @@ pub const fn backlight_pwm_enable_op(model: BacklightRegisterModel) -> Option<Pa
     }
 }
 
-/// Build the libgfxinit-style PWM-controller disable operation, if the model has one.
 pub const fn backlight_pwm_disable_op(model: BacklightRegisterModel) -> Option<PanelRegisterOp> {
     match model {
         BacklightRegisterModel::Legacy { .. } => None,
@@ -490,44 +393,24 @@ pub const fn backlight_pwm_disable_op(model: BacklightRegisterModel) -> Option<P
     }
 }
 
-/// Haswell/Lynx Point `SOUTH_CHICKEN2` register offset.
 pub const SOUTH_CHICKEN2: usize = 0xc2004;
 /// Lynx Point PWM granularity select bit (`SOUTH_CHICKEN2` bit 5): 1 = 16-step, 0 = 128-step.
 pub const LPT_PWM_GRANULARITY: u32 = 1 << 5;
-/// PCH backlight PWM control 1 register (`BLC_PWM_PCH_CTL1`).
 pub const BLC_PWM_PCH_CTL1: usize = 0xc8250;
-/// PCH backlight PWM control 2 register (`BLC_PWM_PCH_CTL2`).
 pub const BLC_PWM_PCH_CTL2: usize = 0xc8254;
-/// CPU backlight PWM control 2 register (`BLC_PWM_CPU_CTL2`).
 pub const BLC_PWM_CPU_CTL2: usize = 0x48250;
-/// CPU backlight PWM control/duty register (`BLC_PWM_CPU_CTL`).
 pub const BLC_PWM_CPU_CTL: usize = 0x48254;
-/// `BLC_PWM_PCH_CTL1` PWM enable bit (bit 31).
 pub const BLM_PCH_PWM_ENABLE: u32 = 1 << 31;
-/// `BLC_PWM_PCH_CTL1` PCH override enable bit (bit 30).
 pub const BLM_PCH_OVERRIDE_ENABLE: u32 = 1 << 30;
-/// `BLC_PWM_PCH_CTL1` active-low polarity bit (bit 29).
 pub const BLM_PCH_POLARITY_LOW: u32 = 1 << 29;
 
-/// Pure Haswell / Lynx Point PCH backlight PWM register plan.
-///
-/// Mirrors coreboot `src/northbridge/intel/haswell/gma.c` (`gma_setup_panel`):
-/// selects 16-step vs 128-step granularity in `SOUTH_CHICKEN2` bit 5, programs
-/// `BLC_PWM_PCH_CTL2` (modulation frequency in bits 31:16, duty cycle in bits
-/// 15:0), and enables PCH override in `BLC_PWM_PCH_CTL1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HaswellBacklightPwmPlan {
-    /// Whether `SOUTH_CHICKEN2` bit 5 (`LPT_PWM_GRANULARITY`) should be set.
     pub use_16_granularity: bool,
-    /// Computed PWM modulation period (16-bit).
     pub pwm_period: u16,
-    /// Computed PWM duty cycle (16-bit).
     pub pwm_duty: u16,
-    /// Operation to update `SOUTH_CHICKEN2` bit 5.
     pub south_chicken2: PanelRegisterOp,
-    /// Value for `BLC_PWM_PCH_CTL2`.
     pub pch_ctl2: PanelRegisterOp,
-    /// Value for `BLC_PWM_PCH_CTL1`.
     pub pch_ctl1: PanelRegisterOp,
 }
 
@@ -610,27 +493,18 @@ const BXT_BLC_PWM_CTL_ENABLE: u32 = BXT_BLC_PWM_CTL::ENABLE::SET.value;
 
 const PP_STATUS_ENABLED: u32 = PP_STATUS::ON::SET.value;
 const PP_STATUS_PWR_SEQ_PROGRESS_MASK: u32 = PP_STATUS::SEQUENCE.val(3).value;
-/// `Wait_On` and `Off` sequencer timeouts.
 const PP_ON_TIMEOUT_US: u64 = 1_000_000;
 const PP_OFF_TIMEOUT_US: u64 = 600_000;
 
-/// libgfxinit `Panel` package state for the panel (`Panel_1`): its port,
-/// the delays read by `Setup_PP_Sequencer` and the power-up and power-cycle
-/// timers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PanelState {
-    /// `Panel_Ports (Panel_1)`, or `None` without a panel.
     pub port: Option<Port>,
-    /// `Delays_US`.
     pub delays: PanelPowerDelays,
-    /// `Power_Cycle_Timer`: earliest time panel power may come back.
     pub power_cycle_deadline_us: u64,
-    /// `Power_Up_Timer`: when panel power is expected to be stable.
     pub power_up_deadline_us: u64,
 }
 
 impl PanelState {
-    /// libgfxinit `Static_Init`: default eDP delays, timers expired.
     pub(crate) const fn new() -> Self {
         Self {
             port: None,
@@ -647,22 +521,16 @@ impl Default for PanelState {
     }
 }
 
-/// Generation facts libgfxinit's `Panel` package depends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PanelSequencerCaps {
-    /// Power sequencer registers.
     pub regs: PanelPowerRegs,
-    /// `Has_PP_Write_Protection`.
     pub write_protection: bool,
-    /// `Has_PP_Port_Select`.
     pub port_select: bool,
-    /// `Has_PP_Divisor_Reg`.
     pub divisor_reg: bool,
     /// `Use_PP_VDD_Override`: DP panels get only VDD for AUX.
     pub vdd_override: bool,
 }
 
-/// libgfxinit's `Panel` package for one generation.
 pub(crate) struct PanelSequencer<'a> {
     mmio: &'a Mmio,
     caps: PanelSequencerCaps,
@@ -676,7 +544,6 @@ const fn is_dp_panel(port: Port) -> bool {
 }
 
 impl<'a> PanelSequencer<'a> {
-    /// Bind the sequencer of `caps` to `mmio`.
     pub(crate) const fn new(mmio: &'a Mmio, caps: PanelSequencerCaps) -> Self {
         Self { mmio, caps }
     }
@@ -783,7 +650,6 @@ impl<'a> PanelSequencer<'a> {
         }
     }
 
-    /// libgfxinit `On`.
     pub(crate) fn on(&self, state: &mut PanelState, wait: bool) {
         if state.port.is_none() {
             return;
@@ -835,7 +701,6 @@ impl<'a> PanelSequencer<'a> {
         }
     }
 
-    /// libgfxinit `Off`.
     pub(crate) fn off(&self, state: &mut PanelState) {
         if state.port.is_none() {
             return;
@@ -858,14 +723,12 @@ impl<'a> PanelSequencer<'a> {
         }
     }
 
-    /// libgfxinit `Backlight_On` for the PP-gated backlight.
     pub(crate) fn backlight_on(&self, state: &PanelState) {
         if state.port.is_some() {
             self.set(PP_CONTROL_BACKLIGHT_ENABLE);
         }
     }
 
-    /// libgfxinit `Backlight_Off` for the PP-gated backlight.
     pub(crate) fn backlight_off(&self, state: &PanelState) {
         if state.port.is_some() {
             self.clear(PP_CONTROL_BACKLIGHT_ENABLE);
@@ -910,7 +773,6 @@ mod tests {
             PanelPowerPortSelect::from_port(Port::Edp),
             PanelPowerPortSelect::DpA
         );
-        // DP1/HDMI1 are not DP-A; libgfxinit maps only eDP there.
         assert_eq!(
             PanelPowerPortSelect::from_port(Port::DpA),
             PanelPowerPortSelect::None
@@ -933,7 +795,6 @@ mod tests {
     fn delay_override_is_only_requested_for_zero_fields() {
         assert!(!PanelPowerDelays::DEFAULT_EDP.needs_override());
         assert!(PanelPowerDelays::from_registers(0, 0, 0).needs_override());
-        // A single zero field is enough (libgfxinit `Check_PP_Delays`).
         let mut partial = PanelPowerDelays::DEFAULT_EDP;
         partial.power_cycle_us = 0;
         assert!(partial.needs_override());

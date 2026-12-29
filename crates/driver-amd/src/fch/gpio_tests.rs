@@ -115,7 +115,6 @@ fn banks_without_a_gpio_function_need_native_pads() {
 fn interrupt_status_is_taken_once_without_clearing_wake_status() {
     let world = world();
     let gpio = gpio(&world, crate::fch::sandstone::GPIO_BANK);
-    // Both statuses are latched; only the interrupt status is cleared.
     assert_eq!(gpio.take_interrupt_status(9), Ok(true));
     let interrupt = 1 << 28;
     assert_eq!(
@@ -146,8 +145,6 @@ fn perst_is_the_boards_pads_at_the_boards_strength() {
     assert!(release_perst(&hw, &outputs));
     assert_eq!(hw.acpi.get(0x1500 + 0x68, 4), 0xc4_0000);
     assert_eq!(hw.acpi.get(0x1200 + 0x28, 4), 0xc4_0000);
-    // A pad that isn't the FCH's, or a strength the field can't hold:
-    // nothing is written.
     for bad in [
         Perst {
             pin: Pin(400),

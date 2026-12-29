@@ -12,7 +12,6 @@ use alloc::vec::Vec;
 use fstart_driver_amd::apob::nps::Nps;
 use fstart_driver_amd::apob::sysmap::Region;
 
-/// The CSs (UMCs) of the RS IOD.
 const CS_COUNT: u16 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +22,6 @@ pub enum Error {
     Coverage,
 }
 
-/// The domain of every CPU (in the order given) and of every RAM range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numa {
     pub nps: Nps,
@@ -33,7 +31,6 @@ pub struct Numa {
     pub cpus: Vec<u32>,
 }
 
-/// The domain of physical CCD `ccd`.
 pub const fn ccd_domain(nps: Nps, ccd: u8) -> Option<u32> {
     if ccd >= 12 {
         return None;
@@ -62,8 +59,6 @@ pub const fn ccd_domain(nps: Nps, ccd: u8) -> Option<u32> {
 /// it is fused off on the parts seen.
 const IOS_QUADRANT: [Option<u32>; 4] = [Some(1), None, Some(3), Some(2)];
 
-/// The domain of the root on physical IOS `ios`. NPS2 half H holds the
-/// quadrants 2H and 2H+1.
 pub const fn ios_domain(nps: Nps, ios: u8) -> Option<u32> {
     if ios >= 4 {
         return None;
@@ -76,8 +71,6 @@ pub const fn ios_domain(nps: Nps, ios: u8) -> Option<u32> {
     }
 }
 
-/// The domain of the root on physical IOS `ios` of `socket`. NPS2 half H
-/// holds the quadrants 2H and 2H+1; NPS0 collapses both sockets into domain 0.
 pub const fn ios_domain_for(nps: Nps, socket: u8, ios: u8) -> Option<u32> {
     if ios >= 4 {
         return None;
@@ -96,8 +89,6 @@ pub const fn ios_domain_for(nps: Nps, socket: u8, ios: u8) -> Option<u32> {
     }
 }
 
-/// The domain of the CS with fabric ID `cs`, the `cs`-th of the present
-/// UMCs `umcs`.
 pub const fn cs_domain(nps: Nps, umcs: u16, cs: u16) -> Option<u32> {
     let mut umc = 0;
     let mut seen = 0;
@@ -118,8 +109,6 @@ pub const fn cs_domain(nps: Nps, umcs: u16, cs: u16) -> Option<u32> {
     None
 }
 
-/// Assign the CPUs (`ccds`: each one's physical CCD) and every RAM byte of
-/// `regions` to their domains; `dram` are the DF's `(base, end, CS)`.
 pub fn domains(
     nps: Nps,
     umcs: u16,
@@ -130,10 +119,6 @@ pub fn domains(
     domains_multi(nps, 1, umcs, dram, regions, ccds.map(|ccd| (0, ccd)))
 }
 
-/// Assign the CPUs (`ccds`: each one's `(socket, physical CCD)`) and every
-/// RAM byte of `regions` to their domains across `sockets` RS sockets; `dram`
-/// are the DF's `(base, end, dst)` where `dst >> 8` is the target socket and
-/// `dst & 0xff` is the local CS fabric ID.
 pub fn domains_multi(
     nps: Nps,
     sockets: u8,
@@ -176,8 +161,6 @@ pub fn domains_multi(
     )
 }
 
-/// Validate complete, non-overlapping DRAM coverage for the system's
-/// already decoded proximity domains. The hardware reader owns routing.
 pub(crate) fn checked_domains_count(
     nps: Nps,
     domains: usize,
@@ -271,7 +254,6 @@ mod tests {
                 (0x50_5000_0000, 0x60_5000_0000, 2),
             ]
         );
-        // A rule naming no CS, or an NPS0 system, is not published.
         let bad = [(0u64, 1u64 << 32, 6u16)];
         assert!(domains(Nps::Nps4, umcs, bad.into_iter(), &regions, ccds()).is_err());
         assert!(domains(Nps::Nps0, umcs, dram.into_iter(), &regions, ccds()).is_err());

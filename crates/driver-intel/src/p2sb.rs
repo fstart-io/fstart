@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Intel P2SB sideband transactions (the IOSF > 1.0 SBI interface).
-//!
-//! Derived from coreboot common/block/pcr/pcr.c:pcr_execute_sideband_msg
-//! and common/block/include/intelblocks/pcr.h. The SBREG/PCR MMIO transport
-//! remains separate; this driver uses the existing typed PCI ECAM registers.
 
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::MmioRegister;

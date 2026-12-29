@@ -1,9 +1,3 @@
-//! Output/connector pipeline helpers for Intel GMA display initialization.
-//!
-//! libgfxinit resolves a `Port_Config` before programming PLLs, pipes, planes,
-//! and connectors.  This module captures the current legacy-GMCH subset of that
-//! resolution so unsupported connector families remain explicit.
-
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::SurfaceConfig;
 use crate::gma::mmio::Mmio;
@@ -14,19 +8,12 @@ use crate::gma::pll::LegacyPll;
 use crate::gma::regs::{ADPA, GMCH_DP, GMCH_HDMI, LVDS};
 use crate::gma::types::{Cpu, Pipe, Port};
 
-/// Legacy GMCH ADPA register offset used by VGA/CRT output.
 pub(crate) const GMCH_ADPA: usize = 0x61100;
-/// Legacy GMCH LVDS port control register offset.
 pub(crate) const GMCH_LVDS: usize = 0x61180;
-/// Legacy GMCH HDMI/SDVO-B port control register offset.
 pub(crate) const GMCH_HDMIB: usize = 0x61140;
-/// Legacy GMCH HDMI/SDVO-C port control register offset.
 pub(crate) const GMCH_HDMIC: usize = 0x61160;
-/// Legacy GMCH DisplayPort-B control register offset.
 pub(crate) const GMCH_DPB: usize = 0x64100;
-/// Legacy GMCH DisplayPort-C control register offset.
 pub(crate) const GMCH_DPC: usize = 0x64200;
-/// Legacy GMCH DisplayPort-D control register offset.
 pub(crate) const GMCH_DPD: usize = 0x64300;
 
 const GMCH_PORT_PIPE_SELECT_MASK: u32 = ADPA::PIPE_SELECT::PipeB.value;
@@ -63,7 +50,6 @@ const GMCH_DP_COLOR_RANGE_16_235: u32 = GMCH_DP::COLOR_RANGE_16_235::SET.value;
 const GMCH_DP_VSYNC_ACTIVE_HIGH: u32 = GMCH_DP::VSYNC_ACTIVE_HIGH::SET.value;
 const GMCH_DP_HSYNC_ACTIVE_HIGH: u32 = GMCH_DP::HSYNC_ACTIVE_HIGH::SET.value;
 
-/// Mask of ADPA bits that libgfxinit clears before enabling VGA.
 pub(crate) const ADPA_ENABLE_MASK: u32 = GMCH_PORT_PIPE_SELECT_MASK
     | ADPA_DAC_ENABLE
     | ADPA_VSYNC_DISABLE
@@ -72,13 +58,10 @@ pub(crate) const ADPA_ENABLE_MASK: u32 = GMCH_PORT_PIPE_SELECT_MASK
     | ADPA_HSYNC_ACTIVE_HIGH
     | ADPA_USE_VGA_HVPOLARITY;
 
-/// ADPA value used to disable VGA sync/DAC output without enabling the DAC.
 pub(crate) const ADPA_DISABLE_VALUE: u32 = ADPA_HSYNC_DISABLE | ADPA_VSYNC_DISABLE;
 
-/// LVDS value used by libgfxinit's Off path: all lane power fields down.
 pub(crate) const LVDS_DISABLE_VALUE: u32 = 0;
 
-/// Mask of HDMI bits that libgfxinit clears before enabling/disabling GMCH HDMI.
 pub(crate) const GMCH_HDMI_MASK: u32 = GMCH_PORT_PIPE_SELECT_MASK
     | GMCH_HDMI_ENABLE
     | GMCH_HDMI_COLOR_FORMAT_MASK
@@ -87,40 +70,29 @@ pub(crate) const GMCH_HDMI_MASK: u32 = GMCH_PORT_PIPE_SELECT_MASK
     | GMCH_HDMI_HSYNC_ACTIVE_HIGH
     | GMCH_HDMI_VSYNC_ACTIVE_HIGH;
 
-/// HDMI disable value used by libgfxinit's Off path.
 pub(crate) const GMCH_HDMI_DISABLE_VALUE: u32 =
     GMCH_HDMI_HSYNC_ACTIVE_HIGH | GMCH_HDMI_VSYNC_ACTIVE_HIGH;
 
-/// Data-only operation needed to program one legacy GMCH port register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PortRegisterOp {
-    /// Write a full register value.
     Write {
-        /// MMIO register offset.
         register: usize,
-        /// Full value to write.
         value: u32,
     },
-    /// Clear a mask and set selected bits, matching libgfxinit's `Unset_And_Set_Mask`.
     Update {
-        /// MMIO register offset.
         register: usize,
-        /// Bits to clear before setting new bits.
         mask_unset: u32,
-        /// Bits to set after clearing the mask.
         mask_set: u32,
     },
 }
 
 impl PortRegisterOp {
-    /// The register the operation programs.
     pub(crate) const fn register(self) -> usize {
         match self {
             Self::Write { register, .. } | Self::Update { register, .. } => register,
         }
     }
 
-    /// Program the register.
     pub(crate) fn apply(self, mmio: &Mmio) {
         match self {
             Self::Write { register, value } => mmio.write32(register, value),
@@ -133,17 +105,13 @@ impl PortRegisterOp {
     }
 }
 
-/// Link parameters needed to program a legacy GMCH DP control register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GmchDpLinkConfig {
-    /// Number of DisplayPort lanes, encoded as 1, 2, or 4.
     pub lane_count: u8,
-    /// Whether enhanced framing is enabled for the link.
     pub enhanced_framing: bool,
 }
 
 impl GmchDpLinkConfig {
-    /// Validate the lane count against DP's supported lane-count values.
     pub const fn validate(self) -> Result<(), GmaError> {
         match self.lane_count {
             1 | 2 | 4 => Ok(()),
@@ -152,23 +120,17 @@ impl GmchDpLinkConfig {
     }
 }
 
-/// Data-only legacy GMCH port programming plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LegacyPortPlan {
-    /// Port this plan controls.
     pub port: Port,
-    /// Pipe selected by the port register, when the port is enabled.
     pub pipe: Pipe,
     /// Operation used before DPLL enable. LVDS requires this; VGA has none.
     pub pre_pll: Option<PortRegisterOp>,
-    /// Operation used to enable the port after pipe/plane programming.
     pub enable: PortRegisterOp,
-    /// Operation used to disable this port.
     pub disable: PortRegisterOp,
 }
 
 impl LegacyPortPlan {
-    /// Build a libgfxinit-style legacy GMCH port plan without touching MMIO.
     pub const fn for_port(port: Port, pipe: Pipe, mode: Mode) -> Result<Self, GmaError> {
         match port {
             Port::Lvds => match lvds_port_value(pipe, mode) {
@@ -233,25 +195,15 @@ impl LegacyPortPlan {
     }
 }
 
-/// Ordered libgfxinit-style off operations for one legacy GMCH port.
-///
-/// The live G45 cleanup path uses generation-local disable helpers today; this
-/// data-only off plan is retained for parity tests and future shared sequencing.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LegacyPortOffPlan {
-    /// Port this plan disables.
     pub port: Port,
-    /// Ordered register operations. DP uses idle then off; other ports use one op.
     pub ops: [Option<PortRegisterOp>; 2],
 }
 
 #[cfg(test)]
 impl LegacyPortOffPlan {
-    /// Build a GMCH connector off plan without touching MMIO.
-    ///
-    /// Test/staged helper until live connector-off sequencing consumes
-    /// `LegacyPortOffPlan` directly.
     pub const fn for_port(port: Port) -> Result<Self, GmaError> {
         match port {
             Port::Lvds => Ok(Self {
@@ -281,21 +233,15 @@ impl LegacyPortOffPlan {
     }
 }
 
-/// Resolved pipeline for one currently-supported legacy GMCH output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OutputPipeline {
-    /// Active output port.
     pub port: Port,
-    /// Pipe timing configuration.
     pub pipe: PipeConfig,
-    /// Primary plane configuration.
     pub plane: PlaneConfig,
-    /// Legacy DPLL selected for the pipe.
     pub pll: LegacyPll,
 }
 
 impl OutputPipeline {
-    /// Resolve a legacy GMCH output on its default pipe.
     #[cfg(test)]
     pub fn legacy_gmch(
         cpu: Cpu,
@@ -330,7 +276,6 @@ impl OutputPipeline {
     }
 }
 
-/// Reject legacy-GMCH ports outside the currently hardware-enabled board scope.
 pub(crate) const fn validate_current_board_port(cpu: Cpu, port: Port) -> Result<(), GmaError> {
     match (cpu, port) {
         (Cpu::I945G, Port::Vga)
@@ -341,12 +286,10 @@ pub(crate) const fn validate_current_board_port(cpu: Cpu, port: Port) -> Result<
             Cpu::G45 | Cpu::Gm45,
             Port::Lvds | Port::Vga | Port::HdmiA | Port::HdmiB | Port::DpA | Port::DpB | Port::DpC,
         ) => Ok(()),
-        // Ports outside this generation connector implementation are rejected.
         _ => Err(GmaError::UnsupportedPort),
     }
 }
 
-/// Return the pipe used by the implemented legacy GMCH output path.
 pub(crate) const fn pipe_for_legacy_gmch_port(port: Port) -> Result<Pipe, GmaError> {
     match port {
         Port::Lvds => Ok(Pipe::B),
@@ -412,7 +355,6 @@ pub(crate) const fn sibling_port(cpu: Cpu, port: Port) -> Option<Port> {
     }
 }
 
-/// Return the legacy DPLL paired with a pipe.
 pub(crate) const fn legacy_pll_for_pipe(pipe: Pipe) -> Result<LegacyPll, GmaError> {
     match pipe {
         Pipe::A => Ok(LegacyPll::A),
@@ -421,7 +363,6 @@ pub(crate) const fn legacy_pll_for_pipe(pipe: Pipe) -> Result<LegacyPll, GmaErro
     }
 }
 
-/// Return the libgfxinit-style VGA disable operation.
 pub(crate) const fn vga_disable_op() -> PortRegisterOp {
     PortRegisterOp::Update {
         register: GMCH_ADPA,
@@ -430,7 +371,6 @@ pub(crate) const fn vga_disable_op() -> PortRegisterOp {
     }
 }
 
-/// Return the libgfxinit-style HDMI disable operation for a GMCH HDMI port.
 pub(crate) const fn hdmi_disable_op(port: Port) -> Result<PortRegisterOp, GmaError> {
     match gmch_hdmi_register(port) {
         Ok(register) => Ok(PortRegisterOp::Update {
@@ -442,7 +382,6 @@ pub(crate) const fn hdmi_disable_op(port: Port) -> Result<PortRegisterOp, GmaErr
     }
 }
 
-/// Return the libgfxinit-style initial DP control write for a GMCH DP port.
 pub(crate) const fn dp_enable_op(
     port: Port,
     pipe: Pipe,
@@ -468,7 +407,6 @@ pub(crate) const fn dp_enable_op(
     }
 }
 
-/// Return the libgfxinit-style DP training-pattern operation for a GMCH DP port.
 pub(crate) const fn dp_training_pattern_op(
     port: Port,
     pattern: crate::gma::dp_aux::TrainingPattern,
@@ -483,7 +421,6 @@ pub(crate) const fn dp_training_pattern_op(
     }
 }
 
-/// Return the libgfxinit-style DP signal-level operation for a GMCH DP port.
 pub(crate) const fn dp_signal_levels_op(
     port: Port,
     train_set: crate::gma::dp_aux::TrainSet,
@@ -498,7 +435,6 @@ pub(crate) const fn dp_signal_levels_op(
     }
 }
 
-/// Return the libgfxinit-style DP idle-training operation for a GMCH DP port.
 pub(crate) const fn dp_idle_op(port: Port) -> Result<PortRegisterOp, GmaError> {
     match gmch_dp_register(port) {
         Ok(register) => Ok(PortRegisterOp::Update {
@@ -510,7 +446,6 @@ pub(crate) const fn dp_idle_op(port: Port) -> Result<PortRegisterOp, GmaError> {
     }
 }
 
-/// Return the libgfxinit-style DP off write for a GMCH DP port.
 pub(crate) const fn dp_off_op(port: Port) -> Result<PortRegisterOp, GmaError> {
     match gmch_dp_register(port) {
         Ok(register) => Ok(PortRegisterOp::Write { register, value: 0 }),
@@ -518,7 +453,6 @@ pub(crate) const fn dp_off_op(port: Port) -> Result<PortRegisterOp, GmaError> {
     }
 }
 
-/// Return the libgfxinit-style LVDS disable operation.
 pub(crate) const fn lvds_disable_op() -> PortRegisterOp {
     PortRegisterOp::Write {
         register: GMCH_LVDS,
@@ -537,7 +471,6 @@ pub(crate) const fn legacy_plane_address_model(cpu: Cpu) -> PlaneAddressModel {
     }
 }
 
-/// Return the GMCH HDMI register for libgfxinit HDMI1/HDMI2 (DIGI_B/DIGI_C).
 pub(crate) const fn gmch_hdmi_register(port: Port) -> Result<usize, GmaError> {
     match port {
         Port::HdmiA => Ok(GMCH_HDMIB),
@@ -546,7 +479,6 @@ pub(crate) const fn gmch_hdmi_register(port: Port) -> Result<usize, GmaError> {
     }
 }
 
-/// Return the GMCH DP register for libgfxinit DP1/DP2/DP3 (DIGI_B/DIGI_C/DIGI_D).
 pub(crate) const fn gmch_dp_register(port: Port) -> Result<usize, GmaError> {
     match port {
         Port::DpA => Ok(GMCH_DPB),
@@ -556,7 +488,6 @@ pub(crate) const fn gmch_dp_register(port: Port) -> Result<usize, GmaError> {
     }
 }
 
-/// Return legacy GMCH one-bit pipe select encoding used by ADPA/LVDS/HDMI.
 pub(crate) const fn gmch_port_pipe_select(pipe: Pipe) -> Result<u32, GmaError> {
     match pipe {
         Pipe::A => Ok(0),
@@ -565,7 +496,6 @@ pub(crate) const fn gmch_port_pipe_select(pipe: Pipe) -> Result<u32, GmaError> {
     }
 }
 
-/// Encode libgfxinit-style ADPA enable bits for VGA/CRT.
 pub(crate) const fn adpa_enable_value(pipe: Pipe, mode: Mode) -> Result<u32, GmaError> {
     match gmch_port_pipe_select(pipe) {
         Ok(pipe_select) => Ok(ADPA_DAC_ENABLE | pipe_select | adpa_sync_polarity(mode)),
@@ -573,7 +503,6 @@ pub(crate) const fn adpa_enable_value(pipe: Pipe, mode: Mode) -> Result<u32, Gma
     }
 }
 
-/// Encode libgfxinit/Linux ADPA sync polarity bits.
 pub(crate) const fn adpa_sync_polarity(mode: Mode) -> u32 {
     let h = if mode.flags.contains(crate::gma::mode::ModeFlags::PHSYNC) {
         ADPA_HSYNC_ACTIVE_HIGH
@@ -588,29 +517,23 @@ pub(crate) const fn adpa_sync_polarity(mode: Mode) -> u32 {
     h | v
 }
 
-/// VBT/libgfxinit policy bits used to encode GMCH LVDS port control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LvdsPortConfig {
-    /// Force dual-channel lane power when VBT per-panel channel metadata is available.
     pub force_dual_channel: Option<bool>,
-    /// Enable pixel dithering.
     pub enable_dither: bool,
 }
 
 impl LvdsPortConfig {
-    /// Historical fstart/libgfxinit-safe defaults used before VBT metadata is applied.
     pub const DEFAULT: Self = Self {
         force_dual_channel: None,
         enable_dither: true,
     };
 }
 
-/// Encode libgfxinit-style LVDS port control value.
 pub(crate) const fn lvds_port_value(pipe: Pipe, mode: Mode) -> Result<u32, GmaError> {
     lvds_port_value_with_config(pipe, mode, LvdsPortConfig::DEFAULT)
 }
 
-/// Encode libgfxinit-style LVDS port control value with parsed VBT policy.
 pub(crate) const fn lvds_port_value_with_config(
     pipe: Pipe,
     mode: Mode,
@@ -627,7 +550,6 @@ pub(crate) const fn lvds_port_value_with_config(
     }
 }
 
-/// Encode libgfxinit-style DP training-pattern bits.
 pub(crate) const fn gmch_dp_training_pattern_bits(
     pattern: crate::gma::dp_aux::TrainingPattern,
 ) -> u32 {
@@ -639,7 +561,6 @@ pub(crate) const fn gmch_dp_training_pattern_bits(
     }
 }
 
-/// Encode libgfxinit-style DP signal-level bits.
 pub(crate) const fn gmch_dp_signal_level_bits(train_set: crate::gma::dp_aux::TrainSet) -> u32 {
     GMCH_DP::VSWING_LEVEL_SET
         .val(train_set.voltage_swing as u32)
@@ -649,12 +570,10 @@ pub(crate) const fn gmch_dp_signal_level_bits(train_set: crate::gma::dp_aux::Tra
             .value
 }
 
-/// Encode libgfxinit-style DP port-width bits.
 pub(crate) const fn dp_port_width(lane_count: u8) -> u32 {
     GMCH_DP::PORT_WIDTH.val((lane_count as u32) - 1).value
 }
 
-/// Encode libgfxinit/Linux GMCH DP sync polarity bits.
 pub(crate) const fn dp_sync_polarity(mode: Mode) -> u32 {
     let h = if mode.flags.contains(crate::gma::mode::ModeFlags::PHSYNC) {
         GMCH_DP_HSYNC_ACTIVE_HIGH
@@ -673,7 +592,6 @@ const fn if_bool(condition: bool, value: u32) -> u32 {
     if condition { value } else { 0 }
 }
 
-/// Encode libgfxinit-style GMCH HDMI enable bits.
 pub(crate) const fn hdmi_enable_value(pipe: Pipe, mode: Mode) -> Result<u32, GmaError> {
     match gmch_port_pipe_select(pipe) {
         Ok(pipe_select) => Ok(GMCH_HDMI_ENABLE
@@ -684,7 +602,6 @@ pub(crate) const fn hdmi_enable_value(pipe: Pipe, mode: Mode) -> Result<u32, Gma
     }
 }
 
-/// Encode libgfxinit/Linux GMCH HDMI sync polarity bits.
 pub(crate) const fn hdmi_sync_polarity(mode: Mode) -> u32 {
     let h = if mode.flags.contains(crate::gma::mode::ModeFlags::PHSYNC) {
         GMCH_HDMI_HSYNC_ACTIVE_HIGH
@@ -699,7 +616,6 @@ pub(crate) const fn hdmi_sync_polarity(mode: Mode) -> u32 {
     h | v
 }
 
-/// Encode LVDS sync polarity inversion bits.
 pub(crate) const fn lvds_sync_polarity(mode: Mode) -> u32 {
     let h = if mode.flags.contains(crate::gma::mode::ModeFlags::PHSYNC) {
         0

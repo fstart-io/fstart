@@ -1,5 +1,3 @@
-//! B-unit (system memory arbiter) registers, IOSF port 0x03.
-
 use super::iosf::{BUNIT, IosfReg};
 use tock_registers::register_bitfields;
 

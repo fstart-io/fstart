@@ -1,7 +1,3 @@
-//! BER margin measurement library (byte, per-bit, and channel sweeps).
-//! Uses 16-bit lane masks so ECC lane 8 terminates cleanly and rejects
-//! unmeasured edges instead of returning sentinel values.
-
 use super::{
     centering::EyeMargins,
     change_margin::{Margin, Param, RegFile, Target},
@@ -21,7 +17,6 @@ pub enum LimitKind {
     Retrain = 2,
 }
 
-/// Exhaustive set of DDR3 data margin parameters with UPM/PWR/retrain limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitParam {
     RdT = 0,
@@ -255,7 +250,6 @@ impl Walk {
                     self.adj_pass = pos == bp + 1;
                     self.best_pass = Some(pos);
                     self.last_pass = pos;
-                    // Drop failures at or below the new passing position.
                     let kept: [Option<(u8, u8)>; 2] =
                         self.fails.map(|f| f.filter(|&(p, _)| p > pos));
                     self.fails = match kept {
@@ -365,7 +359,6 @@ impl Walk {
     }
 }
 
-/// Step a shared multi-channel/multi-lane cursor using only unfinished walks.
 fn next_shared_cursor(cur: u8, max: u8, need_inward: bool) -> Option<u8> {
     let next = if need_inward {
         cur.saturating_sub(1)
@@ -830,7 +823,6 @@ pub fn measure_bit(
                 }
             }
         }
-        // Restore the temporary byte timing/voltage offset before next sign.
         Margin {
             param: pbyte,
             target: Target::All,
@@ -851,7 +843,6 @@ pub fn measure_bit(
     Ok(())
 }
 
-/// Collapse rank margins into the channel minimum stored in `out[0][ch][0]`.
 pub fn channel_min(t: &Topology, out: &mut EyeMargins) {
     let lanes = usize::from(t.lanes);
     for ch in t.channels() {
@@ -870,7 +861,6 @@ pub fn channel_min(t: &Topology, out: &mut EyeMargins) {
     }
 }
 
-/// Collapse rank margins per byte into `out[0][ch][byte]`.
 pub fn byte_min(t: &Topology, out: &mut EyeMargins) {
     let lanes = usize::from(t.lanes);
     for ch in t.channels() {
@@ -899,11 +889,9 @@ mod tests {
         assert_eq!(hsw_log8(1), 1);
         assert_eq!(hsw_log8(4), 7);
         assert_eq!(hsw_log8(8), 10);
-        // Boundary counts 68..=71 index entry 17 in the 18-entry table.
         for count in 68..=71 {
             assert_eq!(hsw_log8(count), 20);
         }
-        // Matches Haswell MRC 0xfffc8bf1 (interpolates from first failing point).
         assert_eq!(interpolate_vref(10, 2, 12, BER_LOG_TARGET), 115);
         assert_eq!(interpolate_vref(10, 8, 12, BER_LOG_TARGET), 108);
         assert_eq!(interpolate_vref(10, 1, 5, BER_LOG_TARGET), 125);

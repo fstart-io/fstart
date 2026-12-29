@@ -1,9 +1,4 @@
-//! A bounded, writable region of the firmware flash.
-//!
-//! Data that firmware keeps across boots (memory-training caches, variable
-//! stores) lives in a reserved region of the boot flash. Its driver binds
-//! the region at construction and enforces the bounds, the part's geometry
-//! and its protection; users see offsets relative to the region only.
+//! Bounded writable flash region trait and `embedded-storage` NOR adapter.
 
 use embedded_storage::nor_flash::{
     ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
@@ -22,14 +17,10 @@ pub trait FlashRegion {
     fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError>;
 }
 
-/// Error returned by [`NorFlashAdapter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NorFlashAdapterError {
-    /// Access or erase range was not aligned to the configured geometry.
     NotAligned,
-    /// Access extended beyond the configured region capacity or had `from > to`.
     OutOfBounds,
-    /// Underlying [`FlashRegion`] operation failed.
     Service(ServiceError),
 }
 
@@ -95,18 +86,15 @@ impl<F, const ERASE_SIZE: usize, const WRITE_SIZE: usize, const READ_SIZE: usize
         Self { region, capacity }
     }
 
-    /// Borrow the underlying [`FlashRegion`].
     #[must_use]
     pub const fn region(&self) -> &F {
         &self.region
     }
 
-    /// Mutably borrow the underlying [`FlashRegion`].
     pub const fn region_mut(&mut self) -> &mut F {
         &mut self.region
     }
 
-    /// Recover the underlying [`FlashRegion`].
     #[must_use]
     pub fn into_inner(self) -> F {
         self.region

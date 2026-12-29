@@ -1,13 +1,4 @@
-//! A builder for a system's SMBIOS tables: the platform starts it with the
-//! board's identity, each part that knows a piece of the inventory adds it
-//! (a SoC its processor packages, raminit or the memory training record
-//! the DIMMs, the PCI enumeration the slots and onboard devices), and
-//! [`Builder::assemble_into`] writes the structures in one fixed order.
-//!
-//! The order is the one every platform wrote by hand before: identity
-//! (types 0, 1, 3, 2 and 11), the packages (7, then 4), the memory array
-//! (16, 17, 19), the slots (9), the onboard devices (41), then 32 and 127.
-//! Handles follow it, so a contributor cannot reorder another's structures.
+//! Fixed-order SMBIOS table builder (types 0/1/3/2/11, 7/4, 16/17/19, 9, 41, 32, 127).
 
 extern crate alloc;
 

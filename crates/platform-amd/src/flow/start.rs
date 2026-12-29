@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Which SoC this is, before anything else: CPUID picks the SoC whose flow
-//! the board's `main` runs ([`start`]). One reset image carries every SoC
-//! the board lists; it calls the flow of each and
-//! [`Identified::unsupported`] for the others, so only the flows it calls
-//! are linked.
 use core::marker::PhantomData;
 
 use super::{Early, Soc};
 use crate::board::{Board, Facts, SocId};
 
-/// The running SoC: what [`start`] returns.
 pub enum Cpu<B> {
     Picasso(Identified<B, crate::picasso::Picasso>),
     Zeppelin(Identified<B, crate::zeppelin::Zeppelin>),
@@ -25,26 +19,18 @@ pub enum Cpu<B> {
 }
 
 impl<B> Cpu<B> {
-    /// A SoC the board's flow does not handle: halt at POST 13, before the
-    /// console (its code is not linked).
     pub fn unsupported(self) -> ! {
         unsupported()
     }
 }
 
-/// The SoC is identified; the board enters its flow with its configuration
-/// of it next ([`Identified::enter`]).
 pub struct Identified<B, S>(PhantomData<(B, S)>);
 
 impl<B: Board, S: Soc> Identified<B, S> {
-    /// The first phase of the SoC's flow ([`super::enter`]) with the
-    /// board's `config` of it: ECAM, the SoC's handles and its FCH setup
-    /// for the console.
     pub fn enter(self, config: S::Config) -> Early<S> {
         super::enter(Facts::of::<B>(), config)
     }
 
-    /// A SoC the board's flow does not handle: halt at POST 13.
     pub fn unsupported(self) -> ! {
         unsupported()
     }
@@ -87,8 +73,6 @@ const fn soc(signature: u32, package: u8) -> Option<SocId> {
     None
 }
 
-/// Identify the SoC. One the board does not list, or no SoC the platform
-/// knows, halts at POST 13.
 pub fn start<B: Board>() -> Cpu<B> {
     let signature = fstart_arch::x86::cpuid(1).0;
     let package = (fstart_arch::x86::cpuid(0x8000_0001).1 >> 28) as u8;

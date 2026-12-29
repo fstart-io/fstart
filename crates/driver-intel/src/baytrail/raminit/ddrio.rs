@@ -1,8 +1,3 @@
-//! DDRIO (DDR3 PHY) bring-up (coreboot `romstage/ddrio.c`): MPLL, static
-//! settings and starting delays, power management, DLLs, clock alignment,
-//! compensation and IO buffers. Native init brings up channel 0 only and
-//! keeps channel 1's byte lanes off.
-
 use super::ddrio_regs::*;
 use super::delay::{self, Delay, HALF_CLK, STROBES_PER_MODULE};
 use super::{DdrFreq, Params};
@@ -14,10 +9,8 @@ use tock_registers::RegisterLongName;
 use tock_registers::fields::Field;
 use tock_registers::interfaces::{ReadWriteable, Readable};
 
-/// Channels the PHY is brought up for; native init is single channel.
 const POPULATED_CHANNELS: u32 = 1;
 
-/// Wait until `field` of `reg` reads `done`.
 fn poll<P: ConfigRegionAccess, R: RegisterLongName>(
     iosf: &Iosf<P>,
     reg: IosfReg<R>,
@@ -94,7 +87,6 @@ fn pll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, freq: DdrFreq) -> Result<(), 
     Ok(())
 }
 
-/// CLKCTL/CMD phase-interpolator codes and pointer offsets, per DRAM clock.
 struct PtrTuning {
     /// CLKCTL DLLPICODER0 grp3_b0/grp2_b0, DLLPICODER1 wclk/grp1_b1.
     clkctl_pi_a: u32,
@@ -129,7 +121,6 @@ struct PtrTuning {
 }
 
 const PTR_TUNING: [PtrTuning; 3] = [
-    // DDR3-800
     PtrTuning {
         clkctl_pi_a: 0x19,
         clkctl_pi_b: 0x12,
@@ -147,7 +138,6 @@ const PTR_TUNING: [PtrTuning; 3] = [
         cmd_ckecmd_rdptr: 0x2,
         cmd_rdptr0: 0x2,
     },
-    // DDR3-1066
     PtrTuning {
         clkctl_pi_a: 0x05,
         clkctl_pi_b: 0x06,
@@ -165,7 +155,6 @@ const PTR_TUNING: [PtrTuning; 3] = [
         cmd_ckecmd_rdptr: 0x2,
         cmd_rdptr0: 0x1,
     },
-    // DDR3-1333
     PtrTuning {
         clkctl_pi_a: 0x20,
         clkctl_pi_b: 0x1b,
@@ -270,7 +259,6 @@ fn static_init<P: ConfigRegionAccess>(iosf: &Iosf<P>, freq: DdrFreq, tcl: u32, w
             .modify(CLKCTL_TIMING_CTRL::LPDDR2_XDDR3_B.val(0x0));
     }
 
-    // Byte lanes of the channels that are not populated stay disabled.
     for ch in POPULATED_CHANNELS..DQ_NUM_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_dqmod_ctl(ch, m)).modify(
@@ -491,7 +479,6 @@ struct PmTiming {
 }
 
 const PM_TIMING: [PmTiming; 3] = [
-    // DDR3-800
     PmTiming {
         pgstagger_wait: 0x08,
         pgstagger_pgdis: 0x14,
@@ -511,7 +498,6 @@ const PM_TIMING: [PmTiming; 3] = [
         rst_wait: 0x08,
         isol2pg: 0x08,
     },
-    // DDR3-1066
     PmTiming {
         pgstagger_wait: 0x0b,
         pgstagger_pgdis: 0x1b,
@@ -531,7 +517,6 @@ const PM_TIMING: [PmTiming; 3] = [
         rst_wait: 0x0b,
         isol2pg: 0x0b,
     },
-    // DDR3-1333
     PmTiming {
         pgstagger_wait: 0x0e,
         pgstagger_pgdis: 0x22,
@@ -743,7 +728,6 @@ fn dll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     iosf.reg(masterrstn()).modify(MASTERRSTN::PHYRST_N.val(0x1));
     udelay(25);
 
-    // Master DLL regulators out of bypass.
     for ch in 0..POPULATED_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_mdllctl(ch, m))
@@ -755,7 +739,6 @@ fn dll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
             .modify(CLKCTL_MDLLCTL::VREG_BYPASS.val(0x0));
     }
 
-    // Regulator reference trim.
     for ch in 0..POPULATED_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_mdllctl(ch, m))
@@ -767,7 +750,6 @@ fn dll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
             .modify(CMD_MDLLCTL::VREF_TUNING.val(0x8) + CMD_MDLLCTL::VREG_CUR_SEL.val(0x3));
     }
 
-    // Enable the regulators, then the master DLLs.
     for ch in 0..POPULATED_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_mdllctl(ch, m))
@@ -789,7 +771,6 @@ fn dll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
             .modify(CMD_MDLLCTL::MDLL_EN.val(0x1));
     }
 
-    // Leave DLL-less mode.
     for ch in 0..POPULATED_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_dllctl1(ch, m))
@@ -801,7 +782,6 @@ fn dll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
             .modify(CMD_IOCTLB0::NODLL_EN.val(0x0));
     }
 
-    // Enable the per-group TX phase interpolators and output drivers.
     for ch in 0..POPULATED_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_dlltxctl(ch, m)).modify(
@@ -828,7 +808,6 @@ fn dll_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
             .modify(CMD_DLLTXCTL::GRP_OUT_EN_B1.val(0x6));
     }
 
-    // Enable the DQ receivers and hold the RX DLL/PI on.
     for ch in 0..POPULATED_CHANNELS {
         for m in 0..DQ_NUM_MODULES {
             iosf.reg(dq_dllrxctl(ch, m)).modify(
@@ -892,7 +871,6 @@ fn hmc_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) -> Result<(), ServiceError> {
             .modify(CMD_CLKALIGN_REG2::DLL_WT_CNT.val(0x1f));
     }
 
-    // Leave alignment idle; identical at every supported frequency.
     for ch in 0..POPULATED_CHANNELS {
         iosf.reg(cmd_clkalign_reg0(ch))
             .modify(CMD_CLKALIGN_REG0::PG_CLKALIGN_EN.val(0x0));
@@ -920,7 +898,6 @@ fn wr_ptr_init<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     }
 }
 
-/// Delay-compensation selects, per DRAM clock.
 struct CompTuning {
     /// DLYSEL rxdll/txdll.
     dll_dcmp: u32,
@@ -931,19 +908,16 @@ struct CompTuning {
 }
 
 const COMP_TUNING: [CompTuning; 3] = [
-    // DDR3-800
     CompTuning {
         dll_dcmp: 0xe,
         sig_dcmp: 0xc,
         cmd_dcmp: 0xa,
     },
-    // DDR3-1066
     CompTuning {
         dll_dcmp: 0xb,
         sig_dcmp: 0x9,
         cmd_dcmp: 0x8,
     },
-    // DDR3-1333
     CompTuning {
         dll_dcmp: 0x9,
         sig_dcmp: 0x7,
@@ -1051,8 +1025,6 @@ fn init_common<P: ConfigRegionAccess>(
     Ok(())
 }
 
-/// The PHY: MPLL, static settings and starting delays, power management,
-/// DDR3 reset, DLLs, clock alignment, pointers, compensation and IO buffers.
 pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) -> Result<(), ServiceError> {
     fstart_log::info!("baytrail: DDRIO PHY init");
     init_common(iosf, p, true)
@@ -1065,10 +1037,7 @@ pub fn init_s3<P: ConfigRegionAccess>(iosf: &Iosf<P>, p: &Params) -> Result<(), 
     init_common(iosf, p, false)
 }
 
-/// Release the DQ FIFOs and tell CMD power management the sideband init
-/// is done.
 pub fn pre_jedec<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
-    // Release the DQ FIFOs.
     for m in 0..DQ_NUM_MODULES {
         for ch in 0..POPULATED_CHANNELS {
             iosf.reg(dq_ptrctl1(ch, m))

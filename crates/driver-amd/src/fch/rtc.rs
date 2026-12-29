@@ -57,7 +57,6 @@ pub fn extended<W: Window, R: RegisterLongName>(io: &W, index: u8) -> IndexedIo<
     indexed_io(io, EXTENDED_INDEX, index)
 }
 
-/// RTC/CMOS register `index` through the ports `io`.
 pub fn register<W: Window, R: RegisterLongName>(io: &W, index: u8) -> IndexedIo<'_, W, R> {
     indexed_io(io, INDEX, index)
 }

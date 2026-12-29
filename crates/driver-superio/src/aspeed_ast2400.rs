@@ -4,9 +4,6 @@
 //! `0xA5` twice and left with a raw `0xAA` to the index port. Besides the
 //! usual LDNs the BMC exposes an iLPC2AHB bridge (LDN 0xd) through which the
 //! host reads and writes BMC registers, e.g. the SCU pin multiplexing.
-//!
-//! LDNs: SUART1=2, SUART2=3, SWC=4, KBC=5, GPIO=7, SUART3=0xb, SUART4=0xc,
-//! iLPC2AHB=0xd, mailbox=0xe.
 
 use tock_registers::register_bitfields;
 
@@ -62,7 +59,6 @@ const AHB_ACCESS: u8 = 0xf8; // [1:0] width, 2 = 32-bit
 const AHB_TRIGGER: u8 = 0xfe;
 const AHB_WRITE_TRIGGER: u8 = 0xcf;
 
-/// Zero-sized chip descriptor for the AST2400/AST2500 Super I/O.
 pub struct Ast2400Chip;
 
 impl SuperIoChip for Ast2400Chip {
@@ -82,7 +78,6 @@ impl SuperIoChip for Ast2400Chip {
     const PARALLEL_LDN: Option<u8> = None;
 }
 
-/// AST2400/AST2500 Super I/O driver.
 pub type Ast2400 = SuperIo<Ast2400Chip>;
 
 impl Ast2400 {
@@ -147,7 +142,6 @@ impl Ast2400 {
     }
 }
 
-/// The BMC's registers, as the host reaches them.
 trait Ahb {
     fn read(&self, address: u32) -> u32;
     fn write(&self, address: u32, value: u32);

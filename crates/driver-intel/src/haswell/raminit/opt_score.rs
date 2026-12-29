@@ -1,6 +1,3 @@
-//! Scoring of IO settings: eye size against modelled power, with the integer
-//! rounding of the reference code.
-
 /// Resistance that stands for "not terminated" in [`bus_power`].
 pub const OPEN: u16 = 0x3fff;
 
@@ -51,7 +48,6 @@ pub fn best_step(rows: &[&[u16]], window: usize, keep_ends: bool, guard: i32) ->
     guarded as usize
 }
 
-/// Best value of one eye with the limits between which power starts to count.
 pub struct Headroom {
     pub best: u16,
     pub upm: u16,
@@ -94,7 +90,6 @@ pub fn bus_power(vdd_mv: u32, ron: u32, cpu_odt: u32, nom: u32, wr: u32) -> u16 
     const SERIES: i32 = 15;
     let parallel = |a: i32, b: i32| a * b / (a + b);
     let square_sum = |a: i32, b: i32| (a * a + b * b) as u32;
-    // Power lost inside the bus, for a swing around half of VDD.
     let load = |swing: i32, rtt: i32| {
         (((swing * swing) as u32 / 1000 * 54_000 / 1_000_000)
             * ((rtt * 1000) as u32 / (rtt + 30) as u32))
@@ -107,7 +102,6 @@ pub fn bus_power(vdd_mv: u32, ron: u32, cpu_odt: u32, nom: u32, wr: u32) -> u16 
     let wr_leg = wr + SERIES;
     let heat = |current: i32, ohms: i32| (current * current * ohms) as u32 / 100;
 
-    // Read: the DIMM drives into the CPU ODT and the other DIMM's RTT_NOM.
     let rtt = parallel(cpu_odt, nom_leg);
     let source = ron + SERIES;
     let current = half / (source + rtt);
@@ -121,7 +115,6 @@ pub fn bus_power(vdd_mv: u32, ron: u32, cpu_odt: u32, nom: u32, wr: u32) -> u16 
         + heat(nom_current, SERIES)
         + heat(current, source);
 
-    // Write: the CPU drives into RTT_WR and the other DIMM's RTT_NOM.
     let rtt = parallel(nom_leg, wr_leg);
     let current = half / (rtt + CPU_RON);
     let pad = vdd - current * CPU_RON;
@@ -146,7 +139,6 @@ mod tests {
     const READ_LIMITS: [(u16, u16); 2] = [(400, 520), (240, 320)];
     const WRITE_LIMITS: [(u16, u16); 2] = [(400, 520), (220, 280)];
 
-    /// `weight` is what the timing row was multiplied with.
     fn weighed<const N: usize>(
         mut power: [u16; N],
         voltage: [u16; N],
@@ -161,10 +153,8 @@ mod tests {
         power
     }
 
-    /// Decisions recorded from the Peppy reference binary.
     #[test]
     fn choices_match_reference() {
-        // Drive strength, moved one step off the best point.
         let v = [
             138, 180, 220, 278, 318, 340, 380, 418, 440, 460, 482, 497, 520, 520, 520, 520, 520,
             520, 520, 520, 520, 520, 520, 497,
@@ -187,25 +177,21 @@ mod tests {
         );
         assert_eq!(best_step(&[&v, &t, &power], 7, false, 1), 15);
 
-        // Rx bias.
         let v = [324, 404, 475, 520, 520, 520, 520, 520];
         let t = [294, 358, 416, 456, 494, 498, 494, 456];
         let power = weighed([0, 0, 1, 1, 2, 2, 3, 3], v, t, 2, READ_LIMITS);
         assert_eq!(power, [509, 509, 493, 493, 483, 483, 473, 473]);
         assert_eq!(best_step(&[&v, &t, &power], 3, false, 0), 4);
 
-        // Equalization inside a trial ignores power.
         let v = [428, 488, 528, 568, 608, 628, 648, 650, 668, 650, 648, 628];
         let t = [392, 434, 474, 514, 554, 592, 594, 596, 596, 596, 594, 592];
         assert_eq!(best_step(&[&v, &t], 7, false, 2), 10);
 
-        // RTT_WR trials with equal eyes: the lowest power wins.
         let (v, t) = ([520; 3], [280; 3]);
         let power = weighed([103, 111, 125], v, t, 1, WRITE_LIMITS);
         assert_eq!(power, [400, 384, 352]);
         assert_eq!(best_step(&[&v, &t, &power], 1, true, 0), 0);
 
-        // Eyes below the limit: power does not count.
         let (v, t) = ([20, 520], [20, 218]);
         let power = weighed([120, 125], v, t, 1, READ_LIMITS);
         assert_eq!(power, [1, 1]);

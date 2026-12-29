@@ -1,25 +1,4 @@
-//! Local APIC (xAPIC mode) register interface.
-//!
-//! The Local APIC is the per-CPU interrupt controller on x86. This crate
-//! provides an MMIO-based interface for xAPIC mode, covering the operations
-//! needed by firmware:
-//!
-//! - LAPIC enable and virtual-wire setup
-//! - APIC ID readback
-//! - BSP detection
-//! - IPI delivery (INIT, SIPI, SMI, self-IPI)
-//!
-//! The LAPIC sits at a well-known physical address (default `0xFEE0_0000`),
-//! configurable via the `IA32_APIC_BASE` MSR.  All register access is
-//! 32-bit aligned MMIO with volatile semantics.
-//!
-//! This crate is intentionally minimal — it exposes the LAPIC as a
-//! thin register interface, not a full interrupt framework.  Higher-level
-//! MP orchestration lives in [`crate::x86::mp`].
-
-// ---------------------------------------------------------------------------
-// MSR constants
-// ---------------------------------------------------------------------------
+//! Local APIC (xAPIC / x2APIC) register interface.
 
 /// IA32_APIC_BASE MSR index.
 const IA32_APIC_BASE: u32 = 0x1B;
@@ -32,10 +11,6 @@ const X2APIC_MSR_BASE: u32 = 0x800;
 const APIC_BASE_BSP: u64 = 1 << 8;
 /// Address mask for the LAPIC base (bits 12..35).
 const APIC_BASE_ADDR_MASK: u64 = 0xFFFF_F000;
-
-// ---------------------------------------------------------------------------
-// Register offsets
-// ---------------------------------------------------------------------------
 
 /// LAPIC ID register (read-only).
 const REG_ID: u32 = 0x020;
@@ -66,10 +41,6 @@ const REG_TMCCT: u32 = 0x390;
 /// Timer Divide Configuration Register.
 const REG_TDCR: u32 = 0x3E0;
 
-// ---------------------------------------------------------------------------
-// ICR flags
-// ---------------------------------------------------------------------------
-
 /// Destination shorthand: all including self.
 pub const DEST_ALL_INCL: u32 = 0x0008_0000;
 /// Destination shorthand: all excluding self.
@@ -81,26 +52,13 @@ pub const INT_ASSERT: u32 = 0x0000_4000;
 /// Level-triggered (vs edge-triggered).
 pub const INT_LEVEL: u32 = 0x0000_8000;
 
-// ---------------------------------------------------------------------------
-// Delivery mode (message type) — ICR bits [10:8]
-// ---------------------------------------------------------------------------
-
-/// Fixed delivery.
+// ICR delivery mode — bits [10:8]
 pub const MT_FIXED: u32 = 0x000;
-/// SMI delivery.
 pub const MT_SMI: u32 = 0x200;
-/// NMI delivery.
 pub const MT_NMI: u32 = 0x400;
-/// INIT delivery.
 pub const MT_INIT: u32 = 0x500;
-/// Startup IPI (SIPI) delivery.
 pub const MT_STARTUP: u32 = 0x600;
-/// ExtINT delivery.
 pub const MT_EXTINT: u32 = 0x700;
-
-// ---------------------------------------------------------------------------
-// LVT flags
-// ---------------------------------------------------------------------------
 
 /// LVT entry: masked (bit 16).
 const LVT_MASKED: u32 = 1 << 16;
@@ -113,32 +71,14 @@ const LVT_DM_NMI: u32 = 4 << 8;
 /// LVT delivery mode: ExtINT.
 const LVT_DM_EXTINT: u32 = 7 << 8;
 
-// ---------------------------------------------------------------------------
-// SVR flags
-// ---------------------------------------------------------------------------
-
-/// Software enable bit in the Spurious Interrupt Vector Register.
+/// Software enable bit in SVR (bit 8).
 const SVR_ENABLE: u32 = 0x100;
 
-/// Default LAPIC MMIO base address.
 pub const DEFAULT_BASE: usize = 0xFEE0_0000;
 
 use crate::x86::msr::{rdmsr, wrmsr};
 
-// ---------------------------------------------------------------------------
-// Lapic struct
-// ---------------------------------------------------------------------------
-
-/// Local APIC register interface. `from_msr` follows the current CPU's
-/// xAPIC (MMIO) or x2APIC (MSRs) mode; `at` is explicitly MMIO.
-///
-/// # Example
-///
-/// ```ignore
-/// let lapic = Lapic::from_msr();
-/// lapic.enable();
-/// lapic.setup_virtual_wire(Lapic::is_bsp());
-/// ```
+/// Local APIC handle (`from_msr` follows xAPIC/x2APIC mode; `at` is MMIO).
 pub struct Lapic {
     base: usize,
     x2apic: bool,
@@ -168,9 +108,6 @@ fn ioapic_virtual_wire_masks_lint0_without_masking_nmi() {
 }
 
 impl Lapic {
-    // ---- Construction ----
-
-    /// Read the LAPIC base from `IA32_APIC_BASE` and construct.
     pub fn from_msr() -> Self {
         // SAFETY: IA32_APIC_BASE (0x1B) is architecturally defined on
         // all x86 CPUs with a local APIC.
@@ -181,7 +118,6 @@ impl Lapic {
         }
     }
 
-    /// Construct from a known MMIO base address.
     pub const fn at(base: usize) -> Self {
         Self {
             base,
@@ -218,9 +154,6 @@ impl Lapic {
         X2APIC_MSR_BASE + (offset >> 4)
     }
 
-    // ---- Register access ----
-
-    /// Read a 32-bit LAPIC register at `offset`.
     #[inline]
     fn read(&self, offset: u32) -> u32 {
         if self.x2apic {
@@ -232,7 +165,6 @@ impl Lapic {
         unsafe { fstart_core::mmio::read32(addr) }
     }
 
-    /// Write a 32-bit LAPIC register at `offset`.
     #[inline]
     fn write(&self, offset: u32, val: u32) {
         if self.x2apic {
@@ -245,50 +177,32 @@ impl Lapic {
         unsafe { fstart_core::mmio::write32(addr, val) }
     }
 
-    /// Read-modify-write: `reg = (reg & !clear) | set`.
     #[inline]
     fn update(&self, offset: u32, clear: u32, set: u32) {
         let val = self.read(offset);
         self.write(offset, (val & !clear) | set);
     }
 
-    // ---- Queries ----
-
-    /// Read this CPU's APIC ID (32 bits in x2APIC mode).
     pub fn id(&self) -> u32 {
         let id = self.read(REG_ID);
         if self.x2apic { id } else { id >> 24 }
     }
 
-    /// Read the LAPIC version register.
     pub fn version(&self) -> u32 {
         self.read(REG_VERSION)
     }
 
-    /// Return the MMIO base address.
     pub fn base(&self) -> usize {
         self.base
     }
 
-    /// Check if the current CPU is the bootstrap processor.
-    ///
-    /// Reads `IA32_APIC_BASE` directly — can be called before
-    /// constructing a `Lapic` instance.
     pub fn is_bsp() -> bool {
         // SAFETY: IA32_APIC_BASE is architecturally defined.
         let msr = unsafe { rdmsr(IA32_APIC_BASE) };
         (msr & APIC_BASE_BSP) != 0
     }
 
-    // ---- Enable / setup ----
-
-    /// Enable the LAPIC (set MSR enable bit + SVR software enable).
-    ///
-    /// After this call the LAPIC accepts interrupts.  Call
-    /// [`setup_virtual_wire`](Self::setup_virtual_wire) to configure
-    /// the LVT entries for firmware use.
     pub fn enable(&self) {
-        // Set the enable bit in IA32_APIC_BASE if not already set.
         // SAFETY: IA32_APIC_BASE is architecturally defined; setting
         // the enable bit is the documented way to activate the LAPIC.
         unsafe {
@@ -297,27 +211,13 @@ impl Lapic {
                 wrmsr(IA32_APIC_BASE, msr | APIC_BASE_ENABLE);
             }
         }
-        // Set SVR: software enable + spurious vector 0x0F.
         self.update(REG_SVR, 0xFF | SVR_ENABLE, SVR_ENABLE | 0x0F);
     }
 
-    /// Configure the LAPIC for virtual-wire mode.
-    ///
-    /// Sets up:
-    /// - Task priority to 0 (accept all)
-    /// - Spurious vector to 0x0F with software enable
-    /// - LINT0: unmasked only if the platform routes ExtINT here
-    /// - LINT1: NMI
-    ///
-    /// This matches coreboot's `setup_lapic_interrupts()`.
     pub fn setup_virtual_wire(&self, lint0_extint: bool) {
-        // Accept all priorities.
         self.write(REG_TPR, 0);
-
-        // SVR: enable + vector 0x0F.
         self.update(REG_SVR, 0xFF | SVR_ENABLE, SVR_ENABLE | 0x0F);
 
-        // LINT0: ExtINT delivery; masked on APs and IOAPIC-wired BSPs.
         let lvt0_mask = LVT_MASKED | INT_LEVEL | LVT_INPUT_POLARITY | LVT_DM_MASK;
         if lint0_extint {
             self.update(REG_LVT0, lvt0_mask, LVT_DM_EXTINT);
@@ -325,7 +225,6 @@ impl Lapic {
             self.update(REG_LVT0, lvt0_mask, LVT_MASKED | LVT_DM_EXTINT);
         }
 
-        // LINT1: NMI delivery.
         self.update(REG_LVT1, lvt0_mask, LVT_DM_NMI);
     }
 
@@ -344,16 +243,10 @@ impl Lapic {
         Some(old & LVT_MASKED != 0)
     }
 
-    // ---- EOI ----
-
-    /// Signal end-of-interrupt.
     pub fn eoi(&self) {
         self.write(REG_EOI, 0);
     }
 
-    // ---- IPI delivery ----
-
-    /// Check if the LAPIC is busy delivering an IPI.
     #[inline]
     pub fn busy(&self) -> bool {
         // x2APIC's ICR has no delivery-status field.
@@ -476,19 +369,14 @@ impl Lapic {
         self.write_icr_self_silent(INT_LEVEL | MT_INIT);
     }
 
-    // ---- Timer (for future use) ----
-
-    /// Set the LAPIC timer initial count.
     pub fn set_timer_count(&self, count: u32) {
         self.write(REG_TMICT, count);
     }
 
-    /// Read the LAPIC timer current count.
     pub fn timer_count(&self) -> u32 {
         self.read(REG_TMCCT)
     }
 
-    /// Set the timer divide configuration.
     pub fn set_timer_divide(&self, div: u32) {
         self.write(REG_TDCR, div);
     }

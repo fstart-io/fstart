@@ -1,6 +1,4 @@
 //! Banana Pi M1 SRAM bootblock: clocks, console, DRAM, then the DRAM stage.
-//! There is no board work: the SoC's flow is the whole `main`.
-
 #![no_std]
 #![no_main]
 

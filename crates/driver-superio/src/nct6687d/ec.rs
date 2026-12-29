@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NCT6687D firmware-port EC transactions from nct6687d_ec.c.
-//! The page/index/data endpoints implement
-//! existing tock traits; real hardware uses fstart-core PioRegister.
-//!
-//! A borrowed register is a transaction guard. Tock `.modify()` consequently
-//! performs read and write within ONE selected page/index transaction, exactly
-//! like the source's and/or operations, then Drop writes the closing 0xff.
-//! Caller owns the I/O window and serializes access against SMM/other agents.
+//! NCT6687D firmware-port EC transactions: each borrowed register holds one
+//! page/index transaction and writes the closing 0xff on Drop. Caller owns the
+//! I/O window and serializes access against SMM/other agents.
 
 use core::marker::PhantomData;
 use fstart_core::pio::PioRegister;
@@ -26,7 +21,6 @@ pub struct Ec<P, I, D> {
     data: D,
 }
 impl<P, I, D> Ec<P, I, D> {
-    /// Construct from owned page/index/data registers, without accessing them.
     pub const fn new(page: P, index: I, data: D) -> Self {
         Self { page, index, data }
     }

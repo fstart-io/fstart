@@ -2,8 +2,6 @@
 //! Primary BIOS decode and declared descriptor-layout checks, not identity,
 //! authentication, write protection or authorization to reflash a machine.
 //! Intel 332691-002 sections 7.2.1, 7.2.3, 7.2.22..27, 7.2.35..36.
-//! fast_spi.c SHA256 ee827387485c492bbc726b2f8387a752ba9cbb21db3acf938e3851380bb28f17
-//! fast_spi_def.h SHA256 d374e9656d2b89efa314f33f081897a8ebf1e44e918dd6acf426ee0f50b2269b
 //! Native IFD 1.5/2 density fields are FOUR bits (unlike old ICH's three).
 
 use super::*;

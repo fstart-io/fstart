@@ -1,9 +1,4 @@
 //! Miri undefined-behavior checks (`fbuild miri`).
-//!
-//! Every crate whose host tests exercise `unsafe` code (SMM, the FFS boot
-//! path, config space, the console and timestamp buffers, the TPM drivers
-//! and log) runs its library tests under Miri. A failing crate never stops
-//! the ones after it.
 
 use std::process::Command;
 use std::time::Instant;

@@ -1,7 +1,4 @@
 //! ARM PL011 UART driver.
-//!
-//! Used by QEMU virt (AArch64).
-//! Register access uses barrier-aware MMIO types from `fstart-mmio`.
 
 use core::num::NonZeroU16;
 
@@ -58,11 +55,9 @@ register_structs! {
     Pl011Regs {
         /// Data Register
         (0x000 => pub dr: MmioReadWrite<u32>),
-        /// Reserved
         (0x004 => _reserved0),
         /// Flag Register
         (0x018 => pub fr: MmioReadOnly<u32, FR::Register>),
-        /// Reserved
         (0x01C => _reserved1),
         /// Integer Baud Rate Divisor
         (0x024 => pub ibrd: MmioReadWrite<u32, IBRD::Register>),
@@ -76,21 +71,14 @@ register_structs! {
     }
 }
 
-/// Typed configuration for the PL011 driver.
-///
-/// Contains exactly the fields this driver needs — no optional grab-bag.
-/// Serializable for build-time validation and runtime config from FFS.
 #[derive(Debug, Clone)]
 pub struct Pl011Config {
-    /// MMIO base address of the register block.
     pub base_addr: u64,
     /// Input clock frequency in Hz.
     pub clock_freq: u32,
-    /// Desired baud rate.
     pub baud_rate: u32,
 }
 
-/// PL011 UART driver.
 pub struct Pl011 {
     /// Base address stored as a raw integer rather than a `&'static`
     /// reference.  This avoids the AArch64 debug-mode hang where LLVM
@@ -98,9 +86,7 @@ pub struct Pl011 {
     /// causing `init()` to program a stale copy's registers.  With
     /// `usize` the pointer is reconstructed fresh on every access.
     base: usize,
-    /// Integer baud divisor, validated during construction.
     ibrd: NonZeroU16,
-    /// Fractional baud divisor in six bits, validated during construction.
     fbrd: u8,
 }
 
@@ -125,7 +111,6 @@ impl Pl011 {
 }
 
 impl Pl011 {
-    /// Construct a PL011 from board-owned MMIO policy without touching hardware.
     pub fn new(config: Pl011Config) -> Result<Self, ServiceError> {
         let clk = u64::from(config.clock_freq);
         let baud = u64::from(config.baud_rate);
@@ -148,22 +133,14 @@ impl Pl011 {
         })
     }
 
-    /// Initialise the UART hardware.
     pub fn init(&mut self) -> Result<(), ServiceError> {
         let regs = self.regs();
 
-        // Disable UART
         regs.cr.set(0);
-
-        // Set the validated baud divisor computed during construction.
         regs.ibrd
             .write(IBRD::DIVINT.val(u32::from(self.ibrd.get())));
         regs.fbrd.write(FBRD::DIVFRAC.val(u32::from(self.fbrd)));
-
-        // 8N1, FIFO enabled
         regs.lcr_h.write(LCR_H::WLEN::Bits8 + LCR_H::FEN::SET);
-
-        // Enable UART, TX, RX
         regs.cr.write(CR::UARTEN::SET + CR::TXE::SET + CR::RXE::SET);
 
         Ok(())
@@ -187,7 +164,6 @@ impl fstart_core::services::ConsoleDevice for Pl011 {
 impl Console for Pl011 {
     fn write_byte(&self, byte: u8) -> Result<(), ServiceError> {
         let regs = self.regs();
-        // Wait for TX FIFO not full
         while regs.fr.is_set(FR::TXFF) {
             core::hint::spin_loop();
         }

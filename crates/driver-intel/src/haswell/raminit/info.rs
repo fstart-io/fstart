@@ -1,5 +1,3 @@
-//! Host bridge capability fuses before dynamic fusing and the programmed
-//! memory decoder after initialization (`info_dumps.c`, `raminit_shared.c`).
 use super::*;
 
 pub(super) fn capabilities(a: u32, b: u32) {

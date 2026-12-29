@@ -1,24 +1,17 @@
-//! The ThinkPad options of the H8 EC and the PMH7, under coreboot's names
-//! and values (`ec/lenovo/h8`, `ec/lenovo/pmh7`): the radios, the pointing
-//! devices, the Fn key, USB power, the beeper, the volume and the battery
-//! charged first. A board offers the knobs its hardware has.
+//! ThinkPad H8 EC and PMH7 CMOS options.
 
 use fstart_options::{Choice, Kind, Knob, Meta};
 
-/// What a ThinkPad's EC options can change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     pub wlan: bool,
     pub wwan: bool,
-    /// The Bluetooth module's radio, if the card is fitted.
     pub bluetooth: bool,
-    /// The UWB slot's radio, on boards with the switch.
     pub uwb: bool,
     pub trackpoint: bool,
     pub touchpad: bool,
     pub sticky_fn: bool,
     pub fn_ctrl_swap: bool,
-    /// Use F1-F12 as primary function without holding Fn (modern ThinkPads).
     pub f1_to_f12_as_primary: bool,
     /// USB power while off: 0 never, 1 always, 2 on AC only.
     pub usb_always_on: u8,
@@ -31,7 +24,6 @@ pub struct Options {
 }
 
 impl Options {
-    /// coreboot's defaults (`cmos.default` of the ThinkPads).
     pub const DEFAULT: Self = Self {
         wlan: true,
         wwan: true,
@@ -159,7 +151,6 @@ switch!(
     "Beep when the battery runs low."
 );
 
-/// USB power while the machine is off.
 pub const USB_ALWAYS_ON: Knob<Options> = Knob::new(
     Meta {
         key: "usb_always_on",
@@ -176,7 +167,6 @@ pub const USB_ALWAYS_ON: Knob<Options> = Knob::new(
     |o: &mut Options, v| o.usb_always_on = v as u8,
 );
 
-/// The volume a cold boot sets.
 pub const VOLUME: Knob<Options> = Knob::new(
     Meta {
         key: "volume",
@@ -193,7 +183,6 @@ pub const VOLUME: Knob<Options> = Knob::new(
     |o: &mut Options, v| o.volume = v as u8,
 );
 
-/// The battery the EC charges first.
 pub const FIRST_BATTERY: Knob<Options> = Knob::new(
     Meta {
         key: "first_battery",

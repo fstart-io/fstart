@@ -1,40 +1,10 @@
-//! Generic SuperIO chip framework.
-//!
-//! x86 SuperIO controllers (ITE IT87xx, Winbond / Nuvoton W836xx, SMSC
-//! SCH3xxx, ...) follow a common pattern:
-//!
-//! 1. Enter configuration mode by writing a magic byte sequence to an
-//!    index port (commonly `0x2e` or `0x4e`).
-//! 2. Select a Logical Device Number (LDN) via config register `0x07`.
-//! 3. Program the LDN's registers (`0x30` = enable, `0x60/0x61` = I/O
-//!    base, `0x70` = IRQ, ...).
-//! 4. Exit configuration mode by writing a chip-specific sequence.
-//!
-//! Individual chips differ only in:
-//! - The enter-config magic sequence (e.g., `[0x87, 0x87]` for ITE,
-//!   `[0x87, 0x87]` twice for some W836xx, `[0x55]` for SMSC).
-//! - The exit-config register/value (`(0x02, 0x02)` for ITE).
-//! - Which LDNs map to which functions (COM1 is LDN 1 on ITE, LDN 2 on
-//!   W836xx).
-//! - The chip ID reported by reading `0x20/0x21`.
-//!
-//! The `SuperIoChip` trait captures all of these per-chip details as
-//! associated constants. The generic `SuperIo<C>` driver then works
-//! uniformly for all chips — a new chip requires only ~25 lines.
-//!
-//! Board authors never touch LDNs. They describe functions by name
-//! ([`ComPortConfig`], [`KbcConfig`], etc.) and the driver maps names
-//! to the chip's LDNs via the trait's associated constants.
-
 use fstart_core::services::device::DeviceError;
 
 use crate::{IoResource, IrqResource, LogicalDevice};
 use core::marker::PhantomData;
 
-/// Standard PC/AT i8042 data port.
 pub const I8042_DATA_PORT: u16 = 0x60;
 
-/// Standard PC/AT i8042 status and command port.
 pub const I8042_COMMAND_PORT: u16 = 0x64;
 
 /// Leave a PC/AT i8042 controller quiet for OS handoff.
@@ -47,7 +17,6 @@ pub fn quiesce_i8042_for_os() {
     quiesce_i8042_for_os_at(I8042_DATA_PORT, I8042_COMMAND_PORT);
 }
 
-/// Leave an i8042 controller quiet for OS handoff using explicit ports.
 pub fn quiesce_i8042_for_os_at(data_port: u16, command_port: u16) {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     {
@@ -98,38 +67,13 @@ unsafe fn i8042_flush(data_port: u16, status_port: u16) -> bool {
     false
 }
 
-// ===================================================================
-// Common SuperIO configuration register indices
-// ===================================================================
-
-/// Device ID high byte.
 const SIO_REG_DEVID_HI: u8 = 0x20;
-/// Device ID low byte.
 const SIO_REG_DEVID_LO: u8 = 0x21;
 
-// ---------------------------------------------------------------------------
-// The SuperIoChip trait — per-chip specialization
-// ---------------------------------------------------------------------------
-
-/// Per-chip characterization for the generic [`SuperIo`] driver.
-///
-/// A chip descriptor is a zero-sized type that implements this trait
-/// as a bag of associated constants. Each constant tells the generic
-/// driver how to talk to this particular chip.
 pub trait SuperIoChip: Send + Sync + 'static {
-    /// Magic byte sequence that unlocks configuration mode.
-    ///
-    /// Written in order to the chip's index port. For ITE parts this
-    /// is `[0x87, 0x87]`; for Winbond `[0x87, 0x87]` twice is common.
     const ENTER_SEQ: &'static [u8];
-    /// Register offset to write for exiting configuration mode.
     const EXIT_REG: u8;
-    /// Value to write at [`Self::EXIT_REG`] to exit configuration mode.
     const EXIT_VAL: u8;
-    /// Expected chip ID (combined from registers `0x20` and `0x21`).
-    ///
-    /// `0x20` is the high byte, `0x21` the low byte. Driver init fails
-    /// with [`DeviceError::InitFailed`] if the read value does not match.
     const CHIP_ID: u16;
     /// Mask off revision bits embedded in the ID on some Winbond parts.
     const CHIP_ID_MASK: u16 = 0xffff;
@@ -140,21 +84,13 @@ pub trait SuperIoChip: Send + Sync + 'static {
     /// Combined keyboard/mouse LDNs store the mouse IRQ in slot 1 (0x72).
     const MOUSE_IRQ_SECONDARY: bool = false;
 
-    /// LDN for COM1, if supported.
     const COM1_LDN: Option<u8>;
-    /// LDN for COM2, if supported.
     const COM2_LDN: Option<u8>;
-    /// LDN for the PS/2 keyboard controller, if supported.
     const KBC_LDN: Option<u8>;
-    /// LDN for the PS/2 mouse, if supported.
     const MOUSE_LDN: Option<u8>;
-    /// LDN for the embedded controller / environment controller.
     const EC_LDN: Option<u8>;
-    /// LDN for GPIO, if supported.
     const GPIO_LDN: Option<u8>;
-    /// LDN for consumer IR, if supported.
     const CIR_LDN: Option<u8>;
-    /// LDN for the parallel port, if supported.
     const PARALLEL_LDN: Option<u8>;
 
     /// Raw exit byte written straight to the index port instead of the
@@ -175,7 +111,6 @@ pub trait SuperIoChip: Send + Sync + 'static {
         IoResource::Secondary(base)
     }
 
-    /// Pure chip-specific preflight, before construction or initialization I/O.
     fn validate_config(_config: &SuperIoConfig) -> Result<(), DeviceError> {
         Ok(())
     }
@@ -194,32 +129,15 @@ pub trait SuperIoChip: Send + Sync + 'static {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Config types
-// ---------------------------------------------------------------------------
-
-/// Top-level SuperIO config shared by every chip.
-///
-/// Board authors enable individual functions by setting the matching
-/// field to `Some(...)`. The base port (e.g., `0x2e`) comes from the
-/// device's `bus: Lpc(0x2e)` attachment, not from this config.
 #[derive(Debug, Clone, Default)]
 pub struct SuperIoConfig {
-    /// Primary UART (COM1).
     pub com1: Option<ComPortConfig>,
-    /// Secondary UART (COM2).
     pub com2: Option<ComPortConfig>,
-    /// PS/2 keyboard controller.
     pub keyboard: Option<KbcConfig>,
-    /// PS/2 mouse.
     pub mouse: Option<MouseConfig>,
-    /// Embedded / environment controller.
     pub env_controller: Option<EcConfig>,
-    /// Parallel port.
     pub parallel: Option<ParallelConfig>,
-    /// Consumer IR receiver.
     pub cir: Option<CirConfig>,
-    /// General-purpose I/O.
     pub gpio: Option<GpioConfig>,
     /// ACPI namespace name for the SuperIO container device (e.g., "SIO0").
     ///
@@ -237,88 +155,55 @@ pub struct SuperIoConfig {
     pub console_port: Option<heapless::String<8>>,
 }
 
-/// 16550-compatible UART settings exposed by the SuperIO.
 #[derive(Debug, Clone, Copy)]
 pub struct ComPortConfig {
-    /// I/O base port (e.g., `0x3F8`).
     pub io_base: u16,
-    /// IRQ number.
     pub irq: u8,
     /// Desired baud rate (default 115200).
     pub baud_rate: u32,
 }
 
-/// PS/2 keyboard controller settings.
 #[derive(Debug, Clone, Copy)]
 pub struct KbcConfig {
-    /// Primary I/O base (typically `0x60`).
     pub io_base: u16,
-    /// Extended I/O base (typically `0x64`).
     pub io_ext: u16,
-    /// IRQ number (typically 1).
     pub irq: u8,
     /// Enable keyboard scanning and interrupts after a successful probe.
     /// Boards requiring a quiet controller at OS handoff set this to false.
     pub enable_keyboard_irq: bool,
 }
 
-/// PS/2 mouse settings.
 #[derive(Debug, Clone, Copy)]
 pub struct MouseConfig {
-    /// IRQ number (typically 12).
     pub irq: u8,
 }
 
-/// Embedded controller / environment controller settings.
 #[derive(Debug, Clone, Copy)]
 pub struct EcConfig {
-    /// Primary EC I/O base.
     pub io_base: u16,
     /// Secondary (extended) EC I/O base; 0 for none.
     pub io_ext: u16,
 }
 
-/// Parallel port settings.
 #[derive(Debug, Clone, Copy)]
 pub struct ParallelConfig {
-    /// I/O base port (typically `0x378`).
     pub io_base: u16,
-    /// IRQ number (typically 7).
     pub irq: u8,
 }
 
-/// Consumer IR receiver settings.
 #[derive(Debug, Clone, Copy)]
 pub struct CirConfig {
-    /// I/O base port.
     pub io_base: u16,
-    /// IRQ number.
     pub irq: u8,
 }
 
-/// GPIO block settings.
 #[derive(Debug, Clone, Copy)]
 pub struct GpioConfig {
-    /// Base I/O port for the GPIO registers.
     pub io_base: u16,
 }
 
-// ---------------------------------------------------------------------------
-// Generic SuperIo<C> driver
-// ---------------------------------------------------------------------------
-
-/// Generic SuperIO driver parameterized by a [`SuperIoChip`] descriptor.
-///
-/// Constructed via [`SuperIo::new_at_base`] with the board's LPC PnP index port.
-///
-/// When the `com1` config is present, the driver implements [`Console`]
-/// by accessing the classic NS16550 registers at `com1.io_base`. This
-/// makes the SuperIO usable as an early console without needing a separate
-/// NS16550 runtime device.
 pub struct SuperIo<C: SuperIoChip> {
-    /// LPC config index port (e.g., `0x2e` or `0x4e`).
     base_port: u16,
-    /// Saved config (used at `init()` time to actually program the chip).
     pub(crate) config: SuperIoConfig,
     _phantom: PhantomData<C>,
 }
@@ -329,26 +214,21 @@ unsafe impl<C: SuperIoChip> Send for SuperIo<C> {}
 unsafe impl<C: SuperIoChip> Sync for SuperIo<C> {}
 
 impl<C: SuperIoChip> SuperIo<C> {
-    /// Index port (writes select the config register).
     #[inline]
     pub(crate) fn idx_port(&self) -> u16 {
         self.base_port
     }
 
-    /// Data port (reads/writes the currently-selected register).
     #[inline]
     pub(crate) fn data_port(&self) -> u16 {
         self.base_port + 1
     }
 
-    /// Enter configuration mode by writing the chip-specific sequence. The
-    /// chip leaves it when the returned session is dropped.
     pub(crate) fn config_mode(&self) -> ConfigMode<'_, C> {
         for b in C::ENTER_SEQ {
             // SAFETY: base_port is from the board metadata, `b` is a chip constant.
             unsafe { fstart_core::pio::outb(self.idx_port(), *b) };
         }
-        // Some chips (ITE) need a port-dependent final byte.
         if let Some(last) = C::enter_last_byte(self.base_port) {
             unsafe { fstart_core::pio::outb(self.idx_port(), last) };
         }
@@ -519,8 +399,6 @@ impl<C: SuperIoChip> SuperIo<C> {
     }
 }
 
-/// A chip in configuration mode. Its config registers are only reachable
-/// through this session, and dropping it leaves the mode.
 #[must_use = "dropping the session leaves configuration mode"]
 pub(crate) struct ConfigMode<'a, C: SuperIoChip>(&'a SuperIo<C>);
 
@@ -542,7 +420,6 @@ impl<C: SuperIoChip> Drop for ConfigMode<'_, C> {
 }
 
 impl<C: SuperIoChip> ConfigMode<'_, C> {
-    /// Typed config register.
     pub(crate) fn register<R: tock_registers::RegisterLongName>(
         &self,
         reg: u8,
@@ -550,19 +427,16 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         fstart_core::pio::IndexedPioRegister::ports(self.0.idx_port(), self.0.data_port(), reg)
     }
 
-    /// Write an 8-bit value.
     pub(crate) fn write_reg(&self, reg: u8, val: u8) {
         use tock_registers::interfaces::Writeable;
         self.register::<()>(reg).set(val);
     }
 
-    /// Read an 8-bit value.
     pub(crate) fn read_reg(&self, reg: u8) -> u8 {
         use tock_registers::interfaces::Readable;
         self.register::<()>(reg).get()
     }
 
-    /// Select an LDN.
     pub(crate) fn logical_device(
         &self,
         ldn: u8,
@@ -574,14 +448,12 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         )
     }
 
-    /// Read the 16-bit chip ID from config registers.
     pub(crate) fn read_chip_id(&self) -> u16 {
         let hi = self.read_reg(SIO_REG_DEVID_HI) as u16;
         let lo = self.read_reg(SIO_REG_DEVID_LO) as u16;
         (hi << 8) | lo
     }
 
-    /// Program a COM-port LDN (io_base, IRQ, enable).
     pub(crate) fn program_com(&self, ldn: u8, cfg: &ComPortConfig) {
         let mut device = self.logical_device(ldn);
         // Match coreboot's ite_enable_serial() relocation order.
@@ -591,7 +463,6 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         device.set_enabled(true);
     }
 
-    /// Program an EC/env-controller LDN (two I/O bases).
     fn program_ec(&self, ldn: u8, cfg: &EcConfig) {
         let mut device = self.logical_device(ldn);
         device.set_io_base(IoResource::Primary(cfg.io_base));
@@ -599,7 +470,6 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         device.set_enabled(true);
     }
 
-    /// Program the keyboard controller LDN.
     fn program_kbc(&self, ldn: u8, cfg: &KbcConfig) {
         let mut device = self.logical_device(ldn);
         device.set_io_base(IoResource::Primary(cfg.io_base));
@@ -617,10 +487,6 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         }
     }
 
-    /// Program the mouse LDN (IRQ only).
-    ///
-    /// IT8721F exposes PS/2 mouse as its own LDN 0x06, and coreboot's
-    /// D41S config programs IRQ register 0x70 on that LDN.
     fn program_mouse(&self, ldn: u8, cfg: &MouseConfig) {
         let mut device = self.logical_device(ldn);
         device.set_irq(if C::MOUSE_IRQ_SECONDARY {
@@ -631,7 +497,6 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         device.set_enabled(true);
     }
 
-    /// Program a simple single-base LDN (parallel, CIR).
     pub(crate) fn program_simple(&self, ldn: u8, io_base: u16, irq: u8) {
         let mut device = self.logical_device(ldn);
         device.set_io_base(IoResource::Primary(io_base));
@@ -639,7 +504,6 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         device.set_enabled(true);
     }
 
-    /// Program the GPIO LDN (io_base, no IRQ).
     pub(crate) fn program_gpio(&self, ldn: u8, cfg: &GpioConfig) {
         let mut device = self.logical_device(ldn);
         device.set_io_base(C::gpio_io_resource(cfg.io_base));
@@ -761,7 +625,6 @@ impl<C: SuperIoChip> SuperIo<C> {
         Ok(())
     }
 
-    /// Construct a SuperIO at a fixed LPC PnP config port.
     pub fn new_at_base(config: SuperIoConfig, base_port: u16) -> Result<Self, DeviceError> {
         C::validate_config(&config)?;
         if base_port == 0 || base_port == u16::MAX {
@@ -775,13 +638,7 @@ impl<C: SuperIoChip> SuperIo<C> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Initialization
-// ---------------------------------------------------------------------------
-
 impl<C: SuperIoChip> SuperIo<C> {
-    /// Validate configuration, check the chip ID, and program every enabled
-    /// logical device.
     pub fn init(&mut self) -> Result<(), DeviceError> {
         C::validate_config(&self.config)?;
         let session = self.config_mode();
@@ -802,10 +659,6 @@ impl<C: SuperIoChip> SuperIo<C> {
         session.program_functions()?;
         drop(session);
 
-        // If a console port is configured, initialize the 16550
-        // registers (divisor latch, 8N1, FIFO enable) so the
-        // SuperIO can serve as a Console without a separate NS16550
-        // child device.
         if let Some(com) = self.console_com() {
             uart_init(com.io_base, com.baud_rate);
         }
@@ -815,7 +668,6 @@ impl<C: SuperIoChip> SuperIo<C> {
 }
 
 impl<C: SuperIoChip> SuperIo<C> {
-    /// Resolve the console COM port config from the `console_port` field.
     fn console_com(&self) -> Option<ComPortConfig> {
         let port = self.config.console_port.as_deref()?;
         match port {
@@ -825,10 +677,6 @@ impl<C: SuperIoChip> SuperIo<C> {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Console implementation — 16550 register access via PIO
-// ---------------------------------------------------------------------------
 
 // 16550 register indices (byte offset from io_base).
 const UART_THR: u16 = 0; // Transmit Holding / Receive Buffer / Divisor Low
@@ -864,7 +712,6 @@ fn uart_init(io_base: u16, baud_rate: u32) {
 
     // SAFETY: io_base comes from the board metadata config.
     unsafe {
-        // Disable interrupts.
         fstart_core::pio::outb(io_base + UART_IER, 0);
         // Enable FIFO and clear both FIFOs.
         fstart_core::pio::outb(io_base + UART_FCR, 0x07);
@@ -872,7 +719,6 @@ fn uart_init(io_base: u16, baud_rate: u32) {
         // PC-compatible SuperIO UARTs; leaving it low can produce confused
         // legacy IRQ behaviour once Linux switches from earlycon to 8250.
         fstart_core::pio::outb(io_base + UART_MCR, 0x0b);
-        // Set baud via divisor latch, with 8N1 selected.
         fstart_core::pio::outb(io_base + UART_LCR, LCR_DLAB | 0x03);
         fstart_core::pio::outb(io_base + UART_THR, divisor as u8);
         fstart_core::pio::outb(io_base + UART_IER, (divisor >> 8) as u8);
@@ -913,10 +759,6 @@ impl<C: SuperIoChip> fstart_core::services::Console for SuperIo<C> {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// ACPI device generation — one DSDT node per enabled logical device
-// ---------------------------------------------------------------------------
 
 #[cfg(feature = "acpi")]
 mod acpi_impl {
@@ -960,8 +802,6 @@ mod acpi_impl {
         bytes
     }
 
-    /// Emit an IO resource descriptor for the given port/size, plus an
-    /// optional IRQ descriptor.
     fn ldn_device(
         name: &str,
         hid: &str,
@@ -1023,7 +863,6 @@ mod acpi_impl {
         bytes
     }
 
-    /// Environment controller resources.
     fn ec_device(cfg: &EcConfig) -> Vec<u8> {
         let base1 = u64::from(cfg.io_base);
         let base2 = u64::from(cfg.io_ext);
@@ -1063,7 +902,6 @@ mod acpi_impl {
         UART_NAMES[usize::from(number) - 1]
     }
 
-    /// Produce unscoped DSDT AML for all enabled SuperIO logical devices.
     pub fn superio_dsdt_aml(config: &SuperIoConfig) -> Vec<u8> {
         superio_dsdt_aml_with_uart_policy(config, DEFAULT_UART_POLICY)
     }
@@ -1083,7 +921,6 @@ mod acpi_impl {
         ))
     }
 
-    /// Board-assigned UART identity and ISA interrupt-sharing policy.
     #[derive(Debug, Clone, Copy)]
     pub struct UartAcpiPolicy {
         pub numbers: [u8; 2],
@@ -1167,7 +1004,6 @@ mod acpi_impl {
     impl<C: SuperIoChip> AcpiDevice for SuperIo<C> {
         type Config = SuperIoConfig;
 
-        /// Produce DSDT AML for all enabled SuperIO logical devices.
         fn dsdt_aml(&self, config: &Self::Config) -> Vec<u8> {
             superio_dsdt_aml(config)
         }

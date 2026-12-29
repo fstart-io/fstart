@@ -1,12 +1,3 @@
-//! Arrandale/Clarkdale processor power objects (coreboot
-//! `cpu/intel/model_2065x/acpi.c`): `_PCT`/`_PPC`/`_PSD`/`_PSS` from the
-//! ratio MSRs, `_CST` for C1E/C3/C6 downgraded to what CPUID leaf 5
-//! advertises, and the T-state objects, under one `ACPI0007` device per
-//! logical CPU; then `PPKG` and `CNOT`.
-//!
-//! `_PPC` and `_TPC` return 0 where coreboot reads the GNVS `PPCM`/`TLVL`
-//! fields its firmware never changes from 0.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -16,14 +7,12 @@ use fstart_acpi::processor::{PerformanceState, PowerState};
 pub use super::ratio_aml::RatioLimits;
 
 const BCLK_MHZ: u32 = 133;
-/// coreboot `PSS_MAX_ENTRIES`.
 const PSS_MAX_ENTRIES: u32 = 16;
 /// coreboot hard-codes the CPU TDP to 25 W for the P-state power.
 const POWER_MAX_MW: u32 = 25_000;
 
 pub(crate) use super::ratio_aml::calculate_power;
 
-/// coreboot `generate_P_state_entries()`'s `_PSS`.
 #[must_use]
 pub fn pstates(limits: &RatioLimits) -> Vec<PerformanceState> {
     super::ratio_aml::ratio_states(
@@ -36,7 +25,6 @@ pub fn pstates(limits: &RatioLimits) -> Vec<PerformanceState> {
     )
 }
 
-/// One entry of coreboot's `cstate_map`: latency, power and MWAIT hint.
 #[derive(Clone, Copy)]
 struct MwaitState {
     latency: u16,
@@ -79,8 +67,6 @@ const CSTATE_MAP: [MwaitState; 6] = [
     },
 ];
 
-/// coreboot `get_supported_cstate()`: the requested state or the next lower
-/// one CPUID leaf 5 advertises enough sub-states for.
 fn supported_cstate(requested: usize, substates: u32) -> usize {
     (1..=requested)
         .rev()
@@ -92,7 +78,6 @@ fn supported_cstate(requested: usize, substates: u32) -> usize {
         .unwrap_or(0)
 }
 
-/// coreboot `generate_C_state_entries()`: C1E, C3 and C6 as ACPI C1-C3.
 #[must_use]
 pub fn cstates(substates: u32) -> Vec<PowerState> {
     const REQUESTED: [usize; 3] = [2, 3, 4];
@@ -125,8 +110,6 @@ pub fn cstates(substates: u32) -> Vec<PowerState> {
         .collect()
 }
 
-/// The processor devices, `PPKG` and `CNOT` for `logical_cpus` threads of
-/// one package (coreboot `generate_cpu_entries()`).
 #[must_use]
 pub fn cpu_devices_aml(logical_cpus: usize, limits: &RatioLimits) -> Vec<u8> {
     let pstates = pstates(limits);
@@ -138,7 +121,6 @@ pub fn cpu_devices_aml(logical_cpus: usize, limits: &RatioLimits) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    /// An i5-520M: ratios 9..18, turbo 22, C1E/C3/C6 MWAIT sub-states.
     const I5_520M: RatioLimits = RatioLimits {
         min: 9,
         max: 18,
@@ -151,7 +133,6 @@ mod tests {
     #[test]
     fn pss_matches_coreboot() {
         let states = pstates(&I5_520M);
-        // Turbo, then 18 and 9 entries from 17 down to 9.
         assert_eq!(states.len(), 2 + 9);
         assert_eq!(states[0].control, 22);
         assert_eq!(states[0].mhz, 18 * 133 + 6 + 1);
@@ -163,14 +144,12 @@ mod tests {
 
     #[test]
     fn cstates_downgrade_to_supported_substates() {
-        // C1 with two sub-states, C3 and C6 with one: C1E, C3, C6.
         let states = cstates(0x1120);
         assert_eq!(states.len(), 3);
         assert_eq!(
             states.iter().map(|s| s.latency_us).collect::<Vec<_>>(),
             [3, 205, 245]
         );
-        // No C6: C1E, C3; the C6 request downgrades to the C3 duplicate.
         assert_eq!(cstates(0x0120).len(), 2);
     }
 

@@ -1,4 +1,3 @@
-//! Intel family policy, evaluated on the host from the selected board's Rust facts.
 extern crate std;
 use crate::facts::{BoardFacts, IntelBoardFacts, IntelPlatform, IntelPlatformConfig};
 use fstart_image_build::{
@@ -24,7 +23,6 @@ pub struct Options {
     pub linux: X86LinuxOptions,
 }
 
-/// Conventional platform export consumed by the generic fbuild runner.
 pub struct Plan<B>(core::marker::PhantomData<B>);
 impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
     type Options = Options;
@@ -262,13 +260,9 @@ pub fn compilation_plan(
     Ok(resolved)
 }
 
-/// The `fbuild --debug` facilities an Intel image compiles in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Debug {
-    /// The chipset's EHCI debug port console ([`crate::debug_console`]).
     ehci: bool,
-    /// The SPI flash log next to the board's console
-    /// ([`crate::debug_console`]).
     flash_console: bool,
 }
 
@@ -294,7 +288,6 @@ impl Debug {
         Ok(debug)
     }
 
-    /// Platform features every stage needs for the selection.
     fn features(self) -> impl Iterator<Item = std::string::String> {
         [
             (self.ehci, "ehci-console"),
@@ -560,7 +553,6 @@ mod tests {
         }));
     const FACTS: BoardFacts = BoardFacts::new(fstart_core::FlashLayout::IntelIfd(FLASH), 0x400000);
 
-    /// Through the selection's options, as the plan runner parses them.
     fn resolve(
         facts: BoardFacts,
         selection: BuildSelection,

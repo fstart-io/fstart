@@ -1,4 +1,3 @@
-//! Read MPR eye search and 1D read/write timing and read voltage centering.
 use super::{
     change_margin::{Margin, Param, RegFile, Target, set_rx, set_tx},
     configure_mc::{DdrioReg, TrainingState},

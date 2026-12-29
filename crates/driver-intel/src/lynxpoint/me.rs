@@ -1,8 +1,4 @@
 //! Intel ME9 pre-memory UMA, CPU replacement status, DRAM Init Done (DID),
-//! MBP consumption, ICC clock disable, and End of Post (EOP).
-//!
-//! All host-bridge information (such as `MESEG_BASE`) is passed in by the
-//! caller so this southbridge module has zero coupling to the northbridge.
 
 use super::{
     PchGen, lpc_regs, rcba_regs,
@@ -53,7 +49,6 @@ pub fn uma() -> Result<u32, ServiceError> {
     Ok(UMA::SIZE.read(me.read32(0x44)))
 }
 
-/// Report whether the ME detected a CPU replacement since the last boot.
 pub fn replaced() -> bool {
     let me = mei();
     if !fstart_arch::x86::wait_us(50_000, || GMES::CPU_REPLACED_VALID.is_set(me.read32(0x48))) {
@@ -66,7 +61,6 @@ pub fn replaced() -> bool {
     GMES::CPU_REPLACED.is_set(s)
 }
 
-/// Issue a PCH warm, full, or global reset.
 pub fn reset(global: bool, power_cycle: bool) -> ! {
     lpc_regs().etr3.modify(ETR3::CF9GR.val(u32::from(global)));
     if power_cycle {

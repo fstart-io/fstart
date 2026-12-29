@@ -124,8 +124,6 @@ fn require_chip(session: &ConfigMode<'_, Nct6687dChip>) -> Result<(), DeviceErro
 }
 
 impl Nct6687d {
-    /// Check the family within the caller's configuration session, before
-    /// touching any logical device or board-specific pin mux.
     /// Apply a known board's multifunction policy in source order. Caller
     /// owns the NCT config window; pin policy belongs to the board. UART PnP
     /// resources/console setup are still handled by the common SuperIo driver.

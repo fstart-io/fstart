@@ -1,9 +1,3 @@
-//! EDID/VBT detailed timing descriptor decoding.
-//!
-//! Both the EDID base block and the VBT LFP DVO timing table embed 18-byte
-//! detailed timing descriptors, so the on-disk layout and its decoder live here
-//! once and are shared.
-
 use tock_registers::register_bitfields;
 use zerocopy::byteorder::little_endian::U16;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
@@ -37,10 +31,8 @@ register_bitfields![u8,
     ]
 ];
 
-/// Length of a detailed timing descriptor.
 pub const DTD_LEN: usize = 18;
 
-/// One 18-byte detailed timing descriptor.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
 pub(crate) struct DtdRaw {
@@ -60,7 +52,6 @@ pub(crate) struct DtdRaw {
 }
 
 impl DtdRaw {
-    /// Parse the descriptor if the slice is long enough.
     pub(crate) fn parse(dtd: &[u8]) -> Option<&DtdRaw> {
         DtdRaw::ref_from_prefix(dtd).ok().map(|(raw, _)| raw)
     }
@@ -70,8 +61,6 @@ impl DtdRaw {
         self.pixel_clock.get()
     }
 
-    /// True when the descriptor is a detailed timing rather than a monitor
-    /// descriptor (all timing fields non-zero).
     pub(crate) fn is_timing(&self) -> bool {
         self.pixel_clock_raw() != 0
             && (self.hactive_lo != 0 || ActiveBlankHi::ACTIVE_HI.read(self.hactive_hblank_hi) != 0)
@@ -87,12 +76,10 @@ impl DtdRaw {
     }
 }
 
-/// True when `dtd` is a detailed timing descriptor (not a monitor descriptor).
 pub(crate) fn dtd_present(dtd: &[u8]) -> bool {
     DtdRaw::parse(dtd).map(DtdRaw::is_timing).unwrap_or(false)
 }
 
-/// Convert an 18-byte detailed timing descriptor to a mode.
 pub fn mode_from_dtd(dtd: &[u8]) -> Result<Mode, GmaError> {
     let raw = DtdRaw::parse(dtd).ok_or(GmaError::ModeUnavailable)?;
     let pixel_clock_khz = u32::from(raw.pixel_clock_raw()) * 10;

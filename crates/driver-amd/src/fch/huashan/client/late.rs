@@ -1,10 +1,7 @@
-//! Client ReadyToBoot HW ACPI task.
-
 use crate::fch::tasks::late;
 use crate::fch::{FchHw, acpimmio::SMI, irq, smi, uart};
 use crate::window::{Window, update};
 
-/// Board policy of FchHuashanDxe's client late HW ACPI task.
 #[derive(Debug, Clone, Copy)]
 pub struct AcpiPolicy<'a> {
     /// Late PCI_INTR entries F0h–F9h, in the board's programming order.

@@ -84,22 +84,12 @@ impl X86PlatformProvider for IntelIch8 {
 }
 
 impl SouthbridgeAcpi for IntelIch8 {
-    /// Produce ICH8-M DSDT content under `\\_SB.PCI0`.
-    ///
-    /// This is the reusable southbridge ACPI namespace: LPC legacy
-    /// devices, PIRQ links, USB/HDA/SATA/SMBus/PCIe/PCI bridge device
-    /// nodes, and APIC-mode `_PRT` routing. Mainboard-specific EC,
-    /// dock/GPE/SMI trap glue is emitted by mainboard drivers.
     fn dsdt_aml(&self, config: &Self::Config, pci_root: &AcpiPath) -> Vec<u8> {
         // PM/GPIO SystemIO OpRegions are intentionally omitted until an
         // emitted AML method actually consumes them. Declaring unused
         // regions makes ACPI claim the native lpc_ich driver resources.
         let mut aml = Vec::new();
 
-        // The PCI0 body: this chipset's RCRB window and downstream PCI
-        // bridge, plus the fragments every ICH shares (coreboot's
-        // `pcie.asl`, `usb.asl`, `azalia.asl` device nodes and the LPC
-        // bridge's ISA children, PIRQ links and root-bus `_PRT`).
         let mut body: Vec<u8> = acpi_dsl! {
             OperationRegion("RCRB", SystemMemory, 0xFED1C000u32, 0x4000u32);
             Field("RCRB", DWordAcc, Lock, Preserve) {
@@ -166,14 +156,11 @@ impl SouthbridgeAcpi for IntelIch8 {
         body.extend_from_slice(&acpi_fragments::sata_node(ich8::SATA));
         body.extend_from_slice(&acpi_fragments::smbus_node(ich8::SMBUS));
 
-        // The downstream PCI bridge carries the board's own slot layout.
         body.extend_from_slice(&acpi_fragments::pci_bridge_node(
             ich8::PCI_BRIDGE,
             &config.pirq,
         ));
 
-        // The LPC bridge: its own register window, the shared ISA children
-        // and PIRQ links, then this board's PS/2 nodes.
         let mut lpcb: Vec<u8> = acpi_dsl! {
             Name("_ADR", #{dword adr(ich8::LPC)});
             OperationRegion("LPC0", PciConfig, 0x00u32, 0x100u32);

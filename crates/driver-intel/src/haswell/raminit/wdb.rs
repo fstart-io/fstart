@@ -1,4 +1,3 @@
-//! LDAT writes and WDB victim/aggressor and LFSR patterns (`setup_wdb.c`).
 use super::{LDAT_PDAT, LDAT_SDAT, MchBar, REUT_PAT_CL_MUX_LMN, mc, spd::Topology};
 
 fn write_chunk(mch: MchBar, t: &Topology, chunk: u32, line: u32, data: u64) {

@@ -1,42 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Cooperative single-core `async` for `no_std` firmware.
+//! Cooperative single-core `async` for `no_std` firmware (`block_on`, `join`, `delay_*`).
 //!
-//! No interrupts, waker queues, heap or task macros: [`block_on`] polls one
-//! future in a loop with [`Waker::noop`], [`join`] polls two in turn. It
-//! overlaps the long hardware waits of ramstage (IPMI KCS, SMU DXIO and MPIO
-//! training) on the BSP.
-//!
-//! ```ignore
-//! let (stage, fru) = task::block_on(task::join(
-//!     stage.train_dxio_async(&lanes),
-//!     bmc::read_fru(clock),
-//! ));
-//! ```
-//!
-//! # Rules
-//!
-//! - **One implementation.** Code that waits on hardware is written once, as
-//!   a future. A caller with nothing to overlap wraps it in [`block_on`] at
-//!   its call site. A function has a blocking twin (`foo` beside
-//!   `foo_async`) only where production code calls both; without a twin it
-//!   has no `_async` suffix.
-//! - **A future does not wait by blocking.** It waits with [`delay_us`] or
-//!   [`delay_ms`] and awaits the future of what it calls, not the blocking
-//!   twin: [`block_on`] inside a future that [`block_on`] is polling stalls
-//!   every sibling for as long as it runs. Host tests panic on it (the
-//!   `testing` feature).
-//! - **Timeouts count the siblings.** A task's siblings run between its
-//!   polls, on the same clock as its timeouts: the longest stretch a task
-//!   runs without yielding is added to every wait of the tasks joined with
-//!   it. Keep those stretches short, and leave a joined task's timeouts
-//!   that margin.
-//! - **SMM shares through `poll_fn`.** An `async fn` carries a panic for a
-//!   poll after it completed, which an SMM image must not link
-//!   (`fstart_smm_panic_is_possible`). A driver whose blocking twin runs in
-//!   SMM is a [`poll_fn`] state machine instead, the way
-//!   `fstart_driver_ipmi::kcs` is one: an enum of its waits, and one
-//!   function that takes it from wait to wait with [`core::task::ready!`]
-//!   and `?`.
+//! SMM code must use `poll_fn` state machines rather than `async fn` so no
+//! poll-after-completion panic is linked.
 
 use core::future::{Future, poll_fn};
 use core::pin::pin;
@@ -44,10 +10,6 @@ use core::task::{Context, Poll, Waker};
 
 use crate::services::Timer;
 
-/// Drive `future` to completion on the current core by polling it in a
-/// spin loop: what a caller with nothing to overlap does.
-///
-/// Not inside a future (the module's rules); host tests panic on that.
 pub fn block_on<F: Future>(future: F) -> F::Output {
     #[cfg(any(test, feature = "testing"))]
     let _running = nesting::enter();
@@ -92,7 +54,6 @@ mod nesting {
     }
 }
 
-/// Yield once so the sibling future of a [`join`] can advance.
 pub async fn yield_now() {
     let mut yielded = false;
     poll_fn(|_| {
@@ -106,8 +67,6 @@ pub async fn yield_now() {
     .await
 }
 
-/// Cooperatively wait for at least `us` microseconds on `timer`, yielding
-/// between checks so sibling tasks can run during the delay.
 pub async fn delay_us(timer: &(impl Timer + ?Sized), us: u64) {
     if us == 0 {
         return;
@@ -118,12 +77,10 @@ pub async fn delay_us(timer: &(impl Timer + ?Sized), us: u64) {
     }
 }
 
-/// Cooperatively wait for at least `ms` milliseconds on `timer`.
 pub async fn delay_ms(timer: &(impl Timer + ?Sized), ms: u64) {
     delay_us(timer, ms.saturating_mul(1000)).await;
 }
 
-/// Poll two futures concurrently until both complete, returning their outputs.
 pub async fn join<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     let mut a = pin!(a);
     let mut b = pin!(b);

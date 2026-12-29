@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The FCHs of the other dies of SP4 parts: the vendor FchMultiFchPei
-//! (ffdcb817) and FchMultiFchDxe (0348) with their defaults (sp4r2 report
-//! FCH_TAISHAN section 4). These FCHs have no LPC, SPI, SMBus, HPET, RTC,
-//! ACPI PM or SMI setup; their xHCI, SATA and xGbE are reached through the
-//! SMN space of their die.
-//!
-//! The loops take all dies (die 0 first, as [`crate::df::dies`]
-//! yields them) and the board's [`Devices`] per die, indexed by die.
+//! Secondary-die FCHs on SP4 (FchMultiFchPei ffdcb817, FchMultiFchDxe 0348):
+//! xHCI, SATA, and xGbE via die SMN, plus relocated ACPI MMIO for legacy settings.
 use super::{
     Devices, NbifStrap, sata,
     usb::{self, ResetControl},
@@ -55,7 +49,6 @@ fn secondary_legacy(acpi: &impl Window, base: u32, io: &impl Window, package: Pa
     let pm = PmIo(io);
     acpimmio::relocate(&pm, base);
 
-    // SP4: IOMUX pin 2 function 1
     if package == Package::Sp4 {
         acpi.at(iomux::at::<u8, ()>(2)).set(1);
     }

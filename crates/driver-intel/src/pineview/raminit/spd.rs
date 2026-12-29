@@ -4,13 +4,6 @@ use super::{DimmType, SysInfo, TOTAL_DIMMS};
 use crate::generic::spd::ChipWidth;
 use fstart_core::services::ServiceError;
 
-/// Read SPD data from all DIMMs and determine the memory configuration.
-///
-/// Ported from coreboot `sdram_read_spds()` + `decode_spd()` +
-/// `find_ramconfig()`, with common DDR2 SPD parsing delegated to
-/// `crate::spd` so Pineview and GM965 share the same geometry/timing decode.
-/// `cached` holds the SPD of each slot from the training record, so a DIMM
-/// that still reports the same identity is not read again.
 pub fn read_spds<B: fstart_core::services::SmBus + ?Sized>(
     si: &mut SysInfo,
     smbus: &mut B,
@@ -100,7 +93,6 @@ pub fn read_spds<B: fstart_core::services::SmBus + ?Sized>(
         si.dimms[i] = Some(info);
     }
 
-    // Verify at least one DIMM is populated.
     let any_populated = si
         .dimms
         .iter()
@@ -110,7 +102,6 @@ pub fn read_spds<B: fstart_core::services::SmBus + ?Sized>(
         return Err(ServiceError::HardwareError);
     }
 
-    // Determine DIMM configuration per channel (coreboot find_ramconfig).
     for chan in 0..super::TOTAL_CHANNELS {
         si.dimm_config[chan] = find_ramconfig(si, chan)?;
         fstart_log::info!("raminit: config[CH{}] = {}", chan, si.dimm_config[chan]);

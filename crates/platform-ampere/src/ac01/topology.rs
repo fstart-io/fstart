@@ -66,7 +66,6 @@ impl SubNumaMode {
     }
 }
 
-/// The affinity of core `member` of `cluster`.
 fn affinity(cluster: u8, member: u8) -> FieldValue<u64, MPIDR::Register> {
     MPIDR::AFF3.val(0)
         + MPIDR::AFF2.val(cluster.into())

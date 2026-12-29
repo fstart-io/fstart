@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! CPPC through the shared memory of SMU V11, for the SoCs of an I/O die:
-//! the PCC regions ([`publish`]), `_CPC` for the processor devices ([`cpc`])
-//! and the PCCT with a subspace per region ([`pcct`]).
 extern crate alloc;
 use super::cores::apic_ids;
 use crate::memory::dma_alloc;
@@ -14,11 +11,6 @@ use fstart_driver_amd::apob::ccx::CoreMap;
 use fstart_driver_amd::nbio::Nbio;
 use fstart_driver_amd::smu::v11::{self, FeaturePolicy, cppc};
 
-/// CPPC as AmdAcpiDxe and the CCX PCCT service set it up after CCX done:
-/// query each socket's SMU (`CppcGetInfo`); initialize one 64 KiB PCC
-/// region per enabled controller with its own signature, doorbell and local
-/// PPTable slot map. One aligned MTRR extent makes every region uncached
-/// on all threads. A failed controller is not advertised.
 pub(crate) fn publish<V: super::Variant, S>(
     ctx: &Ctx<S>,
     smus: &[Smu],
@@ -111,9 +103,6 @@ pub(crate) fn publish<V: super::Variant, S>(
     Ok(channels)
 }
 
-/// `_CPC` of the thread `apic_id`: the registers of its slot in the
-/// channel that serves it, the channel's index being its PCC subspace.
-/// Nothing for a thread no channel serves; one in several is an error.
 pub fn cpc(channels: &[Cppc], apic_id: u32) -> Result<Vec<u8>, AmlError> {
     if channels.len() > 256 || channels.iter().any(|c| c.slots.len() > 256) {
         return Err(AmlError::InvalidOperand);
@@ -133,7 +122,6 @@ pub fn cpc(channels: &[Cppc], apic_id: u32) -> Result<Vec<u8>, AmlError> {
     Ok(cpc_aml(c.info.revision, &entries[..n]))
 }
 
-/// The PCCT, `None` without a channel.
 pub fn pcct(channels: &[Cppc]) -> Option<Vec<u8>> {
     (!channels.is_empty()).then(|| {
         let subspaces: Vec<_> = channels

@@ -1,6 +1,3 @@
-//! PCH transcoder and ports (libgfxinit `PCH.Transcoder`, `PCH.VGA`,
-//! `PCH.LVDS`, `PCH.HDMI` and `PCH.DP`).
-
 use super::plls::PchPll;
 use super::{Caps, Display, FdiPort, LVDS_DUAL_THRESHOLD_KHZ, PchDigital, PchPort, PortConfig};
 use crate::gma::dp_aux::{PreEmphasis, TrainSet, TrainingPattern, VoltageSwing};
@@ -28,7 +25,6 @@ const fn pch_dp_reg(port: PchDigital) -> usize {
     0xe4100 + 0x100 * port.index()
 }
 
-/// PCH transcoder registers of one FDI port.
 struct TransRegs {
     timing: usize,
     data_m: usize,
@@ -71,12 +67,10 @@ const fn transcoder_select_mask(caps: Caps) -> u32 {
     }
 }
 
-/// `DPLL_SEL_TRANSCODER_x_DPLL_ENABLE`.
 const fn dpll_sel_enable(port: FdiPort) -> u32 {
     PCH_DPLL_SEL::TRANSCODER_A_ENABLE::SET.value << (4 * port.index())
 }
 
-/// `DPLL_SEL_TRANSCODER_x_DPLL_SEL_MASK`.
 const fn dpll_sel_select(port: FdiPort) -> u32 {
     PCH_DPLL_SEL::TRANSCODER_A_PLL::SET.value << (4 * port.index())
 }
@@ -104,7 +98,6 @@ const fn if_set(condition: bool, value: u32) -> u32 {
     if condition { value } else { 0 }
 }
 
-/// libgfxinit `PCH.Transcoder.On`.
 pub(super) fn transcoder_on(
     mmio: &Mmio,
     caps: Caps,
@@ -155,7 +148,6 @@ pub(super) fn transcoder_on(
     mmio.write32(regs.conf, TRANS_CONF::ENABLE::SET.value);
 }
 
-/// `TRANS_DP_CTL` value for a Cougar Point DP port.
 const fn trans_dp_ctl(port: PchDigital, link: DpLinkConfig, bpc: u8, mode: Mode) -> u32 {
     TRANS_DP_CTL::OUTPUT_ENABLE::SET.value
         | TRANS_DP_CTL::PORT_SELECT.val(port.index() as u32).value
@@ -175,7 +167,6 @@ const fn trans_dp_ctl(port: PchDigital, link: DpLinkConfig, bpc: u8, mode: Mode)
         | if_set(vsync_high(mode), TRANS_DP_CTL::VSYNC_ACTIVE_HIGH::SET.value)
 }
 
-/// libgfxinit `PCH.Transcoder.Off`.
 pub(super) fn transcoder_off(mmio: &Mmio, caps: Caps, port: FdiPort) {
     let regs = trans_regs(port);
     mmio.update32(regs.conf, TRANS_CONF::ENABLE::SET.value, 0);
@@ -194,7 +185,6 @@ pub(super) fn transcoder_off(mmio: &Mmio, caps: Caps, port: FdiPort) {
     mmio.update32(PCH_DPLL_SEL_REG, dpll_sel_enable(port), 0);
 }
 
-/// libgfxinit `PCH.VGA.On`.
 pub(super) fn vga_on(mmio: &Mmio, caps: Caps, port: FdiPort, mode: Mode) {
     let mask = transcoder_select_mask(caps)
         | PCH_ADPA::DAC_ENABLE::SET.value
@@ -212,7 +202,6 @@ pub(super) fn vga_on(mmio: &Mmio, caps: Caps, port: FdiPort, mode: Mode) {
     );
 }
 
-/// libgfxinit `PCH.VGA.Off`, with the syncs disabled (`VGA_Has_Sync_Disable`).
 pub(super) fn vga_off(mmio: &Mmio) {
     mmio.update32(
         PCH_ADPA_REG,
@@ -241,12 +230,10 @@ pub(super) const fn lvds_value(caps: Caps, port: FdiPort, mode: Mode) -> u32 {
         )
 }
 
-/// libgfxinit `PCH.LVDS.On`.
 pub(super) fn lvds_on(mmio: &Mmio, caps: Caps, port: FdiPort, mode: Mode) {
     mmio.write32(PCH_LVDS_REG, lvds_value(caps, port, mode));
 }
 
-/// libgfxinit `PCH.LVDS.Off`: all lanes powered down.
 pub(super) fn lvds_off(mmio: &Mmio) {
     mmio.write32(PCH_LVDS_REG, 0);
 }
@@ -374,7 +361,6 @@ pub(super) fn dp_off(mmio: &Mmio, caps: Caps, dp: PchDigital) {
     }
 }
 
-/// The PCH DP source for [`train_dp`].
 struct PchDpSource<'a> {
     mmio: &'a Mmio,
     caps: Caps,
@@ -421,7 +407,6 @@ impl DpSource for PchDpSource<'_> {
     }
 }
 
-/// libgfxinit `PCH.DP.Train`.
 pub(super) fn dp_train(
     mmio: &Mmio,
     caps: Caps,
@@ -445,7 +430,6 @@ mod tests {
             pixel_clock_khz: 76_300,
             ..Mode::XGA_1024X768_60
         };
-        // Negative syncs, one channel, transcoder A.
         assert_eq!(
             lvds_value(snb, FdiPort::A, mode),
             (1 << 31) | (1 << 21) | (1 << 20) | (3 << 8)

@@ -5,7 +5,6 @@
 pub mod config;
 mod ddr_regs;
 
-/// HiFive Unmatched board marker.
 pub struct Board;
 
 pub use config::*;

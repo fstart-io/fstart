@@ -241,10 +241,6 @@ pub static X61_PLATFORM: Gm965Ich8Platform = Gm965Ich8Config::new()
     .gpio_pins(x61_gpio_pins())
     .build();
 
-// ---------------------------------------------------------------------------
-// Board device configuration facts
-// ---------------------------------------------------------------------------
-
 pub const fn x61_igd_config() -> Gm965IgdConfig {
     Gm965IgdConfig {
         enable_vga: true,

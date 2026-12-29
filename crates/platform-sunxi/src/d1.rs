@@ -1,11 +1,3 @@
-//! Allwinner D1 (sun20i) fixed SRAM and DRAM stage flow.
-//!
-//! The D1 BROM loads the eGON bootblock into SRAM at `0x0002_0000` and enters
-//! it in RISC-V M-mode (the C906 vendor-CSR setup lives in the
-//! platform's `entry_riscv64.S`). The bootblock brings up clocks, UART0,
-//! DDR3, and MMC0, loads the DRAM mainstage from the FFS image, and jumps to
-//! it with a serialized handoff.
-
 use fstart_core::handoff::HANDOFF_MAX_SIZE;
 use fstart_driver_sunxi::d1_ccu::D1CcuConfig;
 use fstart_driver_sunxi::d1_dramc::D1DramcConfig;
@@ -13,11 +5,9 @@ use fstart_driver_sunxi::mmc::{
     SunxiMmcConfig as D1MmcConfig, SunxiMmcController as D1MmcController,
 };
 
-/// D1 physical DRAM window.
 pub const D1_DRAM_BASE: u64 = 0x4000_0000;
 pub const D1_DRAM_END: u64 = 0x8000_0000;
 
-/// Closed, board-owned D1 policy consumed by the handwritten flow.
 #[derive(Debug, Clone, Copy)]
 pub struct D1Config {
     pub ccu: D1CcuConfig,
@@ -32,7 +22,6 @@ pub struct D1Config {
 }
 
 impl D1Config {
-    /// Start a D1 board policy with the fixed UART0 clock policy.
     #[must_use]
     pub const fn new(dram: D1DramcConfig, mainstage_load_addr: u64, handoff_addr: u64) -> Self {
         Self {
@@ -46,28 +35,24 @@ impl D1Config {
         }
     }
 
-    /// Replace the fixed D1 clock policy. Present for uniform POD builders.
     #[must_use]
     pub const fn ccu(mut self, ccu: D1CcuConfig) -> Self {
         self.ccu = ccu;
         self
     }
 
-    /// Set the Linux kernel command line.
     #[must_use]
     pub const fn bootargs(mut self, bootargs: &'static str) -> Self {
         self.bootargs = bootargs;
         self
     }
 
-    /// Set the DRAM scratch address for the patched Linux FDT.
     #[must_use]
     pub const fn fdt_dst_addr(mut self, fdt_dst_addr: u64) -> Self {
         self.fdt_dst_addr = fdt_dst_addr;
         self
     }
 
-    /// Validate the policy at build time.
     #[must_use]
     pub const fn build(self) -> Self {
         if !in_d1_dram(self.mainstage_load_addr) {
@@ -106,9 +91,6 @@ mod stage {
 
     use crate::egon::{BootDevice, boot_device_at};
 
-    /// The D1 SRAM bootblock: clocks, console, DDR3, MMC, then the DRAM
-    /// stage. The CCU routes its own UART pins, so boards have no work here;
-    /// their bootblock `main` calls this.
     #[inline(always)]
     pub fn bootblock(
         config: &'static D1Config,
@@ -147,12 +129,6 @@ mod stage {
         )
     }
 
-    /// The D1 DRAM stage. Boards have no work here; their DRAM-stage `main`
-    /// calls this.
-    ///
-    /// ponytail: halt-only — D1 Linux boot needs OpenSBI staging before the
-    /// S-mode kernel jump; add the block-backed launcher when a
-    /// hardware-validated board needs it.
     pub fn main_stage(
         config: &'static D1Config,
         slot: &'static StaticConsole<Ns16550>,

@@ -1,10 +1,3 @@
-//! DisplayPort link-training orchestration helpers.
-//!
-//! This module ports libgfxinit's generic DP training state machine. Helpers
-//! select a link from DPCD receiver capabilities, build sink DPCD writes, inspect
-//! link status, and adjust training sets. The live GMCH helper wires those pieces
-//! to AUX and GMCH DP source-register programming.
-
 use crate::gma::dp_aux::{
     AuxRegs, DPCD_DOWNSPREAD_CTRL, DPCD_LINK_BW_SET, DPCD_LINK_STATUS, DPCD_RECEIVER_CAPS,
     DPCD_TRAINING_LANE0_SET, DPCD_TRAINING_PATTERN_SET, DpLinkRate, LinkStatus, PreEmphasis,
@@ -26,22 +19,15 @@ const CLOCK_RECOVERY_MAX_TRIES: u8 = 32;
 const CLOCK_RECOVERY_MAX_SAME_VS_TRIES: u8 = 5;
 const CHANNEL_EQ_MAX_TRIES: u8 = 6;
 
-/// Selected source/sink DP link parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DpLinkConfig {
-    /// Link rate to write to DPCD LINK_BW_SET.
     pub link_rate: DpLinkRate,
-    /// Active lane count.
     pub lane_count: u8,
-    /// Enable enhanced framing on source and sink.
     pub enhanced_framing: bool,
-    /// Sink supports TP3 and source path may use it.
     pub tps3_supported: bool,
-    /// Raw AUX read interval field from DPCD caps.
     pub aux_rd_interval: u8,
 }
 
-/// DisplayPort data and link M/N values (libgfxinit `DP_Info.Calculate_M_N`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DpMn {
     pub data_m: u32,
@@ -50,7 +36,6 @@ pub(crate) struct DpMn {
     pub link_n: u32,
 }
 
-/// Largest M or N value the registers hold.
 const M_N_MAX: u64 = (1 << 24) - 1;
 const DATA_N_MAX: u64 = 0x80_0000;
 const LINK_N_MAX: u64 = 0x10_0000;
@@ -72,7 +57,6 @@ const fn cancel_m_n(m: u64, n: u64, n_max: u64) -> (u32, u32) {
 }
 
 impl DpLinkConfig {
-    /// Symbol clock in Hz: a tenth of the lane bit rate.
     pub(crate) const fn symbol_rate_hz(self) -> u64 {
         match self.link_rate {
             DpLinkRate::Hbr => 270_000_000,
@@ -81,7 +65,6 @@ impl DpLinkConfig {
         }
     }
 
-    /// M/N for a mode of `bpc` bits per colour on this link.
     pub(crate) const fn m_n(self, mode: Mode, bpc: u64) -> DpMn {
         let dotclock = mode.pixel_clock_khz as u64 * 1000;
         let (data_m, data_n) = cancel_m_n(
@@ -98,7 +81,6 @@ impl DpLinkConfig {
         }
     }
 
-    /// Convert to the GMCH source-register link config.
     pub(crate) const fn gmch(self) -> GmchDpLinkConfig {
         GmchDpLinkConfig {
             lane_count: self.lane_count,
@@ -111,20 +93,14 @@ impl DpLinkConfig {
     }
 }
 
-/// Writes used to initialize sink link parameters before training.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SinkLinkConfigWrites {
-    /// LINK_BW_SET value.
     pub link_bw_set: u8,
-    /// LANE_COUNT_SET value.
     pub lane_count_set: u8,
-    /// DOWNSPREAD_CTRL value.
     pub downspread_ctrl: u8,
-    /// MAIN_LINK_CHANNEL_CODING_SET value.
     pub main_link_channel_coding: u8,
 }
 
-/// Ordered DP link settings to try for one sink/mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DpLinkConfigCandidates {
     configs: [Option<DpLinkConfig>; MAX_LINK_CONFIG_CANDIDATES],
@@ -132,17 +108,14 @@ pub struct DpLinkConfigCandidates {
 }
 
 impl DpLinkConfigCandidates {
-    /// Number of valid candidate settings.
     pub const fn len(self) -> usize {
         self.len
     }
 
-    /// Return true when there are no usable link settings.
     pub const fn is_empty(self) -> bool {
         self.len == 0
     }
 
-    /// Return a candidate by index.
     pub const fn get(self, index: usize) -> Option<DpLinkConfig> {
         if index < self.len {
             self.configs[index]
@@ -154,7 +127,6 @@ impl DpLinkConfigCandidates {
 
 const MAX_LINK_CONFIG_CANDIDATES: usize = 9;
 
-/// Select the lowest bandwidth link that can carry a 24-bpp framebuffer mode.
 pub fn select_link_config(
     caps: ReceiverCaps,
     mode: Mode,
@@ -228,7 +200,6 @@ fn contains_config(
     false
 }
 
-/// Return the DPCD writes used by libgfxinit to configure the sink link.
 pub const fn sink_link_config_writes(config: DpLinkConfig) -> SinkLinkConfigWrites {
     SinkLinkConfigWrites {
         link_bw_set: config.link_rate.dpcd_code(),
@@ -238,7 +209,6 @@ pub const fn sink_link_config_writes(config: DpLinkConfig) -> SinkLinkConfigWrit
     }
 }
 
-/// Build the DPCD training-pattern/lane payload starting at TRAINING_PATTERN_SET.
 pub fn sink_training_payload(
     pattern: TrainingPattern,
     train_set: TrainSet,
@@ -266,7 +236,6 @@ pub fn sink_training_payload(
     Ok(len)
 }
 
-/// Adjust the current train set from sink adjust-request nibbles, clamped to `max_vs`.
 pub fn adjusted_train_set_with_max(
     status: LinkStatus,
     lane_count: u8,
@@ -294,7 +263,6 @@ pub fn adjusted_train_set_with_max(
     }))
 }
 
-/// Adjust the current train set from sink adjust-request nibbles.
 pub fn adjusted_train_set(status: LinkStatus, lane_count: u8) -> Result<TrainSet, GmaError> {
     adjusted_train_set_with_max(status, lane_count, max_voltage_swing())
 }
@@ -609,8 +577,6 @@ fn clear_sink_and_source_training(
     Ok(())
 }
 
-/// libgfxinit `Minimum_Lane_Count`: the fewest lanes (1, 2 or 4) that carry
-/// `mode` at `bpc` bits per colour on `rate`.
 pub(crate) const fn minimum_lane_count(rate: DpLinkRate, mode: Mode, bpc: u8) -> Option<u8> {
     let symbol_rate_hz = match rate {
         DpLinkRate::Hbr => 270_000_000u64,
@@ -645,8 +611,6 @@ const fn link_setting(
     }
 }
 
-/// libgfxinit `DP_Info.Preferred_Link_Setting`: the sink's maximum rate with
-/// the fewest lanes that carry the mode.
 pub(crate) const fn preferred_link_setting(
     caps: ReceiverCaps,
     mode: Mode,
@@ -655,8 +619,6 @@ pub(crate) const fn preferred_link_setting(
     link_setting(caps, caps.max_link_rate, mode, bpc)
 }
 
-/// libgfxinit `DP_Info.Next_Link_Setting`: the next lower rate, again with
-/// the fewest lanes. `None` once the lowest rate failed.
 pub(crate) const fn next_link_setting(
     caps: ReceiverCaps,
     current: DpLinkConfig,
@@ -736,20 +698,12 @@ pub(crate) fn prepare_sink(
     Ok((caps, link))
 }
 
-/// A DP source port driven by [`train_dp`] (libgfxinit's `DP_Training`
-/// generic parameters).
 pub(crate) trait DpSource {
-    /// `TPS3_Supported`: the source can send training pattern 3.
     const TPS3_SUPPORTED: bool = false;
-    /// `Max_V_Swing`.
     fn max_voltage_swing(&self) -> VoltageSwing;
-    /// `Max_Pre_Emph` for the swing level of a train set.
     fn max_pre_emphasis(&self, swing: VoltageSwing) -> PreEmphasis;
-    /// `Set_Pattern`.
     fn set_pattern(&mut self, pattern: TrainingPattern);
-    /// `Set_Signal_Levels`.
     fn set_signal_levels(&mut self, train_set: TrainSet);
-    /// `Off`, called when training failed.
     fn off(&mut self);
 }
 
@@ -857,7 +811,6 @@ fn source_sink_adjust_training<S: DpSource>(
     }
 }
 
-/// libgfxinit `DP_Training.Train_DP`.
 pub(crate) fn train_dp<S: DpSource>(
     mmio: &Mmio,
     aux: AuxRegs,
@@ -1105,7 +1058,6 @@ mod tests {
 
     #[test]
     fn gmch_source_capability_gates_training_pattern_three() {
-        // Sink advertises TP3, but the GMCH source does not implement it.
         let with_source =
             link_config_candidates(caps(DpLinkRate::Hbr, 1), Mode::XGA_1024X768_60, true)
                 .unwrap()
@@ -1161,8 +1113,6 @@ mod tests {
         .unwrap();
         assert_eq!(len, 3);
         assert_eq!(payload[0], 0x21);
-        // VS level 3 sets max-swing; level 3 permits only PE0, so PE2 clamps
-        // before encoding through max_pre_emphasis in the orchestration path.
         assert_eq!(payload[1], 0x37);
         assert_eq!(payload[2], 0x37);
     }

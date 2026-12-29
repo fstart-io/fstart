@@ -1,5 +1,3 @@
-//! P-unit (power management unit) registers, IOSF port 0x04.
-
 use super::iosf::{Iosf, IosfReg, PUNIT};
 use fstart_pci::ConfigRegionAccess;
 use tock_registers::interfaces::ReadWriteable;
@@ -56,15 +54,12 @@ pub const TTE_SLM1: IosfReg = PUNIT.reg(0xbd);
 pub const TTE_SWT: IosfReg = PUNIT.reg(0xbf);
 pub const GPU_EC_VIRUS: IosfReg = PUNIT.reg(0xd2);
 
-/// Voltage regulator PS2 low-power mode, C0 stepping and later.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VrPs2 {
     pub vnn: bool,
     pub vcc: bool,
 }
 
-/// Start the P-unit: performance and PDM mode, the optional VR PS2 modes,
-/// then BIOS reset complete (coreboot romstage `punit_init`).
 pub fn init<P: ConfigRegionAccess>(iosf: &Iosf<P>, ps2: VrPs2) {
     let mut set = SB_BIOS_CONFIG::PERF_MODE::SET + SB_BIOS_CONFIG::PDM_MODE::SET;
     if super::stepping() >= super::Stepping::C0 && (ps2.vnn || ps2.vcc) {

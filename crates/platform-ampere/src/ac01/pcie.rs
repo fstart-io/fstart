@@ -26,7 +26,6 @@ use fstart_pci::{PciEcamError, PciRole, PciRoot, PciRootInfo};
 
 pub const ROOT_COUNT: usize = 8;
 
-/// The two kinds of root complex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootKind {
     /// 16 lanes in one group.
@@ -45,7 +44,6 @@ impl RootKind {
     }
 }
 
-/// A PCIe generation the root ports support.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub enum LinkSpeed {
@@ -89,7 +87,6 @@ const CSR_SIZE: u32 = 0x1000_0000;
 /// The end of the 32-bit window is set aside for I/O ports, which are unused.
 const IO_SIZE: u64 = 0x2000;
 
-/// A root complex of socket 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootComplex {
     index: u8,
@@ -97,7 +94,6 @@ pub struct RootComplex {
 }
 
 impl RootComplex {
-    /// Every root complex, with the PCI segment `segments` gives it.
     pub fn all(segments: [u16; ROOT_COUNT]) -> [Self; ROOT_COUNT] {
         [0, 1, 2, 3, 4, 5, 6, 7].map(|index: u8| Self {
             index,

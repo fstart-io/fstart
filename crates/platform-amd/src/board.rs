@@ -1,20 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What a board is to the platform: the SoCs it carries and the facts the
-//! flow's services and the host plan read ([`Board`]). Its configuration of
-//! each SoC is the argument of that SoC's first phase
-//! ([`crate::flow::Identified::enter`]), and its own work runs in its stage
-//! `main` between the phases:
-//!
-//! ```ignore
-//! fn main() -> ! {
-//!     match fstart_platform_amd::flow::start::<Board>() {
-//!         Cpu::Zeppelin(id) => flow(id.enter(CONFIG)),
-//!         cpu => cpu.unsupported(),
-//!     }
-//! }
-//! ```
 
-/// The SoCs of the platform, as a board lists the ones it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SocId {
     Picasso,
@@ -31,8 +16,6 @@ pub enum SocId {
 }
 
 impl SocId {
-    /// The name of the SoC's firmware tables
-    /// (`[package.metadata.fstart.amd.<name>]`) and of its log prefix.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Picasso => "picasso",
@@ -49,22 +32,18 @@ impl SocId {
         }
     }
 
-    /// The SoC is in the SP3 socket (one flash half per SoC).
     pub const fn sp3(self) -> bool {
         matches!(self, Self::Naples | Self::Rome | Self::Milan)
     }
 
-    /// The SoC is in the AM4 socket (one image serves them all).
     pub const fn am4(self) -> bool {
         matches!(self, Self::Matisse | Self::Vermeer)
     }
 
-    /// The SoC is made of the RS I/O die.
     pub const fn rs(self) -> bool {
         matches!(self, Self::Genoa | Self::Siena)
     }
 
-    /// Look up a SoC by its `[package.metadata.fstart.amd.<name>]` table name.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "picasso" => Some(Self::Picasso),
@@ -83,8 +62,6 @@ impl SocId {
     }
 }
 
-/// One board-declared APCB v3 token override (`no_std`-safe, read at host plan
-/// time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApcbTokenOverride {
     pub id: u32,
@@ -112,8 +89,6 @@ impl ApcbTokenOverride {
     }
 }
 
-/// One board-declared APCB v2 parameter-list override (`no_std`-safe, read at
-/// host plan time), keyed by `(group, entry_type, token)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApcbV2ParamOverride {
     pub group: u16,
@@ -133,78 +108,43 @@ impl ApcbV2ParamOverride {
     }
 }
 
-/// A board's facts. Host planning and the board's stage read the same
-/// values; the flow is the board's `main`.
 pub trait Board: 'static {
-    /// Shown in the log.
     const NAME: &'static str;
-    /// The SoCs the board carries: one image serves all of them.
     const SOCS: &'static [SocId];
     /// Where the reset image and the APOB of an SP5 SoC are, if the board's
     /// APCBs put them elsewhere than the SoC's layout.
     const PLACEMENTS: &'static [crate::sp5::Placement] = &[];
 
-    /// Phoenix host plans and ACPI baselines use the stage's configuration.
     const PHOENIX: Option<&'static crate::phoenix::Config> = None;
-    /// Publish CPPC to the OS with the native (FFH) `_CPC` of every thread
-    /// (`amd_pstate`), as the vendor's setup option does.
     const NATIVE_CPPC: bool = false;
-    /// Logical CPU ceiling over every SoC the board carries (all sockets):
-    /// sizes the AP stacks and the SMM image.
+    /// Logical CPU ceiling across all sockets and supported SoCs.
     const MAX_CPUS: u16;
-    /// A discrete TPM may be fitted (FIFO interface at `0xFED4_0000`, on
-    /// LPC or eSPI): probe it, measure the boot (`fstart-tcg`) and describe
-    /// it and its event log in ACPI. Off leaves a TPM untouched and hidden.
+    /// Probe and measure with a discrete FIFO TPM at `0xFED4_0000` (LPC/eSPI).
     const DISCRETE_TPM: bool = false;
-    /// BMC sleep-state notification through SMM (ACPI and the handler).
     const BMC_SX_NOTIFY: Option<crate::smm::SleepNotify> = None;
-    /// The option sets the board offers, in the order its boot resolves
-    /// them after the console level: on SP3 its policy knobs
-    /// ([`crate::sp3::board::PolicyOptions`]), then its own sets, each the
-    /// `fstart_options::OptionSet` its stage `main` resolves. The build
-    /// lists their options (`fbuild options`); nothing else describes
-    /// them. A SoC without a settings store lists none.
     const OPTION_SETS: &'static [&'static dyn fstart_options::Describe] = &[];
-    /// Machine checks: observed and counted in SMM, then left to the OS,
-    /// or the OS's alone ([`crate::smm::ras`]). The board's SMM image
-    /// binds the handler with it and its BMC hook.
     const RAS: crate::smm::ras::Policy = crate::smm::ras::Policy::OS_FIRST;
-    /// The board's BMC for RAS events: sends one. The boot reports the
-    /// last boot's errors with it (beside the BERT); the board's SMM image
-    /// binds its handler with the same function.
     const BMC_EVENT: Option<BmcEvent> = None;
 
-    /// The board's ACPI contributions (`\_SB`, `\_SB.PCI0.LPCB`, extra tables),
-    /// shared by firmware table emission and the host ACPI baseline check.
     fn acpi_board() -> crate::acpi::Board;
 
-    /// Optional SoC-side `\_SB` AML derived from a board's static silicon
-    /// configuration (for example Picasso's FCH UART/I2C/GPIO inventory) for
-    /// host ACPI baseline checks.
     fn acpi_soc_sb_aml(_soc: SocId) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
         Ok(alloc::vec::Vec::new())
     }
 
-    /// The root bus's bridges on the unit the host ACPI baseline describes,
-    /// for a SoC whose stage reads them back from the hardware (Phoenix).
-    /// `None` takes the SoC's own list.
     fn acpi_bridges(_soc: SocId) -> Option<alloc::vec::Vec<crate::acpi::prt::Bridge>> {
         None
     }
 
-    /// Board-owned APCB v3 token overrides for `soc` (applied at host image
-    /// assembly time, before any `Cargo.toml` `apcb-tokens` escape hatch).
     fn apcb_tokens(_soc: SocId) -> &'static [ApcbTokenOverride] {
         &[]
     }
 
-    /// Board-owned APCB v2 GPIO RAM-ID triples (`PSP / 0x60`) for `soc`.
+    /// APCB v2 GPIO RAM-ID triples (`PSP / 0x60`).
     fn apcb_v2_gpio(_soc: SocId) -> Option<[[u8; 3]; 4]> {
         None
     }
 
-    /// Board-owned APCB v2 parameter-list overrides (`(group, entry_type,
-    /// token) -> value`) for `soc` (Zeppelin/MJ11, Picasso).
     fn apcb_v2_params(_soc: SocId) -> &'static [ApcbV2ParamOverride] {
         &[]
     }
@@ -212,11 +152,9 @@ pub trait Board: 'static {
 
 pub mod i2c;
 
-/// A board's BMC report of a RAS event ([`Board::BMC_EVENT`]).
 pub type BmcEvent =
     fn(&crate::smm::ras::Event<'_>, fstart_driver_amd::ccx::tsc::Tsc) -> crate::smm::ras::Delivery;
 
-/// What the flow's services read of the board ([`Board`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Facts {
     pub name: &'static str,
@@ -248,8 +186,6 @@ impl Facts {
         }
     }
 
-    /// Where the board puts `soc`'s reset image and APOB
-    /// ([`Board::PLACEMENTS`]), if not where the SoC does.
     pub fn placement(&self, soc: SocId) -> Option<&'static crate::sp5::Placement> {
         self.placements
             .iter()

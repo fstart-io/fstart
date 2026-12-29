@@ -1,25 +1,9 @@
 //! Intel Pineview northbridge register definitions.
-//!
-//! Named constants and tock-registers bitfield definitions ported from
-//! coreboot's `mchbar_regs.h` and `hostbridge_regs.h`.
-//!
-//! ## Layout
-//!
-//! - **Offset constants** ([`mchbar`] module) for the raminit port.
-//! - **[`register_bitfields!`]** for registers with meaningful named fields.
-//! - **[`MchBar`]**, **[`DmiBar`]**, **[`Rcba`]** MMIO accessors with
-//!   barrier-safe reads/writes via `fstart_mmio`.
-//! - **[`EcamPci`]** — ECAM-based PCI config accessor. After the single
-//!   CF8/CFC write that enables PCIEXBAR, *all* PCI config goes here.
 
 #![expect(dead_code, reason = "the Pineview register map, kept whole")]
 
 use fstart_core::mmio::BarReg;
 use tock_registers::register_bitfields;
-
-// ===================================================================
-// Bitfield definitions
-// ===================================================================
 
 register_bitfields! [u16,
     /// GGC — GMCH Graphics Control (PCI config 0x52).
@@ -115,11 +99,6 @@ pub mod rcomp {
     ];
 }
 
-/// MCHBAR accessor for the full register space.
-///
-/// The MCHBAR spans 0x0000–0x3830+ with hundreds of sparsely placed
-/// registers. Typed [`BarReg`] descriptors cover bitfield-backed registers;
-/// the underlying [`MmioWindow`] handles offset-based raminit accesses.
 #[derive(Clone, Copy)]
 pub struct MchBar(fstart_core::mmio::MmioWindow);
 
@@ -144,7 +123,6 @@ impl core::ops::Deref for MchBar {
     }
 }
 
-/// DMIBAR MMIO accessor (4 KiB).
 #[derive(Clone, Copy)]
 pub struct DmiBar(fstart_core::mmio::MmioWindow);
 impl DmiBar {
@@ -163,7 +141,6 @@ impl core::ops::Deref for DmiBar {
     }
 }
 
-/// RCBA (Root Complex Base Address) MMIO accessor (16 KiB).
 #[derive(Clone, Copy)]
 pub struct Rcba(fstart_core::mmio::MmioWindow);
 impl Rcba {
@@ -182,33 +159,15 @@ impl core::ops::Deref for Rcba {
     }
 }
 
-// ECAM PCI config access lives in the `fstart-ecam` crate.
-// Use `fstart_ecam::init()` then `EcamDevice::new(b,d,f).read32(reg)` etc.
-// Re-export for convenience.
-
-// ===================================================================
-// Host Bridge PCI config register offsets (bus 0, dev 0, func 0)
-// ===================================================================
-
-/// PCI config space registers for the host bridge (0:0.0).
 pub mod hostbridge {
-    /// EP base address register.
     pub const EPBAR: u16 = 0x40;
-    /// Memory Controller Hub base address register.
     pub const MCHBAR: u16 = 0x48;
-    /// GMCH Graphics Control.
     pub const GGC: u16 = 0x52;
-    /// Device Enable register.
     pub const DEVEN: u16 = 0x54;
-    /// PCIe base address register (PCIEXBAR / ECAM).
     pub const PCIEXBAR: u16 = 0x60;
-    /// DMI base address register.
     pub const DMIBAR: u16 = 0x68;
-    /// Power Management I/O BAR.
     pub const PMIOBAR: u16 = 0x78;
-    /// Default PM I/O base.
     pub const DEFAULT_PMIOBAR: u32 = 0x0000_0400;
-    /// Programmable Attribute Map registers (unlock BIOS shadow).
     pub const PAM0: u16 = 0x90;
     pub const PAM1: u16 = 0x91;
     pub const PAM2: u16 = 0x92;
@@ -216,41 +175,25 @@ pub mod hostbridge {
     pub const PAM4: u16 = 0x94;
     pub const PAM5: u16 = 0x95;
     pub const PAM6: u16 = 0x96;
-    /// System Management RAM Control.
     pub const SMRAM: u16 = 0x9d;
-    /// Top of Memory.
     pub const TOM: u16 = 0xa0;
-    /// Top of Upper Usable DRAM.
     pub const TOUUD: u16 = 0xa2;
-    /// Top of Low Usable DRAM.
     pub const TOLUD: u16 = 0xb0;
-    /// Scratchpad Data.
     pub const SKPAD: u16 = 0xdc;
-    /// Extended System Management RAM Control.
     pub const ESMRAMC: u16 = 0x9e;
-    /// Graphics Base of Stolen Memory.
     pub const GBSM: u16 = 0xa4;
-    /// Base of GTT Stolen Memory.
     pub const BGSM: u16 = 0xa8;
-    /// TSEG Memory Base.
     pub const TSEG: u16 = 0xac;
-    /// Capability ID.
     pub const CAPID0: u16 = 0xe0;
-    /// Default ECAM base address for Pineview (64 buses).
     pub const DEFAULT_ECAM_BASE: u32 = 0xE000_0000;
 }
 
-/// PCI config space registers for the IGD (0:2.0).
 pub mod igd {
     pub const GMADR: u16 = 0x18;
     pub const GTTADR: u16 = 0x1c;
     pub const BSM: u16 = 0x5c;
 }
 
-/// MCHBAR-relative MMIO register offsets.
-///
-/// Added to the MCHBAR base (typically `0xFED1_0000`) for MMIO access.
-/// Used primarily by the DDR2 raminit.
 pub mod mchbar {
     /// Register indexed by channel `z` (stride 0x100).
     #[inline]
@@ -273,7 +216,6 @@ pub mod mchbar {
         x * 0x400 + r + y * 4
     }
 
-    // ---- Ported from coreboot mchbar_regs.h ----
     pub const HTPACER: u32 = 0x10;
     pub const HPWRCTL1: u32 = 0x14;
     pub const HPWRCTL2: u32 = 0x18;
@@ -536,7 +478,6 @@ pub mod mchbar {
     pub const C0DQSODTRECORDX: u32 = 0x462;
     pub const XCOMPSDR0BNS: u32 = 0x4b0;
 
-    // Lane-indexed register bases (use with `ly()` helper).
     /// DLL Receive Control per lane: ly(0x540, lane)
     pub const C0DLLRCVCTLY_BASE: u32 = 0x540;
     /// RX Receive DLL per lane: ly(0x560, lane)
@@ -783,7 +724,6 @@ pub mod mchbar {
     pub const C0TXDQDQS5MISC: u32 = 0x2814;
     pub const C0TXDQDQS6MISC: u32 = 0x2818;
     pub const C0TXDQDQS7MISC: u32 = 0x281c;
-    // Additional missing registers.
     pub const HPET_BASE: u32 = 0xFED0_0000;
     pub const CSHRPDCTL5: u32 = 0x2c00;
     pub const CSHWRIOBONUSX: u32 = 0x2c02;

@@ -1,11 +1,3 @@
-//! An RO/A or RO/A/B flash: which copy of the firmware this boot runs.
-//!
-//! Every copy is the same reset image. The PSP starts RO's, which picks a
-//! slot ([`fstart_stage::slot::ro`]), decodes the slot's stage, copies it
-//! over itself and enters it. Without a bootable slot RO goes on as the
-//! recovery firmware. Offsets count from the slots' state, so neither the
-//! flash driver nor the slot code reaches the PSP's part of the flash.
-
 use crate::layout::Region;
 use crate::sp3::layout::{self, RESET, SLOT_HANDOFF, SLOT_TRAMPOLINE, SLOT_WORKSPACE};
 use fstart_amdfw_format::anchor::{ANCHOR_SIZE, FlashAnchor};
@@ -28,7 +20,6 @@ use zerocopy::IntoBytes;
 
 use super::{OrHalt, fail};
 
-/// The stage of a slot: this reset image, at the same address.
 const STAGE: StageContract = StageContract {
     load_addr: RESET.destination,
     capacity: RESET.size as u64,
@@ -41,11 +32,9 @@ const STAGE: StageContract = StageContract {
 const ANCHOR_AT: u64 = SLOT_HANDOFF.base + size_of::<ActiveSlotHandoff>() as u64;
 const _: () = assert!(ANCHOR_AT + ANCHOR_SIZE as u64 <= SLOT_HANDOFF.end());
 
-/// The slots of a flash, in the view RO and the stage share.
 #[derive(Clone, Copy)]
 pub(crate) struct Slots {
     pub layout: SlotLayout,
-    /// The flash from the slots' state up to RO's FFS.
     pub extent: Extent,
 }
 
@@ -80,7 +69,6 @@ impl Slots {
         })
     }
 
-    /// The slots through ROM2.
     fn window(&self) -> Region {
         Region::new(
             layout::ROM2.base + u64::from(self.extent.offset),
@@ -89,8 +77,6 @@ impl Slots {
     }
 }
 
-/// The anchor of this boot: this image's own, `None` without slots, or the
-/// one RO passed on.
 pub(crate) fn anchor(own: impl FnOnce() -> Option<FlashAnchor>) -> Option<FlashAnchor> {
     if psp_reset::slot_handoff().is_none() {
         return own();
@@ -103,9 +89,6 @@ pub(crate) fn anchor(own: impl FnOnce() -> Option<FlashAnchor>) -> Option<FlashA
     Some(anchor)
 }
 
-/// The region this boot runs from. RO does not return if a slot boots.
-/// `ro_ffs` is RO's FFS in the CPU view; `half` finds the booted flash half
-/// for RO, which writes the slots' state.
 pub(crate) fn resolve(
     slots: &Slots,
     anchor: &FlashAnchor,
@@ -248,8 +231,6 @@ pub(crate) fn resolve(
     }
 }
 
-/// The signed root of the slot this boot runs from, if it runs from one:
-/// the one RO authenticated.
 pub(crate) fn root(region: &BootRegion) -> Option<[u8; ROOT_SIZE]> {
     use fstart_stage::boot::{Digest, Sha256};
 

@@ -1,5 +1,3 @@
-//! DDR3 SPD transport over SMBus; decoding is `fstart_driver_spd::ddr3`.
-
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ddr3::SPD_SIZE_MAX_DDR3;
 

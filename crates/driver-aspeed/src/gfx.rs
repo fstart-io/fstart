@@ -22,9 +22,8 @@ use fstart_pci::{PCI_COMMAND_BITS, PciAddress, PciEcam, PciType0Config};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{RegisterLongName, register_bitfields};
 
-/// ASPEED's PCI vendor ID.
 pub const ASPEED_VENDOR_ID: u16 = 0x1a03;
-/// PCI device ID shared by the AST VGA family.
+/// Shared by the AST VGA family.
 pub const AST_VGA_DEVICE_ID: u16 = 0x2000;
 
 const WIDTH: u32 = 1024;
@@ -92,7 +91,6 @@ pub enum Error {
 }
 
 impl Error {
-    /// Short human-readable description for boot logs.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Device => "unsupported device",
@@ -102,14 +100,12 @@ impl Error {
     }
 }
 
-/// Why [`find_ast2600`] did not return a unique onboard endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindError {
     NotFound,
     Ambiguous,
 }
 
-/// Locate the first enumerated ASPEED VGA endpoint on `pci`.
 pub fn find_device(pci: &PciEcam) -> Option<PciAddress> {
     pci.devices().find(|&address| {
         pci.device(address).is_some_and(|device| {
@@ -118,7 +114,6 @@ pub fn find_device(pci: &PciEcam) -> Option<PciAddress> {
     })
 }
 
-/// Locate the unique AST2600 VGA endpoint on `pci`.
 pub fn find_ast2600(pci: &PciEcam) -> Result<PciAddress, FindError> {
     let mut candidates = pci.devices().filter(|&address| {
         pci.device(address).is_some_and(|device| {

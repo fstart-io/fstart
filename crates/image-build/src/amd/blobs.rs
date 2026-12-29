@@ -1,19 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The AMD firmware an image is packed from, as two Cargo.toml tables:
-//!
-//! - the SoC's ([`SocBlobs`], `[package.metadata.fstart.amd.<soc>]` of the
-//!   platform crate): the PSP partition's geometry and settings, and which
-//!   file of a blob directory each PSP and BIOS directory entry (in which
-//!   levels of a two-level partition), microcode patch and video BIOS is;
-//! - the board's ([`BoardBlobs`], `[package.metadata.fstart.amd]` of the
-//!   board crate): its SoC, its APCB instances and whether its PSP needs
-//!   fstart's PSP application.
-//!
-//! [`resolve`] turns both and a blob directory into the files an image is
-//! packed from. [`extract`] fills a blob directory from a vendor flash image:
-//! directory entries by their type, microcode patches and video BIOSes by
-//! what they are, wherever the image keeps them, and the image itself for
-//! a SoC whose PSP firmware is kept as the vendor has it.
+//! Cargo.toml AMD blob tables (`SocBlobs`/`BoardBlobs`), resolver, and donor extractor.
 use super::{
     Key,
     assembly::{ApcbFiles, FileBlob, Fixed, FixedEntry, PspFiles},

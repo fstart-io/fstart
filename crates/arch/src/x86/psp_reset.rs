@@ -1,22 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The shared AMD PSP-copied reset entry (`asm/amd_psp_reset.S`), built
-//! with the `amd-psp-reset` feature, and its AP side. The image's linker
-//! script gives the entry its write-back window and page-table count
-//! (`_amd_reset_cache_base`, `_amd_reset_cache_mask`, `_amd_reset_pdpts`),
-//! so one entry serves every AMD SoC's layout.
-//!
-//! The SMU releases the APs into the reset vector the BSP came through.
-//! They park there until the MP code arms a route to the SIPI trampoline,
-//! then use the same trampoline as for later INIT-SIPI wakeups:
-//!
-//! ```ignore
-//! let route = ApRoute::to(mp::AP_BOOTSTRAP_ADDRESS)?;
-//! mp::mp_init_with_launcher(&config, &mut |aps| {
-//!     set_ap_route(route); // the trampoline is installed by now
-//!     smu_release_threads(aps)
-//! })?;
-//! set_ap_route(ApRoute::PARK);
-//! ```
+//! Shared AMD PSP-copied reset entry (`asm/amd_psp_reset.S`) and AP routing.
 
 /// A real-mode far pointer (`m16:16`) APs at the reset vector jump through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

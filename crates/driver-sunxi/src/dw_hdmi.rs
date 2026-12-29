@@ -1,14 +1,7 @@
-//! Synopsys DesignWare HDMI transmitter (DW-HDMI) core driver.
-//!
-//! Hardware-neutral across Allwinner H3/H5/A64 (byte-spaced, scrambled until
-//! unlocked by the PHY), H6/D1 (byte-spaced, unscrambled), and other SoCs
-//! (32-bit spaced via `reg_shift = 2`).
-//!
-//! Reference: U-Boot `drivers/video/dw_hdmi.c`.
+//! Synopsys DesignWare HDMI transmitter (DW-HDMI) core driver (U-Boot `dw_hdmi.c`).
 
 use fstart_core::mmio::{read8, read32, write8, write32};
 
-/// Video mode timing used across DE2, TCON, and DW-HDMI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayTiming {
     pub pixel_clock_hz: u32,
@@ -173,7 +166,6 @@ fn edid_ext_has_hdmi(ext: &[u8; 128]) -> bool {
     false
 }
 
-/// DW-HDMI register offsets.
 mod reg {
     pub const IH_I2CM_STAT0: usize = 0x0105;
     pub const IH_I2CMPHY_STAT0: usize = 0x0108;
@@ -247,7 +239,6 @@ mod reg {
     pub const I2CM_SS_SCL_LCNT_0: usize = 0x7E0E;
 }
 
-/// Synopsys DesignWare HDMI controller handle.
 pub struct DwHdmi {
     pub base: usize,
     /// Address shift (`0` for 8-bit registers, `2` for 32-bit spaced).
@@ -300,16 +291,13 @@ impl DwHdmi {
         self.write(offset, cur | (val & mask));
     }
 
-    /// Mute top-level interrupts and enable DDC I2C master status bits.
     pub fn init(&self) {
-        // Mute wakeup + all interrupts.
+        // Mute wakeup + all interrupts; unmask I2C master done and NACK/arb IRQs.
         self.write(reg::IH_MUTE, 0x03);
-        // Enable I2C master done IRQ and NACK/arbitration error IRQ.
         self.write(reg::I2CM_INT, !0x04);
         self.write(reg::I2CM_CTLINT, !0x44);
     }
 
-    /// Poll `HDMI_PHY_STAT0.HPD` for up to `timeout_ms` milliseconds.
     pub fn detect_hpd(&self, timeout_ms: u32) -> bool {
         let iters = timeout_ms.saturating_mul(10);
         for _ in 0..=iters {
@@ -321,7 +309,6 @@ impl DwHdmi {
         false
     }
 
-    /// Read a 128-byte EDID block over the DW-HDMI DDC I2C master.
     pub fn read_edid_block(&self, block: u8, buf: &mut [u8; 128]) -> bool {
         let shift = (block % 2) * 0x80;
 
@@ -364,7 +351,6 @@ impl DwHdmi {
         false
     }
 
-    /// Read EDID blocks 0 (and 1 if present) and return the preferred timing.
     pub fn read_edid_timing(
         &self,
         max_width: u16,

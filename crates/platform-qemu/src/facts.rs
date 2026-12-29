@@ -1,7 +1,3 @@
-//! Host-clean selection of supported QEMU machines.
-//! Flash mapping and all normal image reservations are machine invariants owned
-//! by the platform. Runtime geometry remains the validated linked descriptor.
-
 #[derive(Debug, Clone, Copy)]
 pub enum VirtMachine {
     Riscv64,
