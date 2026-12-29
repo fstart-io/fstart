@@ -7,6 +7,8 @@ extern crate ufmt;
 pub mod ast2400;
 #[cfg(all(feature = "stage", feature = "ast2500", target_arch = "arm"))]
 pub mod ast2500;
+#[cfg(all(feature = "stage", feature = "ast2600", target_arch = "arm"))]
+pub mod ast2600;
 pub mod facts;
 #[cfg(all(feature = "stage", feature = "flash-console", target_arch = "arm"))]
 mod flash_console;
@@ -16,7 +18,7 @@ pub mod host;
 pub mod layout;
 #[cfg(all(
     feature = "stage",
-    any(feature = "ast2400", feature = "ast2500"),
+    any(feature = "ast2400", feature = "ast2500", feature = "ast2600"),
     target_arch = "arm"
 ))]
 mod stage;

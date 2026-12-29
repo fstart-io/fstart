@@ -1,4 +1,4 @@
-/* The AST2500 main stage must load this ELF into DRAM and jump to it.
+/* The main stage of an ASPEED BMC must load this ELF into DRAM and jump to it.
  * UART5 is already configured by the board. */
 .syntax unified
 .arm
@@ -16,4 +16,4 @@ _start:
     b 1b
 3:  b 3b
 message:
-    .asciz "MJ11: ELF entered in DRAM\r\n"
+    .asciz "BMC: ELF entered in DRAM\r\n"

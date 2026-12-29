@@ -1,4 +1,4 @@
-//! The head of an AST2400/AST2500 SPI boot image.
+//! The head of an ASPEED SPI boot image.
 //!
 //! The ARM core executes FMC CE0 flash in place from address 0, so the image
 //! opens with the ARM vector table and its handler addresses.
@@ -7,8 +7,8 @@
 //! the SoC also scans the first 8 KiB of the flash for a strap block before
 //! releasing the CPU and replays its register writes. [`spi_head!`] with a
 //! list of writes places that block right after the vectors, at offset
-//! 0x40. The AST2400 has no such fetch: its straps come from pins only, so
-//! its head is the vectors alone (`spi_head!()`).
+//! 0x40. The AST2400 and AST2600 have no such fetch, so their head is the
+//! vectors alone (`spi_head!()`).
 
 /// One register write the AST2500 replays from flash before the CPU starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -108,28 +108,14 @@ pub fn wait_for_interrupt() {
     }
 }
 
-/// A first-level translation table: one descriptor per 1 MiB section.
-#[repr(C, align(16384))]
-pub struct TranslationTable([u32; 4096]);
+pub use crate::arm_sections::TranslationTable;
 
-impl TranslationTable {
-    pub const fn new() -> Self {
-        Self([0; 4096])
-    }
-}
-
-impl Default for TranslationTable {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Section descriptor in the ARMv5 format, which the ARM1176 also reads
-/// with its extended format off: full access in domain 0, bit 4 set as the
-/// ARM926 requires. Without C and B the section is uncached, unbuffered.
-const SECTION: u32 = 0b11 << 10 | 1 << 4 | 0b10;
+/// Descriptor bit 4, which the ARM926 wants set. The ARM1176 reads the same
+/// format with its extended format off. Without C and B the section is
+/// uncached, unbuffered.
+const UNCACHED: u32 = 1 << 4;
 /// C without B: cached write-through.
-const WRITE_THROUGH: u32 = 1 << 3;
+const WRITE_THROUGH: u32 = UNCACHED | 1 << 3;
 
 /// Map the address space flat in 1 MiB sections and turn on the MMU and the
 /// D-cache. Sections wholly inside a `cached` range (start, size) are
@@ -144,18 +130,7 @@ const WRITE_THROUGH: u32 = 1 << 3;
 /// The `cached` ranges are memory without read side effects that nothing
 /// but this CPU writes while the D-cache is on.
 pub unsafe fn enable_dcache(table: &'static mut TranslationTable, cached: &[(u64, u64)]) {
-    const MIB: u64 = 1 << 20;
-    for (section, entry) in (0u64..).zip(table.0.iter_mut()) {
-        let start = section * MIB;
-        let wholly = |&(base, size): &(u64, u64)| base <= start && start + MIB <= base + size;
-        *entry = start as u32
-            | SECTION
-            | if cached.iter().any(wholly) {
-                WRITE_THROUGH
-            } else {
-                0
-            };
-    }
+    let table = table.map_flat(cached, WRITE_THROUGH, UNCACHED);
     // SAFETY: the table is written to memory (D-cache off) and maps every
     // address to itself, so execution continues where it is. CP15: drain
     // the write buffer, invalidate the D-cache and TLBs, domain 0 client,
@@ -174,7 +149,7 @@ pub unsafe fn enable_dcache(table: &'static mut TranslationTable, cached: &[(u64
             "mcr p15, 0, {ctrl}, c1, c0, 0",
             zero = in(reg) 0u32,
             client = in(reg) 1u32,
-            table = in(reg) table.0.as_ptr(),
+            table = in(reg) table,
             ctrl = out(reg) _,
             options(nostack, preserves_flags)
         );

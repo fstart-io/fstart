@@ -15,8 +15,8 @@ pub enum AspeedSoc {
     /// AST2500: ARM1176JZF-S with DDR3/DDR4, host graphics and a ColdFire
     /// coprocessor.
     Ast2500,
-    /// AST2600: dual Cortex-A7 with a Cortex-M3 coprocessor, booted by its
-    /// ROM. Not supported yet: plans for it fail.
+    /// AST2600: dual Cortex-A7 with DDR4, host graphics and a Cortex-M3
+    /// coprocessor. Without secure boot it executes the flash like the others.
     Ast2600,
 }
 

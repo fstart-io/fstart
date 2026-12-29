@@ -3,8 +3,10 @@ use crate::layout::{
     PAYLOAD_COMPRESSION, TIMESTAMPS_SIZE,
 };
 use aspeed_hal::fmc;
-use aspeed_pac as pac;
-use fstart_arch::armv5te::TranslationTable;
+#[cfg(feature = "armv5te")]
+use fstart_arch::armv5te as cpu;
+#[cfg(feature = "armv7")]
+use fstart_arch::armv7 as cpu;
 use fstart_core::ffs::Compression;
 use fstart_core::handoff::HANDOFF_MAX_SIZE;
 use fstart_core::services::boot_media::MemoryMapped;
@@ -17,6 +19,7 @@ use fstart_stage::boot::{Measurement, MemoryPolicy, MemoryWindow, codec, load_bo
 use fstart_timestamp::{Counter, id};
 
 /// SCU00 protection key.
+#[cfg(not(feature = "ast2600"))]
 pub(crate) const SCU_UNLOCK_KEY: u32 = 0x1688_A8A8;
 
 const MEMTEST_STEP: usize = 64 << 20;
@@ -43,30 +46,71 @@ pub(crate) fn fail(soc: &Soc, reason: &str) -> ! {
     fstart_arch::halt()
 }
 
-/// Timer 4 (index 3 of the per-timer registers) counts the boot timestamps
-/// from the bootblock to the payload jump, free-running at 1 MHz. Timers 1
-/// and 2 are the payload's; the delays use timer 3.
-const TIMESTAMP_TIMER: usize = 3;
+/// Timer 4 counts the boot timestamps from the bootblock to the payload
+/// jump, free-running down from `u32::MAX` at 1 MHz. Timers 1 and 2 are the
+/// payload's; the delays use timer 3.
+#[cfg(not(feature = "ast2600"))]
+mod timer4 {
+    use aspeed_pac as pac;
 
-static TIMESTAMP_COUNTER: Counter = Counter {
-    read: || u64::from(u32::MAX - pac::TIMER.STATUS(TIMESTAMP_TIMER).read().VALUE()),
-    hz: 1_000_000,
-    stop: || {
+    /// Index in the per-timer registers.
+    const T4: usize = 3;
+
+    pub fn count() -> u32 {
+        pac::TIMER.STATUS(T4).read().VALUE()
+    }
+
+    pub fn start() {
+        pac::TIMER.RELOAD(T4).write(|w| w.set_VALUE(u32::MAX));
+        pac::TIMER.CTRL().modify(|w| {
+            w.set_T4_EN(true);
+            w.set_T4_CLK_SEL(true);
+        });
+    }
+
+    pub fn stop() {
         pac::TIMER.CTRL().modify(|w| {
             w.set_T4_EN(false);
             w.set_T4_CLK_SEL(false);
-        })
-    },
+        });
+    }
+}
+
+/// As above; the AST2600 has one register to set control bits and one to
+/// clear them.
+#[cfg(feature = "ast2600")]
+mod timer4 {
+    use aspeed_pac as pac;
+    use pac::timer_ast2600_v1::TIMER_VALUE32;
+
+    pub fn count() -> u32 {
+        pac::TIMER.T4_STATUS().read().0
+    }
+
+    pub fn start() {
+        pac::TIMER.T4_RELOAD().write_value(TIMER_VALUE32(u32::MAX));
+        pac::TIMER.CTRL().write(|w| {
+            w.set_T4_EN(true);
+            w.set_T4_CLK_SEL(true);
+        });
+    }
+
+    pub fn stop() {
+        pac::TIMER.CTRL_CLR().write(|w| {
+            w.set_T4_EN(true);
+            w.set_T4_CLK_SEL(true);
+        });
+    }
+}
+
+static TIMESTAMP_COUNTER: Counter = Counter {
+    read: || u64::from(u32::MAX - timer4::count()),
+    hz: 1_000_000,
+    stop: timer4::stop,
 };
 
 pub(crate) fn start_timestamps(soc: &Soc) {
-    pac::TIMER
-        .RELOAD(TIMESTAMP_TIMER)
-        .write(|w| w.set_VALUE(u32::MAX));
-    pac::TIMER.CTRL().modify(|w| {
-        w.set_T4_EN(true);
-        w.set_T4_CLK_SEL(true);
-    });
+    timer4::start();
     fstart_timestamp::set_counter(&TIMESTAMP_COUNTER);
     // SAFETY: the table span at the end of SRAM is outside the bootblock's
     // data, heap and stack, and 8-byte aligned.
@@ -158,7 +202,9 @@ pub(crate) fn enter_main_stage(soc: &Soc, usable: u64) -> ! {
     }
     fstart_log::info!("{}: entering the main stage at {}", soc.name, Hex(entry));
     fstart_log::flush();
-    fstart_arch::armv5te::jump_to_with_handoff(entry, l.handoff_addr as usize)
+    #[cfg(feature = "armv7")]
+    cpu::disable_dcache();
+    cpu::jump_to_with_handoff(entry, l.handoff_addr as usize)
 }
 
 fn load_main(l: &Layout, usable: u64) -> Result<u64, &'static str> {
@@ -214,6 +260,15 @@ pub(crate) fn main_stage(
     timestamps: bool,
 ) -> ! {
     let l = soc.layout;
+    // The payload copy and its hash would wait on every DRAM and flash
+    // access otherwise. The payload lies below this stage.
+    enable_dcache(&[
+        (
+            l.dram_base,
+            l.main_stage_base + l.main_stage_size - l.dram_base,
+        ),
+        (FLASH_ALIAS, FIRMWARE_WINDOW_SIZE),
+    ]);
     if timestamps {
         fstart_timestamp::set_counter(&TIMESTAMP_COUNTER);
         // SAFETY: the bootblock started the table there; nothing else uses
@@ -231,7 +286,6 @@ pub(crate) fn main_stage(
         fail(soc, "no handoff");
     };
     let dram_size = handoff.dram_size.get();
-    enable_dcache(l, dram_size);
     // SAFETY: single-threaded stage entry; the capacity is CE0's firmware
     // window, not taken from the locator.
     if unsafe { fstart_stage::anchor::install_locator(handoff.locator, FIRMWARE_WINDOW_SIZE) }
@@ -283,22 +337,15 @@ pub(crate) fn main_stage(
     fstart_payload::boot(Handoff::new(description, Placement::default()))
 }
 
-/// Cache DRAM and CE0's firmware window from here to the payload jump: the
-/// payload copy and its hash otherwise wait on every DRAM and flash access.
-fn enable_dcache(l: &Layout, dram_size: u64) {
-    static mut TRANSLATION: TranslationTable = TranslationTable::new();
+/// Cache `ranges` (start, size) until the stage is left. Called once per
+/// stage. Before it, the AST2600 must not use atomic read-modify-writes: they
+/// need cached memory if the bus has no exclusive monitor.
+pub(crate) fn enable_dcache(ranges: &[(u64, u64)]) {
+    static mut TRANSLATION: cpu::TranslationTable = cpu::TranslationTable::new();
     let table = &raw mut TRANSLATION;
-    // SAFETY: the main stage enters once and takes the table only here.
+    // SAFETY: a stage enters once and takes the table only here.
     let table = unsafe { &mut *table };
-    // SAFETY: usable DRAM and the flash window are plain memory; nothing
-    // does DMA into them before the payload.
-    unsafe {
-        fstart_arch::armv5te::enable_dcache(
-            table,
-            &[
-                (l.dram_base, dram_size),
-                (FLASH_ALIAS, FIRMWARE_WINDOW_SIZE),
-            ],
-        )
-    };
+    // SAFETY: the callers name plain memory, with the running code in it;
+    // nothing does DMA into it before the payload. The D-cache was off.
+    unsafe { cpu::enable_dcache(table, ranges) };
 }

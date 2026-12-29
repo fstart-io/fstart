@@ -930,6 +930,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-asus-kommando"
+version = "0.1.0"
+dependencies = [
+ "fstart-core",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-aspeed",
+]
+
+[[package]]
 name = "fstart-board-asus-p5gc-mx"
 version = "0.1.0"
 dependencies = [
