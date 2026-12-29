@@ -15,6 +15,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fstart-amdfw-format = { path = "../crates/amdfw-format" }
+fstart-boot = { path = "../crates/boot", features = ["fit"] }
 fstart-core = { path = "../crates/core" }
 fstart-driver-amd = { path = "../crates/driver-amd", features = ["smbios"] }
 fstart-fdt = { path = "../crates/fdt" }
@@ -62,6 +63,13 @@ bench = false
 [[bin]]
 name = "fdt_patch"
 path = "fuzz_targets/fdt_patch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fit_image"
+path = "fuzz_targets/fit_image.rs"
 test = false
 doc = false
 bench = false

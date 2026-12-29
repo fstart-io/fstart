@@ -11,10 +11,13 @@
 
 # FIT build artifacts (kernel images, initramfs, compiled .itb)
 *.itb
+!crates/boot/tests/fixtures/*.itb
+!fuzz/seeds/fit_image/*.itb
 *.cpio
 
 # Board test artifacts (DTBs, kernel images, symlinks, disk images)
 *.dtb
+!crates/fdt/tests/fixtures/*.dtb
 *.img
 *.iso
 *.qcow2
