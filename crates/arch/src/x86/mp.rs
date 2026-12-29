@@ -167,8 +167,9 @@ pub trait CpuDriver: Send + Sync {
 
     /// Called on *every* logical CPU before [`Self::init_cpu`].
     ///
-    /// Implement vendor-specific microcode loading here. Generic MP code does
-    /// not know Intel, AMD, or any update format.
+    /// Implement vendor-specific microcode loading here, or read-only
+    /// verification for drivers that load via [`Self::sipi_microcode`].
+    /// Generic MP code does not know Intel, AMD, or any update format.
     fn update_microcode(&self) {}
 
     /// Called on *every* logical CPU after AP bringup.
@@ -195,6 +196,17 @@ pub trait CpuDriver: Send + Sync {
         None
     }
 
+    /// Prepared microcode patch for the SIPI trampoline, loaded on each AP
+    /// before MTRR replay and before enabling caching.
+    ///
+    /// Generic MP code does not parse vendor update formats: drivers select and
+    /// prepare the patch inside this hook (updating the BSP first if needed,
+    /// before [`Self::sipi_msrs`] snapshots the final MTRRs). Called only on
+    /// Intel CPUs.
+    fn sipi_microcode(&self) -> Option<SipiMicrocode<'_>> {
+        None
+    }
+
     /// BSP-only: called after all CPUs are initialized and APs are parked.
     fn post_mp_init(&self) {}
 
@@ -210,6 +222,42 @@ pub trait CpuDriver: Send + Sync {
     fn matches(&self, identity: CpuIdentity) -> bool {
         self.id_table().iter().any(|id| id.matches(identity))
     }
+}
+
+/// Validated microcode payload prepared for the `.code32` SIPI trampoline.
+///
+/// The payload is non-empty, 16-byte aligned, starts above zero, and lies
+/// entirely below 4 GiB so the trampoline can pass its address to
+/// `IA32_BIOS_UPDT_TRIG` without paging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SipiMicrocode<'a> {
+    data: &'a [u8],
+    revision: u32,
+}
+
+impl<'a> SipiMicrocode<'a> {
+    /// Validate a borrowed microcode payload for the `.code32` SIPI trampoline.
+    pub fn new(data: &'a [u8], revision: u32) -> Option<Self> {
+        let start = data.as_ptr() as usize;
+        if data.is_empty() || start == 0 || start & 15 != 0 {
+            return None;
+        }
+        let end = start.checked_add(data.len())?;
+        u32::try_from(start).ok()?;
+        u32::try_from(end.checked_sub(1)?).ok()?;
+        Some(Self { data, revision })
+    }
+
+    fn address(self) -> u32 {
+        self.data.as_ptr() as usize as u32
+    }
+}
+
+#[cfg(any(feature = "alloc", test))]
+struct SipiReplay<'a> {
+    msrs: &'a [crate::x86::mtrr::MsrEntry],
+    unlock: Option<SipiUnlock>,
+    microcode: Option<SipiMicrocode<'a>>,
 }
 
 /// Bits of an MSR that make others of [`CpuDriver::sipi_msrs`] writable: the
@@ -771,11 +819,10 @@ pub fn package_of(apic_id: u32) -> u32 {
 fn start_aps(
     max_aps: u16,
     lapic: &Lapic,
-    msrs: &[crate::x86::mtrr::MsrEntry],
-    unlock: Option<SipiUnlock>,
+    replay: &SipiReplay<'_>,
     launch: Option<&mut dyn FnMut(u16) -> Result<(), u32>>,
 ) -> Result<u16, MpError> {
-    install_sipi_trampoline(max_aps, lapic, msrs, unlock)?;
+    install_sipi_trampoline(max_aps, lapic, replay)?;
 
     if let Some(launch) = launch {
         fstart_log::info!("mp: platform release of {} AP(s)", max_aps);
@@ -930,15 +977,28 @@ fn mp_init_inner(
 
     // The BSP solution is complete before any AP starts. Model drivers must
     // not recalculate MTRRs; SIPI replays the exact BSP MSRs before caching.
+    let identity = CpuIdentity::current();
     let driver = config
         .cpu_drivers
         .iter()
-        .find(|driver| driver.matches(CpuIdentity::current()));
+        .find(|driver| driver.matches(identity));
+    // Run before `sipi_msrs()` so an Intel BSP that needs an update applies it
+    // under `with_mtrrs_disabled` before the final MTRRs are snapshotted.
+    let microcode = if identity.vendor == CpuVendor::Intel {
+        driver.and_then(|driver| driver.sipi_microcode())
+    } else {
+        None
+    };
     let msrs = match driver {
         Some(driver) => driver.sipi_msrs()?,
         None => default_sipi_msrs()?,
     };
     let unlock = driver.and_then(|driver| driver.sipi_unlock());
+    let replay = SipiReplay {
+        msrs: &msrs,
+        unlock,
+        microcode,
+    };
 
     // Pre-MP CPU-driver hooks (BSP only).
     pre_mp_cpu_drivers(config.cpu_drivers);
@@ -947,7 +1007,7 @@ fn mp_init_inner(
     // withdrawn before returning on every path.
     DEFER_MODEL_INIT.store(setup.is_some(), Ordering::Relaxed);
     publish_config(config);
-    let flown = fly(config, max_aps, &lapic, &msrs, unlock, launch);
+    let flown = fly(config, max_aps, &lapic, &replay, launch);
     clear_mp_globals();
     let final_count = flown?;
 
@@ -997,8 +1057,7 @@ fn fly(
     _config: &MpConfig<'_>,
     max_aps: u16,
     lapic: &Lapic,
-    msrs: &[crate::x86::mtrr::MsrEntry],
-    unlock: Option<SipiUnlock>,
+    replay: &SipiReplay<'_>,
     launch: Option<&mut dyn FnMut(u16) -> Result<(), u32>>,
 ) -> Result<u16, MpError> {
     CPU_INIT_ERRORS.store(0, Ordering::Release);
@@ -1015,7 +1074,7 @@ fn fly(
     let final_count = if max_aps == 0 {
         0
     } else {
-        start_aps(max_aps, lapic, msrs, unlock, launch)?
+        start_aps(max_aps, lapic, replay, launch)?
     };
     // Mailboxes and SMM destinations use the observed LAPIC IDs. Reject
     // truncation/collisions before opening any flight-plan barrier.
@@ -1114,25 +1173,31 @@ fn patch_msr_table(page: &mut [u8], msrs: &[crate::x86::mtrr::MsrEntry]) -> Resu
     Ok(())
 }
 
-fn patch_sipi_unlock(page: &mut [u8], unlock: Option<SipiUnlock>) -> Result<(), MpError> {
-    let unlock = unlock.unwrap_or_default();
-    let fields = [
-        (sipi_blob::UNLOCK_MSR_OFFSET, unlock.msr),
-        (sipi_blob::UNLOCK_BITS_OFFSET, unlock.bits),
-        (sipi_blob::POST_SET_OFFSET, unlock.post_set),
-        (sipi_blob::POST_TEST_OFFSET, unlock.post_test),
-        (sipi_blob::POST_THEN_OFFSET, unlock.post_then),
-    ];
+fn patch_u32_fields(page: &mut [u8], fields: &[(usize, u32)]) -> Result<(), MpError> {
     if fields
         .iter()
         .any(|(offset, _)| offset.checked_add(4).is_none_or(|end| end > page.len()))
     {
         return Err(MpError::TrampolinePlacementFailed);
     }
-    for (offset, value) in fields {
+    for &(offset, value) in fields {
         page[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
     Ok(())
+}
+
+fn patch_sipi_unlock(page: &mut [u8], unlock: Option<SipiUnlock>) -> Result<(), MpError> {
+    let unlock = unlock.unwrap_or_default();
+    patch_u32_fields(
+        page,
+        &[
+            (sipi_blob::UNLOCK_MSR_OFFSET, unlock.msr),
+            (sipi_blob::UNLOCK_BITS_OFFSET, unlock.bits),
+            (sipi_blob::POST_SET_OFFSET, unlock.post_set),
+            (sipi_blob::POST_TEST_OFFSET, unlock.post_test),
+            (sipi_blob::POST_THEN_OFFSET, unlock.post_then),
+        ],
+    )
 }
 
 /// Independent volatile readback: a chipset may drop low-memory writes
@@ -1154,12 +1219,22 @@ unsafe fn verify_sipi_page(base: *const u8, expected: &[u8]) -> Result<(), MpErr
     Ok(())
 }
 
+fn patch_sipi_ucode(page: &mut [u8], ucode: Option<SipiMicrocode<'_>>) -> Result<(), MpError> {
+    let (ptr, rev) = ucode.map_or((0, 0), |patch| (patch.address(), patch.revision));
+    patch_u32_fields(
+        page,
+        &[
+            (sipi_blob::UCODE_PTR_OFFSET, ptr),
+            (sipi_blob::UCODE_REV_OFFSET, rev),
+        ],
+    )
+}
+
 #[cfg(any(feature = "alloc", test))]
 fn install_sipi_trampoline(
     max_aps: u16,
     _lapic: &Lapic,
-    msrs: &[crate::x86::mtrr::MsrEntry],
-    unlock: Option<SipiUnlock>,
+    replay: &SipiReplay<'_>,
 ) -> Result<(), MpError> {
     let stacks_len = AP_STACKS_LEN.load(Ordering::Acquire);
     let stack_ptr = AP_STACKS_PTR.load(Ordering::Acquire);
@@ -1190,14 +1265,26 @@ fn install_sipi_trampoline(
         patch_u32(patch, sipi_blob::AP_LIMIT_OFFSET, u32::from(max_aps));
         patch_u32(patch, sipi_blob::AP_COUNTER_OFFSET, 0);
     }
-    patch_sipi_unlock(expected, unlock)?;
-    patch_msr_table(expected, msrs)?;
+    patch_sipi_unlock(expected, replay.unlock)?;
+    patch_sipi_ucode(expected, replay.microcode)?;
+    patch_msr_table(expected, replay.msrs)?;
     // SAFETY: as above; INIT leaves AP caches disabled, so write back the
-    // complete copy and verify it before allowing the launcher to run.
+    // microcode payload (if any) and the complete trampoline page and verify
+    // the copy before allowing the launcher to run.
     unsafe {
+        if let Some(patch) = replay.microcode {
+            crate::x86::writeback_cache_range(patch.data.as_ptr(), patch.data.len());
+        }
         core::ptr::copy_nonoverlapping(expected.as_ptr(), dst, expected.len());
         crate::x86::writeback_cache_range(dst, expected.len());
         verify_sipi_page(dst, expected)?;
+    }
+    if let Some(patch) = replay.microcode {
+        fstart_log::info!(
+            "mp: SIPI microcode rev={:#x} at {:#x}",
+            patch.revision,
+            patch.address()
+        );
     }
 
     // Diagnostic: the AP's first fetch depends entirely on this page and the
@@ -1212,7 +1299,7 @@ fn install_sipi_trampoline(
     fstart_log::info!("mp: tramp[8]={:#010x} [12]={:#010x}", words[2], words[3]);
     fstart_log::info!(
         "mp: mirroring {} BSP cache-policy MSRs before AP cache enable",
-        msrs.len()
+        replay.msrs.len()
     );
     fstart_log::info!("mp: patch cr3={:#x}", read_cr3());
     fstart_log::info!("mp: patch entry={:#x} base={:#x}", entry, stack_base);

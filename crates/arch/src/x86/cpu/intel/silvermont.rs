@@ -181,16 +181,17 @@ impl CpuDriver for SilvermontCpuDriver {
         SILVERMONT_IDS
     }
 
+    fn sipi_microcode(&self) -> Option<crate::x86::mp::SipiMicrocode<'_>> {
+        let blob = self.microcode?;
+        // SAFETY: Silvermont is Intel, MP invokes this hook BSP-only in RAM
+        // before AP startup and MTRR snapshotting, and the firmware blob stays
+        // mapped throughout MP init.
+        unsafe { crate::x86::cpu::intel::microcode::prepare_bsp_and_sipi(blob) }
+    }
+
     fn update_microcode(&self) {
         if let Some(blob) = self.microcode {
-            let cpu = crate::x86::mp::current_cpu_index();
-            let before = crate::x86::cpu::intel::microcode::current_revision();
-            fstart_log::info!("microcode: cpu{} before rev={:#x}", cpu, before);
-            // SAFETY: the blob is firmware-image-backed and stays mapped
-            // throughout MP init.
-            unsafe { crate::x86::cpu::intel::microcode::update_current_cpu_logged(blob) };
-            let after = crate::x86::cpu::intel::microcode::current_revision();
-            fstart_log::info!("microcode: cpu{} after rev={:#x}", cpu, after);
+            crate::x86::cpu::intel::microcode::verify_current_cpu_logged(blob);
         }
     }
 
