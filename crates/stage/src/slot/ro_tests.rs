@@ -7,19 +7,16 @@ use crate::boot::{LoadError, MemoryPolicy, MemoryWindow};
 use crate::root::SliceBootMedia;
 use fstart_core::ffs::trust::TrustBlock;
 use fstart_core::services::{BootMedia, FlashRegion, ServiceError};
-use fstart_driver_tpm::tpm20::nv_attr;
-use fstart_driver_tpm::{Error as TpmError, Transport};
 use fstart_ffs::root::{BootstrapDescriptor, ROOT_SIZE};
 use fstart_ffs::slot_state::{
     DEFAULT_TRIAL_ATTEMPTS, ERASED_BYTE, Phase, RECORDS_PER_SECTOR, SECTOR_SIZE, ScanStatus, Slot,
-    SlotExtent, SlotLayout, begin_install, commit_trial, confirm_trial_and_sync, esrt_status,
+    SlotExtent, SlotLayout, begin_install, commit_trial, confirm_trial, esrt_status,
     program_record_verified, scan_journal,
 };
 use p384::ecdsa::SigningKey;
 use std::vec;
 use std::vec::Vec;
 
-const NV_INDEX: u32 = tpm20::ROLLBACK_NV_INDEX;
 const FAMILY: [u8; 16] = *b"POWER-CUT-TEST-1";
 const WINDOW: MemoryWindow = MemoryWindow {
     start: 0x0100_0000,
@@ -139,146 +136,6 @@ impl BootMedia for Media {
     }
 }
 
-/// A TPM 2.0 holding the platform rollback-floor NV index, answering the
-/// commands RO sends. NV survives reboots; the write lock and startup do
-/// not.
-#[derive(Default)]
-struct MockTpm {
-    defined: bool,
-    written: bool,
-    locked: bool,
-    started: bool,
-    floor: u64,
-    /// Every value ever written, to check the floor never decreases.
-    writes: Vec<u64>,
-}
-
-impl MockTpm {
-    fn reboot(&mut self) {
-        self.locked = false;
-        self.started = false;
-    }
-}
-
-fn be16(b: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes([b[at], b[at + 1]])
-}
-
-fn be32(b: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
-}
-
-impl Transport for MockTpm {
-    fn transmit(&mut self, command: &[u8], response: &mut [u8]) -> Result<usize, TpmError> {
-        const ST_NO_SESSIONS: u16 = 0x8001;
-        const ST_SESSIONS: u16 = 0x8002;
-        // Empty password session response: nonce, attributes, hmac.
-        const SESSION: [u8; 5] = [0, 0, 1, 0, 0];
-        let code = be32(command, 6);
-        let mut body: Vec<u8> = Vec::new();
-        let mut tag = ST_NO_SESSIONS;
-        // Parameters after the two handles and the authorization area.
-        let params = || 22 + be32(command, 18) as usize;
-        let rc: u32 = match code {
-            0x144 => {
-                let rc = if self.started { 0x100 } else { 0 };
-                self.started = true;
-                rc
-            }
-            0x143 => 0,
-            0x169 => {
-                assert_eq!(be32(command, 10), NV_INDEX);
-                if !self.defined {
-                    0x18B
-                } else {
-                    let mut attributes = nv_attr::ROLLBACK_FLOOR;
-                    if self.written {
-                        attributes |= nv_attr::WRITTEN;
-                    }
-                    if self.locked {
-                        attributes |= nv_attr::WRITELOCKED;
-                    }
-                    body.extend_from_slice(&14u16.to_be_bytes());
-                    body.extend_from_slice(&NV_INDEX.to_be_bytes());
-                    body.extend_from_slice(&0x000Bu16.to_be_bytes());
-                    body.extend_from_slice(&attributes.to_be_bytes());
-                    body.extend_from_slice(&0u16.to_be_bytes());
-                    body.extend_from_slice(&8u16.to_be_bytes());
-                    body.extend_from_slice(&0u16.to_be_bytes());
-                    0
-                }
-            }
-            0x14E => {
-                tag = ST_SESSIONS;
-                if !self.defined {
-                    0x18B
-                } else if !self.written {
-                    0x14A
-                } else {
-                    body.extend_from_slice(&10u32.to_be_bytes());
-                    body.extend_from_slice(&8u16.to_be_bytes());
-                    body.extend_from_slice(&self.floor.to_le_bytes());
-                    body.extend_from_slice(&SESSION);
-                    0
-                }
-            }
-            0x137 => {
-                tag = ST_SESSIONS;
-                let at = params();
-                let len = be16(command, at) as usize;
-                let data: [u8; 8] = command[at + 2..at + 2 + len].try_into().unwrap();
-                let value = u64::from_le_bytes(data);
-                if !self.defined {
-                    0x18B
-                } else if self.locked {
-                    0x148
-                } else {
-                    if let Some(&last) = self.writes.last() {
-                        assert!(value >= last, "TPM floor decreased from {last} to {value}");
-                    }
-                    self.writes.push(value);
-                    self.floor = value;
-                    self.written = true;
-                    body.extend_from_slice(&0u32.to_be_bytes());
-                    body.extend_from_slice(&SESSION);
-                    0
-                }
-            }
-            0x138 => {
-                tag = ST_SESSIONS;
-                self.locked = true;
-                body.extend_from_slice(&0u32.to_be_bytes());
-                body.extend_from_slice(&SESSION);
-                0
-            }
-            0x12A => {
-                tag = ST_SESSIONS;
-                if self.defined {
-                    0x14C
-                } else {
-                    self.defined = true;
-                    self.written = false;
-                    body.extend_from_slice(&0u32.to_be_bytes());
-                    body.extend_from_slice(&SESSION);
-                    0
-                }
-            }
-            other => panic!("unexpected TPM command {other:#x}"),
-        };
-        if rc != 0 {
-            body.clear();
-        }
-        let len = 10 + body.len();
-        response[..2].copy_from_slice(&tag.to_be_bytes());
-        response[2..6].copy_from_slice(&(len as u32).to_be_bytes());
-        response[6..10].copy_from_slice(&rc.to_be_bytes());
-        response[10..len].copy_from_slice(&body);
-        Ok(len)
-    }
-
-    fn wait_ms(&mut self, _: u32) {}
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Image {
     fw: u32,
@@ -306,16 +163,13 @@ fn slot_image(key: &SigningKey, image: Image) -> (Vec<u8>, [u8; 32]) {
 struct Board {
     layout: SlotLayout,
     flash: FaultFlash,
-    tpm: MockTpm,
     trust: TrustBlock,
-    ro_security_version: u64,
     policy: RoPolicy,
 }
 
 impl Board {
-    /// A board fresh from the factory (`used == 0`: first journal record, TPM
-    /// floor undefined) or one whose journal already holds `used` records
-    /// in its first sector (TPM floor provisioned).
+    /// A board fresh from the factory (`used == 0`: first journal record) or
+    /// one whose journal already holds `used` records in its first sector.
     fn factory(key: &SigningKey, v1: &[u8], v1_digest: &[u8; 32], used: usize) -> Self {
         let mut data = vec![ERASED_BYTE; FLASH_SIZE];
         for slot in [Slot::A, Slot::B] {
@@ -328,12 +182,6 @@ impl Board {
             let encoded = record.encode();
             data[cell * encoded.len()..(cell + 1) * encoded.len()].copy_from_slice(&encoded);
             record.seq += 1;
-        }
-        let mut tpm = MockTpm::default();
-        if used > 0 {
-            tpm.defined = true;
-            tpm.written = true;
-            tpm.floor = 1;
         }
         let mut trust = TrustBlock::placeholder();
         trust.image_family = FAMILY;
@@ -348,17 +196,10 @@ impl Board {
                 cut: None,
                 dead: false,
             },
-            tpm,
             trust,
-            ro_security_version: 1,
             policy: RoPolicy {
                 flash_capacity: FLASH_SIZE as u32,
                 provisioned: true,
-                tpm: TpmFloorPolicy::OptionalHeader {
-                    provision: true,
-                    halt_on_removal: true,
-                },
-                rollback_nv_index: NV_INDEX,
                 stage: StageContract {
                     load_addr: WINDOW.start,
                     capacity: WINDOW.size,
@@ -367,21 +208,15 @@ impl Board {
                         workspace: WINDOW.size,
                     },
                 },
-                ro_below_floor: RoBelowFloorPolicy::default(),
             },
         }
     }
 
     fn reboot(&mut self) {
         self.flash.dead = false;
-        self.tpm.reboot();
     }
 
-    fn ro(&mut self) -> Result<RoBoot<()>, Halt> {
-        self.ro_with_tpm(true)
-    }
-
-    fn ro_with_tpm(&mut self, tpm_attached: bool) -> Result<RoBoot<()>, Halt> {
+    fn ro(&mut self) -> RoBoot<()> {
         let media = Media(self.flash.data.clone());
         let mut load = |slice: &SliceBootMedia<'_, Media>,
                         descriptor: &BootstrapDescriptor,
@@ -400,11 +235,9 @@ impl Board {
             "power-cut ro",
             self.layout,
             &self.trust,
-            self.ro_security_version,
             &self.policy,
             &mut self.flash,
             &media,
-            tpm_attached.then_some(&mut self.tpm),
             &mut load,
         )
     }
@@ -558,13 +391,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
         cut_hit |= board.flash.dead;
         board.reboot();
 
-        let boot = match board.ro() {
-            Ok(boot) => expect_rw(boot),
-            Err(halt) => panic!(
-                "RO halted ({}) after cut {cut:?}, used {used}",
-                halt.reason()
-            ),
-        };
+        let boot = expect_rw(board.ro());
         assert!(known(&boot.root_digest), "RO booted an unknown image");
         if boot.root_digest == broken.2 {
             assert!(
@@ -578,15 +405,12 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
             continue;
         }
 
-        let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
-            .unwrap();
+        let mut ctx = boot.handoff(LAYOUT).trial_confirm().unwrap();
         // The broken image crashes before RW confirms its trial.
         if ctx.trial_active && boot.root_digest == broken.2 {
             continue;
         }
-        if confirm_trial_and_sync(&mut board.flash, &mut ctx).is_err() {
+        if confirm_trial(&mut board.flash, &mut ctx).is_err() {
             assert!(
                 board.flash.dead,
                 "RW journal maintenance failed (cut {cut:?})"
@@ -623,20 +447,17 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
         }
     }
 
-    // Let RO finish any floor work the last confirmation left.
+    // A cut in the last confirmation leaves it to the next boot.
     for _ in 0..4 {
         cut_hit |= board.flash.dead;
         board.reboot();
-        let boot = expect_rw(board.ro().expect("final boot"));
+        let boot = expect_rw(board.ro());
         assert_eq!(boot.root_digest, fixtures.goals[fixtures.goals.len() - 1].2);
         if board.flash.dead {
             continue;
         }
-        let mut ctx = boot
-            .handoff(LAYOUT)
-            .trial_confirm(boot.tpm_present, boot.tpm_floor)
-            .unwrap();
-        if confirm_trial_and_sync(&mut board.flash, &mut ctx).is_err() {
+        let mut ctx = boot.handoff(LAYOUT).trial_confirm().unwrap();
+        if confirm_trial(&mut board.flash, &mut ctx).is_err() {
             assert!(board.flash.dead);
         }
     }
@@ -644,8 +465,6 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
     let record = board.record().unwrap();
     assert_eq!(record.phase, Phase::Stable, "cut {cut:?}");
     assert_eq!(record.root_digest, last.2);
-    assert!(record.is_tpm_enrolled());
-    assert_eq!(board.tpm.floor, last.0.sec, "cut {cut:?}");
     assert!(broken_retired);
     Outcome {
         ops: board.flash.ops,
@@ -655,7 +474,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, cut: Option<(usize, Cut)>, used: usiz
 }
 
 #[test]
-fn lifecycle_without_faults_installs_falls_back_and_advances_the_floor() {
+fn lifecycle_without_faults_installs_and_falls_back() {
     let fixtures = LifecycleFixtures::build();
     let outcome = lifecycle(&fixtures, None, 0);
     // v2: install, trial, confirm; v3: install, three failed trials, the
@@ -671,8 +490,8 @@ fn power_cut_at_every_flash_operation_recovers() {
         .unwrap_or(1)
         .min(RECORDS_PER_SECTOR);
     let next_used = std::sync::atomic::AtomicUsize::new(0);
-    // Every starting fill of the first journal sector, so the trial and
-    // floor reservations meet the sector end at every distance.
+    // Every starting fill of the first journal sector, so the
+    // reservations meet the sector end at every distance.
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -695,184 +514,33 @@ fn power_cut_at_every_flash_operation_recovers() {
 }
 
 #[test]
-fn late_tpm_enrollment_uses_lowest_authentic_slot_floor() {
-    let key = ro_key();
-    let (v1, v1_digest) = slot_image(&key, V1);
-    let v2_meta = Image {
-        fw: 2,
-        sec: 2,
-        broken: false,
-    };
-    let (v2, v2_digest) = slot_image(&key, v2_meta);
-
-    // Boot and complete an A -> B update WITHOUT a TPM attached so seq > 1,
-    // Slot A holds v1 (sec=1), Slot B holds v2 (sec=2), and tpm_enrolled == false.
-    let mut board = Board::factory(&key, &v1, &v1_digest, 0);
-    let boot1 = expect_rw(board.ro_with_tpm(false).expect("boot1 without TPM"));
-    assert!(!boot1.tpm_present);
-    let ctx1 = boot1
-        .handoff(LAYOUT)
-        .trial_confirm(boot1.tpm_present, boot1.tpm_floor)
-        .unwrap();
-    assert!(board.install(&ctx1, &v2, &v2_digest, v2_meta).unwrap());
-
-    board.reboot();
-    let boot2 = expect_rw(board.ro_with_tpm(false).expect("trial boot without TPM"));
-    assert_eq!(boot2.slot, RwSlot::B);
-    let mut ctx2 = boot2
-        .handoff(LAYOUT)
-        .trial_confirm(boot2.tpm_present, boot2.tpm_floor)
-        .unwrap();
-    confirm_trial_and_sync(&mut board.flash, &mut ctx2).unwrap();
-
-    let rec_before = board.record().unwrap();
-    assert!(rec_before.seq > 1);
-    assert_eq!(rec_before.phase, Phase::Stable);
-    assert!(!rec_before.is_tpm_enrolled());
-
-    // Now plug in a fresh, unprovisioned TPM. RO must enroll it rather than
-    // halting on `seq != 1`, and must pick min(Slot A=1, Slot B=2) = 1 so the
-    // valid Slot A fallback is not orphaned.
-    board.reboot();
-    let boot3 = expect_rw(board.ro_with_tpm(true).expect("late TPM enrollment boot"));
-    assert!(boot3.tpm_present);
-    assert_eq!(boot3.slot, RwSlot::B);
-    assert_eq!(boot3.tpm_floor, 1);
-    assert_eq!(board.tpm.floor, 1);
-    let rec_after = board.record().unwrap();
-    assert!(rec_after.is_tpm_enrolled());
-
-    // Once enrolled, removing the TPM must halt fail-closed.
-    board.reboot();
-    assert_eq!(
-        board.ro_with_tpm(false).unwrap_err(),
-        Halt::TpmPolicy("TPM enrolled in SLOT_STATE but none answered")
-    );
-
-    // Replacing the enrolled TPM with an unprovisioned one must also halt.
-    board.tpm = MockTpm::default();
-    board.reboot();
-    assert_eq!(
-        board.ro_with_tpm(true).unwrap_err(),
-        Halt::TpmPolicy("TPM rollback NV index undefined on provisioned device")
-    );
-}
-
-#[test]
-fn disabled_tpm_policy_skips_tpm_even_when_present() {
-    let key = ro_key();
-    let (v1, v1_digest) = slot_image(&key, V1);
-    let mut board = Board::factory(&key, &v1, &v1_digest, 0);
-    board.policy.tpm = TpmFloorPolicy::Disabled;
-
-    let boot = expect_rw(board.ro_with_tpm(true).expect("boot with TPM disabled"));
-    assert!(!boot.tpm_present);
-    assert!(!board.tpm.defined);
-    assert!(!board.record().unwrap().is_tpm_enrolled());
-}
-
-#[test]
-fn removable_header_tpm_allows_removal_when_settled_but_required_halts() {
-    let key = ro_key();
-    let (v1, v1_digest) = slot_image(&key, V1);
-    let mut board = Board::factory(&key, &v1, &v1_digest, 0);
-    board.policy.tpm = TpmFloorPolicy::OptionalHeader {
-        provision: true,
-        halt_on_removal: false,
-    };
-
-    // Enroll a header TPM on first boot.
-    let boot1 = expect_rw(board.ro_with_tpm(true).expect("boot1 with header TPM"));
-    assert!(boot1.tpm_present);
-    assert!(board.record().unwrap().is_tpm_enrolled());
-
-    // Unplugging the removable header TPM when settled warns and falls back to RO minimum.
-    board.reboot();
-    let boot2 = expect_rw(
-        board
-            .ro_with_tpm(false)
-            .expect("settled boot after removing optional header TPM"),
-    );
-    assert!(!boot2.tpm_present);
-    assert_eq!(boot2.tpm_floor, 0);
-
-    // On a board with a Required (soldered/always-present) TPM, absence always halts.
-    board.policy.tpm = TpmFloorPolicy::Required { provision: true };
-    board.reboot();
-    assert_eq!(
-        board.ro_with_tpm(false).unwrap_err(),
-        Halt::TpmPolicy("required FIFO TPM 2.0 absent")
-    );
-}
-
-#[test]
-fn both_slots_corrupt_boots_ro_without_advancing_tpm_floor() {
+fn both_slots_corrupt_boots_ro() {
     let key = ro_key();
     let (v1, v1_digest) = slot_image(&key, V1);
 
-    // 1. Provisioned TPM with FloorPending: corrupt both slots; RO must boot
-    //    itself with NoValidRwSlot, never advance the TPM floor, and hand off
-    //    Slot::Recovery.
+    // 1. Both Roots are damaged: RO boots itself and hands off Slot::Recovery.
     let mut board = Board::factory(&key, &v1, &v1_digest, 1);
-    board.tpm.floor = 2;
-    board.ro_security_version = 2;
-    let pending = SlotStateRecord::initial(Slot::A, Slot::B, 2, 3, &v1_digest)
-        .with_tpm_enrolled(true)
-        .next_syncing()
-        .unwrap()
-        .next_confirm(true, true)
-        .unwrap();
-    board.flash.data[0..SECTOR_SIZE].fill(ERASED_BYTE);
-    program_record_verified(&mut board.flash, 0, &pending).unwrap();
     for slot in [Slot::A, Slot::B] {
         let ext = LAYOUT.extent(slot).unwrap();
         board.flash.data[ext.offset as usize] ^= 0xff;
     }
-
-    let ro = expect_ro(board.ro().expect("RO boots when both slots are corrupt"));
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
-    assert!(ro.tpm_present);
-    assert_eq!(ro.tpm_floor, 2);
-    assert!(
-        board.tpm.writes.is_empty(),
-        "RO must never advance TPM floor"
-    );
     let handoff = ro.handoff(LAYOUT);
     assert_eq!(handoff.slot(), Some(Slot::Recovery));
     assert!(handoff.is_recovery());
-    let mut ctx = handoff.trial_confirm(ro.tpm_present, ro.tpm_floor).unwrap();
+    let mut ctx = handoff.trial_confirm().unwrap();
     assert!(!ctx.trial_active);
-    assert!(!confirm_trial_and_sync(&mut board.flash, &mut ctx).unwrap());
+    assert!(!confirm_trial(&mut board.flash, &mut ctx).unwrap());
 
-    // 2. Unprovisioned factory TPM with both slots corrupt: RO boots itself and
-    //    must not provision or write the TPM NV index.
-    let mut factory_board = Board::factory(&key, &v1, &v1_digest, 0);
-    factory_board.policy.tpm = TpmFloorPolicy::Required { provision: true };
-    for slot in [Slot::A, Slot::B] {
-        let ext = LAYOUT.extent(slot).unwrap();
-        factory_board.flash.data[ext.offset as usize] ^= 0xff;
-    }
-    let ro = expect_ro(
-        factory_board
-            .ro()
-            .expect("RO boots on factory board when both slots are corrupt"),
-    );
-    assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
-    assert!(!factory_board.tpm.defined);
-    assert!(factory_board.tpm.writes.is_empty());
-
-    // 3. Both slots have valid Roots, but their mainstage bytes are corrupt
+    // 2. Both slots have valid Roots, but their mainstage bytes are corrupt
     //    (load verification fails for active and fallback): falls back to RO.
     let mut load_fail = Board::factory(&key, &v1, &v1_digest, 1);
     for slot in [Slot::A, Slot::B] {
         let ext = LAYOUT.extent(slot).unwrap();
         load_fail.flash.data[ext.offset as usize + ROOT_SIZE] ^= 0xff;
     }
-    let ro = expect_ro(
-        load_fail
-            .ro()
-            .expect("RO boots when both slots fail stage load"),
-    );
+    let ro = expect_ro(load_fail.ro());
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
     assert_eq!(ro.handoff(LAYOUT).slot(), Some(Slot::Recovery));
 }
@@ -886,19 +554,14 @@ fn ro_a_corrupt_slot_a_boots_ro() {
     board.layout = RO_A_LAYOUT;
     board.flash.data.truncate(0x6000);
     board.policy.flash_capacity = 0x6000;
-    let init =
-        SlotStateRecord::initial(Slot::A, Slot::Recovery, 1, 1, &v1_digest).with_tpm_enrolled(true);
+    let init = SlotStateRecord::initial(Slot::A, Slot::Recovery, 1, 1, &v1_digest);
     board.flash.data[0..SECTOR_SIZE].fill(ERASED_BYTE);
     program_record_verified(&mut board.flash, 0, &init).unwrap();
 
     // Corrupt Slot A's stage payload first (Root valid, load fails, no Slot B).
     let ext = RO_A_LAYOUT.extent(Slot::A).unwrap();
     board.flash.data[ext.offset as usize + ROOT_SIZE] ^= 0xff;
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO/A boots RO when Slot A stage fails load"),
-    );
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
     let handoff = ro.handoff(RO_A_LAYOUT);
     assert_eq!(handoff.slot(), Some(Slot::Recovery));
@@ -907,43 +570,9 @@ fn ro_a_corrupt_slot_a_boots_ro() {
     // Corrupt Slot A's Root as well: RO still boots with NoValidRwSlot.
     board.reboot();
     board.flash.data[ext.offset as usize] ^= 0xff;
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO/A boots RO when Slot A Root is corrupt"),
-    );
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
     assert_eq!(ro.handoff(RO_A_LAYOUT).slot(), Some(Slot::Recovery));
-}
-
-#[test]
-fn ro_below_floor_boots_by_default_and_halts_under_halt_policy() {
-    let key = ro_key();
-    let (v1, v1_digest) = slot_image(&key, V1);
-    let mut board = Board::factory(&key, &v1, &v1_digest, 1);
-    board.tpm.floor = 3;
-    board.ro_security_version = 1;
-    for slot in [Slot::A, Slot::B] {
-        let ext = LAYOUT.extent(slot).unwrap();
-        board.flash.data[ext.offset as usize] ^= 0xff;
-    }
-
-    // Default policy (`RoBelowFloorPolicy::Boot`): boots RO even when below floor.
-    assert_eq!(board.policy.ro_below_floor, RoBelowFloorPolicy::Boot);
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO below floor boots under default policy"),
-    );
-    assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
-    assert_eq!(ro.effective_floor, 3);
-    assert_eq!(ro.ro_security_version, 1);
-    assert_eq!(ro.handoff(LAYOUT).slot(), Some(Slot::Recovery));
-
-    // Explicit `RoBelowFloorPolicy::Halt`: refuses to boot RO below floor.
-    board.reboot();
-    board.policy.ro_below_floor = RoBelowFloorPolicy::Halt;
-    assert_eq!(board.ro().unwrap_err(), Halt::RoBelowFloor);
 }
 
 #[test]
@@ -956,7 +585,6 @@ fn failed_journal_write_before_trial_debit_boots_ro_without_booting_trial() {
     board.policy.flash_capacity = 0x6000;
 
     let trial = SlotStateRecord::initial(Slot::A, Slot::Recovery, 1, 1, &v1_digest)
-        .with_tpm_enrolled(true)
         .next_trial(Slot::A, Slot::Recovery, 2, 1, 1, &v1_digest)
         .unwrap();
     board.flash.data[0..SECTOR_SIZE].fill(ERASED_BYTE);
@@ -965,14 +593,8 @@ fn failed_journal_write_before_trial_debit_boots_ro_without_booting_trial() {
     // Fail the very first flash program (the trial debit append in RO).
     board.flash.ops = 0;
     board.flash.cut = Some((0, Cut::Torn));
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO boots when trial debit write fails without RW fallback"),
-    );
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::JournalWriteError);
-    assert!(ro.tpm_present);
-    assert!(board.tpm.locked);
     assert!(board.flash.dead);
     let handoff = ro.handoff(RO_A_LAYOUT);
     assert_eq!(handoff.slot(), Some(Slot::Recovery));
@@ -980,31 +602,16 @@ fn failed_journal_write_before_trial_debit_boots_ro_without_booting_trial() {
 }
 
 #[test]
-fn unreadable_journal_with_tpm_locks_floor_and_boots_ro() {
+fn unreadable_journal_boots_ro() {
     let key = ro_key();
     let (v1, v1_digest) = slot_image(&key, V1);
     let mut board = Board::factory(&key, &v1, &v1_digest, 1);
-    board.tpm.floor = 2;
-    board.ro_security_version = 2;
     board.flash.dead = true;
 
-    let ro = expect_ro(board.ro().expect("RO boots when SLOT_STATE cannot be read"));
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::JournalReadError);
     assert_eq!(ro.record, None);
-    assert!(ro.tpm_present);
-    assert_eq!(ro.tpm_floor, 2);
-    assert_eq!(ro.effective_floor, 2);
-    assert!(board.tpm.started);
-    assert!(board.tpm.locked);
-    assert!(board.tpm.writes.is_empty());
     assert_eq!(ro.handoff(LAYOUT).slot(), Some(Slot::Recovery));
-
-    // The floor read from the TPM is also enforced against RO itself.
-    board.reboot();
-    board.flash.dead = true;
-    board.ro_security_version = 1;
-    board.policy.ro_below_floor = RoBelowFloorPolicy::Halt;
-    assert_eq!(board.ro().unwrap_err(), Halt::RoBelowFloor);
 }
 
 #[test]
@@ -1012,11 +619,6 @@ fn failed_fallback_persist_boots_ro_without_booting_fallback() {
     let key = ro_key();
     let (v1, v1_digest) = slot_image(&key, V1);
     let mut board = Board::factory(&key, &v1, &v1_digest, 1);
-    let enrolled =
-        SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &v1_digest).with_tpm_enrolled(true);
-    board.flash.data[0..SECTOR_SIZE].fill(ERASED_BYTE);
-    program_record_verified(&mut board.flash, 0, &enrolled).unwrap();
-
     // Corrupt Slot A's mainstage payload so its Root verifies, its stage load
     // fails, and RO loads Slot B as the journal fallback.
     let ext_a = LAYOUT.extent(Slot::A).unwrap();
@@ -1025,14 +627,8 @@ fn failed_fallback_persist_boots_ro_without_booting_fallback() {
     // Fail the very first flash program (persisting the fallback switch to Slot B).
     board.flash.ops = 0;
     board.flash.cut = Some((0, Cut::Torn));
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO boots when persisting the load-fallback record fails"),
-    );
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::JournalWriteError);
-    assert!(ro.tpm_present);
-    assert!(board.tpm.locked);
     assert!(board.flash.dead);
     assert_eq!(ro.handoff(LAYOUT).slot(), Some(Slot::Recovery));
 }
@@ -1042,43 +638,30 @@ fn blank_journal_stage_corruption_falls_back_to_slot_b_and_then_ro() {
     let key = ro_key();
     let (v1, v1_digest) = slot_image(&key, V1);
     let mut board = Board::factory(&key, &v1, &v1_digest, 1);
-    // Erase the journal (factory bring-up, TPM disabled) and keep both slots.
+    // Erase the journal (factory bring-up) and keep both slots.
     board.flash.data[0..2 * SECTOR_SIZE].fill(ERASED_BYTE);
     board.policy.provisioned = false;
-    board.policy.tpm = TpmFloorPolicy::Disabled;
 
     // Corrupt Slot A's stage bytes while leaving its Root intact.
     let ext_a = LAYOUT.extent(Slot::A).unwrap();
     board.flash.data[ext_a.offset as usize + ROOT_SIZE] ^= 0xff;
-    let boot = expect_rw(
-        board
-            .ro()
-            .expect("RO falls back to Slot B on blank journal"),
-    );
+    let boot = expect_rw(board.ro());
     assert_eq!(boot.slot, RwSlot::B);
     assert_eq!(boot.record, None);
 
     // Corrupt Slot B's stage bytes too: RO falls back to itself.
     let ext_b = LAYOUT.extent(Slot::B).unwrap();
     board.flash.data[ext_b.offset as usize + ROOT_SIZE] ^= 0xff;
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO recovers when both stages are corrupt"),
-    );
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
 
     // RO/A with Slot A's stage corrupted also falls back to RO.
     board.layout = RO_A_LAYOUT;
-    let ro = expect_ro(
-        board
-            .ro()
-            .expect("RO/A recovers when Slot A stage is corrupt"),
-    );
+    let ro = expect_ro(board.ro());
     assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
 }
 
-/// RO/A without a TPM: A is damaged, so RO repairs it, and a repair whose
+/// RO/A: A is damaged, so RO repairs it, and a repair whose
 /// trial is damaged in turn can be repaired again. Power fails at every
 /// flash operation of the first repair.
 #[test]
@@ -1086,15 +669,14 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
     let key = ro_key();
     let (candidate, digest) = slot_image(&key, GOALS[0]);
     let recover = |board: &mut Board| {
-        let ro = expect_ro(board.ro_with_tpm(false).unwrap());
+        let ro = expect_ro(board.ro());
         assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
-        ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap()
+        ro.handoff(RO_A_LAYOUT).trial_confirm().unwrap()
     };
     let run = |cut| {
         let mut board = Board::factory(&key, &candidate, &digest, 0);
         board.layout = RO_A_LAYOUT;
         board.policy.provisioned = false;
-        board.policy.tpm = TpmFloorPolicy::Disabled;
         board.flash.data.fill(ERASED_BYTE);
         let ctx = recover(&mut board);
         board.flash.cut = cut;
@@ -1102,7 +684,7 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
         let ops = board.flash.ops;
         assert_eq!(installed.is_ok(), cut.is_none());
         board.reboot();
-        if matches!(board.ro_with_tpm(false).unwrap(), RoBoot::Ro(_)) {
+        if matches!(board.ro(), RoBoot::Ro(_)) {
             board.reboot();
             let ctx = recover(&mut board);
             assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
@@ -1111,11 +693,11 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
         for damage in [a, a + ROOT_SIZE] {
             board.flash.data[damage] ^= 1;
             board.reboot();
-            let ro = expect_ro(board.ro_with_tpm(false).unwrap());
-            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm(false, 0).unwrap();
+            let ro = expect_ro(board.ro());
+            let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm().unwrap();
             assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
             board.reboot();
-            assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
+            assert!(expect_rw(board.ro()).trial_active);
         }
         ops
     };
@@ -1136,7 +718,6 @@ fn repair_gets_past_a_trial_ro_could_not_retire() {
     for layout in [RO_A_LAYOUT, LAYOUT] {
         let mut board = Board::factory(&key, &v1, &digest, 0);
         board.layout = layout;
-        board.policy.tpm = TpmFloorPolicy::Disabled;
         let fallback = if layout.is_ab() {
             Slot::B
         } else {
@@ -1154,16 +735,16 @@ fn repair_gets_past_a_trial_ro_could_not_retire() {
                 board.flash.data[extent.offset as usize] ^= 1;
             }
         }
-        let ro = expect_ro(board.ro_with_tpm(false).unwrap());
+        let ro = expect_ro(board.ro());
         assert_eq!(ro.reason, RecoveryReason::NoValidRwSlot);
         assert_eq!(board.record().unwrap().phase, Phase::Trial);
-        let ctx = ro.handoff(layout).trial_confirm(false, 0).unwrap();
+        let ctx = ro.handoff(layout).trial_confirm().unwrap();
         assert!(
             board
                 .install(&ctx, &candidate, &candidate_digest, GOALS[0])
                 .unwrap()
         );
         board.reboot();
-        assert!(expect_rw(board.ro_with_tpm(false).unwrap()).trial_active);
+        assert!(expect_rw(board.ro()).trial_active);
     }
 }

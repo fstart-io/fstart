@@ -48,10 +48,6 @@ pub mod esrt_status {
 /// Record flags.
 pub mod flags {
     pub const CONFIRMED: u8 = 1 << 0;
-    pub const SYNC_DONE: u8 = 1 << 1;
-    /// The board has a TPM rollback floor: RO fails closed when a later boot
-    /// finds no TPM. Carried over by every transition.
-    pub const TPM_ENROLLED: u8 = 1 << 2;
 }
 
 /// Spare journal cells every RW reservation adds, so a torn append (a cell
@@ -66,10 +62,9 @@ pub const fn trial_reservation(tries: u8) -> usize {
     tries as usize + 2 + TORN_CELL_HEADROOM
 }
 
-/// Erased cells RW leaves when it appends `Syncing`, `FloorPending` or a
-/// repaired record: the record, RO's finalizing `Stable`, and
-/// [`TORN_CELL_HEADROOM`].
-pub const FLOOR_RESERVATION: usize = 2 + TORN_CELL_HEADROOM;
+/// Erased cells RW leaves when it appends `Stable`: the record, RO's switch to
+/// the fallback slot, and [`TORN_CELL_HEADROOM`].
+pub const STABLE_RESERVATION: usize = 2 + TORN_CELL_HEADROOM;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -77,12 +72,7 @@ pub enum Phase {
     Stable = 1,
     Installing = 2,
     Trial = 3,
-    FloorPending = 4,
     Recovery = 5,
-    /// Confirmed running slot is being copied to the inactive slot before
-    /// advancing the TPM rollback floor; a power cut resumes syncing from the
-    /// confirmed `active_slot` rather than falling back to the half-erased slot.
-    Syncing = 6,
 }
 
 impl Phase {
@@ -91,9 +81,7 @@ impl Phase {
             1 => Some(Self::Stable),
             2 => Some(Self::Installing),
             3 => Some(Self::Trial),
-            4 => Some(Self::FloorPending),
             5 => Some(Self::Recovery),
-            6 => Some(Self::Syncing),
             _ => None,
         }
     }
@@ -497,33 +485,6 @@ impl SlotStateRecord {
         self.flags & flags::CONFIRMED != 0
     }
 
-    pub fn is_sync_done(&self) -> bool {
-        self.flags & flags::SYNC_DONE != 0
-    }
-
-    /// Whether a TPM rollback floor was enrolled for this board
-    /// ([`flags::TPM_ENROLLED`]).
-    pub fn is_tpm_enrolled(&self) -> bool {
-        self.flags & flags::TPM_ENROLLED != 0
-    }
-
-    /// The same record with [`flags::TPM_ENROLLED`] set when `enrolled`.
-    ///
-    /// The flag is never cleared by a transition: only a journal rebuilt
-    /// from scratch starts without it.
-    #[must_use]
-    pub const fn with_tpm_enrolled(mut self, enrolled: bool) -> Self {
-        if enrolled {
-            self.flags |= flags::TPM_ENROLLED;
-        }
-        self
-    }
-
-    /// Flags a transition carries over from the record it follows.
-    const fn sticky_flags(&self) -> u8 {
-        self.flags & flags::TPM_ENROLLED
-    }
-
     pub fn matches_root_digest(&self, digest: &[u8; 32]) -> bool {
         self.root_digest == *digest
     }
@@ -559,7 +520,7 @@ impl SlotStateRecord {
             active_slot: self.fallback_slot,
             fallback_slot: Slot::Recovery,
             tries_left: 0,
-            flags: flags::CONFIRMED | self.sticky_flags(),
+            flags: flags::CONFIRMED,
             fw_version: fallback_fw_version,
             seq,
             sec_version: fallback_sec_version,
@@ -581,7 +542,7 @@ impl SlotStateRecord {
             active_slot: Slot::Recovery,
             fallback_slot: Slot::Recovery,
             tries_left: 0,
-            flags: self.sticky_flags(),
+            flags: 0,
             seq,
             last_attempt_ver: self.fw_version,
             last_attempt_status: esrt_status::UNSUCCESSFUL,
@@ -593,14 +554,8 @@ impl SlotStateRecord {
     /// stage failed verification) and RO boots the authenticated RW
     /// `fallback_slot` instead.
     ///
-    /// - `Stable` and `Trial` become `Stable` on the fallback slot (a trial is
-    ///   recorded as an unsuccessful attempt).
-    /// - `FloorPending` keeps the TPM floor advance pending: the fallback slot
-    ///   must hold the same image (same Root digest, as the sync left it) and
-    ///   the record becomes `Syncing` from it, so RW copies the healthy slot
-    ///   over the broken one and appends `FloorPending` again. A different
-    ///   fallback image is refused.
-    /// - `Syncing` has no RW fallback (`fallback_slot == Recovery`).
+    /// `Stable` and `Trial` become `Stable` on the fallback slot (a trial is
+    /// recorded as an unsuccessful attempt).
     pub fn next_load_fallback(
         &self,
         fallback_fw_version: u32,
@@ -613,23 +568,6 @@ impl SlotStateRecord {
             return None;
         }
         let seq = self.seq.checked_add(1)?;
-        if self.phase == Phase::FloorPending {
-            if !self.matches_root_digest(fallback_root_digest)
-                || fallback_sec_version != self.sec_version
-                || fallback_fw_version != self.fw_version
-            {
-                return None;
-            }
-            return Some(Self {
-                phase: Phase::Syncing,
-                active_slot: self.fallback_slot,
-                fallback_slot: Slot::Recovery,
-                tries_left: 0,
-                flags: flags::CONFIRMED | self.sticky_flags(),
-                seq,
-                ..*self
-            });
-        }
         if !matches!(self.phase, Phase::Stable | Phase::Trial) {
             return None;
         }
@@ -638,7 +576,7 @@ impl SlotStateRecord {
             active_slot: self.fallback_slot,
             fallback_slot: Slot::Recovery,
             tries_left: 0,
-            flags: flags::CONFIRMED | self.sticky_flags(),
+            flags: flags::CONFIRMED,
             fw_version: fallback_fw_version,
             seq,
             sec_version: fallback_sec_version,
@@ -656,29 +594,10 @@ impl SlotStateRecord {
         })
     }
 
-    /// RO pre-RAM transition: record that this board has a TPM rollback
-    /// floor, so a later boot without the TPM fails closed. Only from
-    /// `Stable`, which no reservation depends on.
-    pub fn next_tpm_enrolled(&self) -> Option<Self> {
-        if self.phase != Phase::Stable || self.is_tpm_enrolled() {
-            return None;
-        }
-        let seq = self.seq.checked_add(1)?;
-        Some(Self {
-            seq,
-            flags: self.flags | flags::TPM_ENROLLED,
-            ..*self
-        })
-    }
-
     /// CrabEFI transition: mark install in progress before erasing target slot.
     ///
-    /// Returns `None` while an unconfirmed trial (`Trial`), peer-slot sync
-    /// (`Syncing`), or pending TPM anti-rollback floor advance (`FloorPending`)
-    /// is still in progress: overwriting those phases before RO durably
-    /// finalizes them would drop rollback protection or clobber a half-synced
-    /// peer slot. A record stranded in one of them is first repaired by
-    /// [`heal_stranded_journal`].
+    /// Returns `None` while an unconfirmed trial (`Trial`) is in progress. A
+    /// record stranded in it is first repaired by [`heal_stranded_journal`].
     pub fn next_installing(
         &self,
         target: Slot,
@@ -687,10 +606,7 @@ impl SlotStateRecord {
         sec_version: u64,
         root_digest: &[u8; 32],
     ) -> Option<Self> {
-        if matches!(
-            self.phase,
-            Phase::Trial | Phase::Syncing | Phase::FloorPending
-        ) {
+        if self.phase == Phase::Trial {
             return None;
         }
         let seq = self.seq.checked_add(1)?;
@@ -699,7 +615,7 @@ impl SlotStateRecord {
             active_slot: target,
             fallback_slot: fallback,
             tries_left: 0,
-            flags: self.sticky_flags(),
+            flags: 0,
             fw_version,
             seq,
             sec_version,
@@ -728,7 +644,7 @@ impl SlotStateRecord {
             active_slot: target,
             fallback_slot: fallback,
             tries_left: tries,
-            flags: self.sticky_flags(),
+            flags: 0,
             fw_version,
             seq,
             sec_version,
@@ -738,66 +654,16 @@ impl SlotStateRecord {
         })
     }
 
-    /// CrabEFI transition: persist confirmation *before* erasing the fallback
-    /// slot during sync-before-bump, setting `fallback_slot = Recovery` so a
-    /// power cut mid-copy keeps booting the confirmed running slot and never
-    /// falls back to the half-erased slot.
-    pub fn next_syncing(&self) -> Option<Self> {
-        let seq = self.seq.checked_add(1)?;
-        Some(Self {
-            phase: Phase::Syncing,
-            fallback_slot: Slot::Recovery,
-            tries_left: 0,
-            flags: flags::CONFIRMED | self.sticky_flags(),
-            seq,
-            last_attempt_ver: self.fw_version,
-            last_attempt_status: esrt_status::SUCCESS,
-            ..*self
-        })
-    }
-
     /// CrabEFI transition: confirm the currently booted trial slot.
-    ///
-    /// If `needs_floor_bump` is true, enters `Phase::FloorPending` so RO
-    /// advances the TPM NV floor on the next cold boot before locking it.
-    pub fn next_confirm(&self, sync_done: bool, needs_floor_bump: bool) -> Option<Self> {
-        let seq = self.seq.checked_add(1)?;
-        let mut new_flags = flags::CONFIRMED | self.sticky_flags();
-        let fallback_slot = if sync_done {
-            new_flags |= flags::SYNC_DONE;
-            // The inactive RW slot was just synced and verified to match the
-            // confirmed active slot, so restore it as the automatic A/B fallback.
-            self.active_slot.other_rw().unwrap_or(self.fallback_slot)
-        } else {
-            self.fallback_slot
-        };
-        Some(Self {
-            phase: if needs_floor_bump {
-                Phase::FloorPending
-            } else {
-                Phase::Stable
-            },
-            fallback_slot,
-            tries_left: 0,
-            flags: new_flags,
-            seq,
-            last_attempt_ver: self.fw_version,
-            last_attempt_status: esrt_status::SUCCESS,
-            ..*self
-        })
-    }
-
-    /// RO pre-RAM transition: finalize `FloorPending` -> `Stable` after TPM NV
-    /// has been advanced and verified (or RW's repair after finding the TPM
-    /// floor already at the pending version).
-    pub fn next_floor_finalized(&self) -> Option<Self> {
-        if self.phase != Phase::FloorPending {
-            return None;
-        }
+    pub fn next_confirm(&self) -> Option<Self> {
         let seq = self.seq.checked_add(1)?;
         Some(Self {
             phase: Phase::Stable,
+            tries_left: 0,
+            flags: flags::CONFIRMED,
             seq,
+            last_attempt_ver: self.fw_version,
+            last_attempt_status: esrt_status::SUCCESS,
             ..*self
         })
     }
@@ -1190,7 +1056,7 @@ pub fn erase_sector_verified(
 }
 
 /// What RO handed RW about the running slot: the inputs of every RW journal
-/// transition ([`confirm_trial_and_sync`], [`begin_install`],
+/// transition ([`confirm_trial`], [`begin_install`],
 /// [`heal_stranded_journal`], [`rebuild_journal`]).
 #[derive(Debug, Clone, Copy)]
 pub struct TrialConfirm {
@@ -1199,13 +1065,7 @@ pub struct TrialConfirm {
     pub running_fw_version: u32,
     pub running_sec_version: u64,
     pub running_root_digest: [u8; 32],
-    pub effective_floor: u64,
-    pub has_tpm_floor: bool,
-    /// The TPM rollback floor RO read (or advanced to) this boot; only
-    /// meaningful with `has_tpm_floor`.
-    pub tpm_floor: u64,
     pub trial_active: bool,
-    pub sync_pending: bool,
     /// RO booted without a usable journal (blank on a provisioned board,
     /// corrupt, or conflicting) and asks RW to start a new one with this
     /// fallback slot (`Slot::Recovery` unless the peer holds the same image).
@@ -1297,32 +1157,26 @@ pub fn rebuild_journal(
         ctx.running_fw_version,
         ctx.running_sec_version,
         &ctx.running_root_digest,
-    )
-    .with_tpm_enrolled(ctx.has_tpm_floor);
+    );
     program_record_verified(flash, s0_off, &record)?;
     Ok(Some(record))
 }
 
 /// Repair a record RO can no longer move forward, after establishing from
 /// RO's authenticated handoff that the repair is the transition RO would
-/// have written itself:
-///
-/// - `Trial` whose budget is spent (`tries_left == 0`, or no erased cell
-///   left for another debit) while RO booted its authenticated
-///   `fallback_slot`: write the exhaustion record (`Stable` on the running
-///   fallback slot, the attempt `UNSUCCESSFUL`). The candidate never becomes
-///   active again.
-/// - `FloorPending` for the running slot when the TPM floor RO read is
-///   already at or above the pending version: write the finalizing `Stable`.
+/// have written itself: a `Trial` whose budget is spent (`tries_left == 0`, or
+/// no erased cell left for another debit) while RO booted its authenticated
+/// `fallback_slot`. Write the exhaustion record (`Stable` on the running
+/// fallback slot, the attempt `UNSUCCESSFUL`). The candidate never becomes
+/// active again.
 ///
 /// Every other state, in particular a live trial, is left alone. The record
-/// goes through [`append_ramstage_journal`], so a full sector rolls over;
-/// the TPM floor is never touched.
+/// goes through [`append_ramstage_journal`], so a full sector rolls over.
 pub fn heal_stranded_journal(
     flash: &mut (impl FlashRegion + ?Sized),
     ctx: &TrialConfirm,
 ) -> Result<Option<SlotStateRecord>, ServiceError> {
-    if ctx.trial_active || ctx.sync_pending {
+    if ctx.trial_active {
         return Ok(None);
     }
     let (s0_off, s1_off) = ctx.layout.state_sectors();
@@ -1342,22 +1196,12 @@ pub fn heal_stranded_journal(
                 &ctx.running_root_digest,
             )
         }
-        Phase::FloorPending
-            if matches!(ctx.running_slot, Slot::A | Slot::B)
-                && ctx.has_tpm_floor
-                && ctx.tpm_floor >= record.sec_version
-                && record.active_slot == ctx.running_slot
-                && record.matches_root_digest(&ctx.running_root_digest) =>
-        {
-            record.next_floor_finalized()
-        }
         _ => None,
     };
     let Some(next) = next else {
         return Ok(None);
     };
-    let next = next.with_tpm_enrolled(ctx.has_tpm_floor);
-    append_ramstage_journal(flash, ctx.layout, false, FLOOR_RESERVATION, |current| {
+    append_ramstage_journal(flash, ctx.layout, false, STABLE_RESERVATION, |current| {
         (current == Some(record)).then_some(next)
     })
     .map(Some)
@@ -1403,7 +1247,6 @@ pub fn begin_install(
                 .flatten()
                 .unwrap_or(base);
             base.next_installing(target, fallback, fw_version, sec_version, root_digest)
-                .map(|next| next.with_tpm_enrolled(ctx.has_tpm_floor))
         },
     )
 }
@@ -1440,170 +1283,58 @@ pub fn commit_trial(
                 sec_version,
                 root_digest,
             )
-            .map(|next| next.with_tpm_enrolled(ctx.has_tpm_floor))
         },
     )
 }
 
 /// Shared firmware-level journal maintenance at RW's health point: trial
-/// confirmation, power-fail-safe sync-before-bump, and the repairs RO asks
-/// for or cannot do itself.
+/// confirmation, and the repairs RO asks for or cannot do itself.
 ///
 /// Used by both CrabEFI's `FstartCapsuleBackend` (UEFI) and non-UEFI RW stages:
 /// - Rebuilds the journal first when RO asked for it ([`rebuild_journal`]).
-/// - Without an active trial or sync, repairs a stranded record
+/// - Without an active trial, repairs a stranded record
 ///   ([`heal_stranded_journal`]) and returns.
-/// - Reserves [`FLOOR_RESERVATION`] on `Syncing` and `FloorPending` so RO
-///   always has a free erased entry to finalize `Stable` without erasing.
-/// - Erases destination sector 0 (`Root`) FIRST, copies/verifies body sectors
-///   `SECTOR_SIZE..copy_len` (skipping sectors that already match), and writes
-///   and verifies destination sector 0 (`Root`) LAST so a power cut mid-copy
-///   never leaves a valid `Root` over a half-copied body.
 ///
 /// Returns whether the journal changed.
-pub fn confirm_trial_and_sync(
+pub fn confirm_trial(
     flash: &mut (impl FlashRegion + ?Sized),
     cfg: &mut TrialConfirm,
 ) -> Result<bool, ServiceError> {
     let rebuilt = rebuild_journal(flash, cfg)?.is_some();
     cfg.journal_rebuild = None;
-    if !cfg.trial_active && !cfg.sync_pending {
+    if !cfg.trial_active {
         return Ok(heal_stranded_journal(flash, cfg)?.is_some() || rebuilt);
     }
-    // `Phase::Syncing` is only entered when an in-progress TPM rollback-floor
-    // advance began erasing/copying the peer slot. Never silently cancel it to
-    // `Stable` if the TPM disappears across a power cut — fail closed so
-    // restoring the TPM resumes the copy and floor bump.
-    if cfg.sync_pending && !cfg.has_tpm_floor {
-        return Err(ServiceError::HardwareError);
-    }
-    let needs_floor_bump =
-        cfg.sync_pending || (cfg.has_tpm_floor && cfg.running_sec_version > cfg.effective_floor);
-    let mut sync_done = false;
-
     let running_slot = cfg.running_slot;
     let fw_ver = cfg.running_fw_version;
     let sec_ver = cfg.running_sec_version;
     let root_digest = cfg.running_root_digest;
-    let enrolled = cfg.has_tpm_floor;
 
     let (s0_off, s1_off) = cfg.layout.state_sectors();
     let pre_scan = scan_journal_flash(flash, s0_off, s1_off)?;
     if let Some(rec) = pre_scan.record()
         && rec.active_slot == running_slot
         && rec.matches_root_digest(&root_digest)
-        && (rec.phase == Phase::FloorPending
-            || (rec.phase == Phase::Stable && (rec.flags & flags::CONFIRMED) != 0))
+        && rec.phase == Phase::Stable
+        && rec.is_confirmed()
     {
         cfg.trial_active = false;
-        cfg.sync_pending = false;
         return Ok(true);
     }
-    let resume_syncing = pre_scan.record().is_some_and(|rec| {
-        rec.active_slot == running_slot
-            && rec.matches_root_digest(&root_digest)
-            && rec.phase == Phase::Syncing
-    });
-
-    if needs_floor_bump
-        && let Some(inactive_slot) = cfg.running_slot.other_rw()
-        && let (Some(src), Some(dst)) = (
-            cfg.layout.extent(cfg.running_slot),
-            cfg.layout.extent(inactive_slot),
-        )
-    {
-        if src.size != dst.size
-            || src.size < SECTOR_SIZE as u32
-            || !src.size.is_multiple_of(SECTOR_SIZE as u32)
-            || src.overlaps(dst)
-        {
-            return Err(ServiceError::InvalidParam);
-        }
-        // Persist Phase::Syncing BEFORE erasing the fallback slot so a power cut
-        // mid-copy resumes syncing instead of falling back to a half-erased slot.
-        if !resume_syncing {
-            append_ramstage_journal(flash, cfg.layout, false, FLOOR_RESERVATION, |current| {
-                let base = current.unwrap_or_else(|| {
-                    SlotStateRecord::initial(
-                        running_slot,
-                        Slot::Recovery,
-                        fw_ver,
-                        sec_ver,
-                        &root_digest,
-                    )
-                });
-                if current.is_some()
-                    && (base.active_slot != running_slot
-                        || !base.matches_root_digest(&root_digest)
-                        || !matches!(base.phase, Phase::Trial | Phase::Syncing))
-                {
-                    return None;
-                }
-                base.next_syncing().map(|r| r.with_tpm_enrolled(enrolled))
-            })?;
-            cfg.sync_pending = true;
-        }
-
-        // Erase destination Root sector (offset 0) FIRST.
-        flash.erase(dst.offset, SECTOR_SIZE as u32)?;
-
-        // Copy and verify body sectors (SECTOR_SIZE..copy_len), skipping unchanged sectors.
-        let copy_len = src.size;
-        let mut src_buf = [0u8; SECTOR_SIZE];
-        let mut dst_buf = [0u8; SECTOR_SIZE];
-        let mut off = SECTOR_SIZE as u32;
-        while off < copy_len {
-            let src_off = src
-                .offset
-                .checked_add(off)
-                .ok_or(ServiceError::InvalidParam)?;
-            let dst_off = dst
-                .offset
-                .checked_add(off)
-                .ok_or(ServiceError::InvalidParam)?;
-            flash.read(src_off, &mut src_buf)?;
-            flash.read(dst_off, &mut dst_buf)?;
-            if dst_buf != src_buf {
-                flash.erase(dst_off, SECTOR_SIZE as u32)?;
-                if src_buf.iter().any(|&b| b != ERASED_BYTE) {
-                    flash.program(dst_off, &src_buf)?;
-                }
-                flash.read(dst_off, &mut dst_buf)?;
-                if dst_buf != src_buf {
-                    return Err(ServiceError::HardwareError);
-                }
-            }
-            off += SECTOR_SIZE as u32;
-        }
-
-        // Program and verify destination Root sector (offset 0) LAST.
-        flash.read(src.offset, &mut src_buf)?;
-        if src_buf.iter().any(|&b| b != ERASED_BYTE) {
-            flash.program(dst.offset, &src_buf)?;
-        }
-        flash.read(dst.offset, &mut dst_buf)?;
-        if dst_buf != src_buf {
-            return Err(ServiceError::HardwareError);
-        }
-        sync_done = true;
-    }
-
-    append_ramstage_journal(flash, cfg.layout, false, FLOOR_RESERVATION, |current| {
+    append_ramstage_journal(flash, cfg.layout, false, STABLE_RESERVATION, |current| {
         let base = current.unwrap_or_else(|| {
             SlotStateRecord::initial(running_slot, Slot::Recovery, fw_ver, sec_ver, &root_digest)
         });
         if current.is_some()
             && (base.active_slot != running_slot
                 || !base.matches_root_digest(&root_digest)
-                || !matches!(base.phase, Phase::Trial | Phase::Syncing))
+                || base.phase != Phase::Trial)
         {
             return None;
         }
-        base.next_confirm(sync_done, needs_floor_bump)
-            .map(|r| r.with_tpm_enrolled(enrolled))
+        base.next_confirm()
     })?;
     cfg.trial_active = false;
-    cfg.sync_pending = false;
     Ok(true)
 }
 
@@ -1867,29 +1598,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn trial_syncing_and_floor_pending_transitions() {
-        let base = SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &[0x11; 32]);
-        let t3 = base
-            .next_trial(Slot::B, Slot::A, 3, 2, 2, &[0x22; 32])
-            .unwrap();
-        let t2 = t3.next_try_debit().unwrap();
-        let syncing = t2.next_syncing().unwrap();
-        assert_eq!(syncing.phase, Phase::Syncing);
-        assert_eq!(syncing.active_slot, Slot::B);
-        assert_eq!(syncing.fallback_slot, Slot::Recovery);
-        assert!(syncing.is_confirmed());
-
-        let fp = syncing.next_confirm(true, true).unwrap();
-        assert_eq!(fp.phase, Phase::FloorPending);
-        assert_eq!(fp.fallback_slot, Slot::A);
-        assert!(fp.is_sync_done());
-
-        let stable = fp.next_floor_finalized().unwrap();
-        assert_eq!(stable.phase, Phase::Stable);
-        assert_eq!(stable.fallback_slot, Slot::A);
-    }
-
     struct MockFlash {
         data: alloc::vec::Vec<u8>,
         fail_after_writes: Option<usize>,
@@ -1938,24 +1646,8 @@ mod tests {
 
     #[test]
     fn confirm_trial_reserves_ro_slot_on_nearly_full_journal() {
-        let layout = SlotLayout::RoAB {
-            state_sector_0: 0,
-            state_sector_1: SECTOR_SIZE as u32,
-            slot_a: SlotExtent {
-                offset: 2 * SECTOR_SIZE as u32,
-                size: 2 * SECTOR_SIZE as u32,
-            },
-            slot_b: SlotExtent {
-                offset: 4 * SECTOR_SIZE as u32,
-                size: 2 * SECTOR_SIZE as u32,
-            },
-        };
-        let mut flash = MockFlash::new(6 * SECTOR_SIZE);
-        // Fill slot B with non-0xFF image bytes so sync copies both sectors.
-        flash.data[4 * SECTOR_SIZE..5 * SECTOR_SIZE].fill(0x5A);
-        flash.data[5 * SECTOR_SIZE..6 * SECTOR_SIZE].fill(0xA5);
-
-        // Pre-fill sector 0 with RECORDS_PER_SECTOR - 1 records so only 1 slot remains!
+        let mut flash = MockFlash::new(4 * SECTOR_SIZE);
+        // One cell is left in sector 0 after the debited trial.
         let mut rec = SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &[0x11; 32]);
         for i in 0..(RECORDS_PER_SECTOR - 2) {
             program_record_verified(&mut flash, (i * RECORD_SIZE) as u32, &rec).unwrap();
@@ -1973,137 +1665,27 @@ mod tests {
         )
         .unwrap();
 
-        let mut cfg = TrialConfirm {
-            layout,
-            running_slot: Slot::B,
-            running_fw_version: 2,
-            running_sec_version: 2,
-            running_root_digest: [0x22; 32],
-            effective_floor: 1,
-            has_tpm_floor: true,
-            tpm_floor: 1,
-            trial_active: true,
-            sync_pending: false,
-            journal_rebuild: None,
-        };
-        assert!(confirm_trial_and_sync(&mut flash, &mut cfg).unwrap());
-        assert!(!cfg.trial_active && !cfg.sync_pending);
+        let mut cfg = running(Slot::B, [0x22; 32]);
+        cfg.trial_active = true;
+        assert!(confirm_trial(&mut flash, &mut cfg).unwrap());
+        assert!(!cfg.trial_active);
 
-        // Sector 1 must now hold FloorPending AND still have free slots for RO to append Stable!
+        // It went to sector 1, where RO can still append its fallback.
         let scan = scan_journal_flash(&mut flash, 0, SECTOR_SIZE as u32).unwrap();
-        match scan.status {
-            ScanStatus::Valid {
-                active_sector,
-                record,
-            } => {
-                assert_eq!(active_sector, 1);
-                assert_eq!(record.phase, Phase::FloorPending);
-                assert!(record.is_sync_done());
-                assert!(plan_ro_append(&scan).is_some());
-            }
-            other => panic!("expected Valid FloorPending, got {other:?}"),
-        }
-        assert_eq!(
-            flash.data[2 * SECTOR_SIZE..4 * SECTOR_SIZE],
-            flash.data[4 * SECTOR_SIZE..6 * SECTOR_SIZE]
-        );
+        let ScanStatus::Valid {
+            active_sector: 1,
+            record,
+        } = scan.status
+        else {
+            panic!("expected Stable in sector 1, got {:?}", scan.status);
+        };
+        assert_eq!(record.phase, Phase::Stable);
+        assert_eq!(record.fallback_slot, Slot::A);
+        assert!(plan_ro_append(&scan).is_some());
     }
 
     #[test]
-    fn confirm_trial_erases_root_first_and_resumes_after_power_cut() {
-        let layout = SlotLayout::RoAB {
-            state_sector_0: 0,
-            state_sector_1: SECTOR_SIZE as u32,
-            slot_a: SlotExtent {
-                offset: 2 * SECTOR_SIZE as u32,
-                size: 3 * SECTOR_SIZE as u32,
-            },
-            slot_b: SlotExtent {
-                offset: 5 * SECTOR_SIZE as u32,
-                size: 3 * SECTOR_SIZE as u32,
-            },
-        };
-        let mut flash = MockFlash::new(8 * SECTOR_SIZE);
-        flash.data[2 * SECTOR_SIZE..5 * SECTOR_SIZE].fill(0x11); // Old Slot A
-        flash.data[5 * SECTOR_SIZE..6 * SECTOR_SIZE].fill(0xB0); // New Slot B Root
-        flash.data[6 * SECTOR_SIZE..7 * SECTOR_SIZE].fill(0xB1); // New Slot B body 1
-        flash.data[7 * SECTOR_SIZE..8 * SECTOR_SIZE].fill(0xB2); // New Slot B body 2
-
-        let base = SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &[0x11; 32]);
-        let trial = base
-            .next_trial(Slot::B, Slot::A, 3, 2, 2, &[0x22; 32])
-            .unwrap()
-            .next_try_debit()
-            .unwrap();
-        program_record_verified(&mut flash, 0, &trial).unwrap();
-
-        // Inject power cut after Syncing record (2 program calls: body + commit) + 1 body sector write.
-        flash.writes = 0;
-        flash.fail_after_writes = Some(3);
-        let mut cfg = TrialConfirm {
-            layout,
-            running_slot: Slot::B,
-            running_fw_version: 2,
-            running_sec_version: 2,
-            running_root_digest: [0x22; 32],
-            effective_floor: 1,
-            has_tpm_floor: true,
-            tpm_floor: 1,
-            trial_active: true,
-            sync_pending: false,
-            journal_rebuild: None,
-        };
-        assert!(confirm_trial_and_sync(&mut flash, &mut cfg).is_err());
-
-        // Destination Root sector (Slot A offset 0) MUST be erased (0xFF), never stale or half-copied!
-        assert!(
-            flash.data[2 * SECTOR_SIZE..3 * SECTOR_SIZE]
-                .iter()
-                .all(|&b| b == ERASED_BYTE)
-        );
-        // Journal MUST be in Phase::Syncing so next boot resumes sync cleanly.
-        let scan = scan_journal_flash(&mut flash, 0, SECTOR_SIZE as u32).unwrap();
-        assert!(matches!(
-            scan.status,
-            ScanStatus::Valid { record, .. } if record.phase == Phase::Syncing
-        ));
-
-        // Resuming Phase::Syncing with the TPM absent MUST fail closed and
-        // leave the journal in Phase::Syncing (never silently cancel to Stable).
-        flash.fail_after_writes = None;
-        let mut no_tpm_cfg = TrialConfirm {
-            has_tpm_floor: false,
-            trial_active: false,
-            sync_pending: true,
-            ..cfg
-        };
-        assert!(confirm_trial_and_sync(&mut flash, &mut no_tpm_cfg).is_err());
-        let scan_still_syncing = scan_journal_flash(&mut flash, 0, SECTOR_SIZE as u32).unwrap();
-        assert!(matches!(
-            scan_still_syncing.status,
-            ScanStatus::Valid { record, .. } if record.phase == Phase::Syncing
-        ));
-
-        // Resume after power + TPM restoration.
-        let mut resume_cfg = TrialConfirm {
-            trial_active: false,
-            sync_pending: true,
-            ..cfg
-        };
-        assert!(confirm_trial_and_sync(&mut flash, &mut resume_cfg).unwrap());
-        assert_eq!(
-            flash.data[2 * SECTOR_SIZE..5 * SECTOR_SIZE],
-            flash.data[5 * SECTOR_SIZE..8 * SECTOR_SIZE]
-        );
-        let scan2 = scan_journal_flash(&mut flash, 0, SECTOR_SIZE as u32).unwrap();
-        assert!(matches!(
-            scan2.status,
-            ScanStatus::Valid { record, .. } if record.phase == Phase::FloorPending && record.is_sync_done()
-        ));
-    }
-
-    #[test]
-    fn next_installing_rejects_unfinalized_phases() {
+    fn next_installing_rejects_a_trial() {
         let stable = SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &[0x11; 32]);
         let inst = stable
             .next_installing(Slot::B, Slot::A, 2, 2, &[0x22; 32])
@@ -2111,9 +1693,7 @@ mod tests {
         let trial = inst
             .next_trial(Slot::B, Slot::A, 3, 2, 2, &[0x22; 32])
             .unwrap();
-        let syncing = trial.next_syncing().unwrap();
-        let floor_pending = syncing.next_confirm(true, true).unwrap();
-        let finalized = floor_pending.next_floor_finalized().unwrap();
+        let confirmed = trial.next_confirm().unwrap();
 
         assert!(
             trial
@@ -2121,17 +1701,7 @@ mod tests {
                 .is_none()
         );
         assert!(
-            syncing
-                .next_installing(Slot::A, Slot::B, 3, 3, &[0x33; 32])
-                .is_none()
-        );
-        assert!(
-            floor_pending
-                .next_installing(Slot::A, Slot::B, 3, 3, &[0x33; 32])
-                .is_none()
-        );
-        assert!(
-            finalized
+            confirmed
                 .next_installing(Slot::A, Slot::B, 3, 3, &[0x33; 32])
                 .is_some()
         );
@@ -2152,18 +1722,14 @@ mod tests {
         }
     }
 
-    fn running(slot: Slot, digest: [u8; 32], tpm_floor: u64) -> TrialConfirm {
+    fn running(slot: Slot, digest: [u8; 32]) -> TrialConfirm {
         TrialConfirm {
             layout: ab_layout(),
             running_slot: slot,
             running_fw_version: 1,
             running_sec_version: 1,
             running_root_digest: digest,
-            effective_floor: tpm_floor,
-            has_tpm_floor: true,
-            tpm_floor,
             trial_active: false,
-            sync_pending: false,
             journal_rebuild: None,
         }
     }
@@ -2173,59 +1739,6 @@ mod tests {
             .unwrap()
             .record()
             .unwrap()
-    }
-
-    #[test]
-    fn tpm_enrollment_survives_every_transition() {
-        let stable = SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &[1; 32])
-            .next_tpm_enrolled()
-            .unwrap();
-        assert!(stable.next_tpm_enrolled().is_none());
-        let trial = stable
-            .next_installing(Slot::B, Slot::A, 2, 2, &[2; 32])
-            .unwrap()
-            .next_trial(Slot::B, Slot::A, 3, 2, 2, &[2; 32])
-            .unwrap();
-        assert!(trial.is_tpm_enrolled());
-        assert!(trial.next_try_debit().unwrap().is_tpm_enrolled());
-        assert!(
-            trial
-                .next_trial_exhausted(1, 1, &[1; 32])
-                .unwrap()
-                .is_tpm_enrolled()
-        );
-        let floor_pending = trial
-            .next_syncing()
-            .unwrap()
-            .next_confirm(true, true)
-            .unwrap();
-        assert!(floor_pending.is_tpm_enrolled());
-        assert!(
-            floor_pending
-                .next_floor_finalized()
-                .unwrap()
-                .is_tpm_enrolled()
-        );
-    }
-
-    #[test]
-    fn load_fallback_keeps_a_floor_advance_pending() {
-        let floor_pending = SlotStateRecord::initial(Slot::B, Slot::A, 2, 2, &[2; 32])
-            .next_syncing()
-            .unwrap()
-            .next_confirm(true, true)
-            .unwrap();
-        assert_eq!(floor_pending.fallback_slot, Slot::A);
-        // The synced copy: resume the sync from it, floor still pending.
-        let syncing = floor_pending.next_load_fallback(2, 2, &[2; 32]).unwrap();
-        assert_eq!(syncing.phase, Phase::Syncing);
-        assert_eq!(syncing.active_slot, Slot::A);
-        assert_eq!(syncing.fallback_slot, Slot::Recovery);
-        assert_eq!(syncing.sec_version, 2);
-        // Any other image would drop the pending advance.
-        assert!(floor_pending.next_load_fallback(1, 1, &[1; 32]).is_none());
-        // Syncing has no RW fallback.
-        assert!(syncing.next_load_fallback(2, 2, &[2; 32]).is_none());
     }
 
     #[test]
@@ -2251,10 +1764,10 @@ mod tests {
         assert!(plan_ro_append(&scan).is_none());
 
         // The trial candidate itself is never healed.
-        let candidate = running(Slot::B, [2; 32], 1);
+        let candidate = running(Slot::B, [2; 32]);
         assert_eq!(heal_stranded_journal(&mut flash, &candidate), Ok(None));
         // RO booted the fallback slot A: the exhaustion record rolls over.
-        let fallback = running(Slot::A, [1; 32], 1);
+        let fallback = running(Slot::A, [1; 32]);
         let healed = heal_stranded_journal(&mut flash, &fallback)
             .unwrap()
             .unwrap();
@@ -2262,7 +1775,6 @@ mod tests {
         assert_eq!(healed.active_slot, Slot::A);
         assert_eq!(healed.last_attempt_ver, 2);
         assert_eq!(healed.last_attempt_status, esrt_status::UNSUCCESSFUL);
-        assert!(healed.is_tpm_enrolled());
         assert_eq!(latest(&mut flash), healed);
         // An install works again.
         assert!(begin_install(&mut flash, &fallback, Slot::B, Slot::A, 3, 2, &[3; 32]).is_ok());
@@ -2276,7 +1788,7 @@ mod tests {
             .unwrap();
         program_record_verified(&mut flash, 0, &trial).unwrap();
         // RO could not debit this boot and booted the fallback.
-        let fallback = running(Slot::A, [1; 32], 1);
+        let fallback = running(Slot::A, [1; 32]);
         assert_eq!(heal_stranded_journal(&mut flash, &fallback), Ok(None));
         assert_eq!(
             begin_install(&mut flash, &fallback, Slot::B, Slot::A, 3, 2, &[3; 32]),
@@ -2286,41 +1798,18 @@ mod tests {
     }
 
     #[test]
-    fn floor_pending_is_healed_only_when_the_tpm_floor_reached_it() {
-        let mut flash = MockFlash::new(4 * SECTOR_SIZE);
-        let floor_pending = SlotStateRecord::initial(Slot::B, Slot::A, 2, 2, &[2; 32])
-            .next_syncing()
-            .unwrap()
-            .next_confirm(true, true)
-            .unwrap();
-        program_record_verified(&mut flash, 0, &floor_pending).unwrap();
-        let mut ctx = running(Slot::B, [2; 32], 1);
-        ctx.running_sec_version = 2;
-        assert_eq!(heal_stranded_journal(&mut flash, &ctx), Ok(None));
-        ctx.tpm_floor = 2;
-        ctx.has_tpm_floor = false;
-        assert_eq!(heal_stranded_journal(&mut flash, &ctx), Ok(None));
-        ctx.has_tpm_floor = true;
-        let healed = heal_stranded_journal(&mut flash, &ctx).unwrap().unwrap();
-        assert_eq!(healed.phase, Phase::Stable);
-        assert_eq!(healed.sec_version, 2);
-        assert!(healed.is_sync_done());
-    }
-
-    #[test]
     fn rebuild_starts_a_new_journal_for_the_running_slot() {
         let mut flash = MockFlash::new(4 * SECTOR_SIZE);
         flash.data[..RECORD_SIZE].fill(0); // corrupt
-        let mut ctx = running(Slot::B, [2; 32], 1);
+        let mut ctx = running(Slot::B, [2; 32]);
         assert!(begin_install(&mut flash, &ctx, Slot::A, Slot::B, 3, 2, &[3; 32]).is_err());
         ctx.journal_rebuild = Some(Slot::A);
-        assert!(confirm_trial_and_sync(&mut flash, &mut ctx).unwrap());
+        assert!(confirm_trial(&mut flash, &mut ctx).unwrap());
         assert_eq!(ctx.journal_rebuild, None);
         let rebuilt = latest(&mut flash);
         assert_eq!(rebuilt.phase, Phase::Stable);
         assert_eq!(rebuilt.active_slot, Slot::B);
         assert_eq!(rebuilt.fallback_slot, Slot::A);
-        assert!(rebuilt.is_tpm_enrolled());
         // A second call finds the journal valid and leaves it.
         ctx.journal_rebuild = Some(Slot::A);
         assert_eq!(rebuild_journal(&mut flash, &ctx), Ok(None));
@@ -2333,7 +1822,7 @@ mod tests {
         write_record(&mut sector0, 0, &rec);
         let mut scan = scan_journal(&sector0, &blank_sector());
         let plan = plan_ro_append(&scan).unwrap();
-        let next = rec.next_tpm_enrolled().unwrap();
+        let next = rec.next_load_fallback(1, 1, &[1; 32]).unwrap();
         scan.note_append(plan, Some(next));
         assert_eq!(scan.record(), Some(next));
         // A torn append consumes its cell without changing the record.
@@ -2357,13 +1846,11 @@ mod proofs {
     }
 
     fn any_phase() -> Phase {
-        match kani::any::<u8>() % 6 {
+        match kani::any::<u8>() % 4 {
             0 => Phase::Stable,
             1 => Phase::Installing,
             2 => Phase::Trial,
-            3 => Phase::FloorPending,
-            4 => Phase::Recovery,
-            _ => Phase::Syncing,
+            _ => Phase::Recovery,
         }
     }
 
@@ -2385,15 +1872,11 @@ mod proofs {
 
     fn check_common_invariants(prev: &SlotStateRecord, next: &SlotStateRecord) {
         assert_eq!(next.seq, prev.seq + 1);
-        if prev.is_tpm_enrolled() {
-            assert!(next.is_tpm_enrolled());
-        }
     }
 
-    /// Every journal transition increments `seq` by 1, never clears
-    /// `TPM_ENROLLED`, and respects phase guards (`next_installing` never
-    /// overwrites `Trial`/`Syncing`/`FloorPending`, `next_try_debit` strictly
-    /// decrements `tries_left`, `next_floor_finalized` only leaves `FloorPending`).
+    /// Every journal transition increments `seq` by 1 and respects phase guards
+    /// (`next_installing` never overwrites `Trial`, `next_try_debit` strictly
+    /// decrements `tries_left`).
     #[kani::proof]
     fn verify_record_transitions_preserve_invariants() {
         let rec = any_record();
@@ -2428,26 +1911,12 @@ mod proofs {
             assert!(matches!(rec.fallback_slot, Slot::A | Slot::B));
             assert_ne!(rec.fallback_slot, rec.active_slot);
             assert_eq!(next.active_slot, rec.fallback_slot);
-            if rec.phase == Phase::FloorPending {
-                assert_eq!(next.phase, Phase::Syncing);
-                assert_eq!(next.root_digest, rec.root_digest);
-            } else {
-                assert!(matches!(rec.phase, Phase::Stable | Phase::Trial));
-                assert_eq!(next.phase, Phase::Stable);
-            }
-        }
-        if let Some(next) = rec.next_tpm_enrolled() {
-            check_common_invariants(&rec, &next);
-            assert_eq!(rec.phase, Phase::Stable);
-            assert!(!rec.is_tpm_enrolled());
-            assert!(next.is_tpm_enrolled());
+            assert!(matches!(rec.phase, Phase::Stable | Phase::Trial));
+            assert_eq!(next.phase, Phase::Stable);
         }
         if let Some(next) = rec.next_installing(any_slot(), any_slot(), fw, sec, &digest) {
             check_common_invariants(&rec, &next);
-            assert!(!matches!(
-                rec.phase,
-                Phase::Trial | Phase::Syncing | Phase::FloorPending
-            ));
+            assert_ne!(rec.phase, Phase::Trial);
             assert_eq!(next.phase, Phase::Installing);
         }
         if let Some(next) = rec.next_trial(any_slot(), any_slot(), kani::any(), fw, sec, &digest) {
@@ -2455,29 +1924,9 @@ mod proofs {
             assert_eq!(next.phase, Phase::Trial);
             assert!(next.tries_left > 0);
         }
-        if let Some(next) = rec.next_syncing() {
-            check_common_invariants(&rec, &next);
-            assert_eq!(next.phase, Phase::Syncing);
-            assert_eq!(next.fallback_slot, Slot::Recovery);
-            assert!(next.is_confirmed());
-        }
-        let sync_done: bool = kani::any();
-        let needs_floor: bool = kani::any();
-        if let Some(next) = rec.next_confirm(sync_done, needs_floor) {
+        if let Some(next) = rec.next_confirm() {
             check_common_invariants(&rec, &next);
             assert!(next.is_confirmed());
-            assert_eq!(
-                next.phase,
-                if needs_floor {
-                    Phase::FloorPending
-                } else {
-                    Phase::Stable
-                }
-            );
-        }
-        if let Some(next) = rec.next_floor_finalized() {
-            check_common_invariants(&rec, &next);
-            assert_eq!(rec.phase, Phase::FloorPending);
             assert_eq!(next.phase, Phase::Stable);
         }
     }

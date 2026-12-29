@@ -174,8 +174,8 @@ fn q35_slot_tests() -> Vec<BootTest> {
                     .expect(REGION_RO_RECOVERY)
                     .expect("LINUX requested file capsule")
                     .expect("Capsule applied successfully")
-                    .expect("selected slot A fw=2 sec=0 floor=0 trial=1")
-                    .expect("selected slot A fw=2 sec=0 floor=0 trial=0")
+                    .expect("selected slot A fw=2 sec=0 trial=1")
+                    .expect("selected slot A fw=2 sec=0 trial=0")
                     .expect("LINUX returned after reboot"),
             );
             tests.push(

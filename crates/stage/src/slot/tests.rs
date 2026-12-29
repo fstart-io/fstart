@@ -391,54 +391,6 @@ fn corrupt_journal_boots_identical_slots_and_recovers_on_different_ones() {
 }
 
 #[test]
-fn floor_pending_with_broken_active_slot_resyncs_from_the_peer() {
-    let key = test_key();
-    let vk = [verification_key(0, &key)];
-    let policy = test_policy(&vk);
-    let sel = SelectorPolicy { provisioned: true };
-    let (layout, mut flash) = ab_fixture();
-    let (slot_v2, digest_v2) = test_slot(&key, 2, 2);
-    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v2);
-    // Slot A, the confirmed copy, lost its Root.
-    let floor_pending = SlotStateRecord::initial(Slot::B, Slot::A, 2, 2, &digest_v2)
-        .next_syncing()
-        .unwrap()
-        .next_confirm(true, true)
-        .unwrap();
-    let floor_pending = SlotStateRecord {
-        active_slot: Slot::A,
-        fallback_slot: Slot::B,
-        ..floor_pending
-    };
-    program_record_verified(&mut flash, 0, &floor_pending).unwrap();
-
-    let media = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media, &policy) {
-        SlotDecision::BootRw {
-            slot: RwSlot::B,
-            sync_pending: true,
-            record: Some(record),
-            ..
-        } => {
-            assert_eq!(record.phase, Phase::Syncing);
-            assert_eq!(record.active_slot, Slot::B);
-            assert_eq!(record.sec_version, 2);
-        }
-        other => panic!("expected Syncing from slot B, got {other:?}"),
-    }
-    // The Syncing record is what the next boot reads.
-    let media = MemFlash(flash.0.clone());
-    assert!(matches!(
-        select_slot(layout, sel, &mut flash, &media, &policy),
-        SlotDecision::BootRw {
-            slot: RwSlot::B,
-            sync_pending: true,
-            ..
-        }
-    ));
-}
-
-#[test]
 fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     let key = test_key();
     let vk = [verification_key(0, &key)];
@@ -463,17 +415,8 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     else {
         panic!("expected slot A");
     };
-    let handoff = ActiveSlotHandoff::from_decision(
-        layout,
-        1,
-        slot,
-        &root,
-        root_digest,
-        None,
-        false,
-        false,
-        None,
-    );
+    let handoff =
+        ActiveSlotHandoff::from_decision(layout, slot, &root, root_digest, None, false, None);
 
     // Round-trip through write_to_addr / read_from_addr.
     let mut storage = [0u8; core::mem::size_of::<ActiveSlotHandoff>()];
@@ -494,7 +437,7 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     );
 
     // Recovery handoff is rejected as an RW slot handoff.
-    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1, None);
+    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, None);
     assert!(BootRegion::from_rw_handoff(recovery, layout, flash_base, capacity).is_none());
 
     // Mismatched layout, bad magic, or bad reserved bytes are rejected.
@@ -503,7 +446,7 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     assert!(BootRegion::from_rw_handoff(bad_magic, layout, flash_base, capacity).is_none());
 
     let mut bad_reserved = loaded;
-    bad_reserved.reserved = [1, 0];
+    bad_reserved.reserved = [1, 0, 0];
     assert!(BootRegion::from_rw_handoff(bad_reserved, layout, flash_base, capacity).is_none());
 
     let other_layout = SlotLayout::RoA {

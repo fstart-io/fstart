@@ -23,7 +23,7 @@ x86_64 = ["fstart-arch/x86_64"]
 bootstrap = ["dep:fstart-crypto", "dep:fstart-ffs", "dep:fstart-load", "fstart-crypto/sha2-digest", "fstart-ffs/sha2-digest"]
 # Owned directory/asset services are mainstage-only.
 ffs = ["bootstrap", "alloc", "fstart-ffs/directory", "fstart-arch/early-ffs-anchor"]
-ffs-signature = ["bootstrap", "fstart-ffs/ecdsa-p384", "fstart-arch/early-ffs-anchor", "dep:fstart-driver-tpm"]
+ffs-signature = ["bootstrap", "fstart-ffs/ecdsa-p384", "fstart-arch/early-ffs-anchor"]
 sha2-digest = [
   "bootstrap",
   "fstart-crypto/sha2-digest",
@@ -71,7 +71,6 @@ fstart-fdt = { workspace = true }
 fstart-boot = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }
-fstart-driver-tpm = { workspace = true, optional = true }
 
 # CrabEFI adapter lives in fstart-boot behind the crabefi feature.
 

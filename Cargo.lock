@@ -2411,7 +2411,6 @@ dependencies = [
  "fstart-core",
  "fstart-coreboot",
  "fstart-crypto",
- "fstart-driver-tpm",
  "fstart-fdt",
  "fstart-ffs",
  "fstart-load",

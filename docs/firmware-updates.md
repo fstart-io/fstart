@@ -1,8 +1,7 @@
 # Firmware Updates
 
 Authenticated, power-fail-safe firmware updates using RO/RW slot selection
-(`ro-a` or `ro-a-b`), UEFI Capsule-on-Disk via CrabEFI, and optional TPM 2.0
-anti-rollback.
+(`ro-a` or `ro-a-b`) and UEFI Capsule-on-Disk via CrabEFI.
 
 ## Usage (`qemu-q35`)
 
@@ -24,7 +23,8 @@ ESP, set bit 2 (`0x4`, file capsule delivery) in `OsIndications`, and reboot.
 Do not overwrite pflash with the second `.rom`.
 
 Raise `--security-version` (default `0`) only when older releases must not run
-again. Once confirmed, RO refuses slots below the new floor.
+again. Once confirmed, RO no longer falls back to a slot with a lower version.
+This does not stop someone who can write the flash.
 
 Run the automated QEMU update tests (`ro-ab-update`, `ro-ab-update-xip-alias`,
 `ro-a-repair`, `ro-a-running`):
@@ -34,8 +34,7 @@ nix build .#boot-assets
 cargo fbuild boot-test --assets result qemu-q35
 ```
 
-Note: QEMU's CFI flash has no chipset write protection and q35 does not enable
-the TPM rollback floor.
+Note: QEMU's CFI flash has no chipset write protection.
 
 ### AMD SP3 boards
 
@@ -62,7 +61,7 @@ Persistent data (EFI variable store, MRC/APOB cache)
 - RO is never updated in the field, so newer RW builds must remain backward-compatible
   with every fielded RO ABI version:
   - `PrologConfig` (`crates/core/src/prolog.rs`, magic `b"FSTPROLG"`, v1)
-  - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v1)
+  - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v2)
 
 ## Slot-state journal (`SLOT_STATE_0` / `SLOT_STATE_1`)
 
@@ -88,7 +87,7 @@ Selection, authentication, journal state, trials, and fallback live in
 - **RO/A**: `RW_A` cannot overwrite itself while running; updates apply only
   from RO recovery (`running_slot == Recovery`).
 
-## Capsule delivery, lockdown, and TPM rollback
+## Capsule delivery and lockdown
 
 - **Verification**: CrabEFI parses the FMP envelope and calls fstart's backend,
   which verifies the P-384 signature with the same `TrustBlock` key that
@@ -100,15 +99,6 @@ Selection, authentication, journal state, trials, and fallback live in
   Without SMM, boards must explicitly choose whether to lock the EFI variable
   store (protecting Secure Boot keys at the cost of losing runtime variable
   persistence across full power-off; warm reboot for `fwupd` still works).
-- **TPM 2.0 rollback floor** (optional, platform NV index `0x0146_5301`):
-  `effective_floor = max(trust.minimum_security_version, tpm_nv_floor)`.
-  RO issues `TPM2_NV_WriteLock` before running any RW code.
-  - Normal updates (`sec_version == effective_floor`) confirm `active_slot` as
-    `Stable` without touching the inactive slot or TPM NV.
-  - Security updates (`sec_version > effective_floor`) copy the confirmed slot
-    to the inactive slot (in `ro-a-b`), verify it, and append `FloorPending`;
-    on the next cold boot RO advances the TPM NV index and appends `Stable`.
 - **S3 resume**: RO must select the exact same slot as cold boot (pinned via
   RTC-well CMOS + `Root` digest), re-apply SPI and TPM locks, and never
-  decrement trials, install capsules, or advance the floor. On mismatch, cold
-  reset.
+  decrement trials or install capsules. On mismatch, cold reset.

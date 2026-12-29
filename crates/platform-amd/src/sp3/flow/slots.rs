@@ -10,9 +10,7 @@ use fstart_driver_amd::fch::spi::{
     Sharing,
     flash::{Extent, Flash},
 };
-use fstart_stage::slot::ro::{
-    self, RoBoot, RoPolicy, RoRecovery, StageContract, StageStart, TpmFloorPolicy,
-};
+use fstart_stage::slot::ro::{self, RoBoot, RoPolicy, RoRecovery, StageContract, StageStart};
 use fstart_stage::slot::{
     ActiveSlotHandoff, BootRegion, RecoveryReason, SECTOR_SIZE, SlotExtent, SlotLayout,
 };
@@ -135,14 +133,10 @@ pub(crate) fn resolve(
     // The slots are in the lower half.
     if half() != Some(0) {
         fstart_log::warn!("sp3 ro: the slots' state is out of reach: recovery");
-        let version = trust.minimum_security_version.get();
         return recovery(RoRecovery {
             reason: RecoveryReason::JournalReadError,
             record: None,
-            tpm_present: false,
-            tpm_floor: 0,
-            effective_floor: version,
-            ro_security_version: version,
+            ro_security_version: trust.minimum_security_version.get(),
         });
     }
     let probe = super::flash_slice(ro_ffs.base, 64);
@@ -168,10 +162,7 @@ pub(crate) fn resolve(
     let policy = RoPolicy {
         flash_capacity: slots.extent.size,
         provisioned: false,
-        tpm: TpmFloorPolicy::Disabled,
-        rollback_nv_index: 0,
         stage: STAGE,
-        ro_below_floor: Default::default(),
     };
     if fstart_stage::heap_started() {
         fail("slot workspace in use");
@@ -187,11 +178,9 @@ pub(crate) fn resolve(
         "sp3 ro",
         slots.layout,
         &trust,
-        trust.minimum_security_version.get(),
         &policy,
         &mut flash,
         &media,
-        None::<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>>,
         &mut |slot, stage, _| {
             fstart_stage::boot::load_bootstrap_into(
                 slot,
@@ -202,8 +191,7 @@ pub(crate) fn resolve(
             )?;
             Ok(stage.loaded_size)
         },
-    )
-    .unwrap_or_else(|halt| fail(halt.reason()));
+    );
     match boot {
         RoBoot::Ro(ro) => recovery(ro),
         RoBoot::Rw(rw) => {

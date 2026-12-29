@@ -764,7 +764,7 @@ mod stage {
                 && layout.state_sectors().0 == crate::QEMU_Q35_VARSTORE_SIZE
             {
                 let (mut store, slots) = slot_flash();
-                let mut updater = slots.updater(self.region.update_context(None));
+                let mut updater = slots.updater(self.region.update_context());
                 let mut handoff = handoff;
                 handoff.uefi.variable_storage = Some(&mut store);
                 handoff.uefi.deferred_buffer = Some(crate::DEFERRED);
@@ -869,7 +869,7 @@ mod stage {
         early_console: &mut Ns16550,
     ) -> fstart_stage::slot::BootRegion {
         use fstart_arch::x86::boot::prolog::{load_and_jump, xip_alias_switch_and_jump};
-        use fstart_stage::slot::ro::{RoBelowFloorPolicy, RoBoot, RoPolicy, TpmFloorPolicy};
+        use fstart_stage::slot::ro::{RoBoot, RoPolicy};
         use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, SlotLayout};
 
         let Some(prolog) = fstart_arch::x86::boot::prolog::read() else {
@@ -941,29 +941,17 @@ mod stage {
         let ro_policy = RoPolicy {
             flash_capacity: ro_offset,
             provisioned: false,
-            tpm: TpmFloorPolicy::Disabled,
-            rollback_nv_index: 0,
             stage,
-            ro_below_floor: RoBelowFloorPolicy::default(),
         };
-        let tpm: Option<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>> = None;
-        let outcome = match fstart_stage::slot::ro::run(
+        let outcome = fstart_stage::slot::ro::run(
             "qemu-q35 ro",
             layout,
             &trust,
-            trust.minimum_security_version.get(),
             &ro_policy,
             &mut pflash,
             &media,
-            tpm,
             &mut fstart_stage::slot::ro::verify_stored_stage,
-        ) {
-            Ok(outcome) => outcome,
-            Err(halt) => {
-                fstart_log::error!("qemu-q35 ro: halted ({})", halt.reason());
-                fstart_arch::x86::boot::halt();
-            }
-        };
+        );
 
         match outcome {
             RoBoot::Ro(recovery) => {

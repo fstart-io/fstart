@@ -4,15 +4,10 @@
 use fstart_core::ffs::trust::TrustBlock;
 use fstart_core::services::{BootMedia, FlashRegion};
 use fstart_crypto::digest::Sha256Hasher;
-use fstart_driver_tpm::Transport;
-use fstart_driver_tpm::tpm20::{self, FloorAdvance, StartupType};
 pub use fstart_ffs::root::BootstrapDescriptor;
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
 pub use fstart_ffs::root::{StageContract, StageStart};
-use fstart_ffs::slot_state::{
-    JournalScan, Phase, ScanStatus, Slot, SlotExtent, SlotLayout, SlotStateRecord,
-    scan_journal_flash,
-};
+use fstart_ffs::slot_state::{Slot, SlotExtent, SlotLayout, SlotStateRecord, scan_journal_flash};
 
 use super::{
     ActiveSlotHandoff, RecoveryReason, RwSlot, SelectorPolicy, SlotDecision, append_ro,
@@ -21,78 +16,12 @@ use super::{
 use crate::boot::{LoadError, MemoryPolicy, MemoryWindow};
 use crate::root::{MAX_DIRECTORY_SIZE, SliceBootMedia, read_boot_root_with_digest};
 
-/// How RO handles the TPM 2.0 rollback-floor NV index.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TpmFloorPolicy {
-    /// Board has no TPM; use the RO minimum floor only.
-    Disabled,
-    /// Board has an optional plug-in TPM header.
-    ///
-    /// When a TPM answers, RO uses it for the rollback floor (provisioning
-    /// the NV index on first enrollment when `provision` is set). If no TPM
-    /// answers while `FloorPending` or `Syncing` is active, RO always halts
-    /// so an in-flight floor advance cannot silently drop. On an otherwise
-    /// settled record that previously enrolled a TPM, RO halts only when
-    /// `halt_on_removal` is true; otherwise it logs a warning and falls back
-    /// to the RO minimum floor.
-    OptionalHeader {
-        provision: bool,
-        halt_on_removal: bool,
-    },
-    /// Board always has a TPM (soldered / onboard / fTPM).
-    ///
-    /// Halts whenever no TPM 2.0 answers, both before and after enrollment.
-    /// Provision the NV index on first enrollment when `provision` is set.
-    Required { provision: bool },
-}
-
-impl TpmFloorPolicy {
-    pub const fn enabled(self) -> bool {
-        !matches!(self, Self::Disabled)
-    }
-
-    pub const fn required(self) -> bool {
-        matches!(self, Self::Required { .. })
-    }
-
-    pub const fn halt_on_removal(self) -> bool {
-        matches!(
-            self,
-            Self::Required { .. }
-                | Self::OptionalHeader {
-                    halt_on_removal: true,
-                    ..
-                }
-        )
-    }
-
-    pub const fn provision(self) -> bool {
-        matches!(
-            self,
-            Self::OptionalHeader {
-                provision: true,
-                ..
-            } | Self::Required { provision: true }
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum RoBelowFloorPolicy {
-    #[default]
-    Boot,
-    Halt,
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct RoPolicy {
     /// Flash bytes the slot layout must fit in (RO excluded).
     pub flash_capacity: u32,
     pub provisioned: bool,
-    pub tpm: TpmFloorPolicy,
-    pub rollback_nv_index: u32,
     pub stage: StageContract,
-    pub ro_below_floor: RoBelowFloorPolicy,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -112,27 +41,6 @@ impl<E> RoBoot<E> {
             Self::Ro(ro) => ro.handoff(layout),
         }
     }
-
-    pub const fn tpm_present(&self) -> bool {
-        match self {
-            Self::Rw(rw) => rw.tpm_present,
-            Self::Ro(ro) => ro.tpm_present,
-        }
-    }
-
-    pub const fn tpm_floor(&self) -> u64 {
-        match self {
-            Self::Rw(rw) => rw.tpm_floor,
-            Self::Ro(ro) => ro.tpm_floor,
-        }
-    }
-
-    pub const fn effective_floor(&self) -> u64 {
-        match self {
-            Self::Rw(rw) => rw.effective_floor,
-            Self::Ro(ro) => ro.effective_floor,
-        }
-    }
 }
 
 /// Authenticated RW slot selected and loaded by RO.
@@ -144,12 +52,7 @@ pub struct RwBoot<E> {
     pub root_digest: [u8; 32],
     pub record: Option<SlotStateRecord>,
     pub trial_active: bool,
-    pub sync_pending: bool,
     pub journal_rebuild: Option<Slot>,
-    /// A TPM answered and its rollback floor is locked for this boot.
-    pub tpm_present: bool,
-    pub tpm_floor: u64,
-    pub effective_floor: u64,
     /// What the platform's loader returned for the stage.
     pub stage: E,
 }
@@ -158,13 +61,11 @@ impl<E> RwBoot<E> {
     pub fn handoff(&self, layout: SlotLayout) -> ActiveSlotHandoff {
         ActiveSlotHandoff::from_decision(
             layout,
-            self.effective_floor,
             self.slot,
             &self.root,
             self.root_digest,
             self.record,
             self.trial_active,
-            self.sync_pending,
             self.journal_rebuild,
         )
     }
@@ -174,35 +75,12 @@ impl<E> RwBoot<E> {
 pub struct RoRecovery {
     pub reason: RecoveryReason,
     pub record: Option<SlotStateRecord>,
-    pub tpm_present: bool,
-    pub tpm_floor: u64,
-    pub effective_floor: u64,
     pub ro_security_version: u64,
 }
 
 impl RoRecovery {
     pub fn handoff(&self, layout: SlotLayout) -> ActiveSlotHandoff {
-        ActiveSlotHandoff::from_recovery(
-            layout,
-            self.effective_floor,
-            self.ro_security_version,
-            self.record,
-        )
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Halt {
-    TpmPolicy(&'static str),
-    RoBelowFloor,
-}
-
-impl Halt {
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::TpmPolicy(what) => what,
-            Self::RoBelowFloor => "RO security version below rollback floor",
-        }
+        ActiveSlotHandoff::from_recovery(layout, self.ro_security_version, self.record)
     }
 }
 
@@ -212,73 +90,17 @@ impl Halt {
 pub type LoadStage<'l, M, E> = dyn FnMut(&SliceBootMedia<'_, M>, &BootstrapDescriptor, &MemoryPolicy<'_>) -> Result<E, LoadError>
     + 'l;
 
-fn log_tpm_error(label: &str, what: &'static str, err: fstart_driver_tpm::Error) {
-    let (kind, code) = match err {
-        fstart_driver_tpm::Error::Timeout => ("timeout", 0),
-        fstart_driver_tpm::Error::Locality => ("locality", 0),
-        fstart_driver_tpm::Error::Protocol => ("protocol", 0),
-        fstart_driver_tpm::Error::Response => ("response", 0),
-        fstart_driver_tpm::Error::Code(code) => ("code", code),
-    };
-    fstart_log::error!("{}: {}: {} ({:#x})", label, what, kind, code);
-}
-
-fn tpm_halt(label: &str, what: &'static str, err: fstart_driver_tpm::Error) -> Halt {
-    log_tpm_error(label, what, err);
-    Halt::TpmPolicy(what)
-}
-
-fn tpm_policy_halt(label: &str, what: &'static str) -> Halt {
-    fstart_log::error!("{}: {}", label, what);
-    Halt::TpmPolicy(what)
-}
-
-/// Check the RO-below-floor policy and build an RO recovery result.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the recovery reason and the floors it is decided against"
-)]
-fn boot_ro(
+/// Log why RO boots itself and build the recovery result.
+fn boot_ro<E>(
     label: &str,
     reason: RecoveryReason,
     record: Option<SlotStateRecord>,
-    tpm_present: bool,
-    tpm_floor: u64,
-    effective_floor: u64,
     ro_security_version: u64,
-    policy: &RoPolicy,
-) -> Result<RoRecovery, Halt> {
-    if ro_security_version < effective_floor {
-        match policy.ro_below_floor {
-            RoBelowFloorPolicy::Boot => {
-                fstart_log::warn!(
-                    "{}: RO security version {} is below floor {}; booting RO by policy ({})",
-                    label,
-                    ro_security_version,
-                    effective_floor,
-                    reason.as_str(),
-                );
-            }
-            RoBelowFloorPolicy::Halt => {
-                fstart_log::error!(
-                    "{}: RO security version {} is below floor {}; halting by policy ({})",
-                    label,
-                    ro_security_version,
-                    effective_floor,
-                    reason.as_str(),
-                );
-                return Err(Halt::RoBelowFloor);
-            }
-        }
-    } else {
-        fstart_log::warn!("{}: continuing in RO recovery ({})", label, reason.as_str(),);
-    }
-    Ok(RoRecovery {
+) -> RoBoot<E> {
+    fstart_log::warn!("{}: continuing in RO recovery ({})", label, reason.as_str());
+    RoBoot::Ro(RoRecovery {
         reason,
         record,
-        tpm_present,
-        tpm_floor,
-        effective_floor,
         ro_security_version,
     })
 }
@@ -381,395 +203,45 @@ fn load_slot<M: BootMedia + ?Sized, E>(
     load(&slice, descriptor, &policy)
 }
 
-fn trust_policy(trust: &TrustBlock, floor: u64) -> RootPolicy<'_> {
+fn trust_policy(trust: &TrustBlock) -> RootPolicy<'_> {
     RootPolicy {
         image_family: trust.image_family,
-        minimum_security_version: trust.minimum_security_version.get().max(floor),
+        minimum_security_version: trust.minimum_security_version.get(),
         image_size: 0,
         max_directory_size: MAX_DIRECTORY_SIZE,
         keys: trust.valid_keys(),
     }
 }
 
-/// Read the rollback floor, or define it on the factory boot.
+/// Run the RO stage: slot selection, stage loading and RO fallback.
 ///
-/// Returns `Ok(None)` when the NV index is not yet defined, provisioning is
-/// allowed, and either no journal scan is available or no authentic RW slot
-/// exists: RO falls back to itself without creating or advancing the TPM floor.
-fn read_or_provision_floor<M: BootMedia + ?Sized, T: Transport + ?Sized>(
-    label: &str,
-    tpm: &mut T,
-    policy: &RoPolicy,
-    trust: &TrustBlock,
-    layout: SlotLayout,
-    media: &M,
-    scan: Option<&JournalScan>,
-) -> Result<Option<u64>, Halt> {
-    let code = match tpm20::read_rollback_floor(tpm, policy.rollback_nv_index) {
-        Ok(floor) => {
-            fstart_log::info!("{}: TPM rollback floor = {}", label, floor);
-            return Ok(Some(floor));
-        }
-        Err(fstart_driver_tpm::Error::Code(code))
-            if tpm20::rc::base(code) == tpm20::rc::HANDLE
-                || code == tpm20::rc::NV_UNINITIALIZED =>
-        {
-            code
-        }
-        Err(e) => return Err(tpm_halt(label, "TPM rollback floor read failed", e)),
-    };
-    if !policy.tpm.provision() {
-        return Err(tpm_policy_halt(
-            label,
-            "TPM rollback NV index undefined on provisioned device",
-        ));
-    }
-    let Some(scan) = scan else {
-        return Ok(None);
-    };
-    let can_provision = match scan.status {
-        ScanStatus::Valid { record, .. } => {
-            !record.is_tpm_enrolled()
-                && !matches!(
-                    record.phase,
-                    Phase::FloorPending | Phase::Syncing | Phase::Recovery
-                )
-        }
-        ScanStatus::Blank => !policy.provisioned,
-        ScanStatus::Corrupt | ScanStatus::Conflict => false,
-    };
-    if !can_provision {
-        return Err(tpm_policy_halt(
-            label,
-            "TPM rollback NV index undefined on provisioned device",
-        ));
-    }
-    // The initial floor comes from the lowest `security_version` among all
-    // authenticated bootable slots (never from unauthenticated journal bytes),
-    // so late TPM enrollment on an optional-TPM board with differing valid
-    // A/B slots never orphans its fallback.
-    let min = trust.minimum_security_version.get();
-    let base = trust_policy(trust, min);
-    let mut initial: Option<u64> = None;
-    for slot in [Slot::A, Slot::B] {
-        let Some(extent) = layout.extent(slot) else {
-            continue;
-        };
-        if let Some((root, _, _)) =
-            verify_slot_bootable(media, extent, &base, min, None, &policy.stage)
-        {
-            let sec = root.root().security_version.max(min);
-            initial = Some(match initial {
-                Some(cur) => cur.min(sec),
-                None => sec,
-            });
-        }
-    }
-    let Some(initial) = initial else {
-        fstart_log::warn!(
-            "{}: no authentic RW slot to provision TPM floor; falling back to RO",
-            label,
-        );
-        return Ok(None);
-    };
-    let provisioned = if code == tpm20::rc::NV_UNINITIALIZED {
-        tpm20::resume_uninitialized_rollback_floor(tpm, policy.rollback_nv_index, initial)
-    } else {
-        tpm20::provision_rollback_floor(tpm, policy.rollback_nv_index, initial)
-    };
-    let floor = provisioned.map_err(|e| tpm_halt(label, "TPM rollback provisioning failed", e))?;
-    fstart_log::info!("{}: provisioned TPM rollback floor = {}", label, floor);
-    Ok(Some(floor))
-}
-
-/// Advance the floor for a `FloorPending` record once every slot holds the
-/// confirmed image, then append the finalizing `Stable`. Returns the floor.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the TPM, the flash and the journal the floor is finalized in"
-)]
-fn finalize_floor<F, M, T>(
-    label: &str,
-    tpm: &mut T,
-    policy: &RoPolicy,
-    trust: &TrustBlock,
-    layout: SlotLayout,
-    flash: &mut F,
-    media: &M,
-    scan: &mut JournalScan,
-    record: SlotStateRecord,
-    mut floor: u64,
-) -> Result<u64, Halt>
-where
-    F: FlashRegion + ?Sized,
-    M: BootMedia + ?Sized,
-    T: Transport + ?Sized,
-{
-    let finalize = if record.sec_version <= floor {
-        // A power cut hit after the NV write and before the journal append.
-        true
-    } else {
-        let base = trust_policy(trust, floor);
-        let holds_confirmed = |slot| {
-            layout.extent(slot).is_some_and(|extent| {
-                verify_slot_bootable(
-                    media,
-                    extent,
-                    &base,
-                    record.sec_version,
-                    Some(&record.root_digest),
-                    &policy.stage,
-                )
-                .is_some()
-            })
-        };
-        let slots_ready = if layout.is_ab() {
-            record.is_sync_done() && holds_confirmed(Slot::A) && holds_confirmed(Slot::B)
-        } else {
-            holds_confirmed(Slot::A)
-        };
-        if !slots_ready {
-            fstart_log::warn!(
-                "{}: FloorPending skipped (slots not synced/verified)",
-                label
-            );
-            // If the active slot is intact but its peer is damaged, revert to
-            // `Syncing` so RW repairs the peer instead of stranding `FloorPending`.
-            if layout.is_ab()
-                && holds_confirmed(record.active_slot)
-                && let Some(syncing) = record.next_syncing()
-            {
-                let _ = append_ro(flash, layout, scan, &syncing);
-            }
-            false
-        } else {
-            match tpm20::advance_rollback_floor(tpm, policy.rollback_nv_index, record.sec_version) {
-                Ok(FloorAdvance::Advanced(f) | FloorAdvance::AlreadyAtOrAbove(f)) => {
-                    floor = f;
-                    fstart_log::info!("{}: TPM rollback floor advanced to {}", label, floor);
-                    true
-                }
-                Err(e) => {
-                    log_tpm_error(label, "TPM rollback floor advance failed", e);
-                    // Re-read so an ambiguous write/verify error cannot leave the
-                    // floor this boot enforces stale relative to the TPM.
-                    floor = tpm20::read_rollback_floor(tpm, policy.rollback_nv_index)
-                        .map_err(|e| tpm_halt(label, "TPM floor re-read failed", e))?;
-                    floor >= record.sec_version
-                }
-            }
-        }
-    };
-    if finalize && let Some(finalized) = record.next_floor_finalized() {
-        if append_ro(flash, layout, scan, &finalized) {
-            fstart_log::info!("{}: slot state finalized to Stable", label);
-        } else {
-            fstart_log::warn!(
-                "{}: TPM floor is final but the SLOT_STATE append failed; RW repairs it",
-                label,
-            );
-        }
-    }
-    Ok(floor)
-}
-
-enum TpmOutcome {
-    /// No TPM floor is active (policy disabled, or optional TPM absent).
-    None,
-    /// A TPM answered and its rollback floor NV index was read and write-locked.
-    Locked { floor: u64 },
-    /// A TPM answered, started and self-tested, but its NV index is not yet
-    /// defined and could not be provisioned. Caller must continue in RO.
-    Unprovisioned,
-}
-
-/// Start, self-test, read (or provision/advance when a journal scan exists),
-/// and write-lock the TPM rollback floor, or enforce absent-TPM policy.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the TPM, the flash and the journal it is initialized against"
-)]
-fn init_tpm<F, M, T>(
-    label: &str,
-    policy: &RoPolicy,
-    trust: &TrustBlock,
-    layout: SlotLayout,
-    flash: &mut F,
-    media: &M,
-    mut scan: Option<&mut JournalScan>,
-    tpm: Option<&mut T>,
-) -> Result<TpmOutcome, Halt>
-where
-    F: FlashRegion + ?Sized,
-    M: BootMedia + ?Sized,
-    T: Transport + ?Sized,
-{
-    if !policy.tpm.enabled() {
-        fstart_log::info!("{}: TPM rollback floor disabled by board policy", label);
-        return Ok(TpmOutcome::None);
-    }
-
-    if let Some(tpm) = tpm {
-        match tpm20::startup(tpm, StartupType::Clear) {
-            Ok(()) | Err(fstart_driver_tpm::Error::Code(tpm20::rc::INITIALIZE)) => {}
-            Err(e) => return Err(tpm_halt(label, "TPM2_Startup failed", e)),
-        }
-        tpm20::self_test(tpm, false).map_err(|e| tpm_halt(label, "TPM2_SelfTest failed", e))?;
-        let Some(mut floor) =
-            read_or_provision_floor(label, tpm, policy, trust, layout, media, scan.as_deref())?
-        else {
-            return Ok(TpmOutcome::Unprovisioned);
-        };
-        if let Some(scan) = scan.as_deref_mut() {
-            if let Some(record) = scan.record()
-                && record.phase == Phase::FloorPending
-            {
-                floor = finalize_floor(
-                    label, tpm, policy, trust, layout, flash, media, scan, record, floor,
-                )?;
-            }
-            if let Some(enrolled) = scan.record().and_then(|r| r.next_tpm_enrolled()) {
-                if append_ro(flash, layout, scan, &enrolled) {
-                    fstart_log::info!("{}: TPM enrollment recorded in SLOT_STATE", label);
-                } else {
-                    fstart_log::warn!("{}: could not record TPM enrollment", label);
-                }
-            }
-        }
-        tpm20::lock_rollback_floor(tpm, policy.rollback_nv_index)
-            .map_err(|e| tpm_halt(label, "failed to lock TPM rollback floor", e))?;
-        fstart_log::info!("{}: TPM rollback floor locked", label);
-        return Ok(TpmOutcome::Locked { floor });
-    }
-
-    if policy.tpm.required() {
-        return Err(tpm_policy_halt(label, "required FIFO TPM 2.0 absent"));
-    }
-    // Floor work pending, or a board that enrolled a TPM: a TPM that stopped
-    // answering must not silently drop the floor to the RO minimum. (The
-    // journal is not authenticated: this catches faults, not a physical
-    // attacker rewriting SLOT_STATE.)
-    if let Some(record) = scan.as_deref().and_then(JournalScan::record) {
-        if matches!(record.phase, Phase::FloorPending | Phase::Syncing) {
-            fstart_log::error!(
-                "{}: SLOT_STATE has a floor advance pending (sec={}) but no TPM answered",
-                label,
-                record.sec_version,
-            );
-            return Err(Halt::TpmPolicy("TPM missing with a floor advance pending"));
-        }
-        if record.is_tpm_enrolled() {
-            if policy.tpm.halt_on_removal() {
-                return Err(tpm_policy_halt(
-                    label,
-                    "TPM enrolled in SLOT_STATE but none answered",
-                ));
-            }
-            fstart_log::warn!(
-                "{}: previously enrolled header TPM absent; falling back to RO minimum floor",
-                label,
-            );
-        }
-    }
-    fstart_log::warn!(
-        "{}: no FIFO TPM 2.0; hardware anti-rollback unavailable",
-        label
-    );
-    Ok(TpmOutcome::None)
-}
-
-/// Run the RO stage: TPM floor, slot selection, stage loading and RO fallback.
-///
-/// `ro_security_version` is RO's own security version, checked against the
-/// effective rollback floor if RO must boot itself ([`RoBelowFloorPolicy`]).
 /// `flash` addresses the `SLOT_STATE` sectors by absolute flash offset and
-/// `media` maps the slots. `tpm` is the probed TPM 2.0 FIFO transport, if
-/// one answered. `load` places the stage ([`LoadStage`]).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the RO stage's devices and policy"
-)]
-pub fn run<F, M, T, E>(
+/// `media` maps the slots. `load` places the stage ([`LoadStage`]).
+pub fn run<F, M, E>(
     label: &str,
     layout: SlotLayout,
     trust: &TrustBlock,
-    ro_security_version: u64,
     policy: &RoPolicy,
     flash: &mut F,
     media: &M,
-    tpm: Option<&mut T>,
     load: &mut LoadStage<'_, M, E>,
-) -> Result<RoBoot<E>, Halt>
+) -> RoBoot<E>
 where
     F: FlashRegion + ?Sized,
     M: BootMedia + ?Sized,
-    T: Transport + ?Sized,
 {
-    let mut scan: Result<JournalScan, RecoveryReason> =
-        if layout.validate(policy.flash_capacity).is_err() {
-            fstart_log::error!("{}: invalid A/B slot layout", label);
-            Err(RecoveryReason::InvalidLayout)
-        } else {
-            let (s0, s1) = layout.state_sectors();
-            scan_journal_flash(flash, s0, s1).map_err(|_| {
-                fstart_log::error!("{}: SLOT_STATE read failed", label);
-                RecoveryReason::JournalReadError
-            })
-        };
-
-    let tpm_outcome = init_tpm(
-        label,
-        policy,
-        trust,
-        layout,
-        flash,
-        media,
-        scan.as_mut().ok(),
-        tpm,
-    )?;
-
-    let (tpm_present, tpm_floor) = match tpm_outcome {
-        TpmOutcome::Locked { floor } => (true, floor),
-        TpmOutcome::None => (false, 0),
-        TpmOutcome::Unprovisioned => {
-            let (reason, record) = match &scan {
-                Ok(scan) => (RecoveryReason::NoValidRwSlot, scan.record()),
-                Err(reason) => (*reason, None),
-            };
-            let effective_floor = trust.minimum_security_version.get();
-            return boot_ro(
-                label,
-                reason,
-                record,
-                false,
-                0,
-                effective_floor,
-                ro_security_version,
-                policy,
-            )
-            .map(RoBoot::Ro);
-        }
+    let minimum = trust.minimum_security_version.get();
+    if layout.validate(policy.flash_capacity).is_err() {
+        fstart_log::error!("{}: invalid A/B slot layout", label);
+        return boot_ro(label, RecoveryReason::InvalidLayout, None, minimum);
+    }
+    let (s0, s1) = layout.state_sectors();
+    let Ok(mut scan) = scan_journal_flash(flash, s0, s1) else {
+        fstart_log::error!("{}: SLOT_STATE read failed", label);
+        return boot_ro(label, RecoveryReason::JournalReadError, None, minimum);
     };
 
-    let effective_floor = trust.minimum_security_version.get().max(tpm_floor);
-    let mut scan = match scan {
-        Ok(scan) => scan,
-        Err(reason) => {
-            return boot_ro(
-                label,
-                reason,
-                None,
-                tpm_present,
-                tpm_floor,
-                effective_floor,
-                ro_security_version,
-                policy,
-            )
-            .map(RoBoot::Ro);
-        }
-    };
-
-    let root_policy = trust_policy(trust, tpm_floor);
+    let root_policy = trust_policy(trust);
     let decision = select_slot_scanned(
         layout,
         SelectorPolicy {
@@ -780,7 +252,7 @@ where
         &root_policy,
         &mut scan,
     );
-    let (slot, extent, root, root_digest, mut record, trial_active, sync_pending, journal_rebuild) =
+    let (slot, extent, root, root_digest, mut record, trial_active, journal_rebuild) =
         match decision {
             SlotDecision::BootRw {
                 slot,
@@ -789,7 +261,6 @@ where
                 root_digest,
                 record,
                 trial_active,
-                sync_pending,
                 journal_rebuild,
             } => (
                 slot,
@@ -798,32 +269,19 @@ where
                 root_digest,
                 record,
                 trial_active,
-                sync_pending,
                 journal_rebuild,
             ),
             SlotDecision::BootRecovery(reason) => {
-                return boot_ro(
-                    label,
-                    reason,
-                    scan.record(),
-                    tpm_present,
-                    tpm_floor,
-                    effective_floor,
-                    ro_security_version,
-                    policy,
-                )
-                .map(RoBoot::Ro);
+                return boot_ro(label, reason, scan.record(), minimum);
             }
         };
     fstart_log::info!(
-        "{}: selected slot {} fw={} sec={} floor={} trial={} sync={}",
+        "{}: selected slot {} fw={} sec={} trial={}",
         label,
         slot.name(),
         root.root().fw_version,
         root.root().security_version,
-        effective_floor,
         u8::from(trial_active),
-        u8::from(sync_pending),
     );
     if journal_rebuild.is_some() {
         fstart_log::warn!(
@@ -839,20 +297,16 @@ where
         .and_then(|descriptor| load_slot(media, extent, &descriptor, contract, load));
     let primary_err = match primary {
         Ok(stage) => {
-            return Ok(RoBoot::Rw(RwBoot {
+            return RoBoot::Rw(RwBoot {
                 slot,
                 extent,
                 root,
                 root_digest,
                 record,
                 trial_active,
-                sync_pending,
                 journal_rebuild,
-                tpm_present,
-                tpm_floor,
-                effective_floor,
                 stage,
-            }));
+            });
         }
         Err(err) => err,
     };
@@ -864,8 +318,8 @@ where
         primary_err,
     );
     // Active slot failed at load: try the journal-permitted RW fallback slot
-    // next (never past `Syncing` or `Recovery`, never below the record's own
-    // version outside a trial), then fall back to RO if none is usable.
+    // next (never past `Recovery`, never below the record's own version outside
+    // a trial), then fall back to RO if none is usable.
     if let Some(current) = record
         && let Some(fallback) = RwSlot::from_slot(current.fallback_slot)
         && layout.is_ab()
@@ -873,9 +327,9 @@ where
         && let Some(fb_extent) = layout.extent(fallback.as_slot())
     {
         let fallback_floor = if trial_active {
-            effective_floor
+            minimum
         } else {
-            effective_floor.max(current.sec_version)
+            minimum.max(current.sec_version)
         };
         if let Some((fb_root, fb_digest, fb_descriptor)) = verify_slot_bootable(
             media,
@@ -892,17 +346,7 @@ where
         {
             if !append_ro(flash, layout, &mut scan, &fb_record) {
                 fstart_log::error!("{}: failed to persist fallback SLOT_STATE record", label);
-                return boot_ro(
-                    label,
-                    RecoveryReason::JournalWriteError,
-                    record,
-                    tpm_present,
-                    tpm_floor,
-                    effective_floor,
-                    ro_security_version,
-                    policy,
-                )
-                .map(RoBoot::Ro);
+                return boot_ro(label, RecoveryReason::JournalWriteError, record, minimum);
             }
             fstart_log::warn!(
                 "{}: fell back to journal slot {} fw={} sec={}",
@@ -911,20 +355,16 @@ where
                 fb_root.root().fw_version,
                 fb_root.root().security_version,
             );
-            return Ok(RoBoot::Rw(RwBoot {
+            return RoBoot::Rw(RwBoot {
                 slot: fallback,
                 extent: fb_extent,
                 root: fb_root,
                 root_digest: fb_digest,
                 record: Some(fb_record),
                 trial_active: false,
-                sync_pending: fb_record.phase == Phase::Syncing,
                 journal_rebuild: None,
-                tpm_present,
-                tpm_floor,
-                effective_floor,
                 stage,
-            }));
+            });
         }
     } else if record.is_none()
         && layout.is_ab()
@@ -944,7 +384,7 @@ where
             media,
             fb_extent,
             &root_policy,
-            effective_floor,
+            minimum,
             expected_digest,
             contract,
         ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, contract, load)
@@ -956,20 +396,16 @@ where
                 fb_root.root().fw_version,
                 fb_root.root().security_version,
             );
-            return Ok(RoBoot::Rw(RwBoot {
+            return RoBoot::Rw(RwBoot {
                 slot: fallback,
                 extent: fb_extent,
                 root: fb_root,
                 root_digest: fb_digest,
                 record: None,
                 trial_active: false,
-                sync_pending: false,
                 journal_rebuild: journal_rebuild.map(|_| Slot::Recovery),
-                tpm_present,
-                tpm_floor,
-                effective_floor,
                 stage,
-            }));
+            });
         }
     }
 
@@ -981,17 +417,7 @@ where
     {
         record = Some(next);
     }
-    boot_ro(
-        label,
-        RecoveryReason::NoValidRwSlot,
-        record,
-        tpm_present,
-        tpm_floor,
-        effective_floor,
-        ro_security_version,
-        policy,
-    )
-    .map(RoBoot::Ro)
+    boot_ro(label, RecoveryReason::NoValidRwSlot, record, minimum)
 }
 
 #[cfg(test)]
