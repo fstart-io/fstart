@@ -296,10 +296,11 @@ dependencies = [
 [[package]]
 name = "crabefi-boot"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "crabefi-bounds",
  "crabefi-drivers",
+ "crabefi-efi-types",
  "crabefi-memmap",
  "crabefi-ui",
  "heapless",
@@ -310,12 +311,12 @@ dependencies = [
 [[package]]
 name = "crabefi-bounds"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 
 [[package]]
 name = "crabefi-core"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "bitflags 2.13.2",
  "crabefi-boot",
@@ -349,7 +350,7 @@ dependencies = [
 [[package]]
 name = "crabefi-drivers"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "bitflags 2.13.2",
  "crabefi-bounds",
@@ -369,7 +370,7 @@ dependencies = [
 [[package]]
 name = "crabefi-efi-types"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "zerocopy",
 ]
@@ -377,7 +378,7 @@ dependencies = [
 [[package]]
 name = "crabefi-hw"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "embedded-hal",
  "tock-registers 0.10.1",
@@ -386,7 +387,7 @@ dependencies = [
 [[package]]
 name = "crabefi-memmap"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "crabefi-runtime-abi",
  "heapless",
@@ -397,7 +398,7 @@ dependencies = [
 [[package]]
 name = "crabefi-pkcs7"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "sha2",
 ]
@@ -405,7 +406,7 @@ dependencies = [
 [[package]]
 name = "crabefi-runtime-abi"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "zerocopy",
 ]
@@ -413,12 +414,12 @@ dependencies = [
 [[package]]
 name = "crabefi-runtime-bundle"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 
 [[package]]
 name = "crabefi-ui"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=bafe388bf9740b899ea7c8fd56295f2f48e5e03b#bafe388bf9740b899ea7c8fd56295f2f48e5e03b"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
 dependencies = [
  "heapless",
  "log",
@@ -428,7 +429,7 @@ dependencies = [
 [[package]]
 name = "crabios-core"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/crabios?rev=261b17d575180f0aec8eb0357b276c10dc48116d#261b17d575180f0aec8eb0357b276c10dc48116d"
+source = "git+https://github.com/ArthurHeymans/crabios?rev=3b4e70c76925552d67242e3fcebde085d6fbe656#3b4e70c76925552d67242e3fcebde085d6fbe656"
 dependencies = [
  "crabefi-drivers",
  "crabefi-memmap",
