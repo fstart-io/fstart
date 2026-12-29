@@ -14,7 +14,7 @@ use super::{
 };
 use alloc::vec::Vec;
 use fstart_acpi::{
-    Aml, AmlError,
+    Aml, AmlError, acpi_dsl,
     aml::{AddressSpace, AddressSpaceCacheable, Interrupt, Name, PackageBuilder, ResourceTemplate},
     aml_linker::device_vec,
     fadt::PmProfile,
@@ -50,6 +50,10 @@ const TIMER_VIRTUAL_GSIV: u32 = 27;
 const TIMER_NONSECURE_EL2_GSIV: u32 = 26;
 const WATCHDOG_GSIV: u32 = 92;
 const UART0_GSIV: u32 = 98;
+/// The GPIO block whose line 7 is low while the shutdown button is pressed,
+/// and that line's interrupt.
+const GPI_BASE: u64 = 0x1000_027b_0000;
+const SHUTDOWN_GSIV: u32 = 327;
 const UART_MMIO_SIZE: u64 = 0x1000;
 /// INTA of the first root complex; each has four.
 const INTX_GSIV: u32 = 128;
@@ -66,6 +70,7 @@ pub fn tables<B: Ac01Board>(
 ) -> Result<Vec<u8>, AmlError> {
     let console = B::CONSOLE;
     let mut dsdt = uart(console.base_addr)?;
+    dsdt.extend(power_button());
     let mut affinity = Vec::new();
     for (index, cpu) in (0u16..).zip(topology.cpus()) {
         let domain = u32::from(cpu.node);
@@ -200,6 +205,49 @@ fn uart(base: u64) -> Result<Vec<u8>, AmlError> {
     let resources = ResourceTemplate::new(alloc::vec![&registers, &interrupt]);
     Name::new("_CRS".into(), &resources).to_aml_bytes(&mut body);
     device_vec("URT0", &body)
+}
+
+/// The power button, and the event device that tells the OS of a press.
+fn power_button() -> Vec<u8> {
+    acpi_dsl! {
+        Device("PWRB") {
+            Name("_HID", EisaId("PNP0C0C"));
+            Name("_UID", 0u32);
+        }
+        Device("GED0") {
+            Name("_HID", "ACPI0013");
+            Name("_UID", 0u32);
+            Name("_CRS", ResourceTemplate {
+                Interrupt(ResourceConsumer, Level, ActiveHigh, Exclusive, #{const dword SHUTDOWN_GSIV});
+            });
+            OperationRegion("GPI_", SystemMemory, #{const qword GPI_BASE}, 0x48u32);
+            Field("GPI_", DWordAcc, NoLock, Preserve) {
+                // Direction: 0 is an input.
+                Offset(0x04), , 7, DIR7, 1,
+                Offset(0x30), , 7, IEN7, 1,
+                // Interrupt type and polarity: 0 is level and low.
+                Offset(0x34), , 7, TYP7, 1,
+                Offset(0x38), , 7, POL7, 1,
+                Offset(0x3C), , 7, STS7, 1,
+                Offset(0x40), , 7, CLR7, 1,
+                Offset(0x44), , 7, MSK7, 1,
+            }
+            Method("_INI", 0, NotSerialized) {
+                TYP7 = 0u32;
+                POL7 = 0u32;
+                DIR7 = 0u32;
+                IEN7 = 1u32;
+                MSK7 = 0u32;
+            }
+            Method("_EVT", 1, Serialized) {
+                If (STS7) {
+                    CLR7 = 1u32;
+                    Notify(PWRB, 0x80u32);
+                }
+            }
+        }
+    }
+    .into()
 }
 
 fn root_bridge(complex: RootComplex, root: &PciRoot) -> Result<Vec<u8>, AmlError> {
