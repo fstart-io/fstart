@@ -1,9 +1,6 @@
 //! Host plan transport, shared by platform calculation and build orchestration.
 use fstart_core::layout::{Region, RegionKind};
-use fstart_core::{
-    ConstVec, IntelIfdFlashLayout, IntelIfdRegion, IntelIfdRegionConfig, PayloadConfig,
-    SecurityConfig, SmmConfig,
-};
+use fstart_core::{ConstVec, IntelIfdFlashLayout, IntelIfdRegion, IntelIfdRegionConfig};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -265,15 +262,6 @@ impl BuildSelection {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IntelStagePlan {
-    pub role: crate::intel_plan::IntelStage,
-    /// Selected features relative to the platform dependency (qualified by Cargo's actual alias in fbuild).
-    pub features: Vec<String>,
-    /// How the FFS stores the stage for the stage that loads it.
-    pub compression: fstart_core::Compression,
-}
-
 /// A compiled platform export, not a board-authoring schema.
 pub type ResolvedPlan = crate::build_plan::BuildPlan;
 
@@ -282,7 +270,7 @@ pub type ResolvedPlan = crate::build_plan::BuildPlan;
 /// [`ResolvedPlan`] change shape incompatibly; the runner and the
 /// adapter are built from the same tree, so this catches stale cached
 /// runners rather than negotiating between releases.
-pub const PLAN_SCHEMA: u32 = 4;
+pub const PLAN_SCHEMA: u32 = 5;
 
 /// Why a platform's host adapter could not produce a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -464,38 +452,6 @@ pub trait HostPlan<B> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct IntelPlan {
-    /// Platform-resolved mutable prefix; this transport does not know its formats.
-    #[serde(default)]
-    pub mutable_regions: fstart_core::board::MutableFlashRegions,
-    pub reservations: crate::intel_plan::IntelReservations,
-    /// Long mode or 32-bit protected mode; selects the target triple.
-    pub platform: fstart_core::Platform,
-    pub payload: String,
-    pub stages: [IntelStagePlan; 3],
-    pub smm_features: Vec<String>,
-    pub flash: FlashTransport,
-    pub max_cpus: u16,
-    pub microcode: Vec<String>,
-    /// Index the microcode in an Intel FIT instead of updating it from the
-    /// bootblock's pre-CAR loader.
-    #[serde(default)]
-    pub intel_fit: bool,
-    /// Board-directory files packaged as verified `FileType::Data` assets.
-    /// Their names are also the runtime lookup names.
-    #[serde(default)]
-    pub data_assets: Vec<String>,
-    /// Assembler inputs for the selected payload, built by the platform
-    /// policy: one place decides what the payload is and where it loads.
-    #[serde(default)]
-    pub payload_config: Option<PayloadConfig>,
-    pub security: SecurityConfig,
-    pub smm: SmmConfig,
-    #[serde(default)]
-    pub fsp: Option<crate::build_plan::FspImage>,
-}
-
 /// Bounded active-region transport; authoring uses core's const-validated type.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IfdTransport(pub Vec<(IntelIfdRegion, u32, u32)>);
@@ -613,49 +569,6 @@ impl FlashTransport {
                 Ok((window, window))
             }
         }
-    }
-}
-
-impl IntelPlan {
-    /// Rust target the stages and the SMM handler are compiled for.
-    pub fn target(&self) -> String {
-        self.platform.target_triple().into()
-    }
-
-    pub fn validate(&self) -> Result<fstart_core::FlashLayout, String> {
-        if !self.platform.is_x86() {
-            return Err("Intel plans target x86".into());
-        }
-        if self.platform == fstart_core::Platform::X86 && self.payload.starts_with("uefi") {
-            return Err("the UEFI payload requires long mode".into());
-        }
-        self.reservations.validate()?;
-        let (flash, firmware) = self.flash.windows()?;
-        if flash != self.reservations.flash || firmware != self.reservations.firmware {
-            return Err("physical layout differs from resolved flash/firmware windows".into());
-        }
-        let bios_offset = match self.flash.decode()? {
-            fstart_core::FlashLayout::IntelIfd(layout) => {
-                layout.bios_region().ok_or("missing BIOS region")?.offset
-            }
-            fstart_core::FlashLayout::X86Legacy(_) => 0,
-        };
-        let prefix = u64::from(fstart_core::board::mutable_prefix_size(
-            &self.mutable_regions,
-            bios_offset,
-        )?);
-        if self.reservations.bootblock.image.base != firmware.base + prefix
-            || firmware.size.checked_sub(prefix) != Some(self.reservations.bootblock.image.size)
-        {
-            return Err("mutable cache and reset image geometry differ".into());
-        }
-        if self.max_cpus == 0
-            || self.smm.entry_points.is_some_and(|n| n < self.max_cpus)
-            || self.smm.stack_size == 0
-        {
-            return Err("SMM entries/stacks must cover the MP CPU ceiling".into());
-        }
-        self.flash.decode()
     }
 }
 

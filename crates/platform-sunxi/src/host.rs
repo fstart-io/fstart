@@ -7,14 +7,13 @@ use crate::facts::{SunxiBoard, SunxiBoardSpec, SunxiEmulator, SunxiSoc, SunxiSoc
 use crate::layout::Layout;
 use fstart_core::layout::RegionKind as LayoutKind;
 use fstart_core::{
-    BoardBuildPolicy, Compression, FdtSource, FirmwareConfig, MemoryRegion, PayloadConfig,
-    PayloadKind, Platform, RegionKind, RunsFrom, StageBuildConfig, StageConfig, StageLayout,
-    default_security_config, hstr, hvec,
+    BoardBuildPolicy, Compression, FdtSource, FirmwareConfig, PayloadConfig, PayloadKind, Platform,
+    default_security_config, hstr,
 };
 use fstart_image_build::{
     build_plan::{
         BootImageFormat, BootstrapRole, BuildPlan, CompilationUnit, FfsAssembly as Assembly,
-        ImageStep, InputFile, StageUnit, UnitOutput,
+        FfsStage, ImageStep, InputFile, StageUnit, UnitOutput,
     },
     linker::{RamStage, resolved_ram_stage},
     plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
@@ -77,38 +76,25 @@ fn policy(soc: SunxiSoc) -> SocPolicy {
     }
 }
 
-/// An SRAM SPL loading the DRAM mainstage. Only the mainstage has a heap.
-fn stages(layout: Layout) -> StageLayout {
-    StageLayout::MultiStage(hvec([
-        StageConfig {
-            name: hstr("bootblock"),
-            build: StageBuildConfig {
-                load_next_stage: Some(hstr("main")),
-                ..StageBuildConfig::default()
-            },
+fn stages(layout: Layout) -> Vec<FfsStage> {
+    vec![
+        FfsStage {
+            name: "bootblock".into(),
             load_addr: layout.sram_base,
-            stack_size: BOOTBLOCK_STACK_SIZE,
-            heap_size: None,
-            runs_from: RunsFrom::Ram,
             compression: Compression::None,
-            data_addr: None,
+            external: false,
+            xip: false,
+            load_next_stage: Some("main".into()),
         },
-        StageConfig {
-            name: hstr("main"),
-            build: StageBuildConfig {
-                verify_firmware: true,
-                payload: true,
-                fdt: true,
-                ..StageBuildConfig::default()
-            },
+        FfsStage {
+            name: "main".into(),
             load_addr: layout.mainstage_load_addr,
-            stack_size: MAINSTAGE_STACK_SIZE,
-            heap_size: Some(MAINSTAGE_HEAP_SIZE),
-            runs_from: RunsFrom::Ram,
             compression: crate::compression::MAIN_STAGE,
-            data_addr: None,
+            external: false,
+            xip: false,
+            load_next_stage: None,
         },
-    ]))
+    ]
 }
 
 fn payload_config<H>(spec: &SunxiBoardSpec<H>, kind: PayloadKind) -> PayloadConfig {
@@ -280,20 +266,6 @@ pub fn resolve<H>(
 
     let assembly = Assembly {
         platform: policy.platform,
-        memory: vec![
-            MemoryRegion {
-                name: hstr("sram"),
-                base: layout.sram_base,
-                size: layout.sram_size,
-                kind: RegionKind::Ram,
-            },
-            MemoryRegion {
-                name: hstr("dram"),
-                base: layout.dram_base,
-                size: spec.dram_size,
-                kind: RegionKind::Ram,
-            },
-        ],
         flash: None,
         // The eGON finalizer patches the SPL bootstrap pin from the named
         // mainstage descriptor; the SPL itself carries no directory role.
@@ -304,13 +276,11 @@ pub fn resolve<H>(
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
-        stage_compression: None,
         file_alignments: vec![],
         smm: None,
         fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::AllwinnerEgon,
-        boot_hart_id: 0,
         build: BoardBuildPolicy::default(),
     };
     let mut inputs = Vec::new();
@@ -467,13 +437,10 @@ mod tests {
             assembly.bootstrap.as_slice(),
             [(name, BootstrapRole::Mainstage)] if name == "main"
         ));
-        let StageLayout::MultiStage(stages) = &assembly.stages else {
-            panic!("sunxi assembly is not multistage")
-        };
+        let stages = &assembly.stages;
+        assert_eq!(stages.len(), 2);
         assert_eq!(stages[0].load_addr, 0);
-        assert_eq!(stages[0].stack_size, BOOTBLOCK_STACK_SIZE);
         assert_eq!(stages[1].load_addr, MAINSTAGE_LOAD_ADDR);
-        assert_eq!(stages[1].stack_size, MAINSTAGE_STACK_SIZE);
         assert!(stages.iter().all(|s| s.compression == Compression::None));
         let payload = assembly.payload.as_ref().unwrap();
         let PayloadKind::LinuxBoot(linux) = &payload.kind else {

@@ -3,7 +3,7 @@ extern crate std;
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, FfsAssembly as Assembly, InputFile, StageUnit, UnitOutput,
+    BootImageFormat, BuildPlan, FfsAssembly as Assembly, FfsStage, InputFile, StageUnit, UnitOutput,
 };
 use fstart_image_build::elf::{Architecture, Descriptor, Expectations};
 use fstart_image_build::layout::EncodedLayout;
@@ -15,7 +15,7 @@ use std::{
     vec::Vec,
 };
 
-use crate::{FU740_DRAM_BASE, Fu740Board, Fu740Config};
+use crate::{Fu740Board, Fu740Config};
 
 /// The L2 loosely-integrated memory the stage runs from.
 const LIM: Span = span(0x0800_0000, 0x0020_0000);
@@ -144,57 +144,26 @@ pub fn resolve(
     };
     let assembly = Assembly {
         platform: Platform::Riscv64,
-        memory: vec![
-            MemoryRegion {
-                name: hstr("lim"),
-                base: LIM.base,
-                size: LIM.size,
-                kind: RegionKind::Ram,
-            },
-            MemoryRegion {
-                name: hstr("spi-xip"),
-                base: firmware_image.base,
-                size: firmware_image.size,
-                kind: RegionKind::Rom,
-            },
-            MemoryRegion {
-                name: hstr("dram"),
-                base: FU740_DRAM_BASE,
-                size: config.ddr.dram_size,
-                kind: RegionKind::Ram,
-            },
-        ],
         flash: None,
         bootstrap: vec![],
-        stages: StageLayout::Monolithic(MonolithicConfig {
-            external: false,
-            build: StageBuildConfig {
-                firmware_image: Some(FirmwareImageConfig {
-                    temp_ram_buffer: None,
-                }),
-                verify_firmware: true,
-                payload: true,
-                fdt: true,
-                pci: false,
-                ..Default::default()
-            },
+        stages: vec![FfsStage {
+            name: "stage".into(),
             load_addr: LIM.base,
-            data_addr: None,
-            stack_size: stack.size as u32,
-            heap_size: Some(heap.size as u32),
-        }),
+            compression: Compression::None,
+            external: false,
+            xip: false,
+            load_next_stage: None,
+        }],
         security: fstart_core::default_security_config(),
         payload: assembly_payload,
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
-        stage_compression: None,
         file_alignments: vec![],
         smm: None,
         fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,
-        boot_hart_id,
         build: BoardBuildPolicy {
             firmware_image: FirmwareImagePolicy::memory_mapped(
                 firmware_image.base,

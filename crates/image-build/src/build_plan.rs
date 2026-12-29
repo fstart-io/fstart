@@ -147,10 +147,6 @@ impl BuildPlan {
         }
         Ok(())
     }
-
-    pub fn config(&self, name: &str) -> Result<fstart_core::BoardConfig, String> {
-        self.ffs_assembly()?.config(name)
-    }
 }
 
 /// Boot-ROM image format the first stage must carry, if the SoC's boot
@@ -182,17 +178,36 @@ pub struct FileAlignment {
     pub alignment: usize,
 }
 
+fn default_compression() -> fstart_core::Compression {
+    fstart_core::Compression::None
+}
+
+/// One stage binary as the FFS assembler sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FfsStage {
+    pub name: String,
+    pub load_addr: u64,
+    #[serde(default = "default_compression")]
+    pub compression: fstart_core::Compression,
+    /// The stage reaches memory by other means (an AMD PSP copies it from
+    /// its own flash region), so the FFS carries no copy of it.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub external: bool,
+    /// Execute in place from the top of the firmware window (x86 bootblock).
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub xip: bool,
+    /// Name of the next stage this stage loads from the FFS, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_next_stage: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FfsAssembly {
     pub platform: fstart_core::Platform,
-    pub memory: Vec<fstart_core::MemoryRegion>,
     pub flash: Option<crate::plan::FlashTransport>,
     /// Explicit authenticated-bootstrap ABI bindings, independent of unit names.
     pub bootstrap: Vec<(String, BootstrapRole)>,
-    pub stages: fstart_core::StageLayout,
-    /// How the FFS stores a monolithic stage that a slot loader decodes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage_compression: Option<fstart_core::Compression>,
+    pub stages: Vec<FfsStage>,
     pub security: fstart_core::SecurityConfig,
     pub payload: Option<fstart_core::PayloadConfig>,
     pub microcode: Option<fstart_core::board::MicrocodeConfig>,
@@ -216,7 +231,6 @@ pub struct FfsAssembly {
     pub fsp: Option<FspImage>,
     pub full_flash_image: bool,
     pub boot_image_format: BootImageFormat,
-    pub boot_hart_id: u32,
     pub build: fstart_core::BoardBuildPolicy,
 }
 /// What identifies one FSP component build ([`fstart_fsp::Identity`]).
@@ -322,56 +336,6 @@ impl FfsAssembly {
             }
         }
         Ok(())
-    }
-
-    pub fn config(&self, name: &str) -> Result<fstart_core::BoardConfig, String> {
-        use fstart_core::*;
-        let mut memory = hvec([]);
-        for region in &self.memory {
-            memory
-                .push(region.clone())
-                .map_err(|_| "too many assembly memory regions")?;
-        }
-        let mut data_assets = heapless::Vec::new();
-        for name in &self.data_assets {
-            data_assets
-                .push(
-                    name.as_str()
-                        .try_into()
-                        .map_err(|_| "data asset name too long")?,
-                )
-                .map_err(|_| "too many data assets")?;
-        }
-        let mut file_assets = heapless::Vec::new();
-        for asset in &self.file_assets {
-            file_assets
-                .push(asset.clone())
-                .map_err(|_| "too many file assets")?;
-        }
-        Ok(BoardConfig {
-            name: name.try_into().map_err(|_| "board name too long")?,
-            platform: self.platform,
-            memory: MemoryMap {
-                regions: memory,
-                flash_layout: self
-                    .flash
-                    .as_ref()
-                    .map(crate::plan::FlashTransport::decode)
-                    .transpose()?,
-                car: None,
-            },
-            stages: self.stages.clone(),
-            security: self.security.clone(),
-            payload: self.payload.clone(),
-            microcode: self.microcode.clone(),
-            data_assets,
-            file_assets,
-            full_flash_image: self.full_flash_image,
-            // Live CAR and SMM runtime settings are not assembler inputs.
-            build: self.build.clone(),
-            smm: None,
-            boot_hart_id: self.boot_hart_id,
-        })
     }
 }
 
@@ -829,6 +793,55 @@ impl BuildPlan {
                     return Err("plan has more than one FFS step".into());
                 }
                 ImageOperation::Ffs(image) => {
+                    match image.stages.as_slice() {
+                        [mono] if mono.external => {
+                            if mono.compression != fstart_core::Compression::None
+                                || mono.xip
+                                || mono.load_next_stage.is_some()
+                            {
+                                return Err(
+                                    "external FFS stage cannot set compression, xip, or load_next_stage"
+                                        .into(),
+                                );
+                            }
+                        }
+                        [mono] => {
+                            if self.stages.as_slice() != [mono.name.as_str()] {
+                                return Err(format!(
+                                    "FFS monolithic stage '{}' does not match plan stages {:?}",
+                                    mono.name, self.stages
+                                ));
+                            }
+                            if mono.xip || mono.load_next_stage.is_some() {
+                                return Err(
+                                    "monolithic FFS stage cannot set xip or load_next_stage".into(),
+                                );
+                            }
+                        }
+                        stages => {
+                            if !stages
+                                .iter()
+                                .map(|s| s.name.as_str())
+                                .eq(self.stages.iter().map(String::as_str))
+                            {
+                                return Err("FFS stages do not match plan stages".into());
+                            }
+                            if stages.iter().any(|s| s.external) {
+                                return Err("multi-stage FFS cannot mark stages external".into());
+                            }
+                            if stages
+                                .first()
+                                .is_some_and(|s| s.compression != fstart_core::Compression::None)
+                            {
+                                return Err(
+                                    "initial multi-stage FFS stage must be uncompressed".into()
+                                );
+                            }
+                            if stages.iter().skip(1).any(|s| s.xip) {
+                                return Err("only the initial FFS stage may be XIP".into());
+                            }
+                        }
+                    }
                     for req in &image.file_alignments {
                         if req.file.is_empty()
                             || !req.alignment.is_power_of_two()
@@ -1094,22 +1107,26 @@ mod tests {
             images: vec![
                 FfsAssembly {
                     platform: Platform::Aarch64,
-                    memory: vec![],
                     flash: None,
                     bootstrap: vec![],
-                    stages: StageLayout::MultiStage(hvec([])),
+                    stages: vec![FfsStage {
+                        name: "launch".into(),
+                        load_addr: 0x1000,
+                        compression: Compression::None,
+                        external: false,
+                        xip: false,
+                        load_next_stage: None,
+                    }],
                     security: default_security_config(),
                     payload: None,
                     microcode: None,
                     data_assets: vec![],
                     file_assets: vec![],
-                    stage_compression: None,
                     file_alignments: vec![],
                     smm: None,
                     fsp: None,
                     full_flash_image: false,
                     boot_image_format: BootImageFormat::None,
-                    boot_hart_id: 0,
                     build: BoardBuildPolicy::default(),
                 }
                 .into(),
@@ -1211,7 +1228,7 @@ mod tests {
         );
         plan.images = vec![];
         plan.order().unwrap();
-        assert!(plan.config("test").is_err());
+        assert!(plan.ffs_assembly().is_err());
         assert!(plan.bootstrap().is_empty());
     }
 
@@ -1353,22 +1370,19 @@ mod tests {
         use fstart_core::*;
         let assembly = Assembly {
             platform: Platform::X86_64,
-            memory: vec![],
             flash: None,
             bootstrap: vec![],
-            stages: StageLayout::MultiStage(hvec([])),
+            stages: vec![],
             security: default_security_config(),
             payload: None,
             microcode: None,
             data_assets: vec![],
             file_assets: vec![],
-            stage_compression: None,
             file_alignments: vec![],
             smm: None,
             fsp: None,
             full_flash_image: false,
             boot_image_format: BootImageFormat::None,
-            boot_hart_id: 0,
             build: BoardBuildPolicy::default(),
         };
         let plan = |units| BuildPlan {

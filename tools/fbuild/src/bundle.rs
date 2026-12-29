@@ -486,8 +486,7 @@ fn include_inputs(
         let ImageOperation::Ffs(assembly) = &step.operation else {
             continue;
         };
-        let config = assembly.config(&board.board)?;
-        match &config.microcode {
+        match &assembly.microcode {
             Some(fstart_core::board::MicrocodeConfig::Intel(microcode)) => {
                 include(
                     files,
@@ -513,21 +512,21 @@ fn include_inputs(
             }
             None => {}
         }
-        for name in &config.data_assets {
+        for name in &assembly.data_assets {
             include(
                 files,
                 &board.dir.join(name.as_str()),
                 &board_dir.join(name.as_str()),
             )?;
         }
-        for asset in config.file_assets.iter().filter(|a| !donated(&a.path)) {
+        for asset in assembly.file_assets.iter().filter(|a| !donated(&a.path)) {
             include(
                 files,
                 &root.join(asset.path.as_str()),
                 &workspace.join(asset.path.as_str()),
             )?;
         }
-        let Some(payload) = &config.payload else {
+        let Some(payload) = &assembly.payload else {
             continue;
         };
         if let fstart_core::FdtSource::Override(name) = &payload.fdt {

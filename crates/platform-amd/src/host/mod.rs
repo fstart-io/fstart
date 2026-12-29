@@ -9,13 +9,10 @@ use crate::HostOptions;
 use crate::board::Board;
 use crate::layout::{Layout, Region};
 use fstart_core::board::MicrocodeConfig;
-use fstart_core::{
-    BoardBuildPolicy, FirmwareImageConfig, FirmwareImagePolicy, MemoryRegion, MonolithicConfig,
-    PayloadConfig, Platform, StageBuildConfig, StageLayout, hstr,
-};
+use fstart_core::{BoardBuildPolicy, FirmwareImagePolicy, PayloadConfig, Platform};
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, CompilationUnit, FfsAssembly, InputFile, SmmRelocation, SmmUnit,
-    StageUnit, UnitOutput,
+    BootImageFormat, BuildPlan, CompilationUnit, FfsAssembly, FfsStage, InputFile, SmmRelocation,
+    SmmUnit, StageUnit, UnitOutput,
 };
 use fstart_image_build::plan::{
     BuildSelection, HostPlan, PlanError, ResolvedPlan, X86LinuxOptions,
@@ -198,47 +195,28 @@ fn linked_stage(name: &str, layout: &Layout) -> Result<CompilationUnit, String> 
 fn ffs(
     host: &Host,
     window: Region,
-    payload: X86Payload,
     config: Option<PayloadConfig>,
     microcode: Option<MicrocodeConfig>,
     external: bool,
 ) -> FfsAssembly {
     let layout = host.layout();
-    let region = |name: &str, span: Region, kind| MemoryRegion {
-        name: hstr(name),
-        base: span.base,
-        size: span.size,
-        kind,
-    };
     FfsAssembly {
         platform: Platform::X86_64,
-        memory: vec![
-            region("flash", layout.flash, fstart_core::RegionKind::Rom),
-            region("early", layout.early, fstart_core::RegionKind::Ram),
-        ],
         flash: None,
         bootstrap: vec![],
-        stages: StageLayout::Monolithic(MonolithicConfig {
-            build: StageBuildConfig {
-                firmware_image: Some(FirmwareImageConfig::default()),
-                verify_firmware: true,
-                payload: payload != X86Payload::Halt,
-                pci: true,
-                acpi: true,
-                ..Default::default()
-            },
+        stages: vec![FfsStage {
+            name: STAGE_UNIT.into(),
             load_addr: layout.image.base,
-            data_addr: Some(layout.data.base),
-            stack_size: layout.stack.size as u32,
-            heap_size: Some(layout.heap.size as u32),
+            compression: fstart_core::Compression::None,
             external,
-        }),
+            xip: false,
+            load_next_stage: None,
+        }],
         security: fstart_core::default_security_config(),
         payload: config,
         microcode,
         data_assets: vec![],
         file_assets: vec![],
-        stage_compression: None,
         file_alignments: vec![],
         smm: Some(fstart_image_build::build_plan::SmmFfsImage {
             unit: SMM_UNIT.into(),
@@ -250,7 +228,6 @@ fn ffs(
         fsp: None,
         full_flash_image: false,
         boot_image_format: BootImageFormat::None,
-        boot_hart_id: 0,
         build: BoardBuildPolicy {
             firmware_image: FirmwareImagePolicy::memory_mapped(window.base, window.size),
             ..Default::default()
@@ -285,7 +262,7 @@ fn resolve(
     };
     let images = {
         let ffs = |microcode, external| {
-            window.map(|window| ffs(host, window, payload, config, microcode, external))
+            window.map(|window| ffs(host, window, config, microcode, external))
         };
         match &host.image {
             Image::Packed(halves) => {

@@ -1,12 +1,12 @@
-use super::{boot_tests, region, span, stack_heap, strings};
+use super::{boot_tests, span, stack_heap, strings};
 use crate::facts::VirtMachine;
 use crate::sbsa::QEMU_SBSA_FFS_OFFSET;
 use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BuildPlan, FfsAssembly as Assembly, ImageStep, InputFile, StageUnit,
-        UnitOutput,
+        BootImageFormat, BuildPlan, FfsAssembly as Assembly, FfsStage, ImageStep, InputFile,
+        StageUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{Xip, resolved_xip},
@@ -38,9 +38,6 @@ pub(super) struct Machine {
     writable: Span,
     stack_size: u64,
     heap_size: u64,
-    memory: Vec<MemoryRegion>,
-    pci: bool,
-    fdt: bool,
     /// The secure or M-mode runtime a payload starts under.
     runtime: Option<Runtime>,
     linux: Option<Linux>,
@@ -99,13 +96,6 @@ fn recipe(machine: VirtMachine, qemu: &str, model: &str, media: Vec<RunMedia>) -
     }
 }
 
-fn virt_memory(flash: Span, writable: Span) -> Vec<MemoryRegion> {
-    vec![
-        region("flash", flash, RegionKind::Rom),
-        region("stage-reservation", writable, RegionKind::Ram),
-    ]
-}
-
 /// One physical 32-MiB bank: the stage and the FFS behind it are packed at
 /// their actual size.
 pub(super) fn riscv64() -> Machine {
@@ -124,9 +114,6 @@ pub(super) fn riscv64() -> Machine {
         writable,
         stack_size: 0x0010_0000,
         heap_size: 0x0004_0000,
-        memory: virt_memory(flash, writable),
-        pci: true,
-        fdt: true,
         runtime: Some(Runtime {
             window: span(0x8010_0000, 0x0020_0000),
             kind: FirmwareKind::RiscvDynamicFirmware,
@@ -175,9 +162,6 @@ pub(super) fn armv7() -> Machine {
         writable,
         stack_size: 0x0004_0000,
         heap_size: 0x0004_0000,
-        memory: virt_memory(flash, writable),
-        pci: true,
-        fdt: true,
         runtime: None,
         linux: Some(Linux {
             kernel: span(0x4100_0000, 0x0400_0000),
@@ -216,9 +200,6 @@ pub(super) fn aarch64() -> Machine {
         writable,
         stack_size: 0x0030_0000,
         heap_size: 0x0010_0000,
-        memory: virt_memory(flash, writable),
-        pci: true,
-        fdt: true,
         runtime: Some(Runtime {
             window: span(0x0e09_0000, 0x0020_0000),
             kind: FirmwareKind::ArmTrustedFirmware,
@@ -262,12 +243,6 @@ pub(super) fn sbsa() -> Machine {
         writable: span(0x100_0050_0000, 0x0080_0000),
         stack_size: 0x10_0000,
         heap_size: 0x10_0000,
-        memory: vec![
-            region("flash", flash, RegionKind::Rom),
-            region("ram", span(0x100_0000_0000, 0x4000_0000), RegionKind::Ram),
-        ],
-        pci: true,
-        fdt: false,
         runtime: None,
         linux: None,
         uefi: Some(Uefi { dtb: None }),
@@ -316,13 +291,6 @@ pub(super) fn sifive_u() -> Machine {
         writable: span(0x8100_0000, 0x0040_0000),
         stack_size: 0x4_0000,
         heap_size: 0x4_0000,
-        memory: vec![region(
-            "dram",
-            span(0x8000_0000, 0x4000_0000),
-            RegionKind::Ram,
-        )],
-        pci: false,
-        fdt: true,
         runtime: Some(Runtime {
             window: span(0x8300_0000, 0x0100_0000),
             kind: FirmwareKind::RiscvDynamicFirmware,
@@ -461,41 +429,29 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
         platform: machine.platform,
         flash: None,
         bootstrap: vec![],
-        stages: StageLayout::Monolithic(MonolithicConfig {
-            external: false,
-            build: StageBuildConfig {
-                firmware_image: Some(FirmwareImageConfig {
-                    temp_ram_buffer: None,
-                }),
-                verify_firmware: true,
-                payload: true,
-                fdt: machine.fdt,
-                pci: machine.pci,
-                ..Default::default()
-            },
+        stages: vec![FfsStage {
+            name: "stage".into(),
             load_addr: load_address,
-            data_addr: Some(machine.writable.base),
-            stack_size: stack.size as u32,
-            heap_size: Some(heap.size as u32),
-        }),
+            compression: Compression::None,
+            external: false,
+            xip: false,
+            load_next_stage: None,
+        }],
         security: crate::qemu_virt_security_config(),
         payload: payload_config,
         microcode: None,
         data_assets: vec![],
         file_assets: vec![],
-        stage_compression: None,
         file_alignments: vec![],
         smm: None,
         fsp: None,
         full_flash_image: machine.full_flash,
         boot_image_format: BootImageFormat::None,
-        boot_hart_id: machine.boot_hart_id,
         build: BoardBuildPolicy {
             firmware_image: mapped(machine.firmware),
             flash_image: machine.full_flash.then(|| mapped(machine.flash)),
             ..Default::default()
         },
-        memory: machine.memory,
     };
     let features = core::iter::once(machine.bundle)
         .chain(payload.feature)
