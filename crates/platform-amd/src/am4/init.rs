@@ -38,6 +38,8 @@ pub struct Config {
     pub power: super::Power,
     pub links: super::Links,
     pub chipset: super::Chipset,
+    /// The board's values of [`crate::noncar::flash::OPTIONS`], or the user's.
+    pub flash: crate::noncar::flash::Options,
 }
 
 /// The steps' context: the socket adds nothing to it.
