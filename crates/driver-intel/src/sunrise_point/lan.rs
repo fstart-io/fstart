@@ -4,8 +4,8 @@
 //! Read-only machine GbE-region observation; no NVM/MAC/PHY reset, descriptor
 //! rings, packets or DMA protection are invented. Static gating changes return
 //! a GLOBAL reset requirement, never execute a reset or authorize continuation.
-use super::{
-    hsio,
+use super::hsio;
+use crate::pch::{
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
     spi,
@@ -145,14 +145,14 @@ register_structs! {
         (0x100c => ecc:RW<u32,Ecc::Register>), (0x1010 => @END),
     }
 }
-fn port_number(kind: super::dmi::Kind, strap: u32) -> Option<u8> {
+fn port_number(kind: crate::pch::Kind, strap: u32) -> Option<u8> {
     let value = tock_registers::LocalRegisterCopy::<u32, Strap::Register>::new(strap);
     if !value.is_set(Strap::ENABLE) {
         return None;
     }
     let table: [u8; 5] = match kind {
-        super::dmi::Kind::H => [4, 5, 9, 12, 13],
-        super::dmi::Kind::Lp => [3, 4, 5, 9, 10],
+        crate::pch::Kind::H => [4, 5, 9, 12, 13],
+        crate::pch::Kind::Lp => [3, 4, 5, 9, 10],
     };
     table.get(value.read(Strap::PORT) as usize).copied()
 }
@@ -331,7 +331,7 @@ mod tests {
     }
     #[test]
     fn gbe_strap_mapping_uses_kind_specific_ports_and_rejects_reserved_selector() {
-        use super::super::dmi::Kind;
+        use crate::pch::Kind;
         assert_eq!(port_number(Kind::H, 0), None);
         assert_eq!(port_number(Kind::H, 1 << 31), Some(4));
         assert_eq!(port_number(Kind::H, (1 << 31) | (4 << 28)), Some(13));

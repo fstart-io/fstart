@@ -153,14 +153,13 @@ impl CalibrationState {
     /// afresh. No measurement, cache validity or memory-ready result is created.
     pub fn clear_cold_attempt(
         &mut self,
-        mode: crate::sunrise_point::pmc::MemoryBootMode,
+        mode: crate::pch::pmc::MemoryBootMode,
         iteration: u8,
         dummy_reads: bool,
     ) -> Result<(), super::Error> {
         if !matches!(
             mode,
-            crate::sunrise_point::pmc::MemoryBootMode::Cold
-                | crate::sunrise_point::pmc::MemoryBootMode::S3
+            crate::pch::pmc::MemoryBootMode::Cold | crate::pch::pmc::MemoryBootMode::S3
         ) {
             return Err(super::Error::RetainedMemoryUnsupported);
         }

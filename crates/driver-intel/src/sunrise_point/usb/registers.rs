@@ -119,16 +119,8 @@ register_structs! {
     }
 }
 impl Registers {
-    pub(super) fn ss_port(
-        &self,
-        kind: crate::sunrise_point::dmi::Kind,
-        port: usize,
-    ) -> &PortRegisters {
-        let base = if kind == crate::sunrise_point::dmi::Kind::H {
-            16
-        } else {
-            12
-        };
+    pub(super) fn ss_port(&self, kind: crate::pch::Kind, port: usize) -> &PortRegisters {
+        let base = if kind == crate::pch::Kind::H { 16 } else { 12 };
         &self.ports[base + port]
     }
 }

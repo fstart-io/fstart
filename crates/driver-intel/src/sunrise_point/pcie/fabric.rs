@@ -3,7 +3,7 @@
 //! From skylake/pch.c; never enumerate a disabled controller through ECAM.
 use super::{registers::*, *};
 use crate::p2sb::{Message, Opcode, Sbi};
-use crate::sunrise_point::gpio::{Gpio, Group};
+use crate::pch::gpio::{Gpio, Group};
 use tock_registers::{
     LocalRegisterCopy, RegisterLongName,
     fields::FieldValue,
@@ -24,10 +24,10 @@ pub(super) const fn slot(rp: u8) -> u8 {
         _ => 0x1b,
     }
 }
-pub(super) const fn controller_count(kind: super::super::dmi::Kind, kbl: bool) -> u8 {
+pub(super) const fn controller_count(kind: crate::pch::Kind, kbl: bool) -> u8 {
     match kind {
-        super::super::dmi::Kind::Lp => 3,
-        super::super::dmi::Kind::H => {
+        crate::pch::Kind::Lp => 3,
+        crate::pch::Kind::H => {
             if kbl {
                 6
             } else {
@@ -36,16 +36,16 @@ pub(super) const fn controller_count(kind: super::super::dmi::Kind, kbl: bool) -
         }
     }
 }
-pub(super) const fn fia_lane(kind: super::super::dmi::Kind, index: u8) -> Option<u8> {
+pub(super) const fn fia_lane(kind: crate::pch::Kind, index: u8) -> Option<u8> {
     match kind {
-        super::super::dmi::Kind::Lp => {
+        crate::pch::Kind::Lp => {
             if index < 12 {
                 Some(index + 4)
             } else {
                 None
             }
         }
-        super::super::dmi::Kind::H => match index {
+        crate::pch::Kind::H => match index {
             0..=7 => Some(index + 6),
             8..=23 => Some(index + 10),
             _ => None,
@@ -54,16 +54,16 @@ pub(super) const fn fia_lane(kind: super::super::dmi::Kind, index: u8) -> Option
 }
 fn shadow_base(silicon: hsio::Silicon) -> u16 {
     match silicon.kind() {
-        super::super::dmi::Kind::Lp => 0x2b00,
-        super::super::dmi::Kind::H if silicon.is_kbl_h() => 0x3700,
-        super::super::dmi::Kind::H => 0x3300,
+        crate::pch::Kind::Lp => 0x2b00,
+        crate::pch::Kind::H if silicon.is_kbl_h() => 0x3700,
+        crate::pch::Kind::H => 0x3300,
     }
 }
 fn func_cfg_base(silicon: hsio::Silicon) -> u16 {
     match silicon.kind() {
-        super::super::dmi::Kind::Lp => 0x4198,
-        super::super::dmi::Kind::H if silicon.is_kbl_h() => 0x4274,
-        super::super::dmi::Kind::H => 0x41c0,
+        crate::pch::Kind::Lp => 0x4198,
+        crate::pch::Kind::H if silicon.is_kbl_h() => 0x4274,
+        crate::pch::Kind::H => 0x41c0,
     }
 }
 pub(super) const fn standalone(rpc: u8, index: u8) -> bool {
@@ -212,13 +212,11 @@ impl<'a> Fabric<'a> {
         const TARGET_LP: [[u16; 4]; 3] = [[4, 5, 6, 7], [12, 13, 14, 15], [20, 21, 22, 23]];
         const GRANTS: [[u32; 4]; 4] = [[1, 1, 1, 1], [2, 4, 1, 1], [2, 4, 2, 4], [4, 4, 4, 4]];
         let (dgcr, tgt, dgcr_table, target_table) = match self.silicon.kind() {
-            super::super::dmi::Kind::Lp => {
-                (0x41cc, 0x45d0, DGCR_LP.as_slice(), TARGET_LP.as_slice())
-            }
-            super::super::dmi::Kind::H if self.silicon.is_kbl_h() => {
+            crate::pch::Kind::Lp => (0x41cc, 0x45d0, DGCR_LP.as_slice(), TARGET_LP.as_slice()),
+            crate::pch::Kind::H if self.silicon.is_kbl_h() => {
                 (0x42d8, 0x4834, DGCR_H.as_slice(), TARGET_H.as_slice())
             }
-            super::super::dmi::Kind::H => (0x4214, 0x46dc, DGCR_H.as_slice(), TARGET_H.as_slice()),
+            crate::pch::Kind::H => (0x4214, 0x46dc, DGCR_H.as_slice(), TARGET_H.as_slice()),
         };
         for ctrl in 0..usize::from(self.controllers) {
             for channel in 0..4 {
@@ -248,7 +246,7 @@ impl<'a> Fabric<'a> {
                 .modify(Flow::INGRESS::SET);
         }
         let egress: &[(pcr::Port, u16)] = match self.silicon.kind() {
-            super::super::dmi::Kind::H => &[
+            crate::pch::Kind::H => &[
                 (pcr::Port::Psf1, 0x403c),
                 (pcr::Port::Psf1, 0x4040),
                 (pcr::Port::Psf2, 0x401c),
@@ -256,7 +254,7 @@ impl<'a> Fabric<'a> {
                 (pcr::Port::Psf2, 0x4024),
                 (pcr::Port::Psf2, 0x402c),
             ],
-            super::super::dmi::Kind::Lp => &[
+            crate::pch::Kind::Lp => &[
                 (pcr::Port::Psf1, 0x4034),
                 (pcr::Port::Psf1, 0x4038),
                 (pcr::Port::Psf1, 0x403c),
@@ -526,7 +524,7 @@ pub(super) fn restore_defaults(
     {
         return Err(Error::Policy);
     }
-    if silicon.kind() == super::super::dmi::Kind::Lp
+    if silicon.kind() == crate::pch::Kind::Lp
         && (config.lan_clkreq.is_some_and(|n| n >= 6)
             || config.ports[..usize::from(count)]
                 .iter()
@@ -606,12 +604,12 @@ pub(super) fn clocks(config: &Config, pcr: &Pcr, silicon: hsio::Silicon) -> Resu
         let register = pcr.register::<()>(pcr::Port::Fia, 0x100 + 4 * i as u16)?;
         register.set(*value);
         let mask = match (kind, i) {
-            (super::super::dmi::Kind::Lp, 0) => u32::MAX,
-            (super::super::dmi::Kind::Lp, 1) => 0x0000_ffff,
-            (super::super::dmi::Kind::Lp, 2) => 0xf000_0000,
-            (super::super::dmi::Kind::H, 0 | 1) => u32::MAX,
-            (super::super::dmi::Kind::H, 2) if kbl => u32::MAX,
-            (super::super::dmi::Kind::H, 2) => 0xf000_ffff,
+            (crate::pch::Kind::Lp, 0) => u32::MAX,
+            (crate::pch::Kind::Lp, 1) => 0x0000_ffff,
+            (crate::pch::Kind::Lp, 2) => 0xf000_0000,
+            (crate::pch::Kind::H, 0 | 1) => u32::MAX,
+            (crate::pch::Kind::H, 2) if kbl => u32::MAX,
+            (crate::pch::Kind::H, 2) => 0xf000_ffff,
             _ => 15,
         };
         if (register.get() ^ *value) & mask != 0 {

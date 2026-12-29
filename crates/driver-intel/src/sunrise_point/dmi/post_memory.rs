@@ -3,8 +3,9 @@
 //! Intel 332691-002, 31.2.16: PCH LCTL[6:2] is reserved RO; unlike the
 //! CPU-side DMI register, bit5 is NOT Retrain. Omit native's reserved-bit
 //! write and never echo the adjacent LSTS into a control RMW.
-use super::super::pcr::{self, Pcr, Port};
-use super::{Kind, LinkCap};
+use super::LinkCap;
+use crate::pch::Kind;
+use crate::pch::pcr::{self, Pcr, Port};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,

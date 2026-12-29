@@ -14,12 +14,12 @@ use fstart_core::{
 };
 use fstart_driver_intel::{
     lewisburg,
+    pch::{lpc, pmc::AfterPowerLoss},
     skylake_sp::{
         self,
         iio::{IioPort, IouLanes, PchPort, Split},
     },
     southbridge::lpc::LpcGenericIoDecode,
-    sunrise_point::{lpc, pmc::AfterPowerLoss},
 };
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 use fstart_platform_intel::{

@@ -21,7 +21,7 @@ use super::{
     training_state::CalibrationState,
     uncore_prmrr,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;
 use fstart_core::services::poll_tries;

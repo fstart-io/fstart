@@ -10,6 +10,7 @@ use fstart_core::{
 };
 use fstart_driver_intel::{
     gma, igd,
+    pch::{self, irq, lpc, pmc, spi},
     skylake::{
         activation::PowerDown,
         additional_steps::{OltmOverride, OltmPolicy},
@@ -25,7 +26,7 @@ use fstart_driver_intel::{
         sa_dmi, sa_graphics, sa_peg, sa_post_mem, uncore_prmrr,
     },
     southbridge::lpc::LpcGenericIoDecode,
-    sunrise_point::{dmi, driver as sb, hda, irq, lpc, me, pmc, power, spi},
+    sunrise_point::{driver as sb, hda, legacy, me, power},
 };
 use fstart_platform_intel::{
     facts::{BoardFacts, IntelBoardFacts, PciHotplugPort, PciSubsystemId},
@@ -77,7 +78,7 @@ const DEVICES: sa_peg::Devices = sa_peg::Devices {
 };
 
 const DMI: sa_dmi::Policy = sa_dmi::Policy {
-    pch: dmi::Kind::Lp,
+    pch: pch::Kind::Lp,
     ecam: ECAM,
     hsio_gen1_only: false,
     vc1: false,
@@ -240,8 +241,8 @@ pub static SOUTHBRIDGE: sb::Config = sb::Config {
     heci1_base: 0xfed1_a000,
     dci_enabled: false,
     intrusion_smi: false,
-    legacy: lpc::LegacyPolicy {
-        serial_irq: lpc::SerialIrq::Continuous,
+    legacy: legacy::Policy {
+        serial_irq: legacy::SerialIrq::Continuous,
         pcat: true,
         interrupts: irq::Policy::NATIVE,
     },

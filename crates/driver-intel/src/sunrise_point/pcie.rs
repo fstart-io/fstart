@@ -7,8 +7,8 @@ mod fabric;
 mod policy;
 mod port;
 mod registers;
-use super::{
-    hsio,
+use super::hsio;
+use crate::pch::{
     pcr::{self, Pcr},
     pmc::{self, PmcRegisters},
 };
@@ -37,7 +37,7 @@ pub enum Error {
     Pcr(pcr::Error),
     Sbi(crate::p2sb::Error),
     Hsio(hsio::Error),
-    Gpio(super::gpio::Error),
+    Gpio(crate::pch::gpio::Error),
 }
 impl From<pcr::Error> for Error {
     fn from(e: pcr::Error) -> Self {
@@ -54,8 +54,8 @@ impl From<hsio::Error> for Error {
         Self::Hsio(e)
     }
 }
-impl From<super::gpio::Error> for Error {
-    fn from(e: super::gpio::Error) -> Self {
+impl From<crate::pch::gpio::Error> for Error {
+    fn from(e: crate::pch::gpio::Error) -> Self {
         Self::Gpio(e)
     }
 }
@@ -369,7 +369,7 @@ mod tests {
     }
     #[test]
     fn bifurcation_and_fia_mapping_cover_h_and_lp_bounds() {
-        use super::super::dmi::Kind;
+        use crate::pch::Kind;
         assert!(!fabric::standalone(3, 17));
         assert!(fabric::standalone(3, 16));
         assert!(!fabric::standalone(2, 7));

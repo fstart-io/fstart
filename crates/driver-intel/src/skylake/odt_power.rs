@@ -11,7 +11,7 @@ use super::{
     spd::Dimms,
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use tock_registers::{LocalRegisterCopy, interfaces::Writeable};
 
 // A bounded, source-ordered transaction plan makes BOTH channels' arithmetic

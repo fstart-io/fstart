@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native hsio.c reference recipes, FIA ownership and CSE ChipsetInit protocol.
 
-use super::{
-    dmi,
+use crate::pch::{
+    Kind,
     pcr::{self, Pcr, Port},
     pmc::MemoryBootMode,
 };
@@ -152,11 +152,11 @@ impl Silicon {
             family,
         })
     }
-    pub fn kind(self) -> dmi::Kind {
+    pub fn kind(self) -> Kind {
         if self.family == Family::Lp {
-            dmi::Kind::Lp
+            Kind::Lp
         } else {
-            dmi::Kind::H
+            Kind::H
         }
     }
     pub fn is_kbl_h(self) -> bool {
@@ -263,7 +263,7 @@ impl PreMemory {
     pub fn dmi_gen1_only(self) -> bool {
         self.me_crc.is_some_and(|crc| crc != self.reference.crc())
     }
-    pub fn kind(self) -> dmi::Kind {
+    pub fn kind(self) -> Kind {
         self.silicon.kind()
     }
     pub fn validate_current(self, lpc: &EcamDevice) -> Result<(), Error> {
@@ -329,7 +329,7 @@ pub fn pre_memory(
     if silicon.family == Family::KblH {
         pcr.register::<()>(Port::Modphy3, 0x8238)?.set(0x7a);
     }
-    if silicon.kind() == dmi::Kind::H {
+    if silicon.kind() == Kind::H {
         for lane in 14..=17 {
             let lane = silicon.lane(lane)?;
             let pcs = pcr.register::<PcsControl::Register>(lane.port, lane.base)?;

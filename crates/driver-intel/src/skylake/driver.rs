@@ -24,10 +24,11 @@ use super::{
 };
 use crate::{
     SpdTraining, heci,
-    sunrise_point::{
-        early, hsio, pcr,
+    pch::{
+        pcr,
         pmc::{self, MemoryBootMode},
     },
+    sunrise_point::{early, hsio},
 };
 use fstart_arch::x86::{
     Udelay,

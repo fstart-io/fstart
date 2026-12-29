@@ -13,7 +13,7 @@ use super::{
     training::{PassingWindow, channels, cold_ranks},
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::pch::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};

@@ -4,7 +4,7 @@
 //! units is refused while this is built, so nobody has to look for one later.
 
 use super::Error;
-use crate::sunrise_point::early;
+use crate::pch::spi;
 use fstart_pci::{
     PciEcamError, PciResource, PciRole, PciRoot, PciRootInfo, PciWindow, ecam::EcamDevice,
 };
@@ -104,7 +104,7 @@ impl IioStack {
         let pch = self.has_pch().then_some([
             PciRole::Own.mmio(ecam_base.into(), ECAM_SIZE),
             PciRole::Forwarded.mmio(0xa_0000, 0x2_0000),
-            PciRole::Forwarded.mmio(early::SPI_BASE as u64, 0x1000),
+            PciRole::Forwarded.mmio(spi::SPI_BASE as u64, 0x1000),
         ]);
         PciRoot::new(
             info,

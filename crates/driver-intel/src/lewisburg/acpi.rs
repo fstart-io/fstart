@@ -6,12 +6,12 @@ use super::{ACPI_BASE, Config, INTERRUPTS, Lewisburg, PM_BLOCK};
 use crate::{
     IntelSouthbridgeDriver,
     namespace::SouthbridgeAcpi,
+    pch::tco,
     southbridge::{
         acpi::{LegacyLdrc, intel_pc_isos, legacy_devices, pci_irq_links, reserved_ports},
         pirq::{GSI_BASE, PciPin},
         smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE},
     },
-    sunrise_point::tco,
     xeon_sp::PCH_IO_APIC_ID,
 };
 use alloc::vec::Vec;

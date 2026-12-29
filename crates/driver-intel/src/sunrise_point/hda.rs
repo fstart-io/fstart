@@ -3,7 +3,7 @@
 //! link frequency and power gating. The standard reset, codec commands and
 //! verb programming remain in southbridge::hda. IGD operations consume the
 //! NB's scoped real Graphics binding, never another BAR owner.
-use super::{
+use crate::pch::{
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
 };
@@ -217,7 +217,7 @@ struct NativeHda<'a> {
     bar: MmioWindow,
     codec: HdaController,
     pcr: &'a Pcr,
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
 }
 impl NativeHda<'_> {
     fn configure(&self, dsp: Dsp, vc1: bool) -> Result<(), Error> {
@@ -252,7 +252,7 @@ impl NativeHda<'_> {
             .register::<Apll2::Register>(Port::Dsp, 0x618)?
             .modify(Apll2::TOP.val(1) + Apll2::VALUE.val(0x1d));
         // The I/O buffer ownership select (0x61c) is LP-only (0 = HD-Audio link).
-        if self.kind == super::dmi::Kind::Lp {
+        if self.kind == crate::pch::Kind::Lp {
             self.pcr
                 .register::<IoBufferControl::Register>(Port::Dsp, 0x61c)?
                 .modify(IoBufferControl::OSEL.val(0));
@@ -369,7 +369,7 @@ impl NativeHda<'_> {
 /// writes are fatal partial initialization, not a retry/rollback token.
 pub(crate) unsafe fn initialize(
     pcr: &Pcr,
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
     policy: Policy,
     window: Option<PciWindow>,
     audio: Option<(&Graphics<'_>, bool, bool)>,

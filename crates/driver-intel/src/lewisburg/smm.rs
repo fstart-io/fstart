@@ -3,7 +3,7 @@
 //! code in the Ubox of each socket.
 
 use super::Lewisburg;
-use crate::{skylake_sp::ubox::Uboxes, sunrise_point::smi};
+use crate::{pch::smi, skylake_sp::ubox::Uboxes};
 use fstart_arch::x86::cpu::intel::smm::SmiControl;
 
 /// What the ramstage leaves the handler, which is built separately.

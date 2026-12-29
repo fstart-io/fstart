@@ -364,12 +364,12 @@ impl SouthbridgeAcpi for IntelSunrisePoint {
             for port in [pcr::Port::Gpio0, pcr::Port::Gpio1, pcr::Port::Gpio3] {
                 let misc = self
                     .pcr
-                    .register::<super::super::gpio::MiscConfig::Register>(port, 0x10)
+                    .register::<crate::pch::gpio::MiscConfig::Register>(port, 0x10)
                     .expect("GPIO IRQ register")
                     .extract();
                 assert_ne!(misc.get(), u32::MAX);
                 assert_eq!(
-                    misc.is_set(super::super::gpio::MiscConfig::IRQ15),
+                    misc.is_set(crate::pch::gpio::MiscConfig::IRQ15),
                     config.legacy.interrupts.gpio_irq == 15
                 );
             }

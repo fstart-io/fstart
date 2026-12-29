@@ -10,7 +10,7 @@ use super::{
     training::{PopulatedRanks, cold_ranks},
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use tock_registers::{
     LocalRegisterCopy,
     interfaces::{ReadWriteable, Readable, Writeable},

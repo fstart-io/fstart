@@ -15,7 +15,7 @@ use super::{
     training_state::CalibrationState,
     vref_training::park_rtt_wr,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -508,7 +508,7 @@ impl Engine<'_> {
     pub fn write_leveling_cleanup(
         &self,
         state: &mut CalibrationState,
-        pmc: &crate::sunrise_point::pmc::PmcRegisters,
+        pmc: &crate::pch::pmc::PmcRegisters,
         mode: MemoryBootMode,
         t: &Timings,
         standard_profile: bool,

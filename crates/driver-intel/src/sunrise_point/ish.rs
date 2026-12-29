@@ -2,10 +2,10 @@
 //! Native skylake/ish.c SHA256
 //! bb143d1752f8b559cb9a40b738bd13c6bf37e3de441ae525b154200da96a01ce.
 //! Cold PCH-H visibility/pad policy only, not ISH firmware or sensor service.
-use super::{
-    dmi,
+use super::hsio;
+use crate::pch::{
+    Kind,
     gpio::{self, Gpio, Pad},
-    hsio,
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
 };
@@ -38,7 +38,7 @@ impl Policy {
     pub const fn enabled(self) -> bool {
         matches!(self, Self::Pci(_))
     }
-    pub(crate) fn pads_for(self, kind: dmi::Kind) -> Result<heapless::Vec<(Pad, u8), 32>, Error> {
+    pub(crate) fn pads_for(self, kind: Kind) -> Result<heapless::Vec<(Pad, u8), 32>, Error> {
         const GP_H: [(u16, u8); 8] = [
             (18, 1),
             (19, 1),
@@ -72,8 +72,8 @@ impl Policy {
         ];
         const SPI: [(u16, u8); 4] = [(81, 1), (82, 1), (83, 1), (84, 1)];
         let (gp_table, i2c_table) = match kind {
-            dmi::Kind::H => (&GP_H, &I2C_H),
-            dmi::Kind::Lp => (&GP_LP, &I2C_LP),
+            Kind::H => (&GP_H, &I2C_H),
+            Kind::Lp => (&GP_LP, &I2C_LP),
         };
         let mut result = heapless::Vec::new();
         if let Self::Pci(p) = self {

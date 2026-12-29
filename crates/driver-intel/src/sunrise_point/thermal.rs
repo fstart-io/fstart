@@ -4,10 +4,10 @@
 //! PCI mode only: LP cross-throttling, ACPI/disabled-device modes and optional
 //! PMSYNC memory-throttling wiring are not offered by this owner. This PCH
 //! sensor recipe is NOT a board fan/EC policy or calibrated temperature proof.
-use super::{
-    dmi,
+use super::hsio;
+use crate::pch::{
+    Kind,
     gpio::{Group, PadDw0},
-    hsio,
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
 };
@@ -47,7 +47,7 @@ pub enum Error {
     Locked,
     Readback,
     Pcr(pcr::Error),
-    Gpio(super::gpio::Error),
+    Gpio(crate::pch::gpio::Error),
     Hsio(hsio::Error),
 }
 impl From<pcr::Error> for Error {
@@ -55,8 +55,8 @@ impl From<pcr::Error> for Error {
         Self::Pcr(e)
     }
 }
-impl From<super::gpio::Error> for Error {
-    fn from(e: super::gpio::Error) -> Self {
+impl From<crate::pch::gpio::Error> for Error {
+    fn from(e: crate::pch::gpio::Error) -> Self {
         Self::Gpio(e)
     }
 }
@@ -200,13 +200,13 @@ pub(crate) unsafe fn initialize(
         r.hot.write(HotLevel::ENABLE::SET);
     }
     let (t0, t1, t2) = match kind {
-        dmi::Kind::H => (0x13c, 0x142, 0x148),
-        dmi::Kind::Lp => lp_cross_throttle_levels(),
+        Kind::H => (0x13c, 0x142, 0x148),
+        Kind::Lp => lp_cross_throttle_levels(),
     };
     r.levels
         .write(Levels::T0.val(t0) + Levels::T1.val(t1) + Levels::T2.val(t2));
     r.levels.modify(Levels::LOCK::SET + Levels::ENABLE::SET);
-    if kind == dmi::Kind::Lp {
+    if kind == Kind::Lp {
         r.levels2.modify(Levels2::PMC_ENABLE::SET);
         pmc.pmsync
             .modify(pmc::FinalLock::TT_STATE.val(1) + pmc::FinalLock::TT_EN::SET);
@@ -218,13 +218,13 @@ pub(crate) unsafe fn initialize(
     r.misc4
         .set((r.misc4.get() & !((1 << 12) | (1 << 11))) | 0x7c0);
     match kind {
-        dmi::Kind::H => {
+        Kind::H => {
             r.misc8.set((r.misc8.get() & 0xffff) | 0x00100000);
             r.misc_d0.set(
                 (r.misc_d0.get() & !((1 << 25) | (1 << 23) | (1 << 22) | (1 << 21))) | (1 << 24),
             );
         }
-        dmi::Kind::Lp => {
+        Kind::Lp => {
             r.misc_d0.set(
                 (r.misc_d0.get() & !((1 << 25) | (1 << 24) | (1 << 22))) | (1 << 23) | (1 << 21),
             );
@@ -237,7 +237,7 @@ pub(crate) unsafe fn initialize(
     }
     r.misc_a4.modify(MiscA4::ENABLE.val(7));
     r.enable.modify(SensorEnable::ENABLE::SET);
-    if kind == dmi::Kind::H {
+    if kind == Kind::H {
         pcr.register::<DmiThermal::Register>(Port::Dmi, 0x2238)?
             .modify(
                 DmiThermal::CLEAR.val(0)

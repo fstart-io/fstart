@@ -9,7 +9,7 @@ use super::{
     sa_peg::{Error, Resources},
     sa_registers::GraphicsControl,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,

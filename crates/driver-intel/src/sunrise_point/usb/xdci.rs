@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     generic::temporary_bar::{self, TemporaryBar},
-    sunrise_point::pcr::{Pcr, Port},
+    pch::pcr::{Pcr, Port},
 };
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
@@ -98,7 +98,7 @@ fn force_host(device: EcamDevice, delay: &mut impl DelayNs) -> Result<(), Error>
 /// deliberately supports host-only policy, never pretends to enable xDCI.
 pub(crate) unsafe fn prepare(
     pcr: &Pcr,
-    pmc: &crate::sunrise_point::pmc::PmcRegisters,
+    pmc: &crate::pch::pmc::PmcRegisters,
     delay: &mut impl DelayNs,
 ) -> Result<Prepared, Error> {
     let lpc = EcamDevice::new(0, 0x1f, 0);
@@ -159,8 +159,8 @@ pub(crate) unsafe fn prepare(
         return Err(Error::Readback);
     }
     let shadow_offset = match kind {
-        crate::sunrise_point::dmi::Kind::H => 0x21c,
-        crate::sunrise_point::dmi::Kind::Lp => 0x61c,
+        crate::pch::Kind::H => 0x21c,
+        crate::pch::Kind::Lp => 0x61c,
     };
     let shadow = pcr.register::<Shadow::Register>(Port::Psf2, shadow_offset)?;
     shadow.modify(Shadow::DISABLE::SET);
@@ -168,12 +168,12 @@ pub(crate) unsafe fn prepare(
         return Err(Error::Readback);
     }
     // PMC NST_PG_FDIS1[24] is LP B0+ ONLY, never PCH-H.
-    if kind == crate::sunrise_point::dmi::Kind::Lp && lpc.read8(8) >= 0x10 {
+    if kind == crate::pch::Kind::Lp && lpc.read8(8) >= 0x10 {
         pmc.non_static_disable
-            .modify(crate::sunrise_point::pmc::NonStaticDisable::XDCI::SET);
+            .modify(crate::pch::pmc::NonStaticDisable::XDCI::SET);
         if !pmc
             .non_static_disable
-            .is_set(crate::sunrise_point::pmc::NonStaticDisable::XDCI)
+            .is_set(crate::pch::pmc::NonStaticDisable::XDCI)
         {
             return Err(Error::Readback);
         }

@@ -17,7 +17,7 @@ use super::{
     timings::Timings,
     training_state::TrainingOutput,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::poll_tries;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};

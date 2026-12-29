@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native finalize.c / lockdown.c and PCH-H P2SB endpoint masks. This is the
 //! last sideband owner, AFTER actual device/SMM/CSE/SPI initialization.
-use super::{
-    hsio, pcr,
+use super::hsio;
+use crate::pch::{
+    pcr,
     pmc::{self, FinalLock, FunctionDisable, GenPmconA, PmcRegisters, PowerConfig},
 };
 use fstart_pci::EcamDevice;
@@ -94,7 +95,7 @@ pub(crate) unsafe fn lock_native(
     }
     // Native p2sb_soc_get_sb_mask: LP adds MIPI/CAM bit 16 on EPMASK5.
     let epmask5 = 0x3c02_0402u32
-        | if kind == super::dmi::Kind::Lp {
+        | if kind == crate::pch::Kind::Lp {
             1 << 16
         } else {
             0

@@ -41,7 +41,7 @@ pub fn init_superio(
     tpm: Option<fstart_driver_tpm::Family>,
 ) -> Result<crate::acpi::M900Acpi, Error> {
     use crate::hwm;
-    use fstart_driver_intel::sunrise_point::pmc::AfterPowerLoss;
+    use fstart_driver_intel::pch::pmc::AfterPowerLoss;
     use fstart_driver_superio::nct6687d::{self, AfterPowerFailure};
     let config = superio::console_config(CONSOLE_BAUD);
     let mut sio =

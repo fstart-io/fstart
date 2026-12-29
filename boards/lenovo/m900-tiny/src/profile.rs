@@ -11,6 +11,7 @@ use fstart_core::{
     IntelIfdRegionConfig as Region,
 };
 use fstart_driver_intel::{
+    pch::{irq, lpc, spi},
     skylake::{
         activation::PowerDown,
         additional_steps::{OltmOverride, OltmPolicy},
@@ -24,7 +25,7 @@ use fstart_driver_intel::{
         sa_dmi, sa_graphics, sa_peg, sa_post_mem, uncore_prmrr,
     },
     southbridge::lpc::LpcGenericIoDecode,
-    sunrise_point::{driver as sb, hda, irq, lpc, me, power, spi},
+    sunrise_point::{driver as sb, hda, legacy, me, power},
 };
 use fstart_platform_intel::{
     facts::{BoardFacts, IntelBoardFacts},
@@ -70,7 +71,7 @@ const DEVICES: sa_peg::Devices = sa_peg::Devices {
     gmm: true,
 };
 const DMI: sa_dmi::Policy = sa_dmi::Policy {
-    pch: fstart_driver_intel::sunrise_point::dmi::Kind::H,
+    pch: fstart_driver_intel::pch::Kind::H,
     ecam: ECAM,
     hsio_gen1_only: false,
     vc1: true,
@@ -242,14 +243,14 @@ pub static SOUTHBRIDGE: sb::Config = sb::Config {
     // Do not inherit the reference lab image's host DCI permission.
     dci_enabled: false,
     intrusion_smi: false,
-    legacy: lpc::LegacyPolicy {
-        serial_irq: lpc::SerialIrq::Continuous,
+    legacy: legacy::Policy {
+        serial_irq: legacy::SerialIrq::Continuous,
         pcat: true,
         interrupts: irq::Policy::NATIVE,
     },
     interrupt_devices: &INTERRUPTS,
     power: power::Policy {
-        after_power_loss: fstart_driver_intel::sunrise_point::pmc::AfterPowerLoss::Off,
+        after_power_loss: fstart_driver_intel::pch::pmc::AfterPowerLoss::Off,
         gpe: crate::gpio::GPE_GROUPS,
         s3_assert: power::S3Assert::Ms50,
         s4_assert: power::S4Assert::Seconds4,

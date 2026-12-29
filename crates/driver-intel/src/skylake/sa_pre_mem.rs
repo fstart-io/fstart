@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     heci::{Csr, Fifo},
-    sunrise_point::{pcr::Pcr, pmc::MemoryBootMode},
+    pch::{pcr::Pcr, pmc::MemoryBootMode},
 };
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;

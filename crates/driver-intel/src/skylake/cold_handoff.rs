@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     heci::{Csr, Fifo},
-    sunrise_point::pmc::PmcRegisters,
+    pch::pmc::PmcRegisters,
 };
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;
@@ -286,10 +286,10 @@ fn commit_table(
     count: usize,
     total: u64,
     action: DramAction,
-    mode: crate::sunrise_point::pmc::MemoryBootMode,
+    mode: crate::pch::pmc::MemoryBootMode,
 ) -> Result<bool, Error> {
     let continue_post = action == DramAction::ContinuePost
-        || (mode == crate::sunrise_point::pmc::MemoryBootMode::S3 && !reset_required(action));
+        || (mode == crate::pch::pmc::MemoryBootMode::S3 && !reset_required(action));
     if !continue_post {
         table.set_detected(0, 0).map_err(|e| Error::AfterDid {
             action,
@@ -395,7 +395,7 @@ pub unsafe fn train_and_handoff_cold<'a, H, M, W, R>(
     sa: &'a EcamDevice,
     map: &'a ProgrammedMap,
     cpu: &impl MsrAccess,
-    mode: crate::sunrise_point::pmc::MemoryBootMode,
+    mode: crate::pch::pmc::MemoryBootMode,
     training_policy: &ColdPolicy<'_>,
     policy: cold_controller::Policy,
     state: &mut CalibrationState,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Mechanical transcription of soc/intel/skylake/hsio.c reference data.
 // Source SHA-256: 975e3732ae8be006664fa67e21052078519965b60548e7dd89d2ccbf0f4ec82e
-use super::super::pcr::Port;
 use super::{Entry, Owner};
+use crate::pch::pcr::Port;
 
 #[rustfmt::skip]
 pub(super) static PCH_LP_HSIO_BX: &[Entry] = &[

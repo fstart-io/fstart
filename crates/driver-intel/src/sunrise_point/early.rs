@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native romstage_native.c PCH/CPU pre-memory sequence and saved wake state.
 
-use super::{
-    hsio, lpc,
+use super::hsio;
+use crate::pch::{
+    lpc,
     pcr::{self, Pcr, Port},
     pmc::{self, MemoryBootMode, PmcRegisters},
+    power_state::{PowerState, capture_power_state},
+    spi::SPI_BASE,
 };
 use crate::{
     skylake::cse::MmioCse,
@@ -24,7 +27,6 @@ use tock_registers::{
     register_bitfields, register_structs,
 };
 
-pub const SPI_BASE: usize = 0xfe01_0000;
 const TRACE_BASE: usize = 0xfe10_0000;
 register_bitfields![u8,
     DmiMaster [
@@ -91,49 +93,6 @@ impl From<pcr::Error> for Error {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct PowerState {
-    pm1_status: u16,
-    pm1_control: u32,
-    reset: pmc::ResetState,
-}
-impl PowerState {
-    pub fn mode(self) -> MemoryBootMode {
-        let status = LocalRegisterCopy::<u16, PM_STATUS::Register>::new(self.pm1_status);
-        let control = LocalRegisterCopy::<u32, PM_CONTROL::Register>::new(self.pm1_control);
-        let gen_b = LocalRegisterCopy::<u32, pmc::GenPmconB::Register>::new(self.reset.gen_pmcon_b);
-        let power_lost = gen_b.is_set(pmc::GenPmconB::POWER_FAIL)
-            || gen_b.is_set(pmc::GenPmconB::SUSPEND_POWER_FAIL);
-        MemoryBootMode::from_power_state(
-            self.reset.gen_pmcon_a,
-            !power_lost
-                && status.is_set(PM_STATUS::WAKE)
-                && control.read(PM_CONTROL::SLEEP_TYPE) == 5,
-        )
-    }
-    pub fn pm1_status(self) -> u16 {
-        self.pm1_status
-    }
-    pub fn pm1_control(self) -> u32 {
-        self.pm1_control
-    }
-    pub fn reset_state(self) -> pmc::ResetState {
-        self.reset
-    }
-}
-
-/// Capture before any PM1 or reset-status acknowledgement, including before
-/// SPI write-enable setup. This creates observations, not a memory-ready flag.
-pub fn capture_power_state(pmc: &PmcRegisters) -> Result<PowerState, Error> {
-    let device = EcamDevice::new(0, 0x1f, 2);
-    pmc::require_decodes(&device).map_err(Error::Pmc)?;
-    Ok(PowerState {
-        pm1_status: PioRegister::<u16, PM_STATUS::Register>::new(pmc::ACPI_BASE).get(),
-        pm1_control: PioRegister::<u32, PM_CONTROL::Register>::new(pmc::ACPI_BASE + 4).get(),
-        reset: pmc.capture_reset_state(&device).map_err(Error::Pmc)?,
-    })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceMode {
     Absent,
@@ -192,7 +151,7 @@ pub unsafe fn pre_memory(
     }
     let status = PioRegister::<u16, PM_STATUS::Register>::new(pmc::ACPI_BASE);
     let control = PioRegister::<u32, PM_CONTROL::Register>::new(pmc::ACPI_BASE + 4);
-    let power = capture_power_state(pmc)?;
+    let power = capture_power_state(pmc).map_err(Error::Pmc)?;
     if !matches!(power.mode(), MemoryBootMode::Cold | MemoryBootMode::S3) {
         return Err(Error::RetainedMemory);
     }
@@ -229,7 +188,8 @@ pub unsafe fn pre_memory(
         unsafe { p2sb.register::<u32, ()>(0x80 + index * 4) }.set(value);
     }
     unsafe { p2sb.register::<u8, PostedWrite::Register>(0xf4) }.modify(PostedWrite::ENABLE::SET);
-    let gen_b = LocalRegisterCopy::<u32, pmc::GenPmconB::Register>::new(power.reset.gen_pmcon_b);
+    let gen_b =
+        LocalRegisterCopy::<u32, pmc::GenPmconB::Register>::new(power.reset_state().gen_pmcon_b);
     if gen_b.is_set(pmc::GenPmconB::RTC_BATTERY_DEAD) {
         let index = PioRegister::<u8>::new(0x74);
         let data = PioRegister::<u8>::new(0x75);
@@ -250,7 +210,7 @@ pub unsafe fn pre_memory(
     pcr.register::<PsfHide::Register>(Port::Psf3, 0x238)?
         .modify(PsfHide::HIDE::SET);
     // Native GbE completion-tracking transaction is a byte, not a dword RMW.
-    let (port, offset) = if silicon.kind() == super::dmi::Kind::H {
+    let (port, offset) = if silicon.kind() == crate::pch::Kind::H {
         (Port::Psf3, 0x4020)
     } else {
         (Port::Psf1, 0x403c)
@@ -281,7 +241,7 @@ pub unsafe fn pre_memory(
     if !pll.is_set(FiaPll::LOCK) {
         return Err(Error::Readback);
     }
-    if power.pm1_status & PM_STATUS::WAKE::SET.value == 0 {
+    if power.pm1_status() & PM_STATUS::WAKE::SET.value == 0 {
         let low_control = PioRegister::<u16>::new(pmc::ACPI_BASE + 4);
         let mut value =
             LocalRegisterCopy::<u32, PM_CONTROL::Register>::new(u32::from(low_control.get()));

@@ -2,9 +2,9 @@
 //! Native fast_spi.c configuration/locks; no flash cycle or download engine.
 
 use super::{
-    early::{PowerState, SPI_BASE},
     pcr::{self, Pcr, Port},
     pmc::MemoryBootMode,
+    power_state::PowerState,
 };
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW, MmioRegister};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS};
@@ -12,6 +12,9 @@ use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields, register_structs,
 };
+
+/// Where the controller's registers are mapped.
+pub const SPI_BASE: usize = 0xfe01_0000;
 
 mod media;
 pub(crate) use media::Observation;

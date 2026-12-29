@@ -8,7 +8,7 @@ use super::{
     reut::{CadbCommand, Command, DownloadTarget, Engine, RankLane, RegisterFile, rank_mask},
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::ReadWriteable;
 

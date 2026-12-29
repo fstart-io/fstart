@@ -4,7 +4,7 @@
 //!332688-003EN pp75–76. TSEG CPU access/protection separately requires the
 //! actual MP/SMM/SMBASE/SMRR owner; SMRAMC is NOT a TSEG/SMRR security proof.
 use super::{early_sa, memory_map::ProgrammedMap, sa_registers::*};
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use fstart_arch::x86::cpu::intel::smm::SmramControl as SmramContract;
 use fstart_pci::EcamDevice;
 use tock_registers::LocalRegisterCopy;

@@ -5,7 +5,7 @@
 //! do not try to rediscover it through a PMC function that may be hidden.
 
 use super::{
-    dmi,
+    Kind,
     gpio::{self, Group, MiscConfig},
     pcr::{self, Pcr, Port},
 };
@@ -16,7 +16,7 @@ use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
 
 pub const PWRM_BASE: usize = 0xfe00_0000;
 pub const ACPI_BASE: u16 = 0x1800;
-/// Where the Lewisburg platforms put them.
+/// Where Lewisburg platforms put the ACPI registers.
 pub const LEWISBURG_ACPI_BASE: u16 = 0x500;
 // D31:F2 ABASE (0x40, 32-bit) reads STYPE=1 for the I/O BAR.
 const ABASE_READBACK: u32 = ACPI_BASE as u32 | 1;
@@ -255,7 +255,7 @@ impl PmcRegisters {
     pub fn configure_gpe_routes(
         &self,
         pcr: &Pcr,
-        kind: dmi::Kind,
+        kind: Kind,
         groups: [Group; 3],
     ) -> Result<(), gpio::Error> {
         if groups[0] == groups[1] || groups[1] == groups[2] || groups[0] == groups[2] {
@@ -354,7 +354,7 @@ pub(crate) fn require_decodes(device: &EcamDevice) -> Result<(), DecodeError> {
 
 /// Native bootblock/pch.c ACPI/PWRM decode setup, PCH-H and PCH-LP. The caller
 /// reserves these fixed resources and enables P2SB first. No wake W1C ack.
-pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: dmi::Kind) -> Result<(), DecodeError> {
+pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: Kind) -> Result<(), DecodeError> {
     enable_decodes_at(device, pcr, kind, ACPI_BASE)
 }
 
@@ -362,7 +362,7 @@ pub fn enable_decodes(device: &EcamDevice, pcr: &Pcr, kind: dmi::Kind) -> Result
 pub fn enable_decodes_at(
     device: &EcamDevice,
     pcr: &Pcr,
-    kind: dmi::Kind,
+    kind: Kind,
     acpi_base: u16,
 ) -> Result<(), DecodeError> {
     require_device(device)?;
@@ -371,8 +371,8 @@ pub fn enable_decodes_at(
         return Err(DecodeError::Locked);
     }
     let pmc_dest = match kind {
-        dmi::Kind::H => 0x23a8u32,
-        dmi::Kind::Lp => 0x23a0u32,
+        Kind::H => 0x23a8u32,
+        Kind::Lp => 0x23a0u32,
     };
     let control = unsafe { device.register::<u32, AcpiControl::Register>(0x44) };
     let original = control.get();

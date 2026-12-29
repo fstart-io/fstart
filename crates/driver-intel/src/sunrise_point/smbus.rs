@@ -3,7 +3,7 @@
 //! Transactions and PIO registers remain single-owned by the shared I801
 //! driver. No disabled mode: this owner keeps the actual TCO decode/lock PCI
 //! function accessible through finalization rather than hiding it early.
-use super::pcr::{self, Pcr, Port};
+use crate::pch::pcr::{self, Pcr, Port};
 use crate::southbridge::smbus::I801SmBus;
 use fstart_core::services::ServiceError;
 use fstart_pci::{EcamDevice, PciAddress, PciEcam};

@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! PCH-owned native DMI half, sa_pre_mem_native.c:459–490,635–686.
 //! All writes use PCR's existing same-dword posted completion transport.
-use super::pcr::{Pcr, Port};
+use crate::pch::pcr::{Pcr, Port};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    H,
-    Lp,
-}
 pub(crate) mod post_memory;
 register_bitfields![u32,
     pub LinkCap [

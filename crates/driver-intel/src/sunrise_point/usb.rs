@@ -6,8 +6,9 @@ mod xdci;
 pub(crate) use xdci::prepare;
 #[cfg(test)]
 mod tests;
-use super::{
-    dmi, hsio,
+use super::hsio;
+use crate::pch::{
+    Kind,
     pcr::{self, Pcr, Port},
     pmc,
 };
@@ -136,10 +137,10 @@ struct Maps {
     usb3_oc: [u32; 8],
 }
 impl Config {
-    fn maps_for(&self, kind: dmi::Kind) -> Result<Maps, Error> {
+    fn maps_for(&self, kind: Kind) -> Result<Maps, Error> {
         let (usb2_phys, usb2_total, usb3_total) = match kind {
-            dmi::Kind::H => (14, 16, 10),
-            dmi::Kind::Lp => (10, 12, 6),
+            Kind::H => (14, 16, 10),
+            Kind::Lp => (10, 12, 6),
         };
         let mut maps = Maps {
             usb2_disable: 0,
@@ -187,7 +188,7 @@ impl Config {
         Ok(maps)
     }
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        self.maps_for(dmi::Kind::H).map(|_| ())
+        self.maps_for(Kind::H).map(|_| ())
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,7 +305,7 @@ unsafe fn write_pmc_xram_usb2(pmc_dev: &EcamDevice, regs: &[u16], vals: &[u32]) 
 
 fn afe(
     config: &Config,
-    kind: dmi::Kind,
+    kind: Kind,
     pmc_dev: &EcamDevice,
     sbi: &mut Sbi<'_>,
     delay: &mut impl DelayNs,
@@ -344,8 +345,8 @@ fn afe(
     let v = afe_modify(sbi, 0x7f04, Comp::BIT9::SET + Comp::BIT10::SET, delay)?;
     record(0x7f04, v);
     let phys_ports = match kind {
-        dmi::Kind::H => 14,
-        dmi::Kind::Lp => 10,
+        Kind::H => 14,
+        Kind::Lp => 10,
     };
     for (index, port) in config.usb2[..phys_ports].iter().enumerate() {
         let base = 0x4000 | ((index as u16 + 1) << 8);
@@ -379,7 +380,7 @@ fn afe(
         )?;
         record(base | 8, v);
     }
-    if kind == dmi::Kind::Lp && xram_count > 0 {
+    if kind == Kind::Lp && xram_count > 0 {
         // SAFETY: PMC XRAM replay table programming is LP-only and executes
         // exclusively before PMC lockdown.
         unsafe { write_pmc_xram_usb2(pmc_dev, &xram_regs[..xram_count], &xram_vals[..xram_count]) };
@@ -388,8 +389,8 @@ fn afe(
 }
 fn tune_ss(config: &Config, silicon: hsio::Silicon, pcr: &Pcr) -> Result<(), Error> {
     let max_port = match silicon.kind() {
-        dmi::Kind::H => 10,
-        dmi::Kind::Lp => 6,
+        Kind::H => 10,
+        Kind::Lp => 6,
     };
     for (port, policy) in config.usb3[..max_port].iter().enumerate() {
         if !policy.enabled || policy.de_emphasis == 0 && policy.downscale == 0 {
@@ -416,12 +417,12 @@ fn tune_ss(config: &Config, silicon: hsio::Silicon, pcr: &Pcr) -> Result<(), Err
 struct HostPhase {
     device: Option<EcamDevice>,
     pcr: Pcr,
-    kind: dmi::Kind,
+    kind: Kind,
     command: u16,
     pll_touched: bool,
 }
 impl HostPhase {
-    fn enter(device: EcamDevice, pcr: Pcr, kind: dmi::Kind) -> Result<Self, Error> {
+    fn enter(device: EcamDevice, pcr: Pcr, kind: Kind) -> Result<Self, Error> {
         let result = Self {
             device: Some(device),
             pcr,
@@ -439,7 +440,7 @@ impl HostPhase {
         Ok(result)
     }
     fn activate(&mut self) -> Result<(), Error> {
-        if self.kind == dmi::Kind::H {
+        if self.kind == Kind::H {
             let pll = self.pcr.register::<Mipi::Register>(Port::Modphy0, 0x8088)?;
             self.pll_touched = true;
             pll.modify(Mipi::BIT3::CLEAR + Mipi::BIT5::CLEAR);
@@ -480,13 +481,13 @@ impl Drop for HostPhase {
         }
     }
 }
-fn old_stepping(kind: dmi::Kind, id: u16, step: u8) -> bool {
+fn old_stepping(kind: Kind, id: u16, step: u8) -> bool {
     match kind {
-        dmi::Kind::H => {
+        Kind::H => {
             step < 0x30
                 && matches!(id,0xa141|0xa142|0xa143..=0xa14b|0xa14d|0xa14e|0xa150..=0xa154|0xa156|0xa2c0|0xa2d0)
         }
-        dmi::Kind::Lp => step < 0x20 && matches!(id, 0x9d41 | 0x9d43 | 0x9d46 | 0x9d48),
+        Kind::Lp => step < 0x20 && matches!(id, 0x9d41 | 0x9d43 | 0x9d46 | 0x9d48),
     }
 }
 fn debug_port(
@@ -533,7 +534,7 @@ fn debug_port(
 }
 fn pdo(
     r: &Registers,
-    kind: dmi::Kind,
+    kind: Kind,
     maps: Maps,
     count: u8,
     owned: u16,
@@ -541,8 +542,8 @@ fn pdo(
     delay: &mut impl DelayNs,
 ) -> Result<(u16, u16), Error> {
     let (usb2_mask, usb3_mask, max_usb3) = match kind {
-        dmi::Kind::H => (0x7fffu32, 0x3ffu32, 10usize),
-        dmi::Kind::Lp => (0x3ffu32, 0x3fu32, 6usize),
+        Kind::H => (0x7fffu32, 0x3ffu32, 10usize),
+        Kind::Lp => (0x3ffu32, 0x3fu32, 6usize),
     };
     let disabled2 = (r.usb2_pdo.get() | maps.usb2_disable) & usb2_mask;
     let mut disabled3 = r.usb3_pdo.get() & usb3_mask;
@@ -599,14 +600,14 @@ fn pci_clock(device: &EcamDevice, clock: u32) {
 fn program_host(
     device: &EcamDevice,
     r: &Registers,
-    kind: dmi::Kind,
+    kind: Kind,
     old: bool,
     ss_offset: u8,
     count: u8,
     delay: &mut impl DelayNs,
 ) -> Result<(), Error> {
     pci_clock(device, 0x0fce6e5f);
-    if kind == dmi::Kind::Lp {
+    if kind == Kind::Lp {
         r.aux_ctrl.set(r.aux_ctrl.get() & !(1 << 10));
     }
     unsafe { device.register::<u16, Power::Register>(0x74) }
@@ -659,7 +660,7 @@ fn program_host(
     if old {
         r.misc2.set(r.misc2.get() | (1 << 5) | (1 << 2));
     }
-    let usb3_mask = if kind == dmi::Kind::H { 0x3ff } else { 0x3f };
+    let usb3_mask = if kind == Kind::H { 0x3ff } else { 0x3f };
     r.ss_enable.set(
         (r.ss_enable.get() & !usb3_mask)
             | SsEnable::BIT30::SET.value
@@ -689,7 +690,7 @@ fn program_host(
     ] {
         register.set((register.get() & !clear) | set);
     }
-    if kind == dmi::Kind::Lp {
+    if kind == Kind::Lp {
         // Mark both LP SSIC ports unused + programming done.
         const SSIC_DISABLED: u32 = (1 << 31) | (1 << 30);
         r.ssic_p1_cfg2.set(r.ssic_p1_cfg2.get() | SSIC_DISABLED);
@@ -699,7 +700,7 @@ fn program_host(
 }
 fn reset_ports(
     r: &Registers,
-    kind: dmi::Kind,
+    kind: Kind,
     count: u8,
     debug: Option<u8>,
     resume: bool,
@@ -836,8 +837,8 @@ pub(crate) unsafe fn initialize(
             return Err(Error::ActiveHost);
         }
         let (ss_offset, max_usb3) = match kind {
-            dmi::Kind::H => (17u8, 10u8),
-            dmi::Kind::Lp => (13u8, 6u8),
+            Kind::H => (17u8, 10u8),
+            Kind::Lp => (13u8, 6u8),
         };
         let count = r.usb3_protocol.read(SsPorts::COUNT) as u8;
         if count == 0
