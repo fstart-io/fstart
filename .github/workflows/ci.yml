@@ -4,15 +4,24 @@ on:
   push:
     branches: [master]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Check set to run (full or light)
+        type: choice
+        default: full
+        options:
+          - full
+          - light
 
-# A newer pull-request push makes the previous run's results worthless. A
-# started master run is never cancelled, so its caches are saved; GitHub
-# still drops a master run that is waiting when a newer push queues, and
-# that commit gets no stage sizes (the size report then says so).
+# A newer pull-request push or branch dispatch supersedes the previous run.
+# Started master runs are never cancelled so their caches are saved; keeping
+# event_name in the group prevents a manual dispatch from replacing a pending
+# master push (GitHub still drops a queued master push when a newer push arrives).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 permissions:
   contents: read
@@ -34,6 +43,8 @@ env:
 # rolls a new one out.
 jobs:
   web:
+    needs: [boards]
+    if: ${{ needs.boards.outputs.mode == 'full' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
@@ -92,15 +103,27 @@ jobs:
           FSTART_REQUIRE_INTEL_CASE=1 node ci/test-web.mjs "$smoke/bundles" \
             "$smoke/node/fstart_image_web.js" target/release/fbuild
 
-  # The cheap gate every firmware job waits for: formatting, and the job
-  # matrix. fbuild resolves the boards from boards/<vendor>/<board>/Cargo.toml
+  # The cheap gate every expensive job waits for: formatting, the job matrix,
+  # and the CI mode (full for master, standalone PRs, and stack tips; light for
+  # lower stack layers; overridden by workflow_dispatch's mode input). fbuild
+  # resolves the boards from boards/<vendor>/<board>/Cargo.toml
   # package.metadata.fstart, the same discovery every other fbuild command
   # uses, and groups them into jobs (tools/fbuild/src/shards.rs).
+  # Draft PRs skip CI entirely; run `gh workflow run ci.yml --ref <branch>`
+  # (optionally `-f mode=light`) to check a draft manually or re-check a PR
+  # promoted to stack tip (stack changes do not retrigger CI).
   boards:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
       shards: ${{ steps.list.outputs.shards }}
+      mode: >-
+        ${{ inputs.mode ||
+            ((github.event.pull_request.stack != null &&
+              github.event.pull_request.stack.position > 0 &&
+              github.event.pull_request.stack.position < github.event.pull_request.stack.size)
+             && 'light' || 'full') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -123,6 +146,7 @@ jobs:
   # The workflows, and the Nix of the boot assets. The tools come from the
   # flake's lint shell, pinned by flake.lock like everything else Nix builds.
   lint:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -138,6 +162,7 @@ jobs:
         run: nix develop .#lint --command nixfmt --check flake.nix ci/boot-assets/*.nix
 
   test:
+    needs: [boards]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -168,6 +193,7 @@ jobs:
   firmware:
     name: firmware (${{ matrix.shard }})
     needs: [boards]
+    if: ${{ needs.boards.outputs.mode == 'full' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:
@@ -221,7 +247,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Stage sizes of every board, kept as an artifact of each run. The
+  # Stage sizes of every board in full runs, kept as an artifact. The
   # size-report workflow compares a pull request's with its base's. Builds
   # are only comparable from the same checkout path, which CI always uses.
   stage-sizes:
@@ -258,6 +284,8 @@ jobs:
   # Miri undefined-behavior checks on the crates whose host tests exercise
   # unsafe code (tools/fbuild/src/miri.rs).
   miri:
+    needs: [boards]
+    if: ${{ needs.boards.outputs.mode == 'full' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -273,6 +301,8 @@ jobs:
   # Kani formal verification proofs for SMM isolation, layout, header,
   # rendezvous, and hardware TSEG/SMRR register math.
   kani:
+    needs: [boards]
+    if: ${{ needs.boards.outputs.mode == 'full' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -305,6 +335,8 @@ jobs:
   # The parsers of what users hand the assemblers: donor images and ZIPs,
   # AMD directories and APCBs, payload device trees (tools/fbuild/src/fuzz.rs).
   fuzz:
+    needs: [boards]
+    if: ${{ needs.boards.outputs.mode == 'full' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -344,12 +376,52 @@ jobs:
 
   # The one status check that says whether the run passed.
   check:
-    if: always()
+    if: ${{ always() && !github.event.pull_request.draft }}
     needs: [web, boards, lint, test, miri, kani, fuzz, firmware, stage-sizes]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Require every job to pass
+      - name: Require every expected job to pass
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: jq -e 'all(. == "success")' <<< "$RESULTS"
+          MODE: ${{ needs.boards.outputs.mode }}
+          WEB: ${{ needs.web.result }}
+          BOARDS: ${{ needs.boards.result }}
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+          MIRI: ${{ needs.miri.result }}
+          KANI: ${{ needs.kani.result }}
+          FUZZ: ${{ needs.fuzz.result }}
+          FIRMWARE: ${{ needs.firmware.result }}
+          STAGE_SIZES: ${{ needs.stage-sizes.result }}
+        run: |
+          jq -ne \
+            --arg mode "$MODE" \
+            --arg web "$WEB" \
+            --arg boards "$BOARDS" \
+            --arg lint "$LINT" \
+            --arg test "$TEST" \
+            --arg miri "$MIRI" \
+            --arg kani "$KANI" \
+            --arg fuzz "$FUZZ" \
+            --arg firmware "$FIRMWARE" \
+            --arg stage_sizes "$STAGE_SIZES" '
+              {
+                web: $web,
+                boards: $boards,
+                lint: $lint,
+                test: $test,
+                miri: $miri,
+                kani: $kani,
+                fuzz: $fuzz,
+                firmware: $firmware,
+                "stage-sizes": $stage_sizes,
+              } as $results
+              | if $mode == "full" then
+                  $results | all(. == "success")
+                elif $mode == "light" then
+                  ($results | [.boards, .lint, .test] | all(. == "success"))
+                  and ($results | del(.boards, .lint, .test) | all(. == "skipped"))
+                else
+                  error("unexpected CI mode: \($mode)")
+                end
+            '
