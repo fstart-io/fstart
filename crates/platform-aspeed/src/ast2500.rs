@@ -16,11 +16,42 @@ const SOC: Soc = Soc {
     layout: &LAYOUT,
 };
 
+/// What a board needs before anything else, as a watchdog reset of the SoC
+/// leaves the pin functions as the payload had them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EarlyConfig {
+    /// PWM pins to turn back into inputs, bit 0 is PWM0. The reset stops the
+    /// PWM block, and a fan that runs at full speed on an open pin then stands
+    /// still.
+    pub release_pwm: u8,
+    /// Pairs of GPIOs to connect, so that the first one drives the second: bit
+    /// 0 is D0 to D1, bit 7 is E6 to E7. These are the buttons of a front
+    /// panel, which do nothing after a payload that had cut them.
+    pub pass_buttons: u8,
+}
+
+impl EarlyConfig {
+    /// The SCU has to be unlocked.
+    fn apply(self) {
+        pac::SCU
+            .PIN_CTRL3()
+            .modify(|w| w.0 &= !u32::from(self.release_pwm));
+        pac::SCU
+            .PIN_CTRL4()
+            .modify(|w| w.0 |= u32::from(self.pass_buttons) << 8);
+    }
+}
+
 /// WDT3 resets the SoC about one second after power-on to retry the SPI
 /// address mode, and the strap may arm WDT2 to switch to the alternate boot
 /// flash, so both are stopped first. CE0 is made read-only before any
 /// access could turn into a flash page program.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one choice of the board"
+)]
 pub fn bootblock(
+    early: EarlyConfig,
     slot: &'static StaticConsole<Ns16550>,
     console: Ns16550Config,
     flash_max_hz: u32,
@@ -29,6 +60,9 @@ pub fn bootblock(
     memtest: bool,
     timestamps: bool,
 ) -> ! {
+    pac::SCU.PROTECT().write(|w| w.set_KEY(SCU_UNLOCK_KEY));
+    early.apply();
+
     fstart_stage::anchor::initial_stage();
     if timestamps {
         stage::start_timestamps(&SOC);
@@ -38,7 +72,6 @@ pub fn bootblock(
     pac::FMC
         .CE_TYPE()
         .modify(|w| w.set_CE0_DEFAULT_WRITE(false));
-    pac::SCU.PROTECT().write(|w| w.set_KEY(SCU_UNLOCK_KEY));
     enable_peripheral_port();
 
     stage::start_console(slot, console);
