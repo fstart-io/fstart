@@ -38,6 +38,8 @@ mod mmu;
 mod stage;
 #[cfg(all(feature = "stage", any(target_arch = "arm", target_arch = "aarch64")))]
 pub use stage::{BootMedia, DramStage};
+#[cfg(feature = "stage")]
+pub use stage::{bootblock, main_stage};
 
 pub mod a20;
 pub mod d1;
@@ -46,6 +48,12 @@ pub mod facts;
 pub mod h3;
 #[cfg(feature = "host")]
 pub mod host;
+pub mod layout;
+
+pub use facts::{
+    SunxiBoard, SunxiBoardSpec, SunxiConfig, SunxiEmulator, SunxiFirmware, SunxiSoc, SunxiSocMarker,
+};
+pub use layout::Layout;
 
 #[cfg(feature = "stage")]
 #[doc(hidden)]

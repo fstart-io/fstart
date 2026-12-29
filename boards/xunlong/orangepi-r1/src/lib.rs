@@ -7,8 +7,6 @@ pub mod config;
 /// Orange Pi R1 marker.
 pub struct Board;
 
-pub use config::*;
-
 use fstart_driver_sunxi::h3_ccu::H3_UART0_BASE;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 

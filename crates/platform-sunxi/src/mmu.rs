@@ -3,6 +3,7 @@
 //! DRAM stage run with the MMU on at EL3, and the DRAM stage maps again at
 //! EL2 once BL31 has returned there.
 
+use crate::layout::DRAM_BASE;
 use fstart_arch::aarch64::cortex_a53;
 use fstart_arch::aarch64::mmu::{
     ActiveMmu, Caches, El3, IdentityMap, MmuError, PageTable, Regime, Region, TablePool,
@@ -17,7 +18,6 @@ pub(crate) const BL31_WINDOW: Range = Range::new(0x0004_4000, 0x0001_0000);
 const SRAM: Region = Region::normal(0, 0x0020_0000);
 /// SoC peripherals, from the display engine at 16 MiB up to DRAM.
 const MMIO: Region = Region::device(0x0100_0000, 0x3f00_0000);
-const DRAM_BASE: u64 = 0x4000_0000;
 /// The 2 GiB of DRAM the controller can decode.
 const DRAM_WINDOW: u64 = 0x8000_0000;
 const MIB2: u64 = 0x20_0000;

@@ -8,14 +8,12 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 use crate::ccu_regs::{PLL6_CFG, SunxiA20CcuRegs};
 
-pub const A20_SRAM_BASE: u64 = 0x0000_0000;
 pub const A20_CCU_BASE: u64 = 0x01c2_0000;
 pub const A20_PIO_BASE: u64 = 0x01c2_0800;
 pub const A20_DRAMC_BASE: u64 = 0x01c0_1000;
 pub const A20_UART0_BASE: u64 = 0x01c2_8000;
 pub const A20_MMC0_BASE: u64 = 0x01c0_f000;
 pub const A20_SPI0_BASE: u64 = 0x01c0_5000;
-pub const A20_EGON_MMC_OFFSET: u64 = 8192;
 
 const OSC24M_FREQ: u32 = 24_000_000;
 const PLL1_CFG_DEFAULT: u32 = 0xa100_5000;

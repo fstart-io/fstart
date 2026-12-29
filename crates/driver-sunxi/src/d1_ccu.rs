@@ -10,9 +10,6 @@ pub const D1_CCU_BASE: u64 = 0x0200_1000;
 pub const D1_PIO_BASE: u64 = 0x0200_0000;
 pub const D1_UART0_BASE: u64 = 0x0250_0000;
 pub const D1_MMC0_BASE: u64 = 0x0402_0000;
-/// D1 BROM loads the eGON image into SRAM at this base.
-pub const D1_SRAM_BASE: u64 = 0x0002_0000;
-pub const D1_EGON_MMC_OFFSET: u64 = 8 * 1024;
 
 const OSC24M_FREQ: u32 = 24_000_000;
 

@@ -7,8 +7,6 @@ pub mod config;
 /// Banana Pi M1 marker.
 pub struct Board;
 
-pub use config::*;
-
 use fstart_driver_sunxi::a20_ccu::A20_UART0_BASE;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 
