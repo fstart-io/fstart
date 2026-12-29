@@ -8,7 +8,6 @@ publish = false
 [features]
 default = []
 acpi = ["dep:fstart-acpi", "dep:fstart-acpi-macros"]
-x86_64 = ["fstart-arch/x86_64"]
 
 [dependencies]
 fstart-options = { workspace = true }

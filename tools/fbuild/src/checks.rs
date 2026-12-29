@@ -116,24 +116,29 @@ impl Check {
     }
 }
 
-/// Discover workspace members under `crates/platform-*` that expose a `host`
-/// feature and a library target, sorted by package name.
-fn discover_host_platforms(
+/// Workspace member packages whose manifest lives directly under
+/// `crates/<prefix>*`.
+fn workspace_crates_with_prefix<'a>(
     root: &Path,
-    metadata: &serde_json::Value,
-) -> Result<Vec<String>, String> {
+    metadata: &'a serde_json::Value,
+    prefix: &str,
+) -> Result<Vec<&'a serde_json::Value>, String> {
+    let ws_root = metadata["workspace_root"]
+        .as_str()
+        .map(Path::new)
+        .unwrap_or(root);
     let members = metadata["workspace_members"]
         .as_array()
         .ok_or("cargo metadata is missing workspace members")?;
     let packages = metadata["packages"]
         .as_array()
         .ok_or("cargo metadata is missing packages")?;
-    let crates_root = root
+    let crates_root = ws_root
         .join("crates")
         .canonicalize()
-        .unwrap_or_else(|_| root.join("crates"));
+        .unwrap_or_else(|_| ws_root.join("crates"));
 
-    let mut platforms = Vec::new();
+    let mut matched = Vec::new();
     for package in packages {
         if !members.contains(&package["id"]) {
             continue;
@@ -144,20 +149,32 @@ fn discover_host_platforms(
         let manifest_dir = Path::new(manifest_path)
             .parent()
             .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()));
-        let is_platform_dir = manifest_dir.as_deref().is_some_and(|dir| {
+        let matches = manifest_dir.as_deref().is_some_and(|dir| {
             dir.strip_prefix(&crates_root).ok().is_some_and(|rel| {
                 let mut comps = rel.components();
                 match (comps.next(), comps.next()) {
                     (Some(std::path::Component::Normal(name)), None) => {
-                        name.to_string_lossy().starts_with("platform-")
+                        name.to_string_lossy().starts_with(prefix)
                     }
                     _ => false,
                 }
             })
         });
-        if !is_platform_dir {
-            continue;
+        if matches {
+            matched.push(package);
         }
+    }
+    Ok(matched)
+}
+
+/// Discover workspace members under `crates/platform-*` that expose a `host`
+/// feature and a library target, sorted by package name.
+fn discover_host_platforms(
+    root: &Path,
+    metadata: &serde_json::Value,
+) -> Result<Vec<String>, String> {
+    let mut platforms = Vec::new();
+    for package in workspace_crates_with_prefix(root, metadata, "platform-")? {
         let has_host = package["features"]
             .as_object()
             .is_some_and(|features| features.contains_key("host"));
@@ -278,8 +295,6 @@ fn post_platform_checks() -> Vec<Check> {
     checks
 }
 
-const AMD_DRIVER_MANIFEST: &str = "crates/driver-amd/Cargo.toml";
-
 fn workspace_metadata(root: &Path) -> Result<serde_json::Value, String> {
     let output = Command::new("cargo")
         .args([
@@ -301,48 +316,77 @@ fn workspace_metadata(root: &Path) -> Result<serde_json::Value, String> {
     serde_json::from_slice(&output.stdout).map_err(|e| format!("invalid cargo metadata: {e}"))
 }
 
-fn check_driver_amd_features_from_metadata(metadata: &serde_json::Value) -> Result<(), String> {
-    // `default` is Cargo's selector for a set of features, not a capability.
-    const APPROVED: &[&str] = &["acpi", "default", "smbios", "smm", "spi-flash", "testing"];
+/// Approved Cargo feature vocabulary across all `crates/driver-*` crates
+/// (see `AGENTS.md`: drivers build every IP block and SoC; platforms and
+/// boards pick what is linked).
+///
+/// - `default`: Cargo's default feature selector, not a capability.
+/// - `acpi`: optional ACPI table / ASL generation (`fstart-acpi`).
+/// - `pio`: x86 port-I/O register transport alongside MMIO (e.g. NS16550 UART).
+/// - `smbios`: optional SMBIOS table generation.
+/// - `smm`: optional SMM handler support (`fstart-smm`).
+/// - `spi-flash`: optional SPI flash command engine (`rflasher`).
+/// - `testing`: host-side register models and helpers for dependent crate tests.
+const APPROVED_DRIVER_FEATURES: &[&str] = &[
+    "acpi",
+    "default",
+    "pio",
+    "smbios",
+    "smm",
+    "spi-flash",
+    "testing",
+];
 
+fn check_driver_features_from_metadata(
+    root: &Path,
+    metadata: &serde_json::Value,
+) -> Result<(), String> {
     // Cargo reports the effective feature names, including implicit features
     // for optional dependencies unless hidden with `dep:`. It need not
     // resolve or build any dependencies to do this.
-    let members = metadata["workspace_members"]
-        .as_array()
-        .ok_or("cargo metadata is missing workspace members")?;
-    let packages = metadata["packages"]
-        .as_array()
-        .ok_or("cargo metadata is missing packages")?;
-    let driver = packages
-        .iter()
-        .find(|p| p["name"] == "fstart-driver-amd" && members.contains(&p["id"]))
-        .ok_or_else(|| {
-            format!("{AMD_DRIVER_MANIFEST}: fstart-driver-amd is not a workspace member")
-        })?;
-    let features = driver["features"].as_object().ok_or_else(|| {
-        format!("{AMD_DRIVER_MANIFEST}: cargo metadata is missing driver features")
-    })?;
-    let mut unapproved: Vec<_> = features
-        .keys()
-        .map(String::as_str)
-        .filter(|name| !APPROVED.contains(name))
-        .collect();
-    if unapproved.is_empty() {
+    let ws_root = metadata["workspace_root"]
+        .as_str()
+        .map(Path::new)
+        .unwrap_or(root);
+    let drivers = workspace_crates_with_prefix(root, metadata, "driver-")?;
+    if drivers.is_empty() {
+        return Err("cargo metadata reported zero crates/driver-* workspace members".to_owned());
+    }
+
+    let mut violations = Vec::new();
+    for package in drivers {
+        let manifest_path = package["manifest_path"]
+            .as_str()
+            .ok_or("cargo metadata package is missing manifest_path")?;
+        let rel = rel_path(ws_root, Path::new(manifest_path));
+        let features = package["features"]
+            .as_object()
+            .ok_or_else(|| format!("{rel}: cargo metadata is missing driver features"))?;
+        let mut unapproved: Vec<_> = features
+            .keys()
+            .map(String::as_str)
+            .filter(|name| !APPROVED_DRIVER_FEATURES.contains(name))
+            .collect();
+        if !unapproved.is_empty() {
+            unapproved.sort_unstable();
+            violations.push(format!(
+                "{rel}: unapproved Cargo features: {}. \
+                 Keep shared capabilities in crates/driver-*, select SoCs and IP versions in \
+                 crates/platform-*, and put board policy in boards/.",
+                unapproved.join(", ")
+            ));
+        }
+    }
+    if violations.is_empty() {
         return Ok(());
     }
-    unapproved.sort_unstable();
-    Err(format!(
-        "{AMD_DRIVER_MANIFEST}: unapproved Cargo features: {}. \
-         Keep shared capabilities in driver-amd, select SoCs and IP versions in \
-         crates/platform-amd, and put board policy in boards/.",
-        unapproved.join(", ")
-    ))
+    violations.sort();
+    Err(violations.join("\n"))
 }
 
 #[cfg(test)]
-fn check_driver_amd_features(root: &Path) -> Result<(), String> {
-    check_driver_amd_features_from_metadata(&workspace_metadata(root)?)
+fn check_driver_features(root: &Path) -> Result<(), String> {
+    check_driver_features_from_metadata(root, &workspace_metadata(root)?)
 }
 
 /// Every Cargo workspace member must inherit `[workspace.lints]` via
@@ -869,7 +913,7 @@ fn check_layout_invariant_units(root: &Path) -> Result<(), String> {
 /// the others.
 pub fn run(list: bool) -> Result<(), String> {
     enum Step {
-        DriverAmdFeatures,
+        DriverFeatures,
         DriverLayerDeps,
         WorkspaceLints,
         WorkspaceDependencies,
@@ -909,7 +953,7 @@ pub fn run(list: bool) -> Result<(), String> {
         .flat_map(|check| check.commands())
         .map(Step::Cargo);
     let policy_steps = [
-        Step::DriverAmdFeatures,
+        Step::DriverFeatures,
         Step::DriverLayerDeps,
         Step::WorkspaceLints,
         Step::WorkspaceDependencies,
@@ -921,7 +965,7 @@ pub fn run(list: bool) -> Result<(), String> {
     for step in policy_steps.into_iter().chain(cargo_checks) {
         total += 1;
         let shown = match &step {
-            Step::DriverAmdFeatures => "Check driver-amd capability features".to_owned(),
+            Step::DriverFeatures => "Check driver crate capability features".to_owned(),
             Step::DriverLayerDeps => {
                 "Check driver crates do not depend on platform crates".to_owned()
             }
@@ -948,10 +992,10 @@ pub fn run(list: bool) -> Result<(), String> {
             println!("+ {shown}");
         }
         let result = match step {
-            Step::DriverAmdFeatures => metadata
+            Step::DriverFeatures => metadata
                 .as_ref()
                 .map_err(Clone::clone)
-                .and_then(check_driver_amd_features_from_metadata),
+                .and_then(|meta| check_driver_features_from_metadata(&root, meta)),
             Step::DriverLayerDeps => metadata
                 .as_ref()
                 .map_err(Clone::clone)
@@ -1055,21 +1099,30 @@ mod tests {
     }
 
     #[test]
-    fn workspace_driver_amd_has_only_approved_features() {
-        check_driver_amd_features(&workspace_root()).unwrap();
+    fn workspace_drivers_have_only_approved_features() {
+        check_driver_features(&workspace_root()).unwrap();
     }
 
     #[test]
-    fn driver_amd_guard_checks_explicit_and_implicit_cargo_features() {
+    fn driver_feature_guard_checks_all_driver_crates_and_implicit_features() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("src")).unwrap();
-        std::fs::write(tmp.path().join("src/lib.rs"), "").unwrap();
         std::fs::write(
             tmp.path().join("Cargo.toml"),
             r#"
+[workspace]
+resolver = "3"
+members = ["crates/driver-amd", "crates/driver-other", "crates/platform-other"]
+"#,
+        )
+        .unwrap();
+        for (dir, manifest) in [
+            (
+                "crates/driver-amd",
+                r#"
 [package]
 name = "fstart-driver-amd"
 version = "0.1.0"
+edition = "2024"
 
 [features]
 default = ["acpi"]
@@ -1088,17 +1141,57 @@ target-alias = { package = "build-tool", version = "1", optional = true }
 [dev-dependencies]
 testing-tool = "1"
 "#,
-        )
-        .unwrap();
+            ),
+            (
+                "crates/driver-other",
+                r#"
+[package]
+name = "fstart-driver-other"
+version = "0.1.0"
+edition = "2024"
 
-        let error = check_driver_amd_features(tmp.path()).unwrap_err();
+[features]
+default = []
+pio = []
+soc-v2 = []
+"#,
+            ),
+            (
+                "crates/platform-other",
+                r#"
+[package]
+name = "fstart-platform-other"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+host = []
+soc-v2 = []
+"#,
+            ),
+        ] {
+            let src = tmp.path().join(dir).join("src");
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("lib.rs"), "").unwrap();
+            std::fs::write(tmp.path().join(dir).join("Cargo.toml"), manifest).unwrap();
+        }
+
+        let error = check_driver_features(tmp.path()).unwrap_err();
         assert!(
-            error.starts_with(
+            error.contains(
                 "crates/driver-amd/Cargo.toml: unapproved Cargo features: forwarded, target-alias, weak, zen6."
             ),
             "{error}"
         );
-        assert!(error.contains("crates/platform-amd") && error.contains("boards/"));
+        assert!(
+            error.contains("crates/driver-other/Cargo.toml: unapproved Cargo features: soc-v2."),
+            "{error}"
+        );
+        assert!(
+            !error.contains("platform-other"),
+            "non-driver crates must not be checked: {error}"
+        );
+        assert!(error.contains("crates/platform-*") && error.contains("boards/"));
     }
 
     #[test]

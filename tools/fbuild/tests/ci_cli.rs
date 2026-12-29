@@ -26,7 +26,7 @@ fn checks_list_shows_the_guard_and_discovered_platform_commands() {
     let text = success(run(&["checks", "--list"]));
     assert!(
         text.lines()
-            .any(|line| line == "# Check driver-amd capability features")
+            .any(|line| line == "# Check driver crate capability features")
     );
     assert!(
         text.lines()
