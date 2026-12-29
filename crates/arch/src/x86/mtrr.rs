@@ -833,7 +833,11 @@ pub unsafe fn setup_fixed_low_memory() {
 
 /// Execute `update` with caches flushed/disabled, global TLB entries flushed,
 /// and `IA32_MTRR_DEF_TYPE.E` cleared per Intel SDM Vol. 3 §11.11.8.
-unsafe fn with_mtrrs_disabled(update: impl FnOnce()) {
+///
+/// # Safety
+///
+/// BSP-only, in RAM (never in CAR), before any AP starts.
+pub(crate) unsafe fn with_mtrrs_disabled<R>(update: impl FnOnce() -> R) -> R {
     unsafe {
         if !x86::controlregs::cr0().contains(x86::controlregs::Cr0::CR0_CACHE_DISABLE) {
             crate::x86::writeback_invalidate_caches();
@@ -845,11 +849,12 @@ unsafe fn with_mtrrs_disabled(update: impl FnOnce()) {
         x86::controlregs::cr3_write(cr3);
         let def = rdmsr(IA32_MTRR_DEF_TYPE);
         wrmsr(IA32_MTRR_DEF_TYPE, def & !ENABLE);
-        update();
+        let result = update();
         wrmsr(IA32_MTRR_DEF_TYPE, def);
         x86::controlregs::cr3_write(cr3);
         x86::controlregs::cr4_write(cr4);
         enable_cache();
+        result
     }
 }
 

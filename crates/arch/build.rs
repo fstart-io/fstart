@@ -53,6 +53,8 @@ fn main() {
              pub const AP_LIMIT_OFFSET: usize = {:#x};\n\
              pub const AP_COUNTER_OFFSET: usize = {:#x};\n\
              pub const MSR_COUNT_OFFSET: usize = {:#x};\n\
+             pub const UCODE_PTR_OFFSET: usize = {:#x};\n\
+             pub const UCODE_REV_OFFSET: usize = {:#x};\n\
              pub const UNLOCK_MSR_OFFSET: usize = {:#x};\n\
              pub const UNLOCK_BITS_OFFSET: usize = {:#x};\n\
              pub const POST_SET_OFFSET: usize = {:#x};\n\
@@ -67,6 +69,8 @@ fn main() {
             find_symbol_offset(elf.as_path(), "fstart_sipi_ap_limit"),
             find_symbol_offset(elf.as_path(), "fstart_sipi_ap_counter"),
             find_symbol_offset(elf.as_path(), "fstart_sipi_msr_count"),
+            find_symbol_offset(elf.as_path(), "fstart_sipi_ucode_ptr"),
+            find_symbol_offset(elf.as_path(), "fstart_sipi_ucode_rev"),
             find_symbol_offset(elf.as_path(), "fstart_sipi_unlock_msr"),
             find_symbol_offset(elf.as_path(), "fstart_sipi_unlock_bits"),
             find_symbol_offset(elf.as_path(), "fstart_sipi_post_set"),

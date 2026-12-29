@@ -137,6 +137,29 @@ replay_wait:
 	pause
 	jmp replay_wait
 replay_turn:
+	/* Load Intel AP microcode before MTRR replay and before enabling caching:
+	 * some updates (e.g. Bay Trail Silvermont) clear IA32_MTRR_DEF_TYPE.
+	 * ESI holds the AP ordinal; CPUID clobbers EAX/EBX/ECX/EDX only. */
+	movl SIPI_BASE + fstart_sipi_ucode_ptr - fstart_sipi_start, %edi
+	testl %edi, %edi
+	jz ucode_done
+	xorl %eax, %eax
+	xorl %edx, %edx
+	movl $0x8b, %ecx /* IA32_BIOS_SIGN_ID */
+	wrmsr
+	movl $1, %eax
+	cpuid
+	movl $0x8b, %ecx
+	rdmsr
+	cmpl SIPI_BASE + fstart_sipi_ucode_rev - fstart_sipi_start, %edx
+	jae ucode_done
+	movl %edi, %eax
+	xorl %edx, %edx
+	movl $0x79, %ecx /* IA32_BIOS_UPDT_TRIG */
+	pusha
+	wrmsr
+	popa
+ucode_done:
 	/* Some MSRs of the table are only readable and writable with an unlock
 	 * bit set in another MSR (AMD: SYSCFG.MtrrFixDramModEn for the fixed
 	 * MTRRs' RdDram/WrDram, a per-thread bit). Set it on the AP's own
@@ -258,7 +281,7 @@ msr_replay_done:
 	movl %eax, %cr0
 
 	/* The BSP's MTRRs/PAT and page tables are now installed. Only now join
-	 * normal cache coherency, before entering Rust or fetching microcode.
+	 * normal cache coherency, before entering Rust.
 	 */
 	andl $~(CR0_CD | CR0_NW), %eax
 	movl %eax, %cr0
@@ -318,6 +341,10 @@ fstart_sipi_ap_limit:
 fstart_sipi_ap_counter:
 	.long 0
 fstart_sipi_replay_turn:
+	.long 0
+fstart_sipi_ucode_ptr:
+	.long 0
+fstart_sipi_ucode_rev:
 	.long 0
 fstart_sipi_unlock_msr:
 	.long 0

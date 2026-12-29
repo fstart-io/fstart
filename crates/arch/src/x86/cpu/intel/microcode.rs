@@ -40,24 +40,83 @@ pub enum MicrocodeError {
 
 /// The update selected for the current CPU.
 #[derive(Debug, Clone, Copy)]
-struct Patch {
-    /// Physical address of the encrypted update data, 16-byte aligned: what
-    /// `IA32_BIOS_UPDT_TRIG` takes.
-    address: u64,
+struct Patch<'a> {
+    /// Encrypted update data, 16-byte aligned: what `IA32_BIOS_UPDT_TRIG` takes.
+    data: &'a [u8],
     revision: u32,
 }
 
-impl Patch {
-    fn new(record: Record<'_>) -> Result<Self, MicrocodeError> {
-        let address = record.data().as_ptr() as u64;
-        if address & 15 != 0 {
+impl<'a> Patch<'a> {
+    fn new(record: Record<'a>) -> Result<Self, MicrocodeError> {
+        let data = record.data();
+        if data.as_ptr() as usize & 15 != 0 {
             return Err(MicrocodeError::UnalignedUpdate);
         }
         Ok(Self {
-            address,
+            data,
             revision: record.revision(),
         })
     }
+
+    fn address(self) -> u64 {
+        self.data.as_ptr() as u64
+    }
+}
+
+/// Select the best patch for the BSP, apply it under `with_mtrrs_disabled` if
+/// behind, and return a validated low-memory payload for the `.code32` SIPI
+/// trampoline.
+///
+/// Assumes homogeneous stepping across logical CPUs; drivers on mixed-stepping
+/// systems should not opt into trampoline loading without per-CPU matching.
+///
+/// # Safety
+///
+/// BSP-only, on Intel CPUs, in RAM (never in CAR), before any AP starts.
+/// `blob` must be physically reachable by the CPU for `IA32_BIOS_UPDT_TRIG`
+/// and remain mapped throughout MP init.
+pub unsafe fn prepare_bsp_and_sipi<'a>(
+    blob: &'a [u8],
+) -> Option<crate::x86::mp::SipiMicrocode<'a>> {
+    let patch = match find_for_current_cpu(blob) {
+        Ok(Some(patch)) => patch,
+        Ok(None) => {
+            fstart_log::warn!("microcode: no matching Intel patch found for SIPI");
+            return None;
+        }
+        Err(error) => {
+            fstart_log::error!("microcode: SIPI lookup failed: {:?}", error);
+            return None;
+        }
+    };
+    let Some(prepared) = crate::x86::mp::SipiMicrocode::new(patch.data, patch.revision) else {
+        fstart_log::error!(
+            "microcode: patch rev={:#x} at {:#x} len={} cannot be addressed by 32-bit SIPI trampoline",
+            patch.revision,
+            patch.address(),
+            patch.data.len()
+        );
+        return None;
+    };
+    if current_revision() < patch.revision {
+        // SAFETY: caller guarantees BSP-only in RAM before any AP starts and a
+        // physically reachable firmware blob.
+        let result = unsafe { crate::x86::mtrr::with_mtrrs_disabled(|| load(patch)) };
+        match result {
+            Ok(UpdateStatus::Updated { old_rev, new_rev }) => {
+                fstart_log::info!("microcode: bsp updated {:#x} -> {:#x}", old_rev, new_rev);
+            }
+            Ok(UpdateStatus::AlreadyCurrent { rev }) => {
+                fstart_log::info!("microcode: bsp already current rev={:#x}", rev);
+            }
+            Ok(UpdateStatus::NoMatchingPatch) => {}
+            Err(error) => {
+                fstart_log::error!("microcode: bsp update failed: {:?}", error);
+                return None;
+            }
+        }
+    }
+    Some(prepared)
 }
 
 fn current_signature_and_platform() -> (u32, u32) {
@@ -93,7 +152,7 @@ pub fn current_revision() -> u32 {
 }
 
 /// The newest update for the current CPU in a concatenated blob.
-fn find_for_current_cpu(blob: &[u8]) -> Result<Option<Patch>, MicrocodeError> {
+fn find_for_current_cpu<'a>(blob: &'a [u8]) -> Result<Option<Patch<'a>>, MicrocodeError> {
     let (sig, platform) = current_signature_and_platform();
     let mut best: Option<Record<'_>> = None;
     for record in records(blob) {
@@ -117,14 +176,14 @@ static MICROCODE_LOCK: SpinMutex<()> = SpinMutex::new(());
 ///
 /// The caller must ensure the patch data is reachable at its current physical
 /// address by this CPU and remains alive for the duration of the WRMSR.
-unsafe fn load(patch: Patch) -> Result<UpdateStatus, MicrocodeError> {
+unsafe fn load(patch: Patch<'_>) -> Result<UpdateStatus, MicrocodeError> {
     let _guard = MICROCODE_LOCK.lock();
     let old_rev = current_revision();
     if old_rev >= patch.revision {
         return Ok(UpdateStatus::AlreadyCurrent { rev: old_rev });
     }
 
-    unsafe { wrmsr(IA32_BIOS_UPDT_TRIG, patch.address) };
+    unsafe { wrmsr(IA32_BIOS_UPDT_TRIG, patch.address()) };
 
     let new_rev = current_revision();
     if new_rev == patch.revision {
@@ -159,7 +218,7 @@ pub unsafe fn reload_current_cpu(blob: &[u8]) -> Result<(), MicrocodeError> {
     let patch = find_for_current_cpu(blob)?;
     let _guard = MICROCODE_LOCK.lock();
     let patch = validate_reload(patch, current_revision())?;
-    unsafe { wrmsr(IA32_BIOS_UPDT_TRIG, patch.address) };
+    unsafe { wrmsr(IA32_BIOS_UPDT_TRIG, patch.address()) };
     let actual = current_revision();
     if actual != patch.revision {
         return Err(MicrocodeError::LoadFailed {
@@ -170,10 +229,40 @@ pub unsafe fn reload_current_cpu(blob: &[u8]) -> Result<(), MicrocodeError> {
     Ok(())
 }
 
-fn validate_reload(patch: Option<Patch>, installed: u32) -> Result<Patch, MicrocodeError> {
+fn validate_reload<'a>(
+    patch: Option<Patch<'a>>,
+    installed: u32,
+) -> Result<Patch<'a>, MicrocodeError> {
     patch
         .filter(|patch| patch.revision >= installed)
         .ok_or(MicrocodeError::NoReloadPatch)
+}
+
+/// Read-only revision check for CPUs whose microcode was already loaded on the
+/// BSP and in the SIPI trampoline before MTRR replay. Never writes
+/// `IA32_BIOS_UPDT_TRIG` after caching is enabled.
+pub fn verify_current_cpu_logged(blob: &[u8]) {
+    let cpu_index = crate::x86::mp::current_cpu_index();
+    let actual = current_revision();
+    match find_for_current_cpu(blob) {
+        Ok(Some(patch)) if actual >= patch.revision => {
+            fstart_log::info!("microcode: cpu{} verified rev={:#x}", cpu_index, actual);
+        }
+        Ok(Some(patch)) => {
+            fstart_log::error!(
+                "microcode: cpu{} rev={:#x} behind patch rev={:#x} (skipping post-replay update)",
+                cpu_index,
+                actual,
+                patch.revision
+            );
+        }
+        Ok(None) => {
+            fstart_log::warn!("microcode: cpu{} no matching Intel patch found", cpu_index);
+        }
+        Err(error) => {
+            fstart_log::error!("microcode: cpu{} lookup failed: {:?}", cpu_index, error);
+        }
+    }
 }
 
 /// Apply a microcode blob and log the result.  Intended for MP flight-plan use.
@@ -218,7 +307,7 @@ mod tests {
     #[test]
     fn reload_accepts_the_installed_revision_but_not_an_older_one() {
         let patch = Patch {
-            address: 0x1000,
+            data: &[],
             revision: 9,
         };
         assert_eq!(validate_reload(Some(patch), 9).map(|p| p.revision), Ok(9));
