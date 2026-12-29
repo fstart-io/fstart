@@ -93,8 +93,6 @@ impl H3CcuConfig {
         Self { uart_index }
     }
 }
-pub const H3_SRAM_BASE: u64 = 0x0000_0000;
-pub const H3_EGON_MMC_OFFSET: u64 = 8192;
 pub const H3_CCU_BASE: u64 = 0x01c2_0000;
 pub const H3_PIO_BASE: u64 = 0x01c2_0800;
 pub const H3_UART0_BASE: u64 = 0x01c2_8000;

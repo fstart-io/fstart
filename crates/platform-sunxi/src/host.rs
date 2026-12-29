@@ -1,5 +1,10 @@
+//! Concrete Allwinner sunxi plans: an SRAM SPL plus a DRAM mainstage.
+//!
+//! Both the host build plan and the firmware stages read [`SunxiBoard::CONFIG`];
+//! fixed SoC address invariants come from [`SunxiSoc::layout`].
 extern crate std;
-use crate::facts::{BoardFacts, SunxiBoardFacts, SunxiEmulator, SunxiSoc};
+use crate::facts::{SunxiBoard, SunxiBoardSpec, SunxiEmulator, SunxiSoc, SunxiSocMarker};
+use crate::layout::Layout;
 use fstart_core::layout::RegionKind as LayoutKind;
 use fstart_core::{
     BoardBuildPolicy, Compression, FdtSource, FirmwareConfig, MemoryRegion, PayloadConfig,
@@ -21,13 +26,6 @@ use std::{
     vec::Vec,
 };
 
-/// Sunxi physical DRAM window. The controller detects the populated size live.
-pub const DRAM_BASE: u64 = 0x4000_0000;
-pub const DRAM_END: u64 = 0x8000_0000;
-/// DRAM destination shared by every sunxi mainstage; the handoff buffer sits
-/// one page below it.
-pub const MAINSTAGE_LOAD_ADDR: u64 = 0x4100_0000;
-pub const HANDOFF_ADDR: u64 = 0x40ff_f000;
 pub const BOOTBLOCK_STACK_SIZE: u32 = 0x1000;
 pub const MAINSTAGE_STACK_SIZE: u32 = 0x10000;
 /// DRAM mainstage heap for the bump allocator. The linux mainstage path
@@ -39,16 +37,17 @@ pub const MAINSTAGE_HEAP_SIZE: u32 = 256 * 1024;
 
 mod boot_tests;
 
+/// Conventional platform export consumed by the generic fbuild runner.
 pub struct Plan<B>(core::marker::PhantomData<B>);
-impl<B: SunxiBoardFacts> HostPlan<B> for Plan<B> {
+impl<B: SunxiBoard> HostPlan<B> for Plan<B> {
     type Options = NoOptions;
 
     fn resolve(selection: BuildSelection, _: NoOptions) -> Result<ResolvedPlan, PlanError> {
-        resolve(B::FACTS, selection)
+        resolve(B::Soc::SOC, &B::CONFIG.spec, selection)
     }
 }
 
-impl<B: SunxiBoardFacts> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
+impl<B: SunxiBoard> fstart_image_build::acpi::HostAcpi<B> for Plan<B> {
     fn acpi_baselines(_base: u64) -> Result<fstart_image_build::acpi::AcpiOutcome, String> {
         Ok(fstart_image_build::acpi::AcpiOutcome::NotApplicable {
             reason: "device-tree platform".into(),
@@ -78,7 +77,8 @@ fn policy(soc: SunxiSoc) -> SocPolicy {
     }
 }
 
-fn stages(facts: BoardFacts) -> StageLayout {
+/// An SRAM SPL loading the DRAM mainstage. Only the mainstage has a heap.
+fn stages(layout: Layout) -> StageLayout {
     StageLayout::MultiStage(hvec([
         StageConfig {
             name: hstr("bootblock"),
@@ -86,7 +86,7 @@ fn stages(facts: BoardFacts) -> StageLayout {
                 load_next_stage: Some(hstr("main")),
                 ..StageBuildConfig::default()
             },
-            load_addr: facts.sram_base,
+            load_addr: layout.sram_base,
             stack_size: BOOTBLOCK_STACK_SIZE,
             heap_size: None,
             runs_from: RunsFrom::Ram,
@@ -101,7 +101,7 @@ fn stages(facts: BoardFacts) -> StageLayout {
                 fdt: true,
                 ..StageBuildConfig::default()
             },
-            load_addr: MAINSTAGE_LOAD_ADDR,
+            load_addr: layout.mainstage_load_addr,
             stack_size: MAINSTAGE_STACK_SIZE,
             heap_size: Some(MAINSTAGE_HEAP_SIZE),
             runs_from: RunsFrom::Ram,
@@ -111,13 +111,13 @@ fn stages(facts: BoardFacts) -> StageLayout {
     ]))
 }
 
-fn payload_config(facts: BoardFacts, kind: PayloadKind) -> PayloadConfig {
+fn payload_config<H>(spec: &SunxiBoardSpec<H>, kind: PayloadKind) -> PayloadConfig {
     PayloadConfig {
         kind,
-        fdt: FdtSource::Override(hstr(facts.dtb)),
-        dtb_addr: Some(facts.dtb_addr),
+        fdt: FdtSource::Override(hstr(spec.dtb)),
+        dtb_addr: Some(spec.dtb_addr),
         compression: crate::compression::PAYLOAD,
-        firmware: facts.firmware.map(|firmware| FirmwareConfig {
+        firmware: spec.firmware.map(|firmware| FirmwareConfig {
             kind: firmware.kind,
             file: hstr(firmware.file),
             load_addr: firmware.load_addr,
@@ -143,9 +143,14 @@ fn unit(
     .into()
 }
 
-fn run(emulator: SunxiEmulator, facts: &BoardFacts) -> Result<RunRecipe, String> {
+/// How `emulator` runs the image.
+fn run<H>(
+    soc: SunxiSoc,
+    emulator: SunxiEmulator,
+    spec: &SunxiBoardSpec<H>,
+) -> Result<RunRecipe, String> {
     match emulator {
-        SunxiEmulator::OrangePiPc if facts.soc != SunxiSoc::H3 => {
+        SunxiEmulator::OrangePiPc if soc != SunxiSoc::H3 => {
             Err("QEMU's orangepi-pc machine is an H3 board".into())
         }
         // The H3 BROM reads the eGON image from SD byte 0x2000.
@@ -159,19 +164,23 @@ fn run(emulator: SunxiEmulator, facts: &BoardFacts) -> Result<RunRecipe, String>
             nographic: true,
             media: vec![RunMedia::SdCard {
                 artifact: RunArtifact::Step(ImageStep::FFS.into()),
-                offset: 8 * 1024,
+                offset: soc.layout().egon_mmc_offset,
                 size: 32 * 1024 * 1024,
             }],
             devices: vec![],
             args: vec![],
             disk: None,
             tpm: None,
-            tests: boot_tests::orangepi_pc(facts),
+            tests: boot_tests::orangepi_pc(spec.dtb),
         }),
     }
 }
 
-pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
+pub fn resolve<H>(
+    soc: SunxiSoc,
+    spec: &SunxiBoardSpec<H>,
+    selection: BuildSelection,
+) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
     let payload = selection.payload.unwrap_or_else(|| "halt".into());
     if !matches!(payload.as_str(), "halt" | "linux" | "uefi") {
@@ -179,44 +188,46 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             "sunxi supports halt, direct Linux, and 64-bit UEFI payloads",
         ));
     }
-    if payload == "linux" && matches!(facts.soc, SunxiSoc::D1) {
+    if payload == "linux" && matches!(soc, SunxiSoc::D1) {
         return Err(PlanError::unsupported_payload(
             "D1 mainstage is halt-only; no D1 Linux launcher exists",
         ));
     }
-    if payload == "uefi" && !matches!(facts.soc, SunxiSoc::H5) {
+    if payload == "uefi" && !matches!(soc, SunxiSoc::H5) {
         return Err(PlanError::unsupported_payload(
             "sunxi UEFI (CrabEFI) currently supports 64-bit H5 boards only",
         ));
     }
-    let dram_end = DRAM_BASE
-        .checked_add(facts.dram_size)
+    let layout = soc.layout();
+    let dram_end = layout
+        .dram_base
+        .checked_add(spec.dram_size)
         .ok_or("DRAM window overflows")?;
     // Declared DRAM always starts at the fixed base; the linker sizes the
     // mainstage window from its actual end.
-    if facts.dram_size == 0 || dram_end > DRAM_END || dram_end <= MAINSTAGE_LOAD_ADDR {
+    if spec.dram_size == 0 || dram_end > layout.dram_end || dram_end <= layout.mainstage_load_addr {
         return Err("sunxi DRAM must cover the fixed mainstage window".into());
     }
     let linux = payload == "linux";
     let uefi = payload == "uefi";
-    let policy = policy(facts.soc);
+    let policy = policy(soc);
     let payload_config = match payload.as_str() {
         "linux" => Some(payload_config(
-            facts,
+            spec,
             PayloadKind::LinuxBoot(fstart_core::LinuxPayload {
                 kernel_file: None,
-                kernel_load_addr: facts.kernel_load_addr,
+                kernel_load_addr: spec.kernel_load_addr,
                 x86: None,
-                bootargs: Some(hstr(facts.bootargs)),
+                bootargs: Some(hstr(spec.bootargs)),
             }),
         )),
-        "uefi" => Some(payload_config(facts, PayloadKind::UefiPayload)),
+        "uefi" => Some(payload_config(spec, PayloadKind::UefiPayload)),
         _ => None,
     };
 
     let sram = Span {
-        base: facts.sram_base,
-        size: facts.sram_size,
+        base: layout.sram_base,
+        size: layout.sram_size,
     };
     let boot_descriptor = fstart_image_build::layout::EncodedLayout::encode(
         0,
@@ -238,13 +249,13 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     })?;
 
     let main_window = Span {
-        base: MAINSTAGE_LOAD_ADDR,
+        base: layout.mainstage_load_addr,
         size: dram_end
-            .checked_sub(MAINSTAGE_LOAD_ADDR)
+            .checked_sub(layout.mainstage_load_addr)
             .ok_or("mainstage load address is outside DRAM")?,
     };
     let handoff = Span {
-        base: HANDOFF_ADDR,
+        base: layout.handoff_addr,
         size: fstart_core::handoff::HANDOFF_MAX_SIZE as u64,
     };
     let main_descriptor = fstart_image_build::layout::EncodedLayout::encode(
@@ -272,14 +283,14 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         memory: vec![
             MemoryRegion {
                 name: hstr("sram"),
-                base: facts.sram_base,
-                size: facts.sram_size,
+                base: layout.sram_base,
+                size: layout.sram_size,
                 kind: RegionKind::Ram,
             },
             MemoryRegion {
                 name: hstr("dram"),
-                base: DRAM_BASE,
-                size: facts.dram_size,
+                base: layout.dram_base,
+                size: spec.dram_size,
                 kind: RegionKind::Ram,
             },
         ],
@@ -287,7 +298,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         // The eGON finalizer patches the SPL bootstrap pin from the named
         // mainstage descriptor; the SPL itself carries no directory role.
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
-        stages: stages(facts),
+        stages: stages(layout),
         security: default_security_config(),
         payload: payload_config,
         microcode: None,
@@ -306,9 +317,9 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     if linux {
         // The kernel must not overlap the DTB scratch address; the assembler
         // loads both blobs verbatim at these fixed addresses.
-        let kernel_capacity = facts
+        let kernel_capacity = spec
             .dtb_addr
-            .checked_sub(facts.kernel_load_addr)
+            .checked_sub(spec.kernel_load_addr)
             .ok_or("kernel window underflows the DTB address")?;
         inputs.push(InputFile {
             name: "kernel".into(),
@@ -317,7 +328,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         });
     }
     if linux || uefi {
-        if let Some(firmware) = facts.firmware {
+        if let Some(firmware) = spec.firmware {
             inputs.push(InputFile {
                 name: "firmware".into(),
                 default: Some(firmware.file.into()),
@@ -328,7 +339,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         }
         inputs.push(InputFile {
             name: Assembly::DTB.into(),
-            default: Some(facts.dtb.into()),
+            default: Some(spec.dtb.into()),
             // CLI validation bound only, like the firmware's.
             capacity: 0x10_0000,
         });
@@ -371,9 +382,9 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         stages: vec!["bootblock".into(), "main".into()],
         platform: assembly.platform,
         images: vec![assembly.into()],
-        run: facts
+        run: spec
             .emulator
-            .map(|emulator| run(emulator, &facts))
+            .map(|emulator| run(soc, emulator, spec))
             .transpose()?,
         inputs,
     };
@@ -385,12 +396,10 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
 mod tests {
     use super::*;
     use crate::facts::SunxiFirmware;
+    use crate::layout::MAINSTAGE_LOAD_ADDR;
     use fstart_core::FirmwareKind;
 
-    const BANANAPI: BoardFacts = BoardFacts {
-        soc: SunxiSoc::A20,
-        sram_base: 0,
-        sram_size: 0x8000,
+    const BANANAPI: SunxiBoardSpec<()> = SunxiBoardSpec {
         dram_size: 0x4000_0000,
         kernel_load_addr: 0x4200_0000,
         dtb: "sun7i-a20-bananapi.dtb",
@@ -398,22 +407,21 @@ mod tests {
         bootargs: "earlycon console=ttyS0,115200",
         firmware: None,
         emulator: None,
+        hw: (),
     };
-    const ORANGEPI_PC2: BoardFacts = BoardFacts {
-        soc: SunxiSoc::H5,
-        sram_base: 0x0001_0000,
-        sram_size: 0x8000,
+    const ORANGEPI_PC2: SunxiBoardSpec<()> = SunxiBoardSpec {
         dram_size: 0x4000_0000,
         kernel_load_addr: 0x4a00_0000,
         dtb: "sun50i-h5-orangepi-pc2.dtb",
         dtb_addr: 0x4b00_0000,
-        bootargs: "earlycon console=ttyS0,115200",
+        bootargs: "earlycon=uart8250,mmio32,0x01c28000 console=ttyS0,115200",
         firmware: Some(SunxiFirmware {
             kind: FirmwareKind::ArmTrustedFirmware,
             file: "bl31-sun50i-a64.bin",
             load_addr: 0x0004_4000,
         }),
         emulator: None,
+        hw: (),
     };
 
     fn select(payload: &str) -> BuildSelection {
@@ -425,7 +433,7 @@ mod tests {
 
     #[test]
     fn linux_plan_preserves_the_legacy_two_stage_geometry() {
-        let plan = resolve(BANANAPI, select("linux")).unwrap();
+        let plan = resolve(SunxiSoc::A20, &BANANAPI, select("linux")).unwrap();
         assert_eq!(plan.payload, "linux");
         assert_eq!(
             plan.stages,
@@ -486,33 +494,30 @@ mod tests {
 
     #[test]
     fn halt_has_no_payload_or_inputs_and_d1_rejects_linux() {
-        let plan = resolve(BANANAPI, select("halt")).unwrap();
+        let plan = resolve(SunxiSoc::A20, &BANANAPI, select("halt")).unwrap();
         assert!(plan.ffs_assembly().unwrap().payload.is_none());
         assert!(plan.inputs.is_empty());
         assert_eq!(plan.unit("main").unwrap().features, ["bundle-armv7"]);
-        let dock = BoardFacts {
-            soc: SunxiSoc::D1,
-            sram_base: 0x0002_0000,
-            sram_size: 0x2_0000,
+        let dock = SunxiBoardSpec {
             dram_size: 0x2000_0000,
             ..BANANAPI
         };
-        let halt = resolve(dock, select("halt")).unwrap();
+        let halt = resolve(SunxiSoc::D1, &dock, select("halt")).unwrap();
         assert_eq!(
             halt.unit("bootblock").unwrap().target,
             "riscv64gc-unknown-none-elf"
         );
-        let d1_linux = resolve(dock, select("linux")).unwrap_err();
+        let d1_linux = resolve(SunxiSoc::D1, &dock, select("linux")).unwrap_err();
         assert!(d1_linux.is_unsupported_payload());
         assert!(d1_linux.message().contains("halt-only"));
-        let uefi = resolve(BANANAPI, select("uefi")).unwrap_err();
+        let uefi = resolve(SunxiSoc::A20, &BANANAPI, select("uefi")).unwrap_err();
         assert!(uefi.is_unsupported_payload());
         assert!(uefi.message().contains("UEFI"));
     }
 
     #[test]
     fn h5_uefi_plan_packages_bl31_and_dtb() {
-        let plan = resolve(ORANGEPI_PC2, select("uefi")).unwrap();
+        let plan = resolve(SunxiSoc::H5, &ORANGEPI_PC2, select("uefi")).unwrap();
         assert_eq!(plan.payload, "uefi");
         assert_eq!(
             plan.unit("main").unwrap().features,
@@ -530,7 +535,7 @@ mod tests {
 
     #[test]
     fn h5_firmware_and_h3_qemu_machine_follow_the_legacy_boards() {
-        let plan = resolve(ORANGEPI_PC2, select("linux")).unwrap();
+        let plan = resolve(SunxiSoc::H5, &ORANGEPI_PC2, select("linux")).unwrap();
         assert_eq!(
             plan.unit("bootblock").unwrap().target,
             "aarch64-unknown-none"
@@ -550,13 +555,12 @@ mod tests {
         assert_eq!(payload.dtb_addr, Some(0x4b00_0000));
         assert_eq!(plan.inputs.len(), 3);
         assert_eq!(plan.inputs[1].name, "firmware");
-        let r1 = BoardFacts {
-            soc: SunxiSoc::H3,
+        let r1 = SunxiBoardSpec {
             dram_size: 0x1000_0000,
             emulator: Some(SunxiEmulator::OrangePiPc),
             ..BANANAPI
         };
-        let plan = resolve(r1, select("halt")).unwrap();
+        let plan = resolve(SunxiSoc::H3, &r1, select("halt")).unwrap();
         assert_eq!(plan.run.as_ref().unwrap().machine, "orangepi-pc");
         assert_eq!(plan.unit("main").unwrap().features, ["bundle-armv7"]);
         let UnitOutput::Executable { flat_capacity, .. } = &plan.unit("main").unwrap().output

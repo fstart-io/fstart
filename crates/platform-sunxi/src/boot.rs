@@ -90,7 +90,11 @@ fn validate_dram(base: u64, size: u64, handoff: u64) -> Result<(), ServiceError>
     let handoff_end = handoff
         .checked_add(fstart_core::handoff::HANDOFF_MAX_SIZE as u64)
         .ok_or(ServiceError::InvalidParam)?;
-    if base != 0x4000_0000 || size == 0 || end > 0x8000_0000 || handoff < base || handoff_end > end
+    if base != crate::layout::DRAM_BASE
+        || size == 0
+        || end > crate::layout::DRAM_END
+        || handoff < base
+        || handoff_end > end
     {
         return Err(ServiceError::InvalidParam);
     }
@@ -139,7 +143,7 @@ pub(crate) fn install_mainstage_policy(
     .map_err(|_| ServiceError::InvalidParam)?;
     let workspace = MemoryWindow {
         start: fdt_destination,
-        size: 64 * 1024,
+        size: crate::layout::FDT_WORKSPACE_SIZE,
     };
     // SAFETY: registration checks this dedicated buffer against detected RAM
     // and the live reservations. FFS authenticates/relocates the DTB here before

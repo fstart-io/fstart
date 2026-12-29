@@ -1,70 +1,42 @@
-use fstart_core::handoff::HANDOFF_MAX_SIZE;
+//! Allwinner D1 (sun20i) hardware configuration and stage hooks.
+//!
+//! The D1 BROM loads the eGON bootblock into SRAM at `0x0002_0000` and enters
+//! it in RISC-V M-mode (the C906 vendor-CSR setup lives in the platform's
+//! `entry_riscv64.S`).
+
+use crate::facts::{SunxiBoardSpec, SunxiConfig, SunxiSoc, SunxiSocMarker};
 use fstart_driver_sunxi::d1_ccu::D1CcuConfig;
 use fstart_driver_sunxi::d1_dramc::D1DramcConfig;
-use fstart_driver_sunxi::mmc::{
-    SunxiMmcConfig as D1MmcConfig, SunxiMmcController as D1MmcController,
-};
+use fstart_driver_sunxi::mmc::{SunxiMmcConfig, SunxiMmcController};
 
-pub const D1_DRAM_BASE: u64 = 0x4000_0000;
-pub const D1_DRAM_END: u64 = 0x8000_0000;
+/// Allwinner D1 (RISC-V) SoC marker.
+pub struct D1;
 
-#[derive(Debug, Clone, Copy)]
-pub struct D1Config {
-    pub ccu: D1CcuConfig,
-    pub dram: D1DramcConfig,
-    pub mmc0: D1MmcConfig,
-    pub mainstage_load_addr: u64,
-    pub handoff_addr: u64,
-    /// Kernel command line patched into the FDT chosen node for Linux boot.
-    pub bootargs: &'static str,
-    /// DRAM scratch address the patched FDT is written to (0 = no patching).
-    pub fdt_dst_addr: u64,
+impl SunxiSocMarker for D1 {
+    const SOC: SunxiSoc = SunxiSoc::D1;
+    type Hw = D1Hw;
 }
 
-impl D1Config {
+/// D1-specific hardware policy (clocks, DRAM timings, boot media).
+#[derive(Debug, Clone, Copy)]
+pub struct D1Hw {
+    pub ccu: D1CcuConfig,
+    pub dram: D1DramcConfig,
+    pub mmc0: SunxiMmcConfig,
+}
+
+impl D1Hw {
+    /// Start a D1 hardware policy with UART0 clocks and MMC0.
     #[must_use]
-    pub const fn new(dram: D1DramcConfig, mainstage_load_addr: u64, handoff_addr: u64) -> Self {
+    pub const fn new(dram: D1DramcConfig) -> Self {
         Self {
             ccu: D1CcuConfig::new(0),
             dram,
-            mmc0: D1MmcConfig::new(D1MmcController::Mmc0),
-            mainstage_load_addr,
-            handoff_addr,
-            bootargs: "",
-            fdt_dst_addr: 0,
+            mmc0: SunxiMmcConfig::new(SunxiMmcController::Mmc0),
         }
     }
 
-    #[must_use]
-    pub const fn ccu(mut self, ccu: D1CcuConfig) -> Self {
-        self.ccu = ccu;
-        self
-    }
-
-    #[must_use]
-    pub const fn bootargs(mut self, bootargs: &'static str) -> Self {
-        self.bootargs = bootargs;
-        self
-    }
-
-    #[must_use]
-    pub const fn fdt_dst_addr(mut self, fdt_dst_addr: u64) -> Self {
-        self.fdt_dst_addr = fdt_dst_addr;
-        self
-    }
-
-    #[must_use]
-    pub const fn build(self) -> Self {
-        if !in_d1_dram(self.mainstage_load_addr) {
-            panic!("D1 mainstage load address must be in DRAM");
-        }
-        if !in_d1_dram(self.handoff_addr) {
-            panic!("D1 handoff must be in DRAM");
-        }
-        match self.handoff_addr.checked_add(HANDOFF_MAX_SIZE as u64) {
-            Some(end) if end <= self.mainstage_load_addr => {}
-            _ => panic!("D1 handoff must not overlap mainstage load address"),
-        }
+    const fn build(self) -> Self {
         if self.dram.dram_clk < 24 || self.dram.dram_clk > 1200 {
             panic!("D1 DRAM clock is unusable");
         }
@@ -75,76 +47,74 @@ impl D1Config {
     }
 }
 
-const fn in_d1_dram(addr: u64) -> bool {
-    addr >= D1_DRAM_BASE && addr < D1_DRAM_END
+impl SunxiConfig<D1> {
+    /// Validate and construct a static D1 board configuration at compile time.
+    #[must_use]
+    pub const fn new(spec: SunxiBoardSpec<D1Hw>) -> Self {
+        spec.validate_board(SunxiSoc::D1);
+        Self::from_validated(SunxiBoardSpec {
+            hw: spec.hw.build(),
+            ..spec
+        })
+    }
 }
 
 #[cfg(all(feature = "stage", target_arch = "riscv64"))]
 mod stage {
     use super::*;
+    use crate::egon::{BootDevice, boot_device_at};
+    use crate::stage::SunxiSocOps;
+    use fstart_core::description::Range;
+    use fstart_core::handoff::StageHandoff;
     use fstart_core::services::{MemoryInit, ServiceError};
-    use fstart_driver_sunxi::d1_ccu::{D1_EGON_MMC_OFFSET, D1_SRAM_BASE, D1Ccu};
+    use fstart_driver_sunxi::d1_ccu::D1Ccu;
     use fstart_driver_sunxi::d1_dramc::D1Dramc;
     use fstart_driver_sunxi::mmc::D1Mmc;
-    use fstart_driver_uart::ns16550::{Ns16550, Ns16550Config};
-    use fstart_log::StaticConsole;
+    use fstart_driver_uart::ns16550::Ns16550;
 
-    use crate::egon::{BootDevice, boot_device_at};
+    impl SunxiSocOps for D1 {
+        const NAME: &'static str = "d1";
+        type Media = D1Mmc;
 
-    #[inline(always)]
-    pub fn bootblock(
-        config: &'static D1Config,
-        slot: &'static StaticConsole<Ns16550>,
-        console: Ns16550Config,
-    ) -> ! {
-        let Err(error) = run_bootblock(config, slot, console);
-        fstart_log::error!("d1 bootblock failed: {}", error as u8);
-        fstart_arch::halt()
-    }
-
-    #[inline(always)]
-    fn run_bootblock(
-        config: &'static D1Config,
-        slot: &'static StaticConsole<Ns16550>,
-        console: Ns16550Config,
-    ) -> Result<core::convert::Infallible, ServiceError> {
-        fstart_stage::anchor::initial_stage();
-        D1Ccu::new_from_config(&config.ccu).init();
-        crate::stage::console(slot, console)?;
-        fstart_log::info!("d1 bootblock: entered");
-        let dram = D1Dramc::new_from_config(&config.dram).bring_up(())?;
-
-        let mut mmc0 = D1Mmc::new_from_config(&config.mmc0);
-        mmc0.init()?;
-        if boot_device_at(D1_SRAM_BASE as usize) != BootDevice::Mmc0 {
-            fstart_log::error!("d1: only eGON MMC0 boot is supported");
-            return Err(ServiceError::NotSupported);
+        #[inline(always)]
+        fn init_clocks(hw: &'static Self::Hw) -> Result<(), ServiceError> {
+            D1Ccu::new_from_config(&hw.ccu).init();
+            Ok(())
         }
-        crate::stage::enter_dram_stage(
-            &mmc0,
-            D1_EGON_MMC_OFFSET,
-            dram,
-            config.mainstage_load_addr,
-            config.handoff_addr,
-        )
-    }
 
-    pub fn main_stage(
-        config: &'static D1Config,
-        slot: &'static StaticConsole<Ns16550>,
-        console: Ns16550Config,
-        handoff: usize,
-    ) -> ! {
-        let handoff = crate::stage::handoff(handoff, config.handoff_addr);
-        if crate::stage::console(slot, console).is_err() {
-            fstart_arch::halt();
+        #[inline(always)]
+        fn init_dram(hw: &'static Self::Hw) -> Result<Range, ServiceError> {
+            D1Dramc::new_from_config(&hw.dram).bring_up(())
         }
-        fstart_log::info!("d1 mainstage: entered");
-        fstart_log::info!("d1 mainstage: {} MiB DRAM", handoff.dram_size.get() >> 20);
-        fstart_log::info!("d1 mainstage: ready for payload");
-        fstart_arch::halt()
+
+        #[inline(always)]
+        fn open_boot_media(hw: &'static Self::Hw) -> Result<(Self::Media, u64), ServiceError> {
+            let layout = Self::SOC.layout();
+            if boot_device_at(layout.sram_base as usize) != BootDevice::Mmc0 {
+                fstart_log::error!("d1: only eGON MMC0 boot is supported");
+                return Err(ServiceError::NotSupported);
+            }
+            let mut mmc0 = D1Mmc::new_from_config(&hw.mmc0);
+            mmc0.init()?;
+            Ok((mmc0, layout.egon_mmc_offset))
+        }
+
+        /// ponytail: halt-only — D1 Linux boot needs OpenSBI staging before the
+        /// S-mode kernel jump; add the block-backed launcher when a
+        /// hardware-validated board needs it.
+        fn launch_main_stage(
+            _spec: &'static SunxiBoardSpec<Self::Hw>,
+            _console: &'static Ns16550,
+            handoff: StageHandoff,
+        ) -> ! {
+            fstart_log::info!("d1 mainstage: entered");
+            fstart_log::info!(
+                "d1 mainstage: {} {}",
+                handoff.dram_size.get() >> 20,
+                crate::messages::MIB_DRAM
+            );
+            fstart_log::info!("d1 mainstage: ready for payload");
+            fstart_arch::halt()
+        }
     }
 }
-
-#[cfg(all(feature = "stage", target_arch = "riscv64"))]
-pub use stage::{bootblock, main_stage};

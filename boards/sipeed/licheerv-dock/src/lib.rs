@@ -7,8 +7,6 @@ pub mod config;
 /// Lichee RV Dock marker.
 pub struct Board;
 
-pub use config::*;
-
 use fstart_driver_sunxi::d1_ccu::D1_UART0_BASE;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 

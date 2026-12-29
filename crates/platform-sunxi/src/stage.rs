@@ -1,3 +1,4 @@
+use crate::facts::{SunxiBoard, SunxiBoardSpec, SunxiSocMarker};
 use fstart_core::description::Range;
 use fstart_core::handoff::StageHandoff;
 #[cfg(any(feature = "payload-linux", feature = "payload-uefi"))]
@@ -6,6 +7,158 @@ use fstart_core::services::{BlockDevice, ServiceError};
 use fstart_driver_uart::ns16550::{Ns16550, Ns16550Config};
 use fstart_log::StaticConsole;
 
+/// Per-SoC hardware hooks driving the shared sunxi bootblock and mainstage.
+///
+/// Static dispatch with `#[inline(always)]` preserves constant folding of the
+/// board's [`SunxiBoard::CONFIG`] inside the 32 KiB SRAM SPL budget.
+pub trait SunxiSocOps: SunxiSocMarker {
+    const NAME: &'static str;
+    type Media: BlockDevice + 'static;
+
+    fn init_clocks(hw: &'static Self::Hw) -> Result<(), ServiceError>;
+    fn init_dram(hw: &'static Self::Hw) -> Result<Range, ServiceError>;
+    fn open_boot_media(hw: &'static Self::Hw) -> Result<(Self::Media, u64), ServiceError>;
+
+    /// Finish the DRAM stage after handoff validation and console bring-up.
+    fn launch_main_stage(
+        spec: &'static SunxiBoardSpec<Self::Hw>,
+        console: &'static Ns16550,
+        handoff: StageHandoff,
+        #[cfg(target_arch = "aarch64")] mmu: crate::mmu::El3Mmu,
+    ) -> !;
+}
+
+/// Shared sunxi SRAM bootblock: clocks, console, DRAM, boot medium, then
+/// jump to the DRAM mainstage. Boards have no work here; their bootblock
+/// `main` calls `fstart_platform_sunxi::bootblock::<Board>(&CONSOLE, console())`.
+#[inline(always)]
+pub fn bootblock<B: SunxiBoard>(slot: &'static StaticConsole<Ns16550>, console: Ns16550Config) -> !
+where
+    B::Soc: SunxiSocOps,
+{
+    let Err(error) = run_bootblock::<B::Soc>(&B::CONFIG.spec, slot, console);
+    fstart_log::error!("{} bootblock failed: {}", B::Soc::NAME, error as u8);
+    fstart_arch::halt()
+}
+
+#[inline(always)]
+fn run_bootblock<S: SunxiSocOps>(
+    spec: &'static SunxiBoardSpec<S::Hw>,
+    slot: &'static StaticConsole<Ns16550>,
+    console: Ns16550Config,
+) -> Result<core::convert::Infallible, ServiceError> {
+    let layout = S::SOC.layout();
+    #[cfg(target_arch = "aarch64")]
+    let Ok(mmu) = crate::mmu::enable_bootblock() else {
+        fstart_arch::halt()
+    };
+    fstart_stage::anchor::initial_stage();
+    S::init_clocks(&spec.hw)?;
+    crate::stage::console(slot, console)?;
+    fstart_log::info!("{} bootblock: entered", S::NAME);
+    let dram = S::init_dram(&spec.hw)?;
+    #[cfg(target_arch = "aarch64")]
+    let Ok(mmu) = crate::mmu::bootblock_dram_trained(mmu, dram) else {
+        fstart_arch::halt()
+    };
+    // Narrow to u32 (sunxi DRAM is at most 2 GiB = 2048 MiB) so ufmt does not
+    // pull 64-bit division into the 32 KiB ARMv7 SPL.
+    fstart_log::info!(
+        "{} bootblock: {} MiB DRAM",
+        S::NAME,
+        (dram.size >> 20) as u32
+    );
+    let (media, media_base) = S::open_boot_media(&spec.hw)?;
+    let entry = load_dram_stage(
+        &media,
+        media_base,
+        dram,
+        layout.mainstage_load_addr,
+        layout.handoff_addr,
+    )?;
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: only the jump to the DRAM stage follows.
+    let _ = unsafe { mmu.disable() };
+    jump_to_dram_stage(entry, layout.handoff_addr)
+}
+
+/// Shared sunxi DRAM stage: validate handoff, bring up console, then hand off
+/// to the SoC's payload launcher.
+pub fn main_stage<B: SunxiBoard>(
+    slot: &'static StaticConsole<Ns16550>,
+    console: Ns16550Config,
+    handoff_addr: usize,
+) -> !
+where
+    B::Soc: SunxiSocOps,
+{
+    let layout = B::Soc::SOC.layout();
+    #[cfg(target_arch = "aarch64")]
+    let Ok(mmu) = crate::mmu::enable_dram_stage() else {
+        fstart_arch::halt()
+    };
+    let Ok(console) = crate::stage::console(slot, console) else {
+        fstart_arch::halt()
+    };
+    let handoff = handoff(handoff_addr, layout.handoff_addr);
+    B::Soc::launch_main_stage(
+        &B::CONFIG.spec,
+        console,
+        handoff,
+        #[cfg(target_arch = "aarch64")]
+        mmu,
+    )
+}
+
+/// Shared ARMv7/AArch64 DRAM stage payload launcher.
+#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
+pub(crate) fn launch_arm_main_stage<S, M, Sp>(
+    spec: &'static SunxiBoardSpec<S::Hw>,
+    console: &'static Ns16550,
+    handoff: StageHandoff,
+    open_extra_sd: impl FnOnce() -> Option<M>,
+    #[cfg(target_arch = "aarch64")] mut mmu: crate::mmu::El3Mmu,
+) -> !
+where
+    S: SunxiSocOps<Media = BootMedia<M, Sp>>,
+    M: BlockDevice + 'static,
+    Sp: BlockDevice + 'static,
+{
+    let layout = S::SOC.layout();
+    #[cfg(target_arch = "aarch64")]
+    if crate::mmu::dram_stage_sized(
+        &mut mmu,
+        Range::new(layout.dram_base, handoff.dram_size.get()),
+    )
+    .is_err()
+    {
+        fstart_stage::fail("sunxi DRAM map")
+    }
+    let Ok((media, media_base)) = S::open_boot_media(&spec.hw) else {
+        fstart_stage::fail("sunxi boot media")
+    };
+    let is_mmc = media.is_mmc();
+    let extra_sd = if !is_mmc && cfg!(feature = "payload-uefi") {
+        open_extra_sd()
+    } else {
+        None
+    };
+    let stage = DramStage::<BootMedia<M, Sp>, M>::new(
+        S::NAME,
+        console,
+        media,
+        media_base,
+        &handoff,
+        layout.dram_base,
+    )
+    .media_is_uefi_disk(is_mmc)
+    .with_extra_sd(extra_sd);
+    #[cfg(target_arch = "aarch64")]
+    let stage = stage
+        .with_firmware_window(crate::mmu::BL31_WINDOW.base, crate::mmu::BL31_WINDOW.size)
+        .with_mmu(mmu);
+    stage.boot(layout.handoff_addr, spec.bootargs, spec.dtb_addr)
+}
 // Inlined into the board's `main` so its constant console config folds:
 // the SRAM budget has no room for a runtime 64-bit baud divisor.
 #[inline(always)]
@@ -32,19 +185,6 @@ pub(crate) fn load_dram_stage(
     unsafe { fstart_stage::next_stage::write_handoff(dram.size, handoff_addr) }
         .map_err(|_| ServiceError::HardwareError)?;
     Ok(entry)
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-#[inline(always)]
-pub(crate) fn enter_dram_stage(
-    media: &impl BlockDevice,
-    media_base: u64,
-    dram: Range,
-    load_addr: u64,
-    handoff_addr: u64,
-) -> Result<core::convert::Infallible, ServiceError> {
-    let entry = load_dram_stage(media, media_base, dram, load_addr, handoff_addr)?;
-    jump_to_dram_stage(entry, handoff_addr)
 }
 
 #[inline(always)]

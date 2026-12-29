@@ -1,4 +1,6 @@
-use crate::facts::BoardFacts;
+//! The boot tests of the H3 boards QEMU's orangepi-pc machine runs, eGON SD
+//! boot: what they print, from the lines the stages log (`crate::messages`).
+
 use crate::messages::{INVALID_MEMORY_POLICY, LINUX_FIRST_STEP, MIB_DRAM};
 use fstart_image_build::{
     boot_test::{Asset, BootTest, GUEST_BOOTED},
@@ -7,9 +9,10 @@ use fstart_image_build::{
 extern crate std;
 use std::{format, vec, vec::Vec};
 
+/// The DRAM of QEMU's orangepi-pc machine, which the run recipe asks for.
 pub(super) const ORANGEPI_PC_DRAM_MIB: u64 = 1024;
 
-pub(super) fn orangepi_pc(facts: &BoardFacts) -> Vec<BootTest> {
+pub(super) fn orangepi_pc(dtb: &str) -> Vec<BootTest> {
     let mut tests = vec![
         BootTest::new("halt", "halt")
             .expect(format!("{ORANGEPI_PC_DRAM_MIB} {MIB_DRAM}"))
@@ -18,7 +21,7 @@ pub(super) fn orangepi_pc(facts: &BoardFacts) -> Vec<BootTest> {
             .reject(LINUX_FIRST_STEP)
             .reject(INVALID_MEMORY_POLICY),
     ];
-    if let Some(dtb) = Asset::device_tree(facts.dtb) {
+    if let Some(dtb) = Asset::device_tree(dtb) {
         tests.push(
             BootTest::new("linux", "linux")
                 .input(FfsAssembly::KERNEL, Asset::Armv7Linux)
