@@ -17,6 +17,28 @@ pub struct WebOptions<'a> {
     pub no_build: bool,
 }
 
+pub struct WebBuildOptions<'a> {
+    pub out: &'a Path,
+    pub node: bool,
+    pub revision: Option<&'a str>,
+    pub debug: bool,
+}
+
+/// Build the static browser firmware assembler site into `opts.out`
+/// (`pkg/`, `www/*`, `client.mjs`, `sdk.json`, `.nojekyll`), plus Node
+/// bindings under `node/` when `opts.node` is set.
+pub fn build(opts: WebBuildOptions<'_>) -> Result<(), String> {
+    let root = crate::build_board::workspace_root()?;
+    let root = std::path::absolute(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let target_dir = cargo_target_dir(&root)?;
+    let out = std::path::absolute(opts.out).map_err(|e| format!("{}: {e}", opts.out.display()))?;
+    let revision = opts
+        .revision
+        .map(str::to_owned)
+        .unwrap_or_else(|| git_revision(&root));
+    build_site(&root, &target_dir, &out, opts.debug, opts.node, &revision)
+}
+
 pub fn run(opts: WebOptions<'_>) -> Result<(), String> {
     let root = crate::build_board::workspace_root()?;
     let root = std::path::absolute(&root).map_err(|e| format!("{}: {e}", root.display()))?;
@@ -40,7 +62,8 @@ pub fn run(opts: WebOptions<'_>) -> Result<(), String> {
         .transpose()?;
 
     if !opts.no_build {
-        build_site(&root, &target_dir, &site, opts.debug)?;
+        let revision = git_revision(&root);
+        build_site(&root, &target_dir, &site, opts.debug, false, &revision)?;
     } else {
         for required in [
             "index.html",
@@ -113,7 +136,14 @@ fn cargo_target_dir(root: &Path) -> Result<PathBuf, String> {
     }
 }
 
-fn build_site(root: &Path, target_dir: &Path, site: &Path, debug: bool) -> Result<(), String> {
+fn build_site(
+    root: &Path,
+    target_dir: &Path,
+    site: &Path,
+    debug: bool,
+    node: bool,
+    revision: &str,
+) -> Result<(), String> {
     let wasm_bindgen = find_wasm_bindgen()?;
     let profile = if debug { "debug" } else { "release" };
 
@@ -144,18 +174,9 @@ fn build_site(root: &Path, target_dir: &Path, site: &Path, debug: bool) -> Resul
         .join("wasm32-unknown-unknown")
         .join(profile)
         .join("fstart_image_web.wasm");
-    let pkg = site.join("pkg");
-    fs::create_dir_all(&pkg).map_err(|e| format!("{}: {e}", pkg.display()))?;
-
-    let status = Command::new(&wasm_bindgen)
-        .args(["--target", "web", "--out-dir"])
-        .arg(&pkg)
-        .arg(&wasm)
-        .current_dir(root)
-        .status()
-        .map_err(|e| format!("failed to run {}: {e}", wasm_bindgen.display()))?;
-    if !status.success() {
-        return Err(format!("wasm-bindgen failed ({status})"));
+    run_wasm_bindgen(&wasm_bindgen, "web", &site.join("pkg"), &wasm, root)?;
+    if node {
+        run_wasm_bindgen(&wasm_bindgen, "nodejs", &site.join("node"), &wasm, root)?;
     }
 
     let web_dir = root.join("tools/image-web");
@@ -169,6 +190,45 @@ fn build_site(root: &Path, target_dir: &Path, site: &Path, debug: bool) -> Resul
         }
     }
     copy_asset(&web_dir.join("client.mjs"), &site.join("client.mjs"))?;
+
+    let sdk = serde_json::json!({
+        "format_version": 1,
+        "bundle_format_version": fstart_image_build::bundle::VERSION,
+        "revision": revision,
+        "bindings": "pkg/fstart_image_web.js",
+        "client": "client.mjs",
+    });
+    fs::write(
+        site.join("sdk.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string(&sdk).map_err(|e| e.to_string())?
+        ),
+    )
+    .map_err(|e| format!("{}: {e}", site.join("sdk.json").display()))?;
+    fs::write(site.join(".nojekyll"), [])
+        .map_err(|e| format!("{}: {e}", site.join(".nojekyll").display()))?;
+    Ok(())
+}
+
+fn run_wasm_bindgen(
+    wasm_bindgen: &Path,
+    target: &str,
+    out_dir: &Path,
+    wasm: &Path,
+    root: &Path,
+) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    let status = Command::new(wasm_bindgen)
+        .args(["--target", target, "--out-dir"])
+        .arg(out_dir)
+        .arg(wasm)
+        .current_dir(root)
+        .status()
+        .map_err(|e| format!("failed to run {}: {e}", wasm_bindgen.display()))?;
+    if !status.success() {
+        return Err(format!("wasm-bindgen --target {target} failed ({status})"));
+    }
     Ok(())
 }
 

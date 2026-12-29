@@ -5,6 +5,12 @@ use fstart_image_build::secure_boot::{Keys, SecureBoot};
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
+/// The bundle and catalog format version this WASM assembler accepts.
+#[wasm_bindgen(js_name = bundleFormatVersion)]
+pub fn bundle_format_version() -> u32 {
+    fstart_image_build::bundle::VERSION
+}
+
 #[wasm_bindgen]
 pub struct ImageAssembler {
     bundle: Bundle,

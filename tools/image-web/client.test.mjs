@@ -30,13 +30,14 @@ test('verifies downloaded bundle size and digest', async () => {
 test('accepts the current catalog and rejects older formats', async () => {
   const version = Number(await readFile(new URL('../../crates/image-build/bundle-version', import.meta.url), 'utf8'));
   const current = {format_version:version,builds:[]};
-  assert.deepEqual(await catalog('https://proxy.example','tag',{fetch:async () => Response.json(current)}), current);
-  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:version - 1,builds:[]})}), /Unsupported/);
+  assert.deepEqual(await catalog('https://proxy.example','tag',{fetch:async () => Response.json(current), formatVersion: version}), current);
+  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:version - 1,builds:[]}), formatVersion: version}), /Unsupported/);
 });
 
 test('rejects unsupported catalogs and missing assets', async () => {
-  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:99,builds:[]})}), /Unsupported/);
-  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => new Response(null,{status:404})}), /404/);
+  const version = Number(await readFile(new URL('../../crates/image-build/bundle-version', import.meta.url), 'utf8'));
+  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => Response.json({format_version:99,builds:[]}), formatVersion: version}), /Unsupported/);
+  await assert.rejects(catalog('https://proxy.example','tag',{fetch:async () => new Response(null,{status:404}), formatVersion: version}), /404/);
 });
 
 test('reports download progress and stops at the catalog size', async () => {
