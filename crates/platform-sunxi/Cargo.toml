@@ -21,7 +21,6 @@ stage = [
 armv7 = [
   "fstart-arch?/armv7",
   "fstart-arch?/platform-pre-stack",
-  "fstart-driver-sunxi/armv7",
   "fstart-stage?/armv7",
 ]
 aarch64 = [
