@@ -10,6 +10,7 @@ use super::{
 use crate::ac01::{
     Ac01Board,
     hob::Handoff,
+    mm::{self, Mm},
     nvparam::{self, BoardSetting, LaneGroup},
     smpro,
 };
@@ -45,7 +46,7 @@ register_bitfields![u32,
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ufmt::derive::uDebug)]
 enum Error {
-    Settings(nvparam::Error),
+    Settings(mm::Error),
     HostBridge(smpro::Error),
     Phy(phy::Error),
     Port(port::Error),
@@ -62,6 +63,7 @@ pub struct Pcie {
 /// left out; the others still boot.
 pub fn init<B: Ac01Board>(
     handoff: &Handoff,
+    mm: &mut Mm,
     timer: &dyn Timer,
 ) -> Result<Option<Pcie>, PciEcamError> {
     // SAFETY: the peripherals are mapped, and nothing else uses the doorbell.
@@ -71,7 +73,7 @@ pub fn init<B: Ac01Board>(
             .into_iter()
             .filter(|root| !handoff.is_rc_disabled(*root))
             .filter_map(|root| {
-                let ports = start::<B>(root, handoff, &mut mailbox, timer)
+                let ports = start::<B>(root, handoff, mm, &mut mailbox, timer)
                     .inspect_err(|error| {
                         fstart_log::error!("ac01: PCIe RC{}: {:?}", root.index(), *error)
                     })
@@ -161,11 +163,13 @@ pub fn init<B: Ac01Board>(
 fn start<B: Ac01Board>(
     root: RootComplex,
     handoff: &Handoff,
+    mm: &mut Mm,
     mailbox: &mut smpro::Mailbox<'_>,
     timer: &dyn Timer,
 ) -> Result<Vec<Port, MAX_PORTS>, Error> {
-    let split = |lanes, group| -> Result<Option<Group>, Error> {
-        let setting = nvparam::read(BoardSetting::lanes(root, group)).map_err(Error::Settings)?;
+    let mut split = |lanes, group| -> Result<Option<Group>, Error> {
+        let setting =
+            nvparam::read(mm, BoardSetting::lanes(root, group)).map_err(Error::Settings)?;
         Ok(setting.and_then(|setting| Group::decode(lanes, setting)))
     };
     let groups = match root.kind() {

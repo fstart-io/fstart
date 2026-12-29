@@ -22,4 +22,6 @@ does not keep. With one, use an RSA key of at most 4096 bits.
 | `0x600000..` | fstart and its certificate, in a FIP |
 | the rest | erased |
 
-UEFI variables are not saved yet.
+UEFI variables set before the OS starts are kept in the flash. If TF-A offers no
+place for them, the log says so and they last until a reset. The OS can read
+variables but not set any that should last: that returns an error.

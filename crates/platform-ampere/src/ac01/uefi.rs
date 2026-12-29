@@ -1,19 +1,21 @@
 use super::{
-    Ac01Board, BL33, acpi,
+    Ac01Board, BL33, acpi, flash,
     hob::Handoff,
     memory::{ACPI, SOC},
+    mm::Mm,
     pcie::{Pcie, RootComplex, smmu},
     topology::Topology,
     watchdog,
 };
 use alloc::vec::Vec;
 use fstart_boot::crabefi::{
-    COHERENT_IDENTITY_DMA, EcamReadWidth, MemoryType, PciDmaDomain, PciEcamRegion,
-    UefiLaunchConfig, UefiServices, launch_aarch64_uefi,
+    COHERENT_IDENTITY_DMA, EcamReadWidth, MemoryType, PciDmaDomain, PciEcamRegion, StorageBackend,
+    UefiLaunchConfig, UefiServices, launch_aarch64_uefi, settings::FlashStorage,
 };
 use fstart_boot::machine::region;
 use fstart_core::services::Console;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind};
+use fstart_log::Hex;
 use fstart_pci::PciRoot;
 use fstart_stage::fail;
 
@@ -21,6 +23,7 @@ pub fn boot<B: Ac01Board>(
     handoff: &Handoff,
     topology: &Topology,
     pcie: Option<Pcie>,
+    mm: Mm,
     console: &dyn Console,
 ) -> ! {
     let roots: Vec<(RootComplex, &PciRoot)> = pcie
@@ -84,11 +87,15 @@ pub fn boot<B: Ac01Board>(
             .map(|window| region(window, MemoryType::Mmio)),
     )
     .collect();
+    let mut variables = variable_storage(mm);
     watchdog::stop();
     launch_aarch64_uefi(
         UefiLaunchConfig {
             services: UefiServices {
                 pci_dma_domains,
+                variable_storage: variables
+                    .as_mut()
+                    .map(|storage| storage as &mut dyn StorageBackend),
                 ..Default::default()
             },
             acpi_s5: &[],
@@ -105,4 +112,18 @@ pub fn boot<B: Ac01Board>(
         &ram,
         &reserved,
     )
+}
+
+/// Where CrabEFI keeps its variables. Without it they last until a reset.
+fn variable_storage(mm: Mm) -> Option<FlashStorage<flash::VariableArea>> {
+    let area = flash::VariableArea::find(mm)
+        .inspect_err(|error| fstart_log::error!("ac01: no flash for UEFI variables: {:?}", *error))
+        .ok()?;
+    let size = area.size();
+    fstart_log::info!(
+        "ac01: UEFI variables in flash at {}, {} KiB",
+        Hex(area.base()),
+        size / 1024
+    );
+    Some(FlashStorage::new(area, size, flash::ERASE_SIZE, true))
 }

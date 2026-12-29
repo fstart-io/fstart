@@ -2,6 +2,7 @@ use super::{
     Ac01Board, BL33, HOB, hob,
     memory::map,
     messages,
+    mm::Mm,
     pcie::{self, RootComplex},
     topology::Topology,
 };
@@ -73,13 +74,15 @@ pub fn run<B: Ac01Board>() -> ! {
     step("PCIe map", || {
         map::add_pcie(&mut mmu, RootComplex::all(B::PCI_SEGMENTS))
     });
-    let pcie = step("PCIe", || pcie::init::<B>(&handoff, &GenericTimer));
+    // SAFETY: `map::enable` mapped the buffer, and this is its only user.
+    let mut mm = unsafe { Mm::new() };
+    let pcie = step("PCIe", || pcie::init::<B>(&handoff, &mut mm, &GenericTimer));
     fstart_log::info!(
         "ac01: {} PCIe devices",
         pcie.as_ref().map_or(0, |pcie| pcie.ecam.device_count())
     );
     #[cfg(feature = "payload-uefi")]
-    super::uefi::boot::<B>(&handoff, &topology, pcie, &console);
+    super::uefi::boot::<B>(&handoff, &topology, pcie, mm, &console);
     #[cfg(not(feature = "payload-uefi"))]
     {
         super::watchdog::stop();

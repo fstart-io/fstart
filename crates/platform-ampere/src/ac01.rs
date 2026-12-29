@@ -6,8 +6,12 @@
 
 #[cfg(feature = "acpi")]
 pub mod acpi;
+#[cfg(all(feature = "payload-uefi", target_arch = "aarch64"))]
+mod flash;
 pub mod hob;
 pub mod memory;
+#[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
+mod mm;
 #[cfg(all(feature = "bundle-bl33", target_arch = "aarch64"))]
 mod nvparam;
 pub mod pcie;

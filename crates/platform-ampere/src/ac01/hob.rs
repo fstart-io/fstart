@@ -12,16 +12,14 @@ use super::{
 use core::mem::size_of;
 use fstart_core::description::Range;
 use heapless::Vec;
+use uguid::guid;
 use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
 const GUID_EXTENSION: u16 = 0x0004;
 const END_OF_LIST: u16 = 0xffff;
 const HEADER_SIZE: usize = size_of::<HobHeader>();
-/// 7f73e372-7183-4022-b376-7830326d79b4
-const PLATFORM_INFO_GUID: [u8; 16] = [
-    0x72, 0xe3, 0x73, 0x7f, 0x83, 0x71, 0x22, 0x40, 0xb3, 0x76, 0x78, 0x30, 0x32, 0x6d, 0x79, 0xb4,
-];
+const PLATFORM_INFO_GUID: [u8; 16] = guid!("7f73e372-7183-4022-b376-7830326d79b4").to_bytes();
 
 const MAX_DRAM_REGIONS: usize = 16;
 /// Size of `PLATFORM_DIMM_LIST` on AArch64 (`4 + 4 pad + 32 * 568`).
