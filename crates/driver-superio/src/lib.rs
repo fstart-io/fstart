@@ -21,6 +21,7 @@ mod w83627_gpio;
 pub mod w83627dhg;
 pub mod w83627ehg;
 pub mod w83627thg;
+pub mod w83667hg;
 pub mod winbond_hwm;
 
 pub use generic::*;
