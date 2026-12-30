@@ -133,6 +133,21 @@ impl From<pcr::Error> for Error {
     }
 }
 
+/// Program the Fast SPI controller BAR0 (`00:1f.5` offset `0x10`) and enable
+/// memory decode and bus mastering.
+///
+/// # Safety
+/// Caller owns Fast SPI configuration space (`00:1f.5`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) unsafe fn configure_spi_bar(device: &EcamDevice, base: u32) {
+    // SAFETY: caller's contract.
+    let command = unsafe { device.register::<u16, PCI_COMMAND_BITS::Register>(4) };
+    command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
+    // SAFETY: caller owns BAR0 (offset 0x10, 32-bit).
+    unsafe { device.register::<u32, ()>(0x10) }.set(base);
+    command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
+}
+
 /// Native pch.c ESPISPI power recipe; no flash transaction or lock change.
 /// # Safety
 /// Actual mapped SPI/PCR owned exclusively before final P2SB masks. Host

@@ -123,6 +123,56 @@ pub(crate) fn read_eeprom<B: SmBus + ?Sized>(
     Ok(true)
 }
 
+/// Read 512 bytes from a DDR5 SPD5118 hub at 7-bit SMBus address `addr`.
+///
+/// Returns `Ok(None)` only when `MR0` gets [`ServiceError::NoDevice`] (empty
+/// slot). Returns `Err(ServiceError::HardwareError)` if a device answers with
+/// a non-SPD5118 hub ID (not `0x5118`), and propagates any transport error after
+/// the probe instead of silently dropping a populated DIMM.
+pub fn read_spd5118<B: SmBus + ?Sized>(
+    smbus: &mut B,
+    addr: u8,
+) -> Result<Option<[u8; 512]>, ServiceError> {
+    const MR0_DEV_TYPE_MSB: u8 = 0x00;
+    const MR1_DEV_TYPE_LSB: u8 = 0x01;
+    const MR11_LEGACY_I2C_PAGE: u8 = 0x0b;
+    const SPD5_HUB_MSB: u8 = 0x51;
+    const SPD5_HUB_LSB: u8 = 0x18;
+    const SPD5_NVM_BASE: u8 = 0x80;
+    const PAGE_SIZE: usize = 128;
+
+    let mr0 = match smbus.read_byte(addr, MR0_DEV_TYPE_MSB) {
+        Ok(value) => value,
+        Err(ServiceError::NoDevice) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mr1 = smbus.read_byte(addr, MR1_DEV_TYPE_LSB)?;
+    if mr0 != SPD5_HUB_MSB || mr1 != SPD5_HUB_LSB {
+        fstart_log::error!(
+            "spd5118 @{:#x}: unexpected hub ID {:02x}{:02x} (expected 5118)",
+            addr,
+            mr0,
+            mr1
+        );
+        return Err(ServiceError::HardwareError);
+    }
+
+    let mut out = [0u8; 512];
+    let result: Result<(), ServiceError> = (|| {
+        for (page, chunk) in out.chunks_mut(PAGE_SIZE).enumerate() {
+            smbus.write_byte(addr, MR11_LEGACY_I2C_PAGE, page as u8)?;
+            for (offset, byte) in chunk.iter_mut().enumerate() {
+                *byte = smbus.read_byte(addr, SPD5_NVM_BASE | offset as u8)?;
+            }
+        }
+        Ok(())
+    })();
+    let restore = smbus.write_byte(addr, MR11_LEGACY_I2C_PAGE, 0);
+    result?;
+    restore?;
+    Ok(Some(out))
+}
+
 pub fn dimm_is_populated(info: &DimmInfo) -> bool {
     info.card_type != 0
 }

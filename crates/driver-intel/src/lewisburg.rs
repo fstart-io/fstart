@@ -332,12 +332,8 @@ impl Lewisburg {
     /// The register windows the FSP uses, and the watchdog stopped before
     /// memory training outlasts it.
     pub fn prepare_fsp(&mut self) -> Result<(), ServiceError> {
-        let spi = Self::function(5);
         // SAFETY: the BSP owns the SPI controller's configuration space.
-        let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
-        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
-        spi.write32(0x10, spi::SPI_BASE as u32);
-        command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
+        unsafe { spi::configure_spi_bar(&Self::function(5), spi::SPI_BASE as u32) };
         step(
             "PMC decode",
             pmc::enable_decodes_at(&Self::function(2), &self.pcr, Kind::H, ACPI_BASE),
