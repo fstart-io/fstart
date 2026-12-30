@@ -31,19 +31,29 @@ global_asm!(
     // Discard dirty CAR lines while CR0.CD=1 and MTRRs are off, before
     // clearing No-Evict Mode (matches Bay Trail / Silvermont exit_car).
     "invd",
-    // Disable no-evict mode RUN then SETUP only on the NEM models.
+    // Guard Intel-specific NEM/eNEM MSRs against non-Intel or non-family-6 parts.
+    "xorl %eax, %eax",
+    "cpuid",
+    "cmpl $0x756e6547, %ebx", // "Genu"
+    "jne 2f",
+    "cmpl $0x49656e69, %edx", // "ineI"
+    "jne 2f",
+    "cmpl $0x6c65746e, %ecx", // "ntel"
+    "jne 2f",
     "movl $1, %eax",
     "cpuid",
+    "movl %eax, %edx",
+    "shrl $8, %edx",
+    "andl $0x0f, %edx",
+    "cmpl $6, %edx",
+    "jne 2f",
     crate::__x86_display_model!("%eax", "%edx", "%ebx"),
-    // Skylake/Kaby Lake: enhanced NEM, as car.rs's _car_enhanced_nem.
-    "cmpl $0x4e, %edx",
-    "je 3f",
-    "cmpl $0x5e, %edx",
-    "je 3f",
-    "cmpl $0x8e, %edx",
-    "je 3f",
-    "cmpl $0x9e, %edx",
-    "je 3f",
+    // Enhanced NEM feature flags in %r9d (0 = SKL/KBL, 0xf = ADL/RPL/BTL:
+    // bit 2 = L3 protected ways 0xc85, bit 3 = COS selector in EDX).
+    "xorl %r9d, %r9d",
+    crate::__x86_skl_enem_model_branch!("%edx", "3f"),
+    "movl $0x0f, %r9d",
+    crate::__x86_adl_enem_model_branch!("%edx", "3f"),
     crate::__x86_atom_nem_model_branch!("%edx", "1f"),
     // Integrated-memory-controller cores, as car.rs's _car_nem_imc.
     crate::__x86_imc_nem_model_branch!("%edx", "1f"),
@@ -56,12 +66,10 @@ global_asm!(
     "andl $0xfffffffe, %eax",
     "wrmsr",
     "jmp 2f",
-    // coreboot common/block/cpu/car/exit_car.S: enhanced NEM invalidates
-    // before clearing RUN, then SETUP, then drops the cache-way classes
-    // (the low CLOS bits are the ones the SKL/KBL entry set) and the
-    // variable MTRR pairs the entry programmed.
+    // Enhanced NEM: `invd` already ran above; clear RUN then SETUP, drop the
+    // cache-way classes (low CLOS on SKL/KBL, high CLOS on ADL/RPL/BTL),
+    // clear L3 protected ways (MSR 0xc85) when flagged, and clear var MTRRs.
     "3:",
-    "invd",
     "movl $0x2e0, %ecx",
     "rdmsr",
     "andl $0xfffffffd, %eax",
@@ -70,9 +78,21 @@ global_asm!(
     "wrmsr",
     "movl $0xc8f, %ecx",
     "rdmsr",
-    "andl $0xfffffffc, %eax",
+    "testl $0x8, %r9d",
+    "jz 5f",
     "andl $0xfffffffc, %edx",
+    "jmp 6f",
+    "5:",
+    "andl $0xfffffffc, %eax",
+    "6:",
     "wrmsr",
+    "testl $0x4, %r9d",
+    "jz 7f",
+    "movl $0xc85, %ecx",
+    "xorl %eax, %eax",
+    "xorl %edx, %edx",
+    "wrmsr",
+    "7:",
     "movl $0xfe, %ecx",
     "rdmsr",
     "movzbl %al, %esi",
@@ -96,6 +116,7 @@ global_asm!(
 
 // 32-bit protected-mode variant. Only the postcar entry calls it, as the
 // noreturn transition: it may clobber every register except %esp.
+// No 32-bit board uses enhanced NEM.
 #[cfg(target_arch = "x86")]
 global_asm!(
     ".text",

@@ -3,6 +3,7 @@
 //! Groups per-family CPU initialization, SMM relocation and ACPI
 //! power-management helpers for Intel x86 platforms.
 
+pub mod alderlake;
 mod common_power;
 pub mod core2_cpu;
 pub mod feature_control;
@@ -20,3 +21,4 @@ pub mod skylake_sp;
 pub mod smm;
 pub mod smrr;
 pub mod speedstep;
+mod topology;

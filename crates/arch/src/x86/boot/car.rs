@@ -1,7 +1,49 @@
 //! Unified Cache-as-RAM (CAR) setup for Intel CPUs (dispatched via CPUID).
 //!
-//! Runs before any writable stack exists: internal helpers return via `jmp *%esp`,
-//! and `_car_setup` returns via `jmp *%ebp`.
+//! Replaces coreboot's four separate CAR implementations (P3, Core2,
+//! Non-Evict, P4 Netburst) with a single assembly sequence that detects
+//! the CPU variant via CPUID at runtime and dispatches accordingly.
+//!
+//! ## IMPORTANT: No stack before CAR is live
+//!
+//! This code runs BEFORE there is any writable memory.  All subroutine
+//! "calls" use `jmp` with a return address in `%esp` — never `call`/`ret`,
+//! which require a stack.  This matches coreboot's approach.
+//!
+//! Pattern:
+//! ```asm
+//!   movl $1f, %esp      // save return address
+//!   jmp  _helper         // jump to subroutine
+//! 1:                      // helper returns here via jmp *%esp
+//! ```
+//!
+//! ## Decision tree (all determined by CPUID at runtime)
+//!
+//! | Feature | P3 (Fam6 <0E) | Core2 (Fam6 0E+) | Atom/NEM | IMC cores/NEM | Enh. NEM (SKL/KBL/ADL/RPL) | Netburst (FamF) |
+//! |---|---|---|---|---|---|---|
+//! | PHYSMASK high | PAE check | leaf 0x80000008 | leaf 0x80000008 | leaf 0x80000008 | leaf 0x80000008 | PAE fallback |
+//! | INIT IPI | no | yes | yes | yes | no | yes + SIPI |
+//! | NEM MSR 0x2E0 | no | no | yes | yes | yes (+ CLOS/SF/L3) | no |
+//! | L2 MSR 0x11E | no | yes | yes | no | no | CPUID-gated |
+//! | Fill method | rep stosl | rep stosl | per-cacheline + NEM | per-cacheline + NEM | CLOS + rep stosl | rep stosl |
+//! | check_mtrr | no | no | yes | yes | clean-reset check | no |
+//!
+//! "IMC cores" are the Nehalem, Westmere, Sandy Bridge and Ivy Bridge
+//! models with an integrated memory controller. coreboot runs
+//! `car/non-evict` for them (model_2065x, model_206ax) without
+//! `CPU_HAS_L2_ENABLE_MSR`: they have no `BBL_CR_CTL3`.
+//!
+//! ## How this integrates
+//!
+//! The entry asm (`_start32bit`) invokes CAR setup via:
+//! ```asm
+//!   lea 1f, %ebp          // continuation address
+//!   jmp _car_setup
+//! 1:                       // returns here, CAR + stack live
+//! ```
+//!
+//! Postcar never sets up CAR (it only tears it down); only the reset path
+//! references this block, so later stages drop it.
 core::arch::global_asm!(
     ".section .text.asm._car_setup, \"ax\"",
     ".code32",
@@ -35,16 +77,11 @@ core::arch::global_asm!(
     // the L2 enable MSR): Nehalem 0x1A/0x1E/0x1F/0x2E, Westmere
     // 0x25/0x2C/0x2F, Sandy Bridge 0x2A/0x2D, Ivy Bridge 0x3A/0x3E.
     crate::__x86_imc_nem_model_branch!("%eax", "_car_nem_imc"),
-    // SKL/KBL client models require enhanced NEM, not legacy L2 CAR.
-    // The enhanced entry additionally validates vendor, family and stepping.
-    "cmpl $0x4e, %eax",
-    "je _car_enhanced_nem",
-    "cmpl $0x5e, %eax",
-    "je _car_enhanced_nem",
-    "cmpl $0x8e, %eax",
-    "je _car_enhanced_nem",
-    "cmpl $0x9e, %eax",
-    "je _car_enhanced_nem",
+    // SKL/KBL/ADL/RPL/BTL client models require enhanced NEM, not legacy L2 CAR.
+    // The enhanced entry additionally validates vendor, family, and (for
+    // SKL/KBL) stepping.
+    crate::__x86_skl_enem_model_branch!("%eax", "_car_enhanced_nem"),
+    crate::__x86_adl_enem_model_branch!("%eax", "_car_enhanced_nem"),
     // Core/Core2 (coreboot's socket_m car/core2): model >= 0x0E
     "cmpl $0x0E, %eax",
     "jge _car_core2",

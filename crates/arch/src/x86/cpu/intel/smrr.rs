@@ -4,19 +4,26 @@
 //! driver through [`SmmCpu`](super::smm::SmmCpu); this module only knows the
 //! two architectural layouts and how to test whether they are usable.
 
+use super::topology::is_ht_sibling;
 use crate::x86::cpu::msr::{MTRR_CAP, Msr, MsrAccess, MtrrCap, NativeMsr};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
 register_bitfields![u32,
-    CPUID_1_EDX [MTRR OFFSET(12) NUMBITS(1) []]
+    /// CPUID leaf 0x1 EDX feature flags (32-bit).
+    CPUID_1_EDX [
+        MTRR OFFSET(12) NUMBITS(1) []
+    ]
 ];
 register_bitfields![u64,
+    /// `IA32_SMRR_PHYSBASE`, MSR 0x1f2 / 0x0a0 (64-bit).
     SMRR_BASE [
         MEMORY_TYPE OFFSET(0) NUMBITS(8) [],
         ADDRESS OFFSET(12) NUMBITS(20) []
     ],
+    /// `IA32_SMRR_PHYSMASK`, MSR 0x1f3 / 0x0a1 (64-bit).
     SMRR_MASK [
+        LOCK OFFSET(10) NUMBITS(1) [],
         VALID OFFSET(11) NUMBITS(1) [],
         ADDRESS OFFSET(12) NUMBITS(20) []
     ]
@@ -131,11 +138,24 @@ impl SmrrPair {
         };
         // SAFETY: the caller established that this pair is usable.
         let cpu = unsafe { NativeMsr::new() };
+        let lock_supported =
+            self == Self::Architectural && cpu.reg(MTRR_CAP).is_set(MtrrCap::SMRR_LOCK);
+        // SMRR MSRs are core-scoped: when hardware supports locking, only the
+        // primary thread programs and locks them so the HT sibling does not #GP
+        // (matching coreboot `common/block/cpu/smmrelocate.c`).
+        if lock_supported && is_ht_sibling() {
+            return Ok(());
+        }
+        let mask = if lock_supported {
+            range.mask | SMRR_MASK::LOCK::SET.value
+        } else {
+            range.mask
+        };
         let base_reg = cpu.reg(Msr::<SMRR_BASE::Register>::new(base_msr));
         let mask_reg = cpu.reg(Msr::<SMRR_MASK::Register>::new(mask_msr));
         base_reg.set(base);
-        mask_reg.set(range.mask);
-        if base_reg.get() != base || mask_reg.get() != range.mask {
+        mask_reg.set(mask);
+        if base_reg.get() != base || mask_reg.get() != mask {
             return Err(SmrrError::VerificationFailed);
         }
         Ok(())

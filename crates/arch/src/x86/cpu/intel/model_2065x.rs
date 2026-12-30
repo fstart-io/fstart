@@ -141,18 +141,6 @@ fn thermal_target(platform_info: u64, current: u64, tcc_offset: u8) -> Option<u6
     Some(value.get())
 }
 
-/// coreboot `intel_ht_sibling()`: a non-zero SMT-thread bit in the APIC ID.
-fn is_ht_sibling() -> bool {
-    let (_, ebx, _, edx) = crate::x86::cpuid(1);
-    if edx & (1 << 28) == 0 {
-        return false;
-    }
-    let apic_id = ebx >> 24;
-    let (_, threads, _, _) = crate::x86::cpuid_count(0xb, 0);
-    let threads_per_core = (threads & 0xffff).max(1);
-    apic_id & (threads_per_core.next_power_of_two() - 1) != 0
-}
-
 impl Model2065xCpuDriver {
     /// coreboot `mca_clear_status()`.
     fn clear_machine_check_banks(cpu: &NativeMsr) {
@@ -166,7 +154,7 @@ impl Model2065xCpuDriver {
     /// coreboot `set_aesni_lock()`: once per core, if AES-NI exists.
     fn lock_aesni(cpu: &NativeMsr) {
         let (_, _, ecx, _) = crate::x86::cpuid(1);
-        if ecx & (1 << 25) == 0 || is_ht_sibling() {
+        if ecx & (1 << 25) == 0 || super::topology::is_ht_sibling() {
             return;
         }
         let config = cpu.reg(FEATURE_CONFIG);

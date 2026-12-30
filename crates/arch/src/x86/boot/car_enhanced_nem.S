@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /*
- * Skylake/Kaby Lake client enhanced NEM, adapted from coreboot
- * src/soc/intel/common/block/cpu/car/cache_as_ram.S.
+ * Skylake/Kaby Lake/Alder Lake/Raptor Lake/Bartlett Lake client enhanced NEM.
  *
  * Enter in flat 32-bit protected mode, with interrupts disabled and the BSP
  * owning reset/ACM state. EBP is the outer continuation. No stack, calls or
  * spills are permitted until _car_enhanced_ready. Existing Core2/Atom helpers
  * below use ESP only as a register holding a JMP return address.
+ *
+ * Orthogonal feature flags carried in %mm2 (%mm0/%mm1 hold TSC):
+ *   bit 0 (0x1): ENEM_EFFECTIVE_WAY_SIZE — floor way_size to power of two
+ *   bit 1 (0x2): ENEM_SF_MASKS           — program IA32_CR_SF_QOS_MASK_1 and _2
+ *   bit 2 (0x4): ENEM_L3_PROTECTED_WAYS  — program IA32_L3_PROTECTED_WAYS (0xc85)
+ *   bit 3 (0x8): ENEM_COS_MSB            — CLOS selector lives in EDX (not EAX)
  *
  * The target linker must provide a naturally aligned, power-of-two CAR region
  * (>=4 KiB, below 4 GiB) and a stack top inside it. This implementation rejects
@@ -33,6 +38,9 @@ _car_enhanced_nem:
     movl %eax, %edx
     andl $0x0fff0ff0, %eax
     andl $15, %edx
+    /* Classify into %mm2 feature flags (0 = SKL/KBL, 0xf = ADL/RPL/BTL). */
+    xorl %ecx, %ecx
+    movd %ecx, %mm2
     cmpl $0x406e0, %eax
     je _car_enhanced_skl_mobile
     cmpl $0x506e0, %eax
@@ -40,7 +48,26 @@ _car_enhanced_nem:
     cmpl $0x806e0, %eax
     je _car_enhanced_kbl
     cmpl $0x906e0, %eax
-    jne _car_enhanced_fail
+    je _car_enhanced_kbl
+    cmpl $0x90670, %eax
+    je _car_enhanced_adl_match
+    cmpl $0x906a0, %eax
+    je _car_enhanced_adl_match
+    cmpl $0xb0670, %eax
+    je _car_enhanced_adl_match
+    cmpl $0xb06a0, %eax
+    je _car_enhanced_adl_match
+    cmpl $0xb06e0, %eax
+    je _car_enhanced_adl_match
+    cmpl $0xb06f0, %eax
+    je _car_enhanced_adl_match
+    cmpl $0xd0670, %eax
+    je _car_enhanced_adl_match
+    jmp _car_enhanced_fail
+_car_enhanced_adl_match:
+    movl $0x0f, %ecx
+    movd %ecx, %mm2
+    jmp _car_enhanced_geometry
 _car_enhanced_kbl:
     cmpl $9, %edx
     je _car_enhanced_geometry
@@ -225,10 +252,20 @@ _car_enhanced_find_llc:
     incl %ebx
     cmpl $32, %ebx
     ja _car_enhanced_fail
-    movl %eax, %ecx
+    /* Preserve total_ways in EDI and raw way_size in ESI. */
+    movl %ebx, %edi
+    movl %eax, %esi
+    movd %mm2, %eax
+    testl $0x1, %eax
+    jz _car_enhanced_calc_ways
+    /* ENEM_EFFECTIVE_WAY_SIZE: largest power-of-two <= way_size. */
+    bsrl %esi, %ecx
+    movl $1, %esi
+    shll %cl, %esi
+_car_enhanced_calc_ways:
     movl $_car_size, %eax
     xorl %edx, %edx
-    divl %ecx
+    divl %esi
     testl %edx, %edx
     jz _car_enhanced_data_ways
     incl %eax
@@ -236,13 +273,55 @@ _car_enhanced_data_ways:
     testl %eax, %eax
     jz _car_enhanced_fail
     /* Keep at least one non-data way for subsequent allocations. */
-    cmpl %ebx, %eax
+    cmpl %edi, %eax
     jae _car_enhanced_fail
     movl %eax, %ecx
     movl $1, %esi
     shll %cl, %esi
     decl %esi                 /* Data mask; data_ways is at most 31. */
-    movl %ebx, %ecx
+
+    /* ENEM_SF_MASKS (bit 1): SF masks (0x1892/0x1891). */
+    movd %mm2, %eax
+    testl $0x2, %eax
+    jz _car_enhanced_check_l3_prot
+    /* IA32_CR_SF_QOS_MASK_2 (0x1892) = data_mask (1 way per bit). */
+    movl %esi, %eax
+    xorl %edx, %edx
+    movl $0x1892, %ecx
+    wrmsr
+    /* IA32_SF_QOS_INFO (0xc87) bits [5:0] = SFWayCnt. */
+    movl $0xc87, %ecx
+    rdmsr
+    andl $0x3f, %eax
+    jz _car_enhanced_fail
+    cmpl $32, %eax
+    ja _car_enhanced_fail
+    movl %eax, %ecx
+    movl $-1, %eax
+    cmpl $32, %ecx
+    je _car_enhanced_sf1
+    movl $1, %eax
+    shll %cl, %eax
+    decl %eax
+_car_enhanced_sf1:
+    cmpl %esi, %eax
+    jbe _car_enhanced_fail
+    subl %esi, %eax
+    xorl %edx, %edx
+    movl $0x1891, %ecx
+    wrmsr
+_car_enhanced_check_l3_prot:
+    /* ENEM_L3_PROTECTED_WAYS (bit 2): IA32_L3_PROTECTED_WAYS (0xc85). */
+    movd %mm2, %eax
+    testl $0x4, %eax
+    jz _car_enhanced_l3_masks
+    movl %esi, %eax
+    xorl %edx, %edx
+    movl $0xc85, %ecx
+    wrmsr
+
+_car_enhanced_l3_masks:
+    movl %edi, %ecx
     movl $-1, %eax
     cmpl $32, %ecx
     je _car_enhanced_masks
@@ -257,14 +336,33 @@ _car_enhanced_masks:
     movl %esi, %eax
     movl $0xc92, %ecx
     wrmsr
-    movl $2, %eax             /* SKL/KBL CLOS is in the LOW dword. */
+
+    /* ENEM_COS_MSB (bit 3): CLOS selector lives in EDX instead of EAX. */
+    movd %mm2, %ebx
+    xorl %eax, %eax
+    xorl %edx, %edx
+    testl $0x8, %ebx
+    jz _car_enhanced_cos2_skl
+    movl $2, %edx
+    jmp _car_enhanced_cos2_wr
+_car_enhanced_cos2_skl:
+    movl $2, %eax
+_car_enhanced_cos2_wr:
     movl $0xc8f, %ecx
     wrmsr
     movl $_car_enhanced_filled, %esp
     jmp _car_fill_stosl
 _car_enhanced_filled:
-    movl $1, %eax
+    movd %mm2, %ebx
+    xorl %eax, %eax
     xorl %edx, %edx
+    testl $0x8, %ebx
+    jz _car_enhanced_cos1_skl
+    movl $1, %edx
+    jmp _car_enhanced_cos1_wr
+_car_enhanced_cos1_skl:
+    movl $1, %eax
+_car_enhanced_cos1_wr:
     movl $0xc8f, %ecx
     wrmsr
     movl $0x2e0, %ecx
