@@ -222,7 +222,7 @@ impl Bundle {
             .into_owned())
     }
 
-    fn intel_layout(&self) -> Result<fstart_core::IntelIfdFlashLayout, String> {
+    pub(crate) fn intel_layout(&self) -> Result<fstart_core::IntelIfdFlashLayout, String> {
         match self
             .manifest
             .plan

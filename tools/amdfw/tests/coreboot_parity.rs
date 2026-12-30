@@ -160,6 +160,7 @@ fn amdfwtool_parity() {
             .arg("--bios-bin-uncomp")
             .args(c_flags));
         run(Command::new(env!("CARGO_BIN_EXE_fstart-amdfw"))
+            .arg("pack")
             .arg("--config")
             .arg(&config_path)
             .arg("--source-root")
@@ -211,7 +212,8 @@ fn apcb_edit_parity() {
             .args(["--board_id_gpio1", "90", "1", "0"])
             .args(["--board_id_gpio2", "86", "3", "0"])
             .args(["--board_id_gpio3", "69", "1", "0"]));
-        run(Command::new(env!("CARGO_BIN_EXE_fstart-apcb"))
+        run(Command::new(env!("CARGO_BIN_EXE_fstart-amdfw"))
+            .args(["apcb", "inject"])
             .arg("--template")
             .arg(&template)
             .arg("--output")

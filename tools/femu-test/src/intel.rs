@@ -4,7 +4,6 @@ use crate::{
     distribution::{Image, Input, run},
     runner::{Boot, Case, FlashPolicy::*, require},
 };
-use fstart_core::{FlashLayout, board::mutable_prefix_size};
 use std::{
     fs,
     ops::Range,
@@ -72,39 +71,14 @@ impl Case<'_> {
     // Only the named prefix of the BIOS region may change. In particular,
     // the X220 SeaBIOS boot must not touch the adjacent variable store.
     fn with_ifd(&self, image: &Image, names: &[&str]) -> Result<(PathBuf, Range<usize>)> {
-        let ffs = image.plan.ffs_assembly()?;
-        let FlashLayout::IntelIfd(layout) =
-            ffs.flash.as_ref().ok_or("missing flash layout")?.decode()?
-        else {
-            return Err("expected descriptor-mode flash".into());
-        };
-        let bios = layout.bios_region().ok_or("missing BIOS region")?;
-        let regions = ffs
-            .build
-            .mutable_regions
-            .get(..names.len())
-            .ok_or("missing mutable regions")?;
-        if !regions
-            .iter()
-            .map(|r| r.name.as_str())
-            .eq(names.iter().copied())
-        {
-            return Err(format!("expected BIOS prefix {names:?}").into());
-        }
-        let size = mutable_prefix_size(regions, bios.offset)?;
-        if size > bios.size {
-            return Err("mutable prefix exceeds BIOS region".into());
-        }
+        let prefix = image.plan.mutable_flash_prefix(names)?;
         let rom = self.work.join("descriptor.rom");
         run(self
             .command(&self.dist.options.femu_dir.join("examples/with-ifd"))?
             .arg(&image.path)
-            .arg(format!("{:x}", bios.offset))
+            .arg(format!("{:x}", prefix.start))
             .stdout(fs::File::create(&rom)?))?;
-        Ok((
-            rom,
-            usize::try_from(bios.offset)?..usize::try_from(bios.offset + size)?,
-        ))
+        Ok((rom, prefix))
     }
 }
 

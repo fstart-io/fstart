@@ -29,9 +29,7 @@ use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 /// Phoenix and Hawk Point boot through image slots, which their PSP ID
 /// selects: the EFS of their flash has no BIOS directory.
 #[cfg(any(feature = "media", feature = "host"))]
-const IMAGE_SLOTS: ImageSlots = ImageSlots {
-    psp_id: 0xbc0d_0400,
-};
+const IMAGE_SLOTS: ImageSlots = fstart_amdfw_format::Soc::PHOENIX_SLOTS;
 
 #[cfg(any(feature = "smm", all(feature = "bundle", target_os = "none")))]
 const PSP_FLAGS: fstart_driver_amd::psp::Flags = fstart_driver_amd::psp::Flags::Kept;
@@ -279,9 +277,7 @@ impl crate::flow::Soc for Phoenix {
         let media = unsafe {
             crate::media::Booted::through(
                 Region::new(lower, ROM2.size),
-                fstart_amdfw_format::Profile::for_source(
-                    fstart_amdfw_format::BiosSource::ImageSlots(IMAGE_SLOTS),
-                ),
+                fstart_amdfw_format::Soc::Phoenix.profile(),
                 IMAGE_SLOTS,
             )
         };

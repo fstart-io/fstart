@@ -98,7 +98,10 @@ pub fn start<B: Board>() -> Cpu<B> {
 /// The RS SoC of CPUID `signature` and the package type, for a board that
 /// carries one: Genoa is SP5 (4), Siena SP6 (8).
 fn rs<B: Board>(signature: u32, package: u8) -> Option<SocId> {
-    if !B::SOCS.iter().any(|soc| soc.rs()) {
+    if !B::SOCS
+        .iter()
+        .any(|&soc| matches!(soc, SocId::Genoa | SocId::Siena))
+    {
         return None;
     }
     let cpu = fstart_arch::x86::mp::CpuIdentity {

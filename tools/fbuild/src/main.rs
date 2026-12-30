@@ -97,6 +97,17 @@ enum Command {
         #[command(flatten)]
         secure_boot: fbuild::payload::SecureBootArgs,
     },
+    /// CI/emulation only: synthesize an inert donor or Intel flash image from a bundle's plan.
+    #[command(hide = true)]
+    SyntheticDonor {
+        #[arg(long)]
+        bundle: std::path::PathBuf,
+        #[arg(long)]
+        out: std::path::PathBuf,
+        /// Also wrap the synthesized image in a vendor-style update ZIP.
+        #[arg(long)]
+        zip: Option<std::path::PathBuf>,
+    },
     /// Build the browser firmware assembler (WASM) and serve it locally, or
     /// run `fbuild web build` to emit the static site and optional Node bindings.
     #[command(args_conflicts_with_subcommands = true)]
@@ -549,6 +560,18 @@ fn main() {
                 &settings,
             )
         }),
+        Command::SyntheticDonor { bundle, out, zip } => (|| -> Result<(), String> {
+            let bytes = std::fs::read(&bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
+            let bundle = fstart_image_build::bundle::Bundle::decode(&bytes)?;
+            let donor = bundle.synthesize_donor()?;
+            std::fs::write(&out, &donor).map_err(|e| format!("{}: {e}", out.display()))?;
+            if let Some(zip_out) = zip {
+                let archive = fstart_image_build::synthetic::wrap_update_zip(&donor)?;
+                std::fs::write(&zip_out, archive)
+                    .map_err(|e| format!("{}: {e}", zip_out.display()))?;
+            }
+            Ok(())
+        })(),
         Command::Web {
             action:
                 Some(WebAction::Build {

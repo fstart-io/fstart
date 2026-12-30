@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use clap::Parser;
-use fstart_image_build::amd::{self, Blob, FlashRegion, Key, SingleLevelImage};
+use fstart_amdfw_format::Soc;
+use fstart_image_build::amd::{self, Blob, FlashRegion, Key, SingleLevelImage, apcb};
 use std::path::PathBuf;
 
-/// AMD firmware inspection/validation and Picasso partition assembly.
-/// The original packing options remain accepted without a subcommand.
+/// AMD firmware inspection, validation, APCB tooling, and Picasso partition assembly.
 #[derive(Parser)]
 struct Args {
     #[command(subcommand)]
     command: Command,
 }
+
 #[derive(clap::Subcommand)]
 enum Command {
     /// Assemble a Picasso partition fragment (not a whole-chip image).
@@ -18,56 +19,65 @@ enum Command {
     Inspect(ImageArgs),
     /// Validate reachable dependencies; optionally check a retained prefix.
     Validate(ImageArgs),
-    /// Inspect an APCB v2 or v3 binary (header, groups, entries, tokens).
-    Apcb(ApcbArgs),
+    /// Inspect or modify APCB v2/v3 binaries.
+    #[command(subcommand)]
+    Apcb(ApcbCommand),
 }
+
+#[derive(clap::Subcommand)]
+enum ApcbCommand {
+    /// Inspect an APCB v2 or v3 binary (header, groups, entries, tokens).
+    Inspect(ApcbInspectArgs),
+    /// Inject Picasso APCB v2 RAM-ID wiring and per-channel DDR4 SPDs.
+    Inject(ApcbInjectArgs),
+}
+
 #[derive(clap::Args)]
-struct ApcbArgs {
+struct ApcbInspectArgs {
     file: PathBuf,
     /// Print every v3 token (ID, name, value) in addition to entry summaries.
     #[arg(long)]
     tokens: bool,
 }
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum Platform {
-    Picasso,
-    Zeppelin,
-    Naples,
-    Rome,
-    Milan,
-    Siena,
-    Genoa,
-    Phoenix,
+
+#[derive(clap::Args)]
+struct ApcbInjectArgs {
+    #[arg(long)]
+    template: PathBuf,
+    #[arg(long)]
+    output: PathBuf,
+    /// Four NUMBER:MUX:BANK_CONTROL triples in bit order; decimal or 0x hex.
+    #[arg(long, required = true, value_parser = gpio)]
+    gpio: Vec<[u8; 3]>,
+    #[arg(long)]
+    spd_0_0: Option<PathBuf>,
+    #[arg(long)]
+    spd_0_1: Option<PathBuf>,
+    #[arg(long)]
+    spd_1_0: Option<PathBuf>,
+    #[arg(long)]
+    spd_1_1: Option<PathBuf>,
+    #[arg(long)]
+    hex: bool,
+    #[arg(long)]
+    strip_manufacturer: bool,
 }
-impl Platform {
-    /// Where the SoC's PSP finds the BIOS directory.
-    fn bios(self) -> fstart_amdfw_format::BiosSource {
-        use fstart_amdfw_format::{ImageSlots, efs::BiosDirectorySlot as Slot};
-        match self {
-            Self::Picasso => Slot::Family17hModel10.into(),
-            Self::Zeppelin | Self::Naples => Slot::Family17hModel00.into(),
-            Self::Rome => Slot::Family17hModel30.into(),
-            Self::Milan | Self::Siena | Self::Genoa => Slot::Family19h.into(),
-            Self::Phoenix => ImageSlots {
-                psp_id: 0xbc0d_0400,
-            }
-            .into(),
-        }
-    }
-    fn profile(self) -> fstart_amdfw_format::Profile {
-        use fstart_amdfw_format::Profile;
-        match self {
-            Self::Siena => Profile::SIENA,
-            Self::Genoa => Profile::GENOA,
-            _ => Profile::for_source(self.bios()),
-        }
-    }
+
+fn parse_soc(value: &str) -> Result<Soc, String> {
+    Soc::from_name(value).ok_or_else(|| {
+        let names: Vec<_> = Soc::ALL.iter().map(|s| s.name()).collect();
+        format!(
+            "unknown SoC {value:?}; expected one of: {}",
+            names.join(", ")
+        )
+    })
 }
+
 #[derive(clap::Args)]
 struct ImageArgs {
     image: PathBuf,
-    #[arg(long, value_enum)]
-    profile: Platform,
+    #[arg(long, value_parser = parse_soc)]
+    profile: Soc,
     /// Start of the selected image in a multi-image ROM.
     #[arg(long, default_value = "0", value_parser = hex32)]
     image_origin: u32,
@@ -95,7 +105,7 @@ struct ImageArgs {
 
 /// Output is a partition fragment, not a full-chip image. Signed AMD
 /// firmware is never modified or re-signed.
-#[derive(Parser)]
+#[derive(clap::Args)]
 struct PackArgs {
     #[arg(long)]
     config: PathBuf,
@@ -153,16 +163,33 @@ struct PackArgs {
     #[arg(long, requires = "psp_nv_offset", value_parser = hex32)]
     psp_nv_size: Option<u32>,
 }
+
 fn hex64(value: &str) -> Result<u64, String> {
     let (digits, radix) = value.strip_prefix("0x").map_or((value, 10), |s| (s, 16));
     u64::from_str_radix(digits, radix).map_err(|e| e.to_string())
 }
+
 fn hex32(value: &str) -> Result<u32, String> {
     u32::try_from(hex64(value)?).map_err(|_| "number exceeds u32".into())
 }
+
+fn gpio(value: &str) -> amd::Result<[u8; 3]> {
+    let bytes: Vec<_> = value
+        .split(':')
+        .map(|s| {
+            let (s, base) = s.strip_prefix("0x").map_or((s, 10), |s| (s, 16));
+            u8::from_str_radix(s, base).map_err(|e| e.to_string())
+        })
+        .collect::<amd::Result<_>>()?;
+    bytes
+        .try_into()
+        .map_err(|_| "expected NUMBER:MUX:BANK_CONTROL".into())
+}
+
 fn read(path: &PathBuf) -> amd::Result<Vec<u8>> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
+
 fn pack(a: PackArgs) -> amd::Result<()> {
     let text = std::fs::read_to_string(&a.config).map_err(|e| e.to_string())?;
     let files = amd::config::parse(
@@ -252,6 +279,7 @@ fn pack(a: PackArgs) -> amd::Result<()> {
     );
     Ok(())
 }
+
 fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
     use fstart_amdfw_format::{
         BiosSource, Flash,
@@ -265,7 +293,7 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
         .filter(|&n| n > 0)
         .ok_or("image origin out of range")?;
     let mut profile = a.profile.profile();
-    let mut source = a.profile.bios();
+    let mut source = a.profile.bios_source();
     if let Some(id) = a.psp_id {
         profile.psp_id = Some(id);
         if let BiosSource::ImageSlots(slots) = &mut source {
@@ -354,21 +382,8 @@ fn inspect(a: ImageArgs, validate: bool) -> amd::Result<()> {
     }
     Ok(())
 }
-fn arguments(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Command, clap::Error> {
-    let args: Vec<_> = args.into_iter().collect();
-    // Preserve the original flag-only packing invocation without making
-    // required pack fields part of the inspection/validation parser.
-    if args
-        .get(1)
-        .and_then(|a| a.to_str())
-        .is_some_and(|a| a.starts_with('-') && !matches!(a, "--help" | "-h" | "--version"))
-    {
-        PackArgs::try_parse_from(args).map(|a| Command::Pack(Box::new(a)))
-    } else {
-        Args::try_parse_from(args).map(|a| a.command)
-    }
-}
-fn inspect_apcb(a: ApcbArgs) -> amd::Result<()> {
+
+fn inspect_apcb(a: ApcbInspectArgs) -> amd::Result<()> {
     use fstart_amdfw_format::apcb::{self, names, token, v2};
     let bytes = std::fs::read(&a.file).map_err(|e| format!("{}: {e}", a.file.display()))?;
     let ver = apcb::version(&bytes).map_err(|e| format!("APCB header: {e:?}"))?;
@@ -437,84 +452,114 @@ fn inspect_apcb(a: ApcbArgs) -> amd::Result<()> {
     .map_err(|e| format!("APCB walk: {e:?}"))?;
     Ok(())
 }
+
+fn inject_apcb(a: ApcbInjectArgs) -> amd::Result<()> {
+    let gpio = a
+        .gpio
+        .try_into()
+        .map_err(|_| "exactly four --gpio triples are required")?;
+    let template = std::fs::read(a.template).map_err(|e| e.to_string())?;
+    let mut spds = [[None; 2]; 2];
+    for (i, path) in [a.spd_0_0, a.spd_0_1, a.spd_1_0, a.spd_1_1]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(path) = path {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            spds[i / 2][i % 2] = Some(if a.hex {
+                apcb::parse_spd_hex(std::str::from_utf8(&bytes).map_err(|e| e.to_string())?)?
+            } else {
+                bytes
+                    .try_into()
+                    .map_err(|_| "binary SPD must be 512 bytes")?
+            });
+        }
+    }
+    let borrowed = spds
+        .each_ref()
+        .map(|row| row.each_ref().map(Option::as_ref));
+    let output = apcb::inject(&template, gpio, borrowed, a.strip_manufacturer)?;
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(a.output)
+        .map_err(|e| e.to_string())?
+        .write_all(&output)
+        .map_err(|e| e.to_string())
+}
+
 fn run(a: Command) -> amd::Result<()> {
     match a {
         Command::Inspect(a) => inspect(a, false),
         Command::Validate(a) => inspect(a, true),
         Command::Pack(a) => pack(*a),
-        Command::Apcb(a) => inspect_apcb(a),
+        Command::Apcb(ApcbCommand::Inspect(a)) => inspect_apcb(a),
+        Command::Apcb(ApcbCommand::Inject(a)) => inject_apcb(a),
     }
 }
+
 fn main() {
-    let command = arguments(std::env::args_os()).unwrap_or_else(|e| e.exit());
-    if let Err(error) = run(command) {
+    if let Err(error) = run(Args::parse().command) {
         eprintln!("amdfw: {error}");
         std::process::exit(1);
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn inspection_does_not_require_pack_inputs() {
-        let command =
-            arguments(["amdfw", "inspect", "vendor.rom", "--profile", "milan"].map(Into::into))
+    fn inspection_parses_soc_profiles_including_turin() {
+        for (name, expected) in [
+            ("siena", fstart_amdfw_format::Profile::SIENA),
+            ("genoa", fstart_amdfw_format::Profile::GENOA),
+            ("turin", fstart_amdfw_format::Profile::TURIN),
+        ] {
+            let args = Args::try_parse_from(["amdfw", "inspect", "vendor.rom", "--profile", name])
                 .unwrap();
-        assert!(matches!(command, Command::Inspect(_)));
-    }
-    #[test]
-    fn siena_inspection_does_not_inherit_milan_selection() {
-        let Command::Inspect(args) =
-            arguments(["amdfw", "inspect", "vendor.rom", "--profile", "siena"].map(Into::into))
-                .unwrap()
-        else {
-            panic!("not an inspection command")
-        };
-        let profile = args.profile.profile();
-        assert_eq!(profile, fstart_amdfw_format::Profile::SIENA);
-        assert_eq!(0xffff_fffe & profile.generation_mask, 0);
-        assert_ne!(0xffff_fffe & Platform::Milan.profile().generation_mask, 0);
-        assert_eq!((profile.psp_id, profile.chip_id), (None, None));
+            let Command::Inspect(args) = args.command else {
+                panic!("not an inspection command");
+            };
+            assert_eq!(args.profile.profile(), expected);
+            assert_eq!(
+                args.profile.bios_source(),
+                fstart_amdfw_format::efs::BiosDirectorySlot::Family19h.into()
+            );
+        }
     }
 
     #[test]
-    fn genoa_inspection_uses_observed_slot_without_milan_combo_identity() {
-        let Command::Inspect(args) =
-            arguments(["amdfw", "inspect", "onyx.bin", "--profile", "genoa"].map(Into::into))
-                .unwrap()
-        else {
-            panic!("not an inspection command")
-        };
-        let profile = args.profile.profile();
-        assert_eq!(profile, fstart_amdfw_format::Profile::GENOA);
-        assert_eq!(
-            args.profile.bios(),
-            fstart_amdfw_format::efs::BiosDirectorySlot::Family19h.into()
-        );
-        assert_eq!((profile.psp_id, profile.chip_id), (None, None));
-    }
+    fn apcb_subcommands_parse() {
+        let inspect =
+            Args::try_parse_from(["amdfw", "apcb", "inspect", "board.apcb", "--tokens"]).unwrap();
+        assert!(matches!(
+            inspect.command,
+            Command::Apcb(ApcbCommand::Inspect(ApcbInspectArgs { tokens: true, .. }))
+        ));
 
-    #[test]
-    fn legacy_pack_invocation_is_preserved() {
-        let command = arguments(
-            [
-                "amdfw",
-                "--config",
-                "config",
-                "--source-root",
-                ".",
-                "--output",
-                "out",
-                "--reset-image",
-                "stage",
-                "--reset-destination",
-                "0x2000000",
-                "--partition-end",
-                "0x1000000",
-            ]
-            .map(Into::into),
-        )
+        let inject = Args::try_parse_from([
+            "amdfw",
+            "apcb",
+            "inject",
+            "--template",
+            "in.apcb",
+            "--output",
+            "out.apcb",
+            "--gpio",
+            "1:2:3",
+            "--gpio",
+            "4:5:6",
+            "--gpio",
+            "7:8:9",
+            "--gpio",
+            "10:11:12",
+        ])
         .unwrap();
-        assert!(matches!(command, Command::Pack(_)));
+        assert!(matches!(
+            inject.command,
+            Command::Apcb(ApcbCommand::Inject(_))
+        ));
     }
 }

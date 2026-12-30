@@ -829,8 +829,10 @@ impl<V: Variant> Init for Brh<V> {
 
 #[inline]
 fn booted() -> crate::media::Booted {
-    let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
-    crate::server::booted(fstart_amdfw_format::Profile::TURIN, slot)
+    crate::server::booted(
+        fstart_amdfw_format::Soc::Turin.profile(),
+        fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+    )
 }
 
 impl<V: Variant> crate::flow::Soc for Brh<V> {

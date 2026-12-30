@@ -44,6 +44,14 @@ impl Generation {
         }
     }
 
+    const fn soc(self) -> fstart_amdfw_format::Soc {
+        match self {
+            Self::Naples => fstart_amdfw_format::Soc::Naples,
+            Self::Rome => fstart_amdfw_format::Soc::Rome,
+            Self::Milan => fstart_amdfw_format::Soc::Milan,
+        }
+    }
+
     pub const fn bios_directory(self) -> BiosDirectorySlot {
         match self {
             Self::Naples => BiosDirectorySlot::Family17hModel00,
@@ -53,7 +61,7 @@ impl Generation {
     }
 
     pub const fn profile(self) -> Profile {
-        Profile::for_slot(self.bios_directory())
+        self.soc().profile()
     }
 
     pub const MAX_SOCKETS: usize = 2;

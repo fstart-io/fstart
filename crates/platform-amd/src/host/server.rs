@@ -42,15 +42,16 @@ const fn sp3(bios_directory: BiosDirectorySlot) -> Server {
 }
 
 fn server(soc: SocId) -> Result<Server, String> {
+    let bios_directory = soc
+        .bios_slot()
+        .ok_or_else(|| format!("{} is not a server SoC", soc.name()))?;
     Ok(match soc {
-        SocId::Naples => sp3(BiosDirectorySlot::Family17hModel00),
-        SocId::Rome => sp3(BiosDirectorySlot::Family17hModel30),
-        SocId::Milan => sp3(BiosDirectorySlot::Family19h),
+        SocId::Naples | SocId::Rome | SocId::Milan => sp3(bios_directory),
         SocId::Genoa => rs::<crate::genoa::Stones>(),
         SocId::Siena => rs::<crate::siena::Dense>(),
         SocId::Turin => Server {
             layout: crate::turin::PLACEMENT.layout().check(),
-            bios_directory: BiosDirectorySlot::Family19h,
+            bios_directory,
             apob: Some(crate::turin::PLACEMENT.apob),
             nvram: None,
             tseg_size: crate::turin::TSEG_SIZE.into(),
@@ -93,7 +94,7 @@ pub fn host<B: Board>() -> Result<Host, String> {
         max_cpus: B::MAX_CPUS,
         // One SMM image, which must fit the smallest TSEG.
         tseg_size: servers.iter().map(|(_, s)| s.tseg_size).min().unwrap_or(0),
-        release_only: !B::SOCS.iter().all(|soc| soc.sp3()),
+        release_only: !B::SOCS.iter().all(|&soc| crate::board::is_sp3(soc)),
         i2c_input: false,
         // In each half, if every SoC has one.
         option_store: store

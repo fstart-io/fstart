@@ -753,7 +753,6 @@ name = "femu-test"
 version = "0.1.0"
 dependencies = [
  "clap",
- "fstart-core",
  "fstart-image-build",
  "tempfile",
  "tock-registers 0.11.0",
