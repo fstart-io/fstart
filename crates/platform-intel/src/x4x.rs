@@ -60,6 +60,7 @@ impl<C: LegacyCpu> crate::IntelPlatform for X4xIch10<C> {
     const MICROCODE_SIGNATURES: &'static [&'static str] = C::MICROCODE_SIGNATURES;
     const FIT: bool = false;
     const RETAINING_WARM_RESET: bool = false;
+    const MICROCODE_PLATFORMS: fstart_core::intel_microcode::PlatformFlags = C::MICROCODE_PLATFORMS;
 }
 
 impl crate::IntelPlatformConfig for X4xPlatform<IntelIch10Config> {

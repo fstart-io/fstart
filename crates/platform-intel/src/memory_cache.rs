@@ -326,9 +326,6 @@ impl FlashRegion for MappedRead {
     }
 }
 
-pub const BANK_SIZE: u32 = 0x10000;
-pub const EXTENT_SIZE: u32 = 2 * BANK_SIZE;
-
 #[cfg(feature = "bundle")]
 pub(crate) fn runtime_key<B: crate::IntelBoard>(
     chipset: &crate::ChipsetOf<B>,
@@ -448,8 +445,9 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     store: &fstart_store::Store,
 ) -> Result<(), ServiceError> {
     use fstart_driver_intel::southbridge::spi::FlashExtent;
+    let size = B::FACTS.memory_cache_size();
     if !fstart_stage::ffs::mounted()
-        .is_some_and(|ffs| ffs.has_raw_region("mrc-cache", 0, EXTENT_SIZE, 0xff))
+        .is_some_and(|ffs| ffs.has_raw_region("mrc-cache", 0, size, 0xff))
     {
         return Err(ServiceError::InvalidParam);
     }
@@ -479,11 +477,11 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     let mut flash = unsafe {
         crate::mutable_flash::<B>(FlashExtent {
             offset: bios_offset,
-            size: EXTENT_SIZE,
+            size,
             chip_size: B::FACTS.flash_size,
         })?
     };
-    let journal = Journal::new(BANK_SIZE, EXTENT_SIZE)?;
+    let journal = Journal::new(B::FACTS.mutable_block(), size)?;
     let changed = journal.save(&mut flash, &record, BootPath::Normal)?;
     fstart_log::info!(
         "memory cache: {}",

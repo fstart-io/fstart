@@ -287,7 +287,7 @@ impl<B: IntelBoard> Machine<B> {
     }
 
     fn dram_init(&mut self) -> Result<Training, ServiceError> {
-        use crate::memory_cache::{BANK_SIZE, EXTENT_SIZE, Journal, MappedRead, TrainingBuffers};
+        use crate::memory_cache::{Journal, MappedRead, TrainingBuffers};
         if !B::FACTS.memory_cache {
             return self.train_uncached().map(|()| None);
         }
@@ -301,13 +301,14 @@ impl<B: IntelBoard> Machine<B> {
         let TrainingBuffers { cached, capture } =
             (take.and_then(|take| take())).ok_or(ServiceError::NotSupported)?;
         let key = crate::memory_cache::runtime_key::<B>(&self.chipset, self.geometry)?;
+        let cache_size = B::FACTS.memory_cache_size();
         let (firmware_base, firmware_size) = self.geometry.firmware()?;
-        if firmware_size < EXTENT_SIZE as usize + 4096 {
+        if firmware_size < cache_size as usize + 4096 {
             return Err(ServiceError::InvalidParam);
         }
         // The extent comes from linked board policy, not an unverified directory.
-        let mut flash = unsafe { MappedRead::new(firmware_base as usize, EXTENT_SIZE as usize) };
-        let cached = Journal::new(BANK_SIZE, EXTENT_SIZE)?
+        let mut flash = unsafe { MappedRead::new(firmware_base as usize, cache_size as usize) };
+        let cached = Journal::new(B::FACTS.mutable_block(), cache_size)?
             .load(&mut flash, cached)?
             .map(|(_, record)| record)
             .filter(|record| record.key == key);

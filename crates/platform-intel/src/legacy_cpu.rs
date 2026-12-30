@@ -5,6 +5,9 @@ pub trait LegacyCpu: 'static {
     const CAR_BASE: u64;
     const CAR_SIZE: u64;
     const MICROCODE_SIGNATURES: &'static [&'static str];
+    /// See [`crate::IntelPlatform::MICROCODE_PLATFORMS`].
+    const MICROCODE_PLATFORMS: fstart_core::intel_microcode::PlatformFlags =
+        fstart_core::intel_microcode::PlatformFlags::ALL;
 
     #[cfg(feature = "bundle")]
     type Driver: fstart_arch::x86::mp::CpuDriver + fstart_arch::x86::cpu::intel::smm::SmmCpu;
@@ -113,6 +116,12 @@ impl<const BASE: u64, const SIZE: u64> LegacyCpu for Lga775<BASE, SIZE> {
     const CAR_SIZE: u64 = SIZE;
     const MICROCODE_SIGNATURES: &'static [&'static str] =
         SocketP::<BASE, SIZE>::MICROCODE_SIGNATURES;
+    /// Dual core and quad core desktop CPUs (`IA32_PLATFORM_ID` 0 and 4).
+    const MICROCODE_PLATFORMS: fstart_core::intel_microcode::PlatformFlags =
+        fstart_core::intel_microcode::PlatformFlags::of([
+            fstart_core::intel_microcode::PlatformId::Id0,
+            fstart_core::intel_microcode::PlatformId::Id4,
+        ]);
 
     #[cfg(feature = "bundle")]
     type Driver = socket_p::Cpu;

@@ -814,10 +814,19 @@ fn intel_microcode(
         board_dir,
         "Intel microcode",
     )?;
-    if let Some(error) = fstart_core::intel_microcode::records(&blob).find_map(Result::err) {
-        return Err(format!("invalid Intel microcode: {error:?}"));
-    }
-    Ok(blob)
+    fstart_core::intel_microcode::records(&blob)
+        .filter(|record| {
+            record
+                .as_ref()
+                .map_or(true, |record| record.is_for_platforms(config.platforms))
+        })
+        .try_fold(Vec::new(), |mut kept, record| {
+            kept.extend_from_slice(record?.bytes());
+            Ok(kept)
+        })
+        .map_err(|error: fstart_core::intel_microcode::Error| {
+            format!("invalid Intel microcode: {error:?}")
+        })
 }
 
 fn assemble_microcode(

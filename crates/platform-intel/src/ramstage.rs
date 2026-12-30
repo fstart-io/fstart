@@ -1084,7 +1084,7 @@ fn open_variable_storage<B: IntelBoard>(
     >,
 > {
     use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
-    let size = crate::facts::VARSTORE_SIZE;
+    let size = B::FACTS.varstore_size();
     if !fstart_stage::ffs::mounted()
         .is_some_and(|ffs| ffs.has_raw_region("varstore", relative_offset, size, 0xff))
     {

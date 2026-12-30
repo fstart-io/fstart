@@ -106,7 +106,8 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
             FlashLayout::X86Legacy(X86LegacyFlashLayout { size: FLASH_SIZE }),
             FLASH_SIZE,
         )
-        .with_memory_cache();
+        .with_memory_cache()
+        .with_variable_storage();
 }
 
 /// The PCI slots behind the bridge, and the FireWire controller.
