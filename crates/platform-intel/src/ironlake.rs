@@ -390,9 +390,6 @@ mod stage {
                 crate::store::CarLogWorkspace::new();
             LOG.take()
         }
-        /// The OS display driver restores the screen; resume skips the
-        /// modeset like coreboot (`gma_func0_init()` on S3).
-        const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelIronlake;
         type Southbridge = IntelIbexPeak;
         unsafe fn train_memory(

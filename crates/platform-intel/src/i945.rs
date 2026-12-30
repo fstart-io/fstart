@@ -267,7 +267,6 @@ mod stage {
 
     impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for I945Ich7<C> {
         const IOAPIC_VIRTUAL_WIRE: bool = true;
-        const RESUME_DISPLAY_INIT: bool = false;
         type Northbridge = IntelI945;
         type Southbridge = IntelIch7;
         unsafe fn train_memory(
