@@ -3,24 +3,22 @@
 //! sector. The image builder leaves them erased, and no digest covers them. A
 //! new root needs that sector erased, so the marks go with the old one.
 //!
-//! Only the firmware that runs from a slot marks it ([`confirm`]). Of two
-//! marked slots, the one with the higher counter was confirmed last.
+//! Only the firmware that runs from a slot marks it ([`confirm`]), and the image
+//! builder those of a whole flash image ([`mark_new_flash`]). Of two marked
+//! slots, the one with the higher counter was confirmed last.
 //!
 //! There is room for several marks, so that nothing is ever programmed twice:
 //! one that a power cut left torn stays as it is, and the next goes after it.
 
 use crate::root::ROOT_SIZE;
 use crate::slot_state::{ERASED_BYTE, SECTOR_SIZE, SlotExtent, crc32c};
+pub use crate::slot_state::{MARKS_OFFSET, MARKS_SIZE};
 use fstart_core::services::{FlashRegion, ServiceError};
 use zerocopy::byteorder::{LE, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MARK_SIZE: usize = core::mem::size_of::<MarkWire>();
-/// All the marks of a slot.
-pub const MARKS_SIZE: usize = 4 * MARK_SIZE;
-/// From the start of the slot.
-pub const MARKS_OFFSET: usize = SECTOR_SIZE - MARKS_SIZE;
-const _: () = assert!(ROOT_SIZE <= MARKS_OFFSET);
+const _: () = assert!(MARKS_SIZE == 4 * MARK_SIZE && ROOT_SIZE <= MARKS_OFFSET);
 
 /// Written after the rest has read back right, on a 16-byte line of its own:
 /// some flash parts take one write per line.
@@ -38,6 +36,28 @@ struct MarkWire {
     /// CRC32C of the bytes before it.
     crc32c: U32<LE>,
     commit: [u8; 16],
+}
+
+impl MarkWire {
+    fn new(root_digest: &[u8; 32], counter: u32) -> Self {
+        let mut wire = Self {
+            root_digest: *root_digest,
+            counter: counter.into(),
+            reserved: [0; 8],
+            crc32c: 0.into(),
+            commit: COMMIT,
+        };
+        wire.crc32c = crc32c(&wire.as_bytes()[..CRC_END]).into();
+        wire
+    }
+}
+
+/// Mark `slot` in an image of the whole flash: who writes that vouches for it.
+/// A slot image or a capsule stays without.
+#[cfg(feature = "std")]
+pub fn mark_new_flash(slot: &mut [u8]) {
+    let root = fstart_crypto::digest::hash_sha256(&slot[..ROOT_SIZE]);
+    slot[MARKS_OFFSET..][..MARK_SIZE].copy_from_slice(MarkWire::new(&root, 1).as_bytes());
 }
 
 /// Whether nothing lies where the marks of the slot `image` go.
@@ -95,17 +115,8 @@ pub fn confirm(
         }
         None => 0,
     };
-    let mut wire = MarkWire {
-        root_digest: *root_digest,
-        counter: last
-            .checked_add(1)
-            .ok_or(ServiceError::InvalidParam)?
-            .into(),
-        reserved: [0; 8],
-        crc32c: 0.into(),
-        commit: COMMIT,
-    };
-    wire.crc32c = crc32c(&wire.as_bytes()[..CRC_END]).into();
+    let counter_now = last.checked_add(1).ok_or(ServiceError::InvalidParam)?;
+    let wire = MarkWire::new(root_digest, counter_now);
     let (body, commit) = wire.as_bytes().split_at(BODY_SIZE);
     let at = place + (free * MARK_SIZE) as u32;
     flash.program(at, body)?;

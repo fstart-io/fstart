@@ -157,6 +157,21 @@ pub struct ComputedFlashLayout {
     pub region_size: u64,
 }
 
+/// Put `ffs` into the slot at `extent` of a new flash image, marked.
+pub(crate) fn place_slot(flash: &mut [u8], extent: SlotExtent, ffs: &[u8]) -> Result<(), String> {
+    use fstart_ffs::mark;
+    if !mark::place_is_erased(ffs) {
+        return Err("the slot image has something in the place of its marks".into());
+    }
+    let slot = flash
+        .get_mut(extent.offset as usize..)
+        .and_then(|flash| flash.get_mut(..ffs.len()))
+        .ok_or("slot outside the flash image")?;
+    slot.copy_from_slice(ffs);
+    mark::mark_new_flash(slot);
+    Ok(())
+}
+
 /// Compute equal 4 KiB-aligned regions for `kind` inside a `flash_size`-byte
 /// flash whose top `prolog_size` bytes hold RO's reset code (and what else the
 /// platform keeps up there).
@@ -540,8 +555,7 @@ impl X86FlashAssembly {
                         u64::from(extent.size),
                     ));
                 }
-                let dst = extent.offset as usize;
-                flash[dst..dst + ffs.len()].copy_from_slice(ffs);
+                place_slot(&mut flash, extent, ffs)?;
             }
             let (s0, s1) = layout.state_sectors();
             for sector_off in [s0 as usize, s1 as usize] {
@@ -912,6 +926,8 @@ pub fn apply_slot_damage(
     damage: crate::boot_test::SlotDamage,
 ) -> Result<(), String> {
     use crate::boot_test::{SlotDamage, TargetSlot};
+    use fstart_core::ffs::{EntryContent, FileType, RegionContent};
+    use fstart_ffs::FfsReader;
     use fstart_ffs::root::{BootstrapRole, ROOT_SIZE, Root};
     use fstart_ffs::slot_state::Slot;
 
@@ -955,6 +971,32 @@ pub fn apply_slot_damage(
                 .ok_or_else(|| format!("slot {} stage offset out of bounds", slot.name()))?;
             flash[flip] ^= 0xff;
         }
+        SlotDamage::CorruptPayload => {
+            let ffs = &flash[base..end];
+            let reader = FfsReader::new(ffs);
+            let manifest = reader
+                .scan_for_anchor()
+                .and_then(|at| reader.read_manifest(&reader.read_anchor(at)?))
+                .map_err(|e| format!("slot {} FFS: {e:?}", slot.name()))?;
+            let ro = FfsReader::find_region(&manifest, "ro")
+                .map_err(|e| format!("slot {} FFS: {e:?}", slot.name()))?;
+            let RegionContent::Container { children } = &ro.content else {
+                return Err(format!("slot {} has no files", slot.name()));
+            };
+            let at = children.iter().find_map(|entry| match &entry.content {
+                EntryContent::File {
+                    file_type: FileType::Payload,
+                    segments,
+                    ..
+                } => {
+                    let segment = segments.first()?;
+                    Some(ro.offset + entry.offset + segment.offset + segment.stored_size / 2)
+                }
+                _ => None,
+            });
+            let at = at.ok_or_else(|| format!("slot {} has no payload file", slot.name()))?;
+            flash[base + at as usize] ^= 0xff;
+        }
     }
     Ok(())
 }
@@ -962,6 +1004,32 @@ pub fn apply_slot_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slot_of_a_new_flash_image_is_marked() {
+        use fstart_ffs::mark;
+        let extent = SlotExtent {
+            offset: 0x3000,
+            size: 0x4000,
+        };
+        let mut ffs = vec![0x5a; 0x2000];
+        ffs[mark::MARKS_OFFSET..][..mark::MARKS_SIZE].fill(ERASED_BYTE);
+        let mut flash = vec![ERASED_BYTE; 0x8000];
+        place_slot(&mut flash, extent, &ffs).unwrap();
+        let digest = fstart_crypto::digest::hash_sha256(&ffs[..fstart_ffs::root::ROOT_SIZE]);
+        let marks = 0x3000 + mark::MARKS_OFFSET;
+        let place = flash[marks..][..mark::MARKS_SIZE].try_into().unwrap();
+        assert_eq!(mark::counter(place, &digest), Some(1));
+        // Nothing else differs from the slot image, or lies beside it.
+        flash[marks..][..mark::MARK_SIZE].fill(ERASED_BYTE);
+        assert_eq!(flash[0x3000..0x5000], ffs);
+        flash[0x3000..0x5000].fill(ERASED_BYTE);
+        assert!(flash.iter().all(|&byte| byte == ERASED_BYTE));
+
+        ffs[mark::MARKS_OFFSET + mark::MARKS_SIZE - 1] = 0;
+        assert!(place_slot(&mut flash, extent, &ffs).is_err());
+        assert!(flash.iter().all(|&byte| byte == ERASED_BYTE));
+    }
 
     #[test]
     fn compute_slot_layout_places_journal_slots_and_ro_below_prolog() {
