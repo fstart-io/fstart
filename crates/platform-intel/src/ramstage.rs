@@ -3,7 +3,7 @@ extern crate alloc;
 use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
     Chipset as _, ChipsetOf, IntelBoard, IntelNorthbridgeDriver, IntelPlatform,
-    IntelPlatformConfig, IntelSouthbridgeDriver, IntelStages, RamstageChipset, layout,
+    IntelPlatformConfig, IntelSouthbridgeDriver, RamstageChipset, layout,
 };
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -241,10 +241,10 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             .map(|stash| {
                 stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0
             })
-            .unwrap_or_else(|_| B::Platform::reset_failed_postcar_resume());
+            .unwrap_or_else(|_| crate::reset_failed_resume::<B>());
         let store = crate::store::open(geometry).unwrap_or_else(|e| {
             if resume {
-                B::Platform::reset_failed_postcar_resume();
+                crate::reset_failed_resume::<B>();
             }
             halt(e)
         });
@@ -260,7 +260,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let chipset = RamstageChipset::open(B::CONFIG, resume).unwrap_or_else(|e| {
             fstart_log::error!("{} ramstage: chipset: {:?}", B::Platform::NAME, e);
             if resume {
-                B::Platform::reset_failed_postcar_resume();
+                crate::reset_failed_resume::<B>();
             }
             halt(e)
         });
@@ -1091,7 +1091,7 @@ fn open_variable_storage<B: IntelBoard>(
     };
     // SAFETY: ramstage executes from RAM and `varstore` was verified against
     // the authenticated directory reservation above.
-    let flash = match unsafe { CacheSpi::new(extent) } {
+    let flash = match unsafe { crate::mutable_flash::<B>(extent) } {
         Ok(flash) => flash,
         Err(error) => {
             fstart_log::warn!(

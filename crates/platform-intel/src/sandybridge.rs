@@ -377,6 +377,7 @@ impl crate::IntelPlatform for SandybridgeBd82x6x {
     const BOOTBLOCK_STACK: u64 = 0x8000;
     const RETAINING_WARM_RESET: bool = true;
     /// Sandy Bridge D2/J1/Q0 and Ivy Bridge E1/L1.
+    const FIT: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-2a-07", "06-3a-09"];
 }
 
@@ -394,10 +395,6 @@ impl crate::IntelPlatformConfig for SandybridgeBd82x6xPlatform {
 
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
-    }
-
-    fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
-        self.pci_subsystem_ids
     }
 
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
@@ -628,6 +625,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.pch.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
             Ok(())
         }
     }

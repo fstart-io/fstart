@@ -411,6 +411,7 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
     type Config = IntelIbexPeakConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL_KEEP,
@@ -443,6 +444,14 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
 
     fn config(&self) -> &'static Self::Config {
         self.config
+    }
+
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
     }
 
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {

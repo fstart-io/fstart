@@ -344,6 +344,8 @@ impl crate::IntelPlatform for IronlakeIbexPeak {
     const CAR_BASE: u64 = 0xfefc_0000;
     const CAR_SIZE: u64 = 0x10000;
     const BOOTBLOCK_STACK: u64 = 0x6000;
+    const FIT: bool = false;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-25-02", "06-25-05"];
 }
 
@@ -361,10 +363,6 @@ impl crate::IntelPlatformConfig for IronlakeIbexPeakPlatform {
 
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
-    }
-
-    fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
-        self.pci_subsystem_ids
     }
 
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
@@ -595,6 +593,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.pch.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
             Ok(())
         }
     }

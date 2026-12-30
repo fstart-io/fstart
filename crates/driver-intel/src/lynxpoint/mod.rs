@@ -365,17 +365,6 @@ impl LynxPoint {
         self.requested_ports &= !mask;
     }
 
-    /// Postcar has no stage-local ECAM binding. Clear the DRAM-init and
-    /// global reset indicators via config I/O before requesting a power cycle.
-    pub fn reset_failed_resume() -> ! {
-        use fstart_pci::cf8;
-        unsafe {
-            cf8::write8(0, 31, 0, 0xa2, cf8::read8(0, 31, 0, 0xa2) & !128);
-            cf8::write32(0, 31, 0, 0xac, cf8::read32(0, 31, 0, 0xac) & !(1 << 20));
-        }
-        fstart_arch::x86::boot::full_reset()
-    }
-
     pub fn smi(&self) -> smi::IchSmi {
         smi::IchSmi::new(
             self.config.pm_base(),
@@ -521,6 +510,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
     type Config = LynxPointConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Options = Options;
     const KNOBS: &'static [fstart_options::Knob<Options>] = &[
         options::POWER_ON_AFTER_FAIL_KEEP,
@@ -595,6 +585,21 @@ impl IntelSouthbridgeDriver for LynxPoint {
 
     fn config(&self) -> &'static Self::Config {
         self.config
+    }
+
+    /// Postcar has no stage-local ECAM binding. Clear the DRAM-init and
+    /// global reset indicators via config I/O before requesting a power cycle.
+    fn reset_failed_resume() -> ! {
+        use fstart_pci::cf8;
+        unsafe {
+            cf8::write8(0, 31, 0, 0xa2, cf8::read8(0, 31, 0, 0xa2) & !128);
+            cf8::write32(0, 31, 0, 0xac, cf8::read32(0, 31, 0, 0xac) & !(1 << 20));
+        }
+        fstart_arch::x86::boot::full_reset()
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        *self.root_functions.get(usize::from(port))?
     }
 
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {

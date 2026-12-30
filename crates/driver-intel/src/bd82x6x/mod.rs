@@ -747,6 +747,7 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
 
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Config = IntelBd82x6xConfig;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
@@ -781,6 +782,10 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
 
     fn config(&self) -> &'static Self::Config {
         self.config
+    }
+
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
     }
 
     fn root_port_function(&self, port: u8) -> Option<u8> {

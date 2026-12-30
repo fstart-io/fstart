@@ -474,7 +474,7 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     // Constructing the controller is deliberately confined to ramstage; its
     // dependency's code and constants reside in the RAM-linked image.
     let mut flash = unsafe {
-        <B::Platform as crate::IntelStages>::cache_flash(FlashExtent {
+        crate::mutable_flash::<B>(FlashExtent {
             offset: bios_offset,
             size: EXTENT_SIZE,
             chip_size: B::FACTS.flash_size,

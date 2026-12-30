@@ -275,6 +275,8 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for Gm965Ich8<C> {
     const NAME: &'static str = "gm965/ich8";
     const CAR_BASE: u64 = C::CAR_BASE;
     const CAR_SIZE: u64 = C::CAR_SIZE;
+    const FIT: bool = false;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = C::MICROCODE_SIGNATURES;
 }
 
@@ -506,6 +508,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.ich.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
             Ok(())
         }
     }

@@ -97,10 +97,6 @@ impl<const LP: bool> crate::IntelPlatformConfig for Config<LP> {
         self.max_cpus
     }
 
-    fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
-        self.subsystem_ids
-    }
-
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
         self.southbridge
             .ehci_debug(fstart_driver_intel::haswell::ECAM as usize, 64 << 20)
@@ -124,6 +120,7 @@ impl<const LP: bool> crate::IntelPlatform for HaswellLynxPoint<LP> {
     const BOOTBLOCK_STACK: u64 = 0x20000;
     const FIT: bool = true;
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = if LP {
         &["06-45-01", "06-3d-04"]
     } else {
@@ -138,8 +135,7 @@ mod stage {
     use super::*;
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
-        IntelPlatform, IntelPlatformConfig as _, IntelSouthbridgeDriver, IntelStages,
-        RamstageChipset,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
         chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
         mp::Relocation,
     };
@@ -153,10 +149,6 @@ mod stage {
     impl<const LP: bool> IntelStages for HaswellLynxPoint<LP> {
         type Chipset = HaswellChipset<LP>;
         const CACHE_BIOS_WINDOW: bool = false;
-
-        fn reset_failed_postcar_resume() -> ! {
-            LynxPoint::reset_failed_resume()
-        }
 
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORK: crate::memory_cache::TrainingWorkspace<
@@ -315,11 +307,7 @@ mod stage {
         }
 
         unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-            crate::pci::scan(
-                &self.system_agent,
-                &self.pch,
-                self.config.pci_hotplug_ports(),
-            )
+            crate::pci::scan(&self.system_agent, &self.pch, &[])
         }
 
         fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError> {
@@ -398,6 +386,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.pch.lock()
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
+            Ok(())
         }
     }
 

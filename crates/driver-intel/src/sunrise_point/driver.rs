@@ -307,19 +307,6 @@ impl IntelSunrisePoint {
         self.resume
     }
 
-    /// Clear DISB and global-reset override on PMC (00:1f.2), then trigger a
-    /// full cold reset so a failed S3 resume recovers cleanly into a cold boot.
-    pub fn reset_failed_resume() -> ! {
-        // SAFETY: PMC 00:1f.2 is fixed PCH config space; we are resetting.
-        unsafe {
-            let gen_a_hi = fstart_pci::cf8::read8(0, 0x1f, 2, 0xa2);
-            fstart_pci::cf8::write8(0, 0x1f, 2, 0xa2, gen_a_hi & !(1 << 7));
-            let etr = fstart_pci::cf8::read32(0, 0x1f, 2, 0xac);
-            fstart_pci::cf8::write32(0, 0x1f, 2, 0xac, etr & !((1 << 20) | (1 << 18)));
-        }
-        fstart_arch::x86::boot::full_reset();
-    }
-
     /// Populate synthetic host-side state so `check-acpi` can assemble the
     /// PCH ACPI tables without touching live PCI/MMIO/PCR hardware.
     #[cfg(not(target_os = "none"))]
@@ -630,6 +617,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
     fn set_options(&mut self, _: ()) {}
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::PciFunction;
 
     fn new_from_config(config: &'static Config) -> Result<Self, ServiceError> {
         // SAFETY: the Intel flow constructs one southbridge per stage, on
@@ -639,6 +627,25 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
 
     fn config(&self) -> &'static Config {
         self.config
+    }
+
+    /// Clear DISB and global-reset override on PMC (00:1f.2), then trigger a
+    /// full cold reset so a failed S3 resume recovers cleanly into a cold boot.
+    fn reset_failed_resume() -> ! {
+        // SAFETY: PMC 00:1f.2 is fixed PCH config space; we are resetting.
+        unsafe {
+            let gen_a_hi = fstart_pci::cf8::read8(0, 0x1f, 2, 0xa2);
+            fstart_pci::cf8::write8(0, 0x1f, 2, 0xa2, gen_a_hi & !(1 << 7));
+            let etr = fstart_pci::cf8::read32(0, 0x1f, 2, 0xac);
+            fstart_pci::cf8::write32(0, 0x1f, 2, 0xac, etr & !((1 << 20) | (1 << 18)));
+        }
+        fstart_arch::x86::boot::full_reset();
+    }
+
+    /// The first enabled port of a controller swaps with its function 0, which
+    /// the driver does not report yet.
+    fn root_port_function(&self, _port: u8) -> Option<u8> {
+        None
     }
 
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {

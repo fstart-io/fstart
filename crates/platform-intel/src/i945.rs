@@ -244,6 +244,8 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for I945Ich7<C> {
     const NAME: &'static str = "i945/ich7";
     const CAR_BASE: u64 = C::CAR_BASE;
     const CAR_SIZE: u64 = C::CAR_SIZE;
+    const FIT: bool = false;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = C::MICROCODE_SIGNATURES;
 }
 
@@ -285,6 +287,10 @@ mod stage {
     impl<C: LegacyCpu> IntelStages for I945Ich7<C> {
         type Chipset = I945Chipset<C>;
         const CACHE_BIOS_WINDOW: bool = false;
+
+        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+            None
+        }
     }
 
     pub struct I945Chipset<C> {
@@ -454,6 +460,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.ich.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
             Ok(())
         }
     }

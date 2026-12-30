@@ -173,10 +173,6 @@ pub fn has_smm_image() -> bool {
 #[cfg(feature = "bundle")]
 pub trait IntelStages: IntelPlatform<Config: IntelChipsetConfig> {
     type Chipset: BootblockChipset<Config = Self::Config> + RamstageChipset;
-    /// Reset from postcar, where chipset objects have not been constructed.
-    fn reset_failed_postcar_resume() -> ! {
-        fstart_arch::x86::boot::system_reset(true)
-    }
     /// The bootblock caches the BIOS window write-protect itself, once the
     /// chipset decodes it: the platform's cache-as-RAM entry (Intel enhanced
     /// NEM) leaves the ROM uncached while it fills CAR. The other entries
@@ -185,9 +181,7 @@ pub trait IntelStages: IntelPlatform<Config: IntelChipsetConfig> {
     /// Take platform-owned CAR scratch once for cached input and new training.
     /// A cache-capable platform supplies its own workspace; the common flow
     /// only borrows slices and never selects or allocates a payload size.
-    fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
-        None
-    }
+    fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>>;
     /// Take platform-owned CAR storage for early bootblock console logs before
     /// DRAM is trained. Platforms with tight CAR (e.g. 32 KiB legacy CPUs)
     /// leave this `None` and begin recording once DRAM and the firmware store
@@ -205,20 +199,26 @@ pub trait IntelStages: IntelPlatform<Config: IntelChipsetConfig> {
     -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
         None
     }
-    /// The SPI controller the memory cache and the flash console write
-    /// through. A PCH whose SPI controller is its own PCI function
-    /// overrides this.
-    ///
-    /// # Safety
-    /// As [`CacheSpi::new`](fstart_driver_intel::southbridge::spi::CacheSpi::new).
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    unsafe fn cache_flash(
-        extent: fstart_driver_intel::southbridge::spi::FlashExtent,
-    ) -> Result<fstart_driver_intel::southbridge::spi::CacheSpi, fstart_core::services::ServiceError>
-    {
-        // SAFETY: the caller's contract.
-        unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(extent) }
-    }
+}
+
+/// Reset cleanly from a stage without a chipset, for a boot that may be an S3
+/// resume and cannot go on.
+#[cfg(feature = "bundle")]
+pub(crate) fn reset_failed_resume<B: IntelBoard>() -> ! {
+    <ChipsetOf<B> as Chipset>::Southbridge::reset_failed_resume()
+}
+
+/// The part of the boot flash at `extent`, for the firmware to write.
+///
+/// # Safety
+/// As [`CacheSpi::new`](fstart_driver_intel::southbridge::spi::CacheSpi::new).
+#[cfg(feature = "bundle")]
+pub(crate) unsafe fn mutable_flash<B: IntelBoard>(
+    extent: fstart_driver_intel::southbridge::spi::FlashExtent,
+) -> Result<fstart_driver_intel::southbridge::spi::CacheSpi, fstart_core::services::ServiceError> {
+    let host = <ChipsetOf<B> as Chipset>::Southbridge::SPI;
+    // SAFETY: the caller's contract.
+    unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new(host, extent) }
 }
 
 /// Train DRAM from the SPDs on the southbridge's SMBus

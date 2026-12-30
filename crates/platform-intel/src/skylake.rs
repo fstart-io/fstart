@@ -56,6 +56,7 @@ impl IntelPlatform for SkylakeSunrisePoint {
     /// The native DDR4 training's call chain runs deeper than 16 KiB.
     const BOOTBLOCK_STACK: u64 = 0x1_0000;
     const FIT: bool = true;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &[
         "06-4e-03", "06-5e-03", "06-8e-09", "06-8e-0a", "06-9e-09", "06-9e-0a",
     ];
@@ -66,14 +67,6 @@ impl IntelPlatformConfig for SkylakeSunrisePointConfig {
 
     fn max_cpus(&self) -> u16 {
         self.max_cpus
-    }
-
-    fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
-        self.pci_subsystem_ids
-    }
-
-    fn pci_hotplug_ports(&self) -> &'static [crate::facts::PciHotplugPort] {
-        self.pci_hotplug_ports
     }
 }
 
@@ -135,19 +128,6 @@ mod stage {
             }
             // SAFETY: one-shot exclusive take in BSP CAR BSS.
             Some(unsafe { &mut *core::ptr::addr_of_mut!(TABLES) })
-        }
-
-        /// The 100 Series PCH's SPI controller is its own PCI function.
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        unsafe fn cache_flash(
-            extent: fstart_driver_intel::southbridge::spi::FlashExtent,
-        ) -> Result<fstart_driver_intel::southbridge::spi::CacheSpi, ServiceError> {
-            // SAFETY: the caller's contract.
-            unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new_pch(extent) }
-        }
-
-        fn reset_failed_postcar_resume() -> ! {
-            sb::IntelSunrisePoint::reset_failed_resume()
         }
     }
 
@@ -342,6 +322,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.pch.lock()
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
+            Ok(())
         }
     }
 

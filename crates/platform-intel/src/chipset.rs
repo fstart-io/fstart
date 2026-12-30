@@ -133,9 +133,7 @@ pub trait RamstageChipset: Chipset {
     /// # Safety
     /// [`Self::init_devices`] succeeded on this boot, and the other processors
     /// are parked.
-    unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
+    unsafe fn before_payload(&mut self) -> Result<(), ServiceError>;
 }
 
 /// Which boot this is, of a chipset that resumes. A wake from S3 comes first:

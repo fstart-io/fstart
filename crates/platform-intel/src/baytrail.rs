@@ -215,6 +215,7 @@ impl crate::IntelPlatform for Baytrail {
     const CAR_SIZE: u64 = 0x1_0000;
     const RETAINING_WARM_RESET: bool = true;
     const RAMSTAGE_COMPRESSION: fstart_core::Compression = fstart_core::Compression::Lzma;
+    const FIT: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-37-08", "06-37-09"];
 }
 
@@ -250,10 +251,6 @@ mod stage {
     impl IntelStages for Baytrail {
         type Chipset = BaytrailChipset;
         const CACHE_BIOS_WINDOW: bool = false;
-
-        fn reset_failed_postcar_resume() -> ! {
-            BaytrailSouth::reset_failed_resume()
-        }
 
         fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
             static WORK: crate::memory_cache::TrainingWorkspace<
@@ -433,6 +430,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.south.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
             Ok(())
         }
     }

@@ -607,6 +607,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
     type Config = IntelIch7Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -656,6 +657,10 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         self.config
     }
 
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
+    }
+
     fn fixed_pci_bars(&self) -> PciFixedBars {
         let mut bars = PciFixedBars::new();
         bars.push(PciFixedBar {
@@ -668,6 +673,10 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         })
         .expect("ICH7 fixed PCI resource list capacity");
         bars
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
     }
 
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {

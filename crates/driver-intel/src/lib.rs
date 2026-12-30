@@ -159,6 +159,9 @@ pub trait IntelSouthbridgeDriver: Sized {
     /// Where the driver routes the 8259.
     const PIC: southbridge::PicRoute;
 
+    /// Where its SPI controller is, for the flash the firmware writes itself.
+    const SPI: southbridge::spi::SpiHost;
+
     /// The user options the driver consumes (`fstart_options`): the
     /// configuration its knobs change, set before `pre_console_init` in
     /// every stage that runs the driver.
@@ -179,6 +182,11 @@ pub trait IntelSouthbridgeDriver: Sized {
     ) -> Result<Self, fstart_core::services::ServiceError>;
 
     fn config(&self) -> &'static Self::Config;
+
+    /// Reset from a stage without a driver when an S3 resume cannot go on, so
+    /// that the next boot is a cold one: first clear what would survive CF9.
+    fn reset_failed_resume() -> !;
+
     /// Unmanaged functions that canonical enumeration must not probe or
     /// reconfigure (e.g. an inherited SkipInit console). Implementations must
     /// reserve ALL live apertures via fixed_pci_bars or board reservations.
@@ -187,9 +195,7 @@ pub trait IntelSouthbridgeDriver: Sized {
     }
 
     /// Chipset-owned PCI BARs that generic resource allocation must preserve.
-    fn fixed_pci_bars(&self) -> fstart_pci::PciFixedBars {
-        fstart_pci::PciFixedBars::new()
-    }
+    fn fixed_pci_bars(&self) -> fstart_pci::PciFixedBars;
 
     /// The I/O blocks behind the chipset's own base registers, outside PCI
     /// BARs: `fbuild check-acpi` holds the tables against them.
@@ -198,16 +204,12 @@ pub trait IntelSouthbridgeDriver: Sized {
     /// The generic I/O windows the driver opens to LPC. The PCI allocator
     /// keeps off all of each, and the southbridge's motherboard device claims
     /// it: a board lists what is behind LPC here and nowhere else.
-    fn lpc_windows(&self) -> &'static [southbridge::lpc::LpcGenericIoDecode] {
-        &[]
-    }
+    fn lpc_windows(&self) -> &'static [southbridge::lpc::LpcGenericIoDecode];
 
     /// The PCI function (00:1c.n) PCIe root port `port` enumerates as, or
     /// `None` when it is disabled. A PCH that coalesces its root ports
     /// (RPFN) renumbers them; others keep the physical order.
-    fn root_port_function(&self, port: u8) -> Option<u8> {
-        Some(port)
-    }
+    fn root_port_function(&self, port: u8) -> Option<u8>;
 
     /// The SMBus host, when the board enables it and the chipset's init has
     /// reached it. The SPDs and the board's own devices are on it.

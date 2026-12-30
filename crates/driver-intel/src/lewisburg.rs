@@ -270,6 +270,7 @@ impl IntelSouthbridgeDriver for Lewisburg {
     type Options = ();
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::PciFunction;
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
     fn board_options(_config: &Config) {}
     fn options(&self) {}
@@ -292,6 +293,10 @@ impl IntelSouthbridgeDriver for Lewisburg {
 
     fn config(&self) -> &'static Config {
         self.config
+    }
+
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
     }
 
     fn io_blocks(&self) -> [IoBlock; 2] {
@@ -331,6 +336,11 @@ impl IntelSouthbridgeDriver for Lewisburg {
             prefetchable: false,
         })
         .collect()
+    }
+
+    /// The FSP is told not to swap them.
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
     }
 
     /// The FSP reads the SPDs itself.

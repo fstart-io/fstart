@@ -31,6 +31,7 @@ impl IntelPlatform for SkylakeSpLewisburg {
     const BOOTBLOCK_STACK: u64 = 0x1_0000;
     const FIT: bool = true;
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-55-04"];
     /// The layout the FSP build is rebased to.
     const FSP: Option<FspFacts> = Some(FspFacts {
@@ -98,6 +99,10 @@ mod stage {
     impl IntelStages for SkylakeSpLewisburg {
         type Chipset = SkylakeSpChipset;
         const CACHE_BIOS_WINDOW: bool = false;
+
+        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+            None
+        }
     }
 
     /// The processors of every socket and the PCH of the first.

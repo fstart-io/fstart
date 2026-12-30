@@ -395,6 +395,8 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for Gm45Ich9<C> {
     const NAME: &'static str = "gm45/ich9";
     const CAR_BASE: u64 = C::CAR_BASE;
     const CAR_SIZE: u64 = C::CAR_SIZE;
+    const FIT: bool = false;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = C::MICROCODE_SIGNATURES;
 }
 
@@ -412,10 +414,6 @@ impl crate::IntelPlatformConfig for Gm45Ich9Platform {
 
     fn pcie_attached(&self) -> &[Option<&'static fstart_core::smbios::Attached<'static>>] {
         &self.pcie_attached
-    }
-
-    fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
-        self.pci_subsystem_ids
     }
 
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
@@ -643,6 +641,10 @@ mod stage {
 
         fn lock(&mut self) -> Result<(), ServiceError> {
             self.ich.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
             Ok(())
         }
     }

@@ -115,7 +115,7 @@ mod flash {
         // SAFETY: the image builder reserves the extent as an erased `console`
         // region nothing else writes; install's `flash_log` is enabled only
         // once execution and page tables have moved to DRAM.
-        let Ok(spi) = (unsafe { <B::Platform as crate::IntelStages>::cache_flash(extent) }) else {
+        let Ok(spi) = (unsafe { crate::mutable_flash::<B>(extent) }) else {
             return;
         };
         if !spi.writable() {

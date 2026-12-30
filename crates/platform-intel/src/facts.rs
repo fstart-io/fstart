@@ -67,12 +67,12 @@ pub trait IntelPlatform: 'static {
     const BOOTBLOCK_STACK: u64 = 0x4000;
     /// The CPU loads microcode from an Intel FIT before the reset vector,
     /// instead of the bootblock's pre-CAR loader.
-    const FIT: bool = false;
+    const FIT: bool;
     /// DRAM addresses for postcar, ramstage, and the firmware store.
     const STAGE_WINDOWS: StageWindows = StageWindows::LEGACY;
     /// Whether this platform retains DRAM and locked SMRAM across a CPU-only
     /// `CF9 0x04` warm reset (`X86_CF9_INIT`) for deferred UEFI variable commits.
-    const RETAINING_WARM_RESET: bool = false;
+    const RETAINING_WARM_RESET: bool;
     /// Default ramstage compression when neither a board override nor the
     /// small-BIOS size rule applies.
     const RAMSTAGE_COMPRESSION: Compression = Compression::Lz4;
@@ -101,11 +101,6 @@ pub trait IntelPlatformConfig {
     /// over what they start from on this configuration.
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry));
     fn max_cpus(&self) -> u16;
-    /// Board subsystem IDs for bus-0 functions (coreboot devicetree
-    /// `subsystemid`), programmed before device init.
-    fn pci_subsystem_ids(&self) -> &'static [PciSubsystemId] {
-        &[]
-    }
     /// The chipset's enabled EHCI debug controller, if supported. The Intel
     /// flow reserves its BAR only when `fbuild --debug ehci` selects it.
     fn ehci_debug(&self) -> Option<fstart_driver_usbdebug::Config> {
@@ -120,11 +115,6 @@ pub trait IntelPlatformConfig {
     /// The board's names of the memory slots, in the order of the chipset's
     /// inventory.
     fn memory_slots(&self) -> &'static [&'static str] {
-        &[]
-    }
-    /// PCIe bridges declared hotplug-capable with their bus, MMIO, prefetchable
-    /// MMIO, and I/O reservations.
-    fn pci_hotplug_ports(&self) -> &'static [PciHotplugPort] {
         &[]
     }
 }

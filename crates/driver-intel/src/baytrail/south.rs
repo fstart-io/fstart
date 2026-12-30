@@ -102,22 +102,6 @@ impl BaytrailSouth {
         &self.acpi_devices
     }
 
-    /// Reset cleanly from postcar (before southbridge construction) when S3
-    /// resume cannot continue, clearing sticky CF9 global/resume-well bits first.
-    pub fn reset_failed_resume() -> ! {
-        use fstart_pci::ConfigRegionAccess;
-        // SAFETY: CF8/CFC PCI config read of Bay Trail LPC PBASE during early reset.
-        let pbase = unsafe { fstart_pci::cf8::Cf8.read(lpc::address(), lpc::PBASE) };
-        if pbase & lpc::BASE::ENABLE::SET.value != 0 {
-            let base = (pbase & 0xffff_fe00) as usize;
-            // SAFETY: PBASE was enabled by the bootblock and points to PMC MMIO.
-            let regs = unsafe { &*(base as *const pmc::PmcRegs) };
-            regs.etr
-                .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
-        }
-        fstart_arch::x86::boot::system_reset(true)
-    }
-
     fn sc_init(&self) {
         let ilb = lpc::ilb();
         for (pirq, irq) in ilb.pirq.iter().zip(self.config.pic_routes) {
@@ -176,6 +160,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
     type Config = SouthConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::Lint0;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
 
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
@@ -198,6 +183,26 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.config
     }
 
+    /// Reset cleanly from postcar (before southbridge construction) when S3
+    /// resume cannot continue, clearing sticky CF9 global/resume-well bits first.
+    fn reset_failed_resume() -> ! {
+        use fstart_pci::ConfigRegionAccess;
+        // SAFETY: CF8/CFC PCI config read of Bay Trail LPC PBASE during early reset.
+        let pbase = unsafe { fstart_pci::cf8::Cf8.read(lpc::address(), lpc::PBASE) };
+        if pbase & lpc::BASE::ENABLE::SET.value != 0 {
+            let base = (pbase & 0xffff_fe00) as usize;
+            // SAFETY: PBASE was enabled by the bootblock and points to PMC MMIO.
+            let regs = unsafe { &*(base as *const pmc::PmcRegs) };
+            regs.etr
+                .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
+        }
+        fstart_arch::x86::boot::system_reset(true)
+    }
+
+    fn lpc_windows(&self) -> &'static [crate::southbridge::lpc::LpcGenericIoDecode] {
+        &[]
+    }
+
     fn fixed_pci_bars(&self) -> PciFixedBars {
         let mut bars = PciFixedBars::new();
         let (dev, func) = Function::Smbus.devfn();
@@ -211,6 +216,10 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         })
         .expect("Bay Trail fixed PCI resource list capacity");
         bars
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
     }
 
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
