@@ -288,9 +288,7 @@ mod stage {
         type Chipset = I945Chipset<C>;
         const CACHE_BIOS_WINDOW: bool = false;
 
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
-            None
-        }
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = None;
     }
 
     pub struct I945Chipset<C> {

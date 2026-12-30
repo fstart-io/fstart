@@ -52,6 +52,16 @@ pub struct TrainingIdentity {
     pub southbridge: [u8; 5],
 }
 
+impl TrainingIdentity {
+    /// Of the memory controller `memory` and the southbridge it runs with.
+    pub(crate) fn new(memory: [u8; 32]) -> Self {
+        Self {
+            memory,
+            southbridge: fstart_driver_intel::southbridge::lpc::training_identity(),
+        }
+    }
+}
+
 /// The linked DRAM windows of the next stages.
 pub struct BootstrapWindows {
     pub postcar: Range<u64>,

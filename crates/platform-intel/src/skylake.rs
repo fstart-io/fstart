@@ -63,7 +63,13 @@ impl IntelPlatform for SkylakeSunrisePoint {
 }
 
 impl IntelPlatformConfig for SkylakeSunrisePointConfig {
-    fn describe_options(&self, _each: &mut dyn FnMut(fstart_options::Entry)) {}
+    fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
+        crate::facts::describe_chipset::<nb::IntelSkylake, sb::IntelSunrisePoint>(
+            self.northbridge,
+            self.southbridge,
+            each,
+        );
+    }
 
     fn max_cpus(&self) -> u16 {
         self.max_cpus
@@ -100,12 +106,12 @@ mod stage {
         type Chipset = SkylakeChipset;
 
         const CACHE_BIOS_WINDOW: bool = true;
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
             use fstart_driver_intel::skylake::training_cache::RECORD_SIZE;
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<RECORD_SIZE> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
-        }
+        });
 
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x4000> =
@@ -161,10 +167,9 @@ mod stage {
         }
 
         fn training_identity(&self) -> Option<TrainingIdentity> {
-            Some(TrainingIdentity {
-                memory: self.system_agent.training_identity()?,
-                southbridge: self.pch.training_identity()?,
-            })
+            self.system_agent
+                .training_identity()
+                .map(TrainingIdentity::new)
         }
 
         fn reset(&self) -> ! {

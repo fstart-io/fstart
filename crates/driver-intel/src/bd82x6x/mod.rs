@@ -882,12 +882,6 @@ impl IntelBd82x6x {
         self.resume
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: the LPC bridge is the fixed 00:1f.0.
-        let header = unsafe { Self::lpc().regs::<fstart_pci::PciType0Config>() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
     pub fn init_after_memory(&mut self) {
         let pmcon3 = &self.lpc_regs().gen_pmcon_3;
         pmcon3.modify(regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);

@@ -220,7 +220,12 @@ impl crate::IntelPlatform for Baytrail {
 }
 
 impl crate::IntelPlatformConfig for BaytrailPlatform {
-    fn describe_options(&self, _each: &mut dyn FnMut(fstart_options::Entry)) {}
+    fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
+        crate::facts::describe_chipset::<
+            fstart_driver_intel::baytrail::BaytrailNorth,
+            fstart_driver_intel::baytrail::BaytrailSouth,
+        >(&self.north, &self.south, each);
+    }
 
     fn max_cpus(&self) -> u16 {
         self.max_cpus
@@ -249,12 +254,12 @@ mod stage {
         type Chipset = BaytrailChipset;
         const CACHE_BIOS_WINDOW: bool = false;
 
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
             static WORK: crate::memory_cache::TrainingWorkspace<
                 { fstart_driver_intel::baytrail::raminit::CACHE_BYTES },
             > = crate::memory_cache::TrainingWorkspace::new();
             WORK.take()
-        }
+        });
 
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
@@ -294,10 +299,7 @@ mod stage {
         }
 
         fn training_identity(&self) -> Option<TrainingIdentity> {
-            Some(TrainingIdentity {
-                memory: self.north.training_identity()?,
-                southbridge: self.south.training_identity()?,
-            })
+            self.north.training_identity().map(TrainingIdentity::new)
         }
 
         fn reset(&self) -> ! {

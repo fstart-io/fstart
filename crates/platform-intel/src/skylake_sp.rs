@@ -48,7 +48,13 @@ impl IntelPlatform for SkylakeSpLewisburg {
 }
 
 impl IntelPlatformConfig for Config {
-    fn describe_options(&self, _each: &mut dyn FnMut(fstart_options::Entry)) {}
+    fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
+        crate::facts::describe_chipset::<cpu::SkylakeSp, lewisburg::Lewisburg>(
+            self.northbridge,
+            self.southbridge,
+            each,
+        );
+    }
 
     fn max_cpus(&self) -> u16 {
         self.max_cpus
@@ -100,9 +106,7 @@ mod stage {
         type Chipset = SkylakeSpChipset;
         const CACHE_BIOS_WINDOW: bool = false;
 
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
-            None
-        }
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = None;
     }
 
     /// The processors of every socket and the PCH of the first.

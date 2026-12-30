@@ -899,10 +899,6 @@ impl LynxPoint {
         Ok(())
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        Some(lpc::training_identity(unsafe { lpc::device().regs() }))
-    }
-
     /// Whether the requested ports are those of the `cold` ACPI snapshot. Ask
     /// before [`Self::enable_devices`], which can disable or renumber ports.
     pub fn matches_acpi_population(&self, cold: &[u8]) -> bool {

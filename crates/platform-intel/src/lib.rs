@@ -178,10 +178,9 @@ pub trait IntelStages: IntelPlatform<Config: IntelChipsetConfig> {
     /// NEM) leaves the ROM uncached while it fills CAR. The other entries
     /// cache the ROM themselves.
     const CACHE_BIOS_WINDOW: bool;
-    /// Take platform-owned CAR scratch once for cached input and new training.
-    /// A cache-capable platform supplies its own workspace; the common flow
-    /// only borrows slices and never selects or allocates a payload size.
-    fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>>;
+    /// Take the CAR scratch for cached and new training, on a platform that can
+    /// keep its training ([`IntelBoardFacts::memory_cache`](crate::IntelBoardFacts)).
+    const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers>;
     /// Take platform-owned CAR storage for early bootblock console logs before
     /// DRAM is trained. Platforms with tight CAR (e.g. 32 KiB legacy CPUs)
     /// leave this `None` and begin recording once DRAM and the firmware store

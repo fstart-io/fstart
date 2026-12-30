@@ -430,12 +430,12 @@ mod stage {
         type Chipset = SandybridgeChipset;
         const CACHE_BIOS_WINDOW: bool = false;
 
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<
                 { fstart_driver_intel::sandybridge::raminit::TRAINING_RECORD_SIZE },
             > = crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
-        }
+        });
     }
 
     pub struct SandybridgeChipset {
@@ -469,10 +469,9 @@ mod stage {
         }
 
         fn training_identity(&self) -> Option<TrainingIdentity> {
-            Some(TrainingIdentity {
-                memory: self.system_agent.training_identity()?,
-                southbridge: self.pch.training_identity()?,
-            })
+            self.system_agent
+                .training_identity()
+                .map(TrainingIdentity::new)
         }
 
         fn reset(&self) -> ! {

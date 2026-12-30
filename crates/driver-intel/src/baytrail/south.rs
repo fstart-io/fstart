@@ -249,13 +249,6 @@ impl BaytrailSouth {
         }
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: ECAM is live once pre_console_init has run.
-        Some(crate::southbridge::lpc::training_identity(unsafe {
-            lpc::device().regs()
-        }))
-    }
-
     fn woke_from_s3(&self) -> bool {
         let ps = PowerState::read();
         fstart_log::debug!(

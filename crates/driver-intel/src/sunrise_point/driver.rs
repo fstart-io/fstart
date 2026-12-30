@@ -752,12 +752,6 @@ impl IntelSunrisePoint {
         self.resume
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: fixed LPC/eSPI function; the overlay is its type-0 header.
-        let header = unsafe { self.lpc.regs::<fstart_pci::overlay::PciType0Config>() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
     pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
         if self.phase != Phase::ColdNew {
             return self.reject();

@@ -319,11 +319,11 @@ mod stage {
         type Chipset = Gm965Chipset<C>;
         const CACHE_BIOS_WINDOW: bool = false;
 
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<768> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
-        }
+        });
     }
 
     pub struct Gm965Chipset<C> {
@@ -361,10 +361,7 @@ mod stage {
         }
 
         fn training_identity(&self) -> Option<TrainingIdentity> {
-            Some(TrainingIdentity {
-                memory: self.gmch.training_identity()?,
-                southbridge: self.ich.training_identity()?,
-            })
+            self.gmch.training_identity().map(TrainingIdentity::new)
         }
 
         fn reset(&self) -> ! {

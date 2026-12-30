@@ -1279,12 +1279,6 @@ impl IntelIch8 {
         self.resume
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: platform calls after ECAM/early chipset initialization.
-        let header = unsafe { self.lpc().regs() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
     pub fn init_devices(&mut self) {
         self.early_chipset_settings();
         self.pcie_init();

@@ -521,12 +521,6 @@ impl IntelIbexPeak {
         self.resume
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: fixed LPC function; the overlay is its type-0 header.
-        let header = unsafe { self.lpc().regs::<fstart_pci::PciType0Config>() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
     pub fn enable_devices(&mut self) {
         self.enable_functions();
         if let Some(sata) = self.sata() {

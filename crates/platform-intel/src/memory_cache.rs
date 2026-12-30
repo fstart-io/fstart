@@ -18,6 +18,9 @@ pub struct TrainingBuffers<'a> {
     pub capture: &'a mut [u8],
 }
 
+/// Takes a platform's buffers, which works once.
+pub type TakeTrainingBuffers = fn() -> Option<TrainingBuffers<'static>>;
+
 /// One-shot static storage, instantiated at the platform's chosen capacity.
 /// The common journal and boot flow only see the borrowed slices.
 pub struct TrainingWorkspace<const N: usize>(SpinMutex<[[u8; N]; 2]>);

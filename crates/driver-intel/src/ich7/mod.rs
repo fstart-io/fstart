@@ -790,12 +790,6 @@ impl IntelIch7 {
         fstart_log::info!("intel-ich7: early init complete (fd_mask={:#x})", fd.bits());
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: platform calls after ECAM/early chipset initialization.
-        let header = unsafe { crate::southbridge::lpc::device().regs() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
     pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }

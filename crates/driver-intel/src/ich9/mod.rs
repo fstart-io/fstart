@@ -1417,12 +1417,6 @@ impl IntelIch9 {
         self.resume
     }
 
-    pub fn training_identity(&self) -> Option<[u8; 5]> {
-        Some(crate::southbridge::lpc::training_identity(
-            Self::type0_regs(self.lpc()),
-        ))
-    }
-
     pub fn init_devices(&mut self) {
         self.early_chipset_settings();
         self.pcie_init();

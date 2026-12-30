@@ -287,8 +287,15 @@ impl<B: IntelBoard> Machine<B> {
         if !B::FACTS.memory_cache {
             return self.train_uncached().map(|()| None);
         }
+        let take = const {
+            assert!(
+                !B::FACTS.memory_cache || B::Platform::TRAINING_BUFFERS.is_some(),
+                "the board asks for a training cache its platform does not have"
+            );
+            B::Platform::TRAINING_BUFFERS
+        };
         let TrainingBuffers { cached, capture } =
-            B::Platform::training_buffers().ok_or(ServiceError::NotSupported)?;
+            (take.and_then(|take| take())).ok_or(ServiceError::NotSupported)?;
         let key = crate::memory_cache::runtime_key::<B>(&self.chipset, self.geometry)?;
         let (firmware_base, firmware_size) = self.geometry.firmware()?;
         if firmware_size < EXTENT_SIZE as usize + 4096 {

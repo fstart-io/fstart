@@ -396,11 +396,11 @@ mod stage {
         type Chipset = IronlakeChipset;
         const CACHE_BIOS_WINDOW: bool = false;
 
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<2048> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
-        }
+        });
 
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x2000> =
@@ -441,10 +441,7 @@ mod stage {
         }
 
         fn training_identity(&self) -> Option<TrainingIdentity> {
-            Some(TrainingIdentity {
-                memory: self.north.training_identity()?,
-                southbridge: self.pch.training_identity()?,
-            })
+            self.north.training_identity().map(TrainingIdentity::new)
         }
 
         fn reset(&self) -> ! {
