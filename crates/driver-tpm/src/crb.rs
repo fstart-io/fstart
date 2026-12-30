@@ -8,10 +8,9 @@
 
 use crate::POLL_US;
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, read8, write8};
+use fstart_core::mmio::{MmioBus, read8, write8};
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 use zerocopy::FromBytes;
 
 use crate::{
@@ -67,46 +66,45 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// The CRB control area (PTP 1.07 Table 23 from `TPM_CRB_CTRL_REQ_x`
     /// on), which the ACPI `TPM2` table's control area address names. A
-    /// discrete TPM has one in each locality page ([`Locality`]) and says
+    /// discrete TPM has one in each locality page ([`locality`]) and says
     /// there where its buffers are. A firmware TPM that ACPI starts has
     /// the control area alone, and the platform firmware writes the buffers
     /// it gives the TPM into it.
-    pub ControlArea {
-        (0x00 => pub req: MmioReadWrite<u32, CtrlReq::Register>),
-        (0x04 => pub sts: MmioReadOnly<u32, CtrlSts::Register>),
-        (0x08 => pub cancel: MmioReadWrite<u32, CtrlCancel::Register>),
-        (0x0C => pub start: MmioReadWrite<u32, CtrlStart::Register>),
-        (0x10 => pub int_enable: MmioReadWrite<u32>),
-        (0x14 => pub int_status: MmioReadWrite<u32>),
-        (0x18 => pub cmd_size: MmioReadWrite<u32>),
-        (0x1C => pub cmd_laddr: MmioReadWrite<u32>),
-        (0x20 => pub cmd_haddr: MmioReadWrite<u32>),
-        (0x24 => pub rsp_size: MmioReadWrite<u32>),
-        (0x28 => pub rsp_laddr: MmioReadWrite<u32>),
-        (0x2C => pub rsp_haddr: MmioReadWrite<u32>),
-        (0x30 => @END),
-    }
+    pub control_area {
+        0x00 => req: CtrlReq::Register { Read, Write },
+        0x04 => sts: CtrlSts::Register { Read },
+        0x08 => cancel: CtrlCancel::Register { Read, Write },
+        0x0C => start: CtrlStart::Register { Read, Write },
+        0x10 => int_enable: u32 { Read, Write },
+        0x14 => int_status: u32 { Read, Write },
+        0x18 => cmd_size: u32 { Read, Write },
+        0x1C => cmd_laddr: u32 { Read, Write },
+        0x20 => cmd_haddr: u32 { Read, Write },
+        0x24 => rsp_size: u32 { Read, Write },
+        0x28 => rsp_laddr: u32 { Read, Write },
+        0x2C => rsp_haddr: u32 { Read, Write },
+    },
+    /// One CRB locality register page (PTP 1.07 Table 23).
+    pub locality {
+        0x000 => loc_state: LocState::Register { Read },
+        0x004 => _,
+        0x008 => loc_ctrl: LocCtrl::Register { Read, Write },
+        0x00C => loc_sts: LocSts::Register { Read },
+        0x010 => _,
+        0x030 => interface_id: InterfaceId::Register { Read },
+        0x034 => did_vid: DidVid::Register { Read },
+        0x038 => _,
+        0x040 => control: control_area,
+        0x070 => _: 0xf90,
+    },
 }
 
-register_structs! {
-    /// One CRB locality register page (PTP 1.07 Table 23).
-    pub Locality {
-        (0x000 => pub loc_state: MmioReadOnly<u32, LocState::Register>),
-        (0x004 => _reserved0),
-        (0x008 => pub loc_ctrl: MmioReadWrite<u32, LocCtrl::Register>),
-        (0x00C => pub loc_sts: MmioReadOnly<u32, LocSts::Register>),
-        (0x010 => _reserved1),
-        (0x030 => pub interface_id: MmioReadOnly<u32, InterfaceId::Register>),
-        (0x034 => pub did_vid: MmioReadOnly<u32, DidVid::Register>),
-        (0x038 => _reserved2),
-        (0x040 => pub control: ControlArea),
-        (0x070 => _reserved3),
-        (0x1000 => @END),
-    }
-}
+use control_area::Interface as _;
+use locality::Interface as _;
 
 /// PTP 1.07 Table 16 timeouts (microseconds).
 const TIMEOUT_A: u32 = 750_000;
@@ -143,12 +141,12 @@ impl<D: DelayNs> Crb<D> {
         self.base + usize::from(locality) * LOCALITY_SIZE
     }
 
-    fn regs(&self, locality: u8) -> &Locality {
+    fn regs(&self, locality: u8) -> locality::Real {
         // SAFETY: `new` guarantees the window; the page is in range.
-        unsafe { &*(self.locality_base(locality) as *const Locality) }
+        unsafe { locality::Real::new(MmioBus::from_addr(self.locality_base(locality))) }
     }
 
-    fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(&Locality) -> bool) -> bool {
+    fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(locality::Real) -> bool) -> bool {
         let addr = self.locality_base(self.locality);
         poll_tries(
             &mut self.delay,
@@ -156,7 +154,7 @@ impl<D: DelayNs> Crb<D> {
             POLL_US,
             || {
                 // SAFETY: `new` guarantees the window; the page is in range.
-                done(unsafe { &*(addr as *const Locality) }).then_some(())
+                done(unsafe { locality::Real::new(MmioBus::from_addr(addr)) }).then_some(())
             },
         )
         .is_some()
@@ -164,15 +162,15 @@ impl<D: DelayNs> Crb<D> {
 
     pub fn probe(&self) -> Option<Identity> {
         let regs = self.regs(0);
-        let loc = regs.loc_state.extract();
+        let loc = regs.loc_state().extract();
         if loc.get() == u32::MAX || !loc.is_set(LocState::TPM_REG_VALID_STS) {
             return None;
         }
-        let id = regs.interface_id.extract();
+        let id = regs.interface_id().extract();
         if id.get() == u32::MAX || !id.matches_all(InterfaceId::INTERFACE_TYPE::Crb) {
             return None;
         }
-        let did_vid = regs.did_vid.extract();
+        let did_vid = regs.did_vid().extract();
         if matches!(did_vid.get(), 0 | u32::MAX) {
             return None;
         }
@@ -184,8 +182,8 @@ impl<D: DelayNs> Crb<D> {
         })
     }
 
-    fn locality_active(regs: &Locality, locality: u8) -> bool {
-        let st = regs.loc_state.extract();
+    fn locality_active(regs: locality::Real, locality: u8) -> bool {
+        let st = regs.loc_state().extract();
         st.is_set(LocState::TPM_REG_VALID_STS)
             && st.is_set(LocState::LOC_ASSIGNED)
             && st.read(LocState::ACTIVE_LOCALITY) == u32::from(locality)
@@ -196,7 +194,9 @@ impl<D: DelayNs> Crb<D> {
         if Self::locality_active(self.regs(loc), loc) {
             return Ok(());
         }
-        self.regs(loc).loc_ctrl.write(LocCtrl::REQUEST_ACCESS::SET);
+        self.regs(loc)
+            .loc_ctrl()
+            .write(LocCtrl::REQUEST_ACCESS::SET);
         if self.wait(TIMEOUT_A, |r| Self::locality_active(r, loc)) {
             Ok(())
         } else {
@@ -207,12 +207,13 @@ impl<D: DelayNs> Crb<D> {
     /// Transition the CRB interface from Idle to Ready (PTP §6.5.3.6).
     fn cmd_ready(&mut self) -> Result<(), Error> {
         let regs = self.regs(self.locality);
-        if regs.control.sts.is_set(CtrlSts::TPM_STS) {
+        if regs.control().sts().is_set(CtrlSts::TPM_STS) {
             return Err(Error::Protocol);
         }
-        regs.control.req.write(CtrlReq::CMD_READY::SET);
+        regs.control().req().write(CtrlReq::CMD_READY::SET);
         if !self.wait(TIMEOUT_C, |r| {
-            !r.control.req.is_set(CtrlReq::CMD_READY) && !r.control.sts.is_set(CtrlSts::TPM_IDLE)
+            !r.control().req().is_set(CtrlReq::CMD_READY)
+                && !r.control().sts().is_set(CtrlSts::TPM_IDLE)
         }) {
             return Err(Error::Timeout);
         }
@@ -223,10 +224,10 @@ impl<D: DelayNs> Crb<D> {
     /// TPMs without `CapCRBIdleBypass` accept the next `cmdReady` transition.
     fn go_idle(&mut self) -> Result<(), Error> {
         self.regs(self.locality)
-            .control
-            .req
+            .control()
+            .req()
             .write(CtrlReq::GO_IDLE::SET);
-        if !self.wait(TIMEOUT_C, |r| !r.control.req.is_set(CtrlReq::GO_IDLE)) {
+        if !self.wait(TIMEOUT_C, |r| !r.control().req().is_set(CtrlReq::GO_IDLE)) {
             return Err(Error::Timeout);
         }
         Ok(())
@@ -261,18 +262,18 @@ impl<D: DelayNs> Crb<D> {
     fn cmd_buffer(&self) -> Result<(usize, usize), Error> {
         let regs = self.regs(self.locality);
         self.validate_buffer(
-            regs.control.cmd_laddr.get(),
-            regs.control.cmd_haddr.get(),
-            regs.control.cmd_size.get(),
+            regs.control().cmd_laddr().get(),
+            regs.control().cmd_haddr().get(),
+            regs.control().cmd_size().get(),
         )
     }
 
     fn rsp_buffer(&self) -> Result<(usize, usize), Error> {
         let regs = self.regs(self.locality);
         self.validate_buffer(
-            regs.control.rsp_laddr.get(),
-            regs.control.rsp_haddr.get(),
-            regs.control.rsp_size.get(),
+            regs.control().rsp_laddr().get(),
+            regs.control().rsp_haddr().get(),
+            regs.control().rsp_size().get(),
         )
     }
 
@@ -289,19 +290,19 @@ impl<D: DelayNs> Crb<D> {
 
         // PTP §6.5.3.2: clear any stale cancel before asserting START.
         let regs = self.regs(self.locality);
-        regs.control.cancel.write(CtrlCancel::CANCEL::CLEAR);
-        regs.control.start.write(CtrlStart::START::SET);
+        regs.control().cancel().write(CtrlCancel::CANCEL::CLEAR);
+        regs.control().start().write(CtrlStart::START::SET);
         if !self.wait(TIMEOUT_COMMAND, |r| {
-            !r.control.start.is_set(CtrlStart::START)
+            !r.control().start().is_set(CtrlStart::START)
         }) {
             self.regs(self.locality)
-                .control
-                .cancel
+                .control()
+                .cancel()
                 .write(CtrlCancel::CANCEL::SET);
-            let cleared = self.wait(TIMEOUT_B, |r| !r.control.start.is_set(CtrlStart::START));
+            let cleared = self.wait(TIMEOUT_B, |r| !r.control().start().is_set(CtrlStart::START));
             self.regs(self.locality)
-                .control
-                .cancel
+                .control()
+                .cancel()
                 .write(CtrlCancel::CANCEL::CLEAR);
             return Err(if cleared {
                 Error::Timeout
@@ -311,8 +312,8 @@ impl<D: DelayNs> Crb<D> {
         }
         if self
             .regs(self.locality)
-            .control
-            .sts
+            .control()
+            .sts()
             .is_set(CtrlSts::TPM_STS)
         {
             return Err(Error::Protocol);
@@ -363,7 +364,7 @@ impl<D: DelayNs> Transport for Crb<D> {
     fn release(&mut self) {
         let _ = self.go_idle();
         self.regs(self.locality)
-            .loc_ctrl
+            .loc_ctrl()
             .write(LocCtrl::RELINQUISH::SET);
     }
 }
@@ -371,24 +372,28 @@ impl<D: DelayNs> Transport for Crb<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fstart_core::mmio::MmioRegister;
+    use tock_registers::interfaces::Writeable as _;
 
     struct MockDelay;
     impl DelayNs for MockDelay {
         fn delay_ns(&mut self, _: u32) {}
     }
 
-    fn as_rw<R: tock_registers::RegisterLongName>(
-        reg: &MmioReadOnly<u32, R>,
-    ) -> &MmioReadWrite<u32, R> {
-        // SAFETY: `MmioReadOnly` and `MmioReadWrite` are both
-        // `#[repr(transparent)]` over `UnsafeCell<u32>`, and tests simulate
-        // hardware mutating read-only status/identity registers.
-        unsafe { &*core::ptr::from_ref(reg).cast::<MmioReadWrite<u32, R>>() }
+    /// Simulate hardware updating a read-only register inside a `MockPage`
+    /// without casting a read-only register reference to a writable one.
+    unsafe fn mock_reg<R: tock_registers::RegisterLongName>(
+        base: usize,
+        offset: usize,
+    ) -> MmioRegister<u32, R> {
+        // SAFETY: caller provides a 4 KiB-aligned `MockPage` base address and
+        // an aligned register offset within it.
+        unsafe { MmioRegister::new(base + offset) }
     }
 
-    unsafe fn locality<'a>(base: usize) -> &'a Locality {
+    unsafe fn locality(base: usize) -> locality::Real {
         // SAFETY: caller provides a 4 KiB-aligned `MockPage` base address.
-        unsafe { &*(base as *const Locality) }
+        unsafe { locality::Real::new(MmioBus::from_addr(base)) }
     }
     #[repr(align(4096))]
     struct MockPage([u8; 0x1000]);
@@ -398,18 +403,22 @@ mod tests {
             let base = self.0.as_mut_ptr() as usize;
             let data = (base + DATA_BUFFER_OFFSET) as u64;
             let regs = unsafe { locality(base) };
-            as_rw(&regs.loc_state)
-                .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
-            as_rw(&regs.interface_id)
-                .write(InterfaceId::INTERFACE_TYPE::Crb + InterfaceId::RID.val(0x02));
-            as_rw(&regs.did_vid).write(DidVid::DID.val(0x0001) + DidVid::VID.val(0x15D1));
-            as_rw(&regs.control.sts).write(CtrlSts::TPM_IDLE::SET);
-            regs.control.cmd_size.set(0xF80);
-            regs.control.cmd_laddr.set(data as u32);
-            regs.control.cmd_haddr.set((data >> 32) as u32);
-            regs.control.rsp_size.set(0xF80);
-            regs.control.rsp_laddr.set(data as u32);
-            regs.control.rsp_haddr.set((data >> 32) as u32);
+            unsafe {
+                mock_reg::<LocState::Register>(base, 0x000)
+                    .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
+                mock_reg::<InterfaceId::Register>(base, 0x030)
+                    .write(InterfaceId::INTERFACE_TYPE::Crb + InterfaceId::RID.val(0x02));
+                mock_reg::<DidVid::Register>(base, 0x034)
+                    .write(DidVid::DID.val(0x0001) + DidVid::VID.val(0x15D1));
+                mock_reg::<CtrlSts::Register>(base, CONTROL_AREA_OFFSET + 0x04)
+                    .write(CtrlSts::TPM_IDLE::SET);
+            }
+            regs.control().cmd_size().set(0xF80);
+            regs.control().cmd_laddr().set(data as u32);
+            regs.control().cmd_haddr().set((data >> 32) as u32);
+            regs.control().rsp_size().set(0xF80);
+            regs.control().rsp_laddr().set(data as u32);
+            regs.control().rsp_haddr().set((data >> 32) as u32);
         }
     }
 
@@ -426,28 +435,30 @@ mod tests {
     impl DelayNs for StatefulCrb {
         fn delay_ns(&mut self, _: u32) {
             let regs = unsafe { locality(self.base) };
-            let req = regs.control.req.extract();
+            let sts =
+                unsafe { mock_reg::<CtrlSts::Register>(self.base, CONTROL_AREA_OFFSET + 0x04) };
+            let req = regs.control().req().extract();
             if req.is_set(CtrlReq::CMD_READY) {
                 if self.in_idle {
                     self.in_idle = false;
-                    as_rw(&regs.control.sts).set(0);
-                    regs.control.req.set(0);
+                    sts.set(0);
+                    regs.control().req().set(0);
                 }
             } else if req.is_set(CtrlReq::GO_IDLE) {
                 // GO_IDLE
                 self.in_idle = true;
-                as_rw(&regs.control.sts).write(CtrlSts::TPM_IDLE::SET);
-                regs.control.req.set(0);
+                sts.write(CtrlSts::TPM_IDLE::SET);
+                regs.control().req().set(0);
             }
-            if regs.control.start.is_set(CtrlStart::START) {
+            if regs.control().start().is_set(CtrlStart::START) {
                 if self.timeout_next {
-                    if regs.control.cancel.is_set(CtrlCancel::CANCEL) {
+                    if regs.control().cancel().is_set(CtrlCancel::CANCEL) {
                         self.cancel_seen = true;
                         self.timeout_next = false;
-                        regs.control.start.set(0);
+                        regs.control().start().set(0);
                     }
                 } else {
-                    regs.control.start.set(0);
+                    regs.control().start().set(0);
                 }
             }
         }
@@ -468,12 +479,15 @@ mod tests {
                 revision: 2,
             })
         );
-        let regs = unsafe { locality(base) };
-        as_rw(&regs.loc_state).set(0);
+        unsafe {
+            mock_reg::<LocState::Register>(base, 0x000).set(0);
+        }
         assert_eq!(crb.probe(), None);
-        as_rw(&regs.loc_state)
-            .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
-        as_rw(&regs.interface_id).write(InterfaceId::INTERFACE_TYPE::Fifo);
+        unsafe {
+            mock_reg::<LocState::Register>(base, 0x000)
+                .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
+            mock_reg::<InterfaceId::Register>(base, 0x030).write(InterfaceId::INTERFACE_TYPE::Fifo);
+        }
         assert_eq!(crb.probe(), None);
     }
 
@@ -489,9 +503,9 @@ mod tests {
         // Through `base`, like the driver: writing `page.0` directly would
         // invalidate the pointer the driver holds.
         let regs = unsafe { locality(base) };
-        regs.control.rsp_size.set(0x200);
-        regs.control.rsp_laddr.set(rsp_addr as u32);
-        regs.control.rsp_haddr.set((rsp_addr >> 32) as u32);
+        regs.control().rsp_size().set(0x200);
+        regs.control().rsp_laddr().set(rsp_addr as u32);
+        regs.control().rsp_haddr().set((rsp_addr >> 32) as u32);
         unsafe {
             core::ptr::copy_nonoverlapping(
                 expected_rsp.as_ptr(),
@@ -528,7 +542,7 @@ mod tests {
         crb.delay.timeout_next = true;
         assert_eq!(crb.transmit(&cmd, &mut rsp), Err(Error::Timeout));
         assert!(crb.delay.cancel_seen);
-        assert_eq!(regs.control.cancel.get(), 0);
+        assert_eq!(regs.control().cancel().get(), 0);
         assert_eq!(crb.transmit(&cmd, &mut rsp), Ok(12));
     }
 
@@ -539,8 +553,8 @@ mod tests {
         let base = page.0.as_mut_ptr() as usize;
         let bad_addr = (base + LOCALITY_SIZE) as u64;
         let regs = unsafe { locality(base) };
-        regs.control.cmd_laddr.set(bad_addr as u32);
-        regs.control.cmd_haddr.set((bad_addr >> 32) as u32);
+        regs.control().cmd_laddr().set(bad_addr as u32);
+        regs.control().cmd_haddr().set((bad_addr >> 32) as u32);
         let mut crb = unsafe {
             Crb::new(
                 base,

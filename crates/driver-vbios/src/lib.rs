@@ -18,7 +18,7 @@ use fstart_core::{
 };
 use fstart_pci::{PciAddress, PciEcam, PciWindow, cf8, rom};
 use spin::mutex::{SpinMutex, SpinMutexGuard};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::interfaces::{Readable, Writeable};
 use zerocopy::{
     FromBytes, Immutable, KnownLayout, Unaligned,
     little_endian::{U16, U32},
@@ -613,10 +613,12 @@ pub unsafe fn initialize(
     if !pci.forwards_legacy_vga(address) {
         return Err(Error::Bounds);
     }
+    use fstart_pci::type0_header::{self, Interface as _};
+    use tock_registers::Write as _;
     // SAFETY: a validated, allocated Type-0 VGA function; BSP owns it.
-    let config = unsafe { device.regs::<fstart_pci::PciType0Config>() };
+    let config = unsafe { device.reg_map::<type0_header::Real>() };
     config
-        .command
+        .command()
         .modify(fstart_pci::PCI_COMMAND_BITS::BUS_MASTER::SET);
     fstart_log::info!(
         "VBIOS: IO BAR {} legacy VGA port {}",

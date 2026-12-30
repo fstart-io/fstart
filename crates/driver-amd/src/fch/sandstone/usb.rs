@@ -4,12 +4,9 @@ use crate::ccx::rv::{Identity, Silicon};
 use crate::smn::{Smn, apply, rmw, write};
 use crate::smu::v10 as smu;
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use heapless::Vec;
-use tock_registers::{
-    interfaces::{Readable, Writeable},
-    register_structs,
-};
+use tock_registers::{Read, Write, register_map};
 const CONTROLLER0: u32 = 0x01000001;
 const PHY: u32 = 0x01000002;
 const CONTROLLER1: u32 = 0x01000003;
@@ -309,28 +306,35 @@ pub trait PhyRegisters {
     fn read(&mut self, index: usize) -> u32;
     fn write(&mut self, index: usize, value: u32);
 }
-register_structs! { PhyLayout { (0 => values: [MmioReadWrite<u32>; 8]), (0x20 => @END), } }
+register_map! {
+    #![bus(MmioBus)]
+    phy_layout {
+        0x00 => values: [u32; 8] { Read, Write },
+    },
+}
+use phy_layout::Interface as _;
 pub struct NativePhy {
-    base: *const PhyLayout,
+    layout: phy_layout::Real,
 }
 impl NativePhy {
     /// # Safety
     /// USB PHY registers decoded UC, exclusive BSP access.
     pub unsafe fn new() -> Self {
         Self {
-            base: 0xfedc6700 as *const PhyLayout,
+            // SAFETY: caller guarantees the USB PHY mapping at 0xfedc6700.
+            layout: unsafe { phy_layout::Real::new(MmioBus::from_addr(0xfedc6700)) },
         }
     }
-    fn layout(&self) -> &PhyLayout {
-        unsafe { &*self.base }
+    fn layout(&self) -> phy_layout::Real {
+        self.layout
     }
 }
 impl PhyRegisters for NativePhy {
     fn read(&mut self, index: usize) -> u32 {
-        self.layout().values[index].get()
+        self.layout().values().at(index).get()
     }
     fn write(&mut self, index: usize, value: u32) {
-        self.layout().values[index].set(value);
+        self.layout().values().at(index).set(value);
     }
 }
 pub fn initialize(

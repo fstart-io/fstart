@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Picasso eMMC timing/preset mechanism; board owns mode
 //! and drive strengths. This is not an SDHCI command/block-I/O driver.
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::{
-    interfaces::{Readable, Writeable},
-    register_structs,
-};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
+use tock_registers::{Read, Write, register_map};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Timing {
@@ -160,72 +157,80 @@ pub trait Registers {
     fn read16(&mut self, offset: u16) -> u16;
     fn write16(&mut self, offset: u16, value: u16);
 }
-register_structs! {
-    Layout {
-        (0x00 => _reserved0),
-        (0xa4 => phy_timing: MmioReadWrite<u32>),
-        (0xa8 => interface: MmioReadWrite<u32>),
-        (0xac => _reserved1),
-        (0xb0 => mode: MmioReadWrite<u32>),
-        (0xb4 => _reserved2),
-        (0xd0 => drive: MmioReadWrite<u32>),
-        (0xd4 => _reserved3),
-        (0xf0 => presets: [MmioReadWrite<u16>; 9]),
-        (0x102 => _reserved4),
-        (0x116 => mode_clear: MmioReadWrite<u16>),
-        (0x118 => @END),
-    }
+register_map! {
+    #![bus(MmioBus)]
+    layout {
+        0x00 => _,
+        0xa4 => phy_timing: u32 { Read, Write },
+        0xa8 => interface: u32 { Read, Write },
+        0xac => _,
+        0xb0 => mode: u32 { Read, Write },
+        0xb4 => _,
+        0xd0 => drive: u32 { Read, Write },
+        0xd4 => _,
+        0xf0 => presets: [u16; 9] { Read, Write },
+        0x102 => _,
+        0x116 => mode_clear: u16 { Read, Write },
+    },
 }
+use layout::Interface as _;
 pub struct Native {
-    base: *const Layout,
+    layout: layout::Real,
 }
 impl Native {
     /// # Safety
     /// Picasso eMMC config is decoded UC; caller owns exclusive access.
     pub unsafe fn new() -> Self {
         Self {
-            base: 0xfedd5800 as *const Layout,
+            // SAFETY: caller guarantees the eMMC config mapping at 0xfedd5800.
+            layout: unsafe { layout::Real::new(MmioBus::from_addr(0xfedd5800)) },
         }
     }
-    fn layout(&self) -> &Layout {
-        unsafe { &*self.base }
+    fn layout(&self) -> layout::Real {
+        self.layout
     }
 }
 impl Registers for Native {
     fn read32(&mut self, offset: u16) -> u32 {
         let l = self.layout();
         match offset {
-            0xa4 => l.phy_timing.get(),
-            0xa8 => l.interface.get(),
-            0xb0 => l.mode.get(),
-            0xd0 => l.drive.get(),
+            0xa4 => l.phy_timing().get(),
+            0xa8 => l.interface().get(),
+            0xb0 => l.mode().get(),
+            0xd0 => l.drive().get(),
             _ => panic!("invalid eMMC offset"),
         }
     }
     fn write32(&mut self, offset: u16, value: u32) {
         let l = self.layout();
         match offset {
-            0xa4 => l.phy_timing.set(value),
-            0xa8 => l.interface.set(value),
-            0xb0 => l.mode.set(value),
-            0xd0 => l.drive.set(value),
+            0xa4 => l.phy_timing().set(value),
+            0xa8 => l.interface().set(value),
+            0xb0 => l.mode().set(value),
+            0xd0 => l.drive().set(value),
             _ => panic!("invalid eMMC offset"),
         }
     }
     fn read16(&mut self, offset: u16) -> u16 {
         if offset == 0x116 {
-            return self.layout().mode_clear.get();
+            return self.layout().mode_clear().get();
         }
         assert!((0xf0..=0x100).contains(&offset) && offset & 1 == 0);
-        self.layout().presets[usize::from((offset - 0xf0) / 2)].get()
+        self.layout()
+            .presets()
+            .at(usize::from((offset - 0xf0) / 2))
+            .get()
     }
     fn write16(&mut self, offset: u16, value: u16) {
         if offset == 0x116 {
-            self.layout().mode_clear.set(value);
+            self.layout().mode_clear().set(value);
             return;
         }
         assert!((0xf0..=0x100).contains(&offset) && offset & 1 == 0);
-        self.layout().presets[usize::from((offset - 0xf0) / 2)].set(value);
+        self.layout()
+            .presets()
+            .at(usize::from((offset - 0xf0) / 2))
+            .set(value);
     }
 }
 

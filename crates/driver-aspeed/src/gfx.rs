@@ -18,9 +18,12 @@ use fstart_core::{
     mmio::MmioRegister,
     services::{FramebufferInfo, Timer},
 };
-use fstart_pci::{PCI_COMMAND_BITS, PciAddress, PciEcam, PciType0Config};
+use fstart_pci::{
+    PCI_COMMAND_BITS, PciAddress, PciEcam,
+    type0_header::{self, Interface as _},
+};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{RegisterLongName, register_bitfields};
+use tock_registers::{RegisterLongName, Write, register_bitfields};
 
 pub const ASPEED_VENDOR_ID: u16 = 0x1a03;
 /// Shared by the AST VGA family.
@@ -342,8 +345,8 @@ pub unsafe fn initialize(
         return Err(Error::Resources);
     }
     // SAFETY: the device is a validated Type-0 function, exclusively owned.
-    let config = unsafe { device.regs::<PciType0Config>() };
-    config.command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET);
+    let config = unsafe { device.reg_map::<type0_header::Real>() };
+    config.command().modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET);
     let ast = Ast {
         chip,
         io: usize::try_from(registers + IO_OFFSET).map_err(|_| Error::Resources)?,

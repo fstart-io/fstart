@@ -9,8 +9,13 @@ use fstart_arch::x86::{
     cpuid,
     mp::{CpuIdentity, CpuVendor},
 };
-use fstart_driver_tpm::tis::{Access, BASE, Locality};
+use fstart_core::mmio::MmioBus;
+use fstart_driver_tpm::tis::{
+    Access, BASE,
+    locality::{self, Interface as _},
+};
 use tock_registers::{
+    Read,
     interfaces::{Readable, Writeable},
     register_bitfields,
 };
@@ -85,10 +90,10 @@ pub unsafe fn unlock_inactive_memory(delay: &mut impl DelayNs) -> Result<(), Err
     }
     // Reuse the TIS/PTP register definitions; do not request/seize a locality
     // or send any TPM command. Establishment has inverted polarity.
-    let locality = unsafe { &*(BASE as *const Locality) };
+    let locality = unsafe { locality::Real::new(MmioBus::from_addr(BASE)) };
     let mut may_unlock = false;
     for sample in 0..=50 {
-        let access = locality.access.extract();
+        let access = locality.access().extract();
         if access.get() == 0xff {
             may_unlock = true;
             break;

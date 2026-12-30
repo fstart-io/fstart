@@ -683,7 +683,7 @@ pub(crate) fn psp_einj(
     clock: &impl fstart_core::services::Timer,
 ) -> Result<Einj, &'static str> {
     use fstart_driver_amd::apob::rs::HOLE_RAS_EINJ;
-    use psp::einj::{Buffer, ERROR_TYPES, Mailbox};
+    use psp::einj::{ERROR_TYPES, Mailbox, buffer};
     let hole = map
         .holes()
         .find(|h| h.kind == HOLE_RAS_EINJ && h.size != 0)
@@ -694,14 +694,16 @@ pub(crate) fn psp_einj(
     let base = mailbox
         .buffer(clock, &(hole.base..hole.base + hole.size))
         .map_err(|_| "the PSP's EINJ buffer")?;
+    let trigger = fstart_acpi::einj::trigger(&[psp::einj::trigger(base)]);
     // SAFETY: the PSP's command buffer in the ABL's hole, identity mapped
     // and reserved; the PSP serves no request before BEGIN.
-    let buffer = unsafe { Buffer::at(base) };
-    let trigger = fstart_acpi::einj::trigger(&[psp::einj::trigger(base)]);
-    let types = buffer.prepare(&trigger).map_err(|_| "EINJ trigger table")?;
+    let types = unsafe { psp::einj::prepare(base, &trigger) }.map_err(|_| "EINJ trigger table")?;
     if types.is_set(ERROR_TYPES::VENDOR) {
         let df = fstart_pci::EcamDevice::new(0, 0x18, 0).read32(0);
-        buffer.describe_vendor_device(0x18, 0, df);
+        // SAFETY: same buffer mapping as `prepare` above.
+        let buf =
+            unsafe { buffer::Real::new(fstart_core::mmio::MmioBus::from_addr(base as usize)) };
+        psp::einj::describe_vendor_device(buf, 0x18, 0, df);
     }
     // The OS reads the buffer through an uncached mapping; the PSP reads
     // DRAM.

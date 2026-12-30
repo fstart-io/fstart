@@ -2,10 +2,10 @@
 //! RS/Brh PSP ACPI EINJ service (MP0_C2PMSG_31, RasEinj C2P 41h).
 
 use core::ops::Range;
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::mmio::{MmioBus, MmioReadWrite, RegisterArrayExt as _};
 use fstart_core::services::timer::Timer;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
+use tock_registers::{LocalRegisterCopy, Read, Span as _, Write, register_bitfields, register_map};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::Variant;
@@ -55,124 +55,126 @@ const ADDRESS_WORDS: u8 = 4;
 const TIMEOUT_US: u64 = 100_000;
 const POLL_US: u64 = 10;
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// The command buffer as the vendor's EINJ table addresses it, in DRAM
     /// (the ABL's `ReservedRasEinj` hole).
-    pub Buffer {
+    pub buffer {
         /// GET_ERROR_TYPE.
-        (0x000 => pub error_types: MmioReadOnly<u32, ERROR_TYPES::Register>),
-        (0x004 => _reserved0),
+        0x000 => error_types: ERROR_TYPES::Register { Read },
+        0x004 => _,
         /// SET_ERROR_TYPE.
-        (0x008 => pub error_type: MmioReadWrite<u32>),
-        (0x00c => _reserved1),
+        0x008 => error_type: u32 { Read, Write },
+        0x00c => _,
         /// BEGIN writes 1; CHECK_BUSY_STATUS and GET_COMMAND_STATUS read it.
-        (0x010 => pub command: MmioReadWrite<u32, COMMAND::Register>),
-        (0x014 => _reserved2),
+        0x010 => command: COMMAND::Register { Read, Write },
+        0x014 => _,
         /// GET_TRIGGER_ACTION_TABLE: the trigger table's address.
-        (0x020 => pub trigger_pointer: MmioReadWrite<u64>),
+        0x020 => trigger_pointer: u64 { Read, Write },
         /// The trigger action writes 1 here.
-        (0x028 => pub trigger_doorbell: MmioReadWrite<u32>),
+        0x028 => trigger_doorbell: u32 { Read, Write },
         /// END_OPERATION writes 1.
-        (0x02c => pub end: MmioReadWrite<u32>),
+        0x02c => end: u32 { Read, Write },
         /// SET_ERROR_TYPE_WITH_ADDRESS: the OS's parameter block.
-        (0x030 => pub parameters: Parameters),
+        0x030 => parameters: parameters,
         /// The vendor-type extension, right after the parameters.
-        (0x054 => pub vendor_extension: VendorExtension),
-        (0x080 => pub trigger_table: [MmioReadWrite<u8>; 0x80]),
+        0x054 => vendor_extension: vendor_extension,
+        0x080 => trigger_table: [u8; 0x80] { Read, Write },
         /// GET_EXECUTE_OPERATION_TIMINGS.
-        (0x100 => pub timings: MmioReadOnly<u64>),
-        (0x108 => @END),
+        0x100 => timings: u64 { Read },
     },
 
     /// ACPI's SET_ERROR_TYPE_WITH_ADDRESS data structure. Its 64-bit fields
     /// are dword pairs: the structure, as placed, is only dword aligned.
-    pub Parameters {
-        (0x00 => pub error_type: MmioReadWrite<u32>),
+    pub parameters {
+        0x00 => error_type: u32 { Read, Write },
         /// From this structure's start; 0 without a vendor extension.
-        (0x04 => pub vendor_extension_offset: MmioReadWrite<u32>),
-        (0x08 => pub flags: MmioReadWrite<u32>),
-        (0x0c => pub processor: MmioReadWrite<u32>),
-        (0x10 => pub memory_address: [MmioReadWrite<u32>; 2]),
-        (0x18 => pub memory_mask: [MmioReadWrite<u32>; 2]),
-        (0x20 => pub pcie_sbdf: MmioReadWrite<u32, SBDF::Register>),
-        (0x24 => @END),
+        0x04 => vendor_extension_offset: u32 { Read, Write },
+        0x08 => flags: u32 { Read, Write },
+        0x0c => processor: u32 { Read, Write },
+        0x10 => memory_address: [u32; 2] { Read, Write },
+        0x18 => memory_mask: [u32; 2] { Read, Write },
+        0x20 => pcie_sbdf: SBDF::Register { Read, Write },
     },
 
     /// ACPI's vendor error type extension structure, as the vendor fills it.
-    pub VendorExtension {
-        (0x00 => pub length: MmioReadWrite<u32>),
-        (0x04 => pub sbdf: MmioReadWrite<u32, SBDF::Register>),
+    pub vendor_extension {
+        0x00 => length: u32 { Read, Write },
+        0x04 => sbdf: SBDF::Register { Read, Write },
         /// Vendor ID (low half) and device ID, as config dword 0 reads.
-        (0x08 => pub id: MmioReadWrite<u32>),
+        0x08 => id: u32 { Read, Write },
         /// Revision ID; the rest is reserved.
-        (0x0c => pub revision: MmioReadWrite<u32>),
+        0x0c => revision: u32 { Read, Write },
         /// OEM qword the PSP owns; firmware leaves it alone.
-        (0x10 => pub psp: [MmioReadWrite<u32>; 2]),
-        (0x18 => pub oem: [MmioReadWrite<u32>; 5]),
-        (0x2c => @END),
-    }
+        0x10 => psp: [u32; 2] { Read, Write },
+        0x18 => oem: [u32; 5] { Read, Write },
+    },
 }
 
-impl Buffer {
-    /// # Safety
-    /// `address` is the PSP's EINJ command buffer (see [`Mailbox::buffer`]),
-    /// identity mapped, and the caller is its only user until the OS runs.
-    pub unsafe fn at(address: u64) -> &'static Self {
-        // SAFETY: the caller's contract; `Mailbox::buffer` checked its
-        // alignment and that all of it is in the hole.
-        unsafe { &*(address as *const Self) }
-    }
+use buffer::Interface as _;
+use parameters::Interface as _;
+use vendor_extension::Interface as _;
 
-    /// Lay the buffer out as `ApeiEinjInstall` leaves it: no command
-    /// pending, `trigger` (the trigger action table) in place and pointed
-    /// to, the parameters cleared. Returns the supported types.
-    pub fn prepare(
-        &self,
-        trigger: &[u8],
-    ) -> Result<LocalRegisterCopy<u32, ERROR_TYPES::Register>, Error> {
-        if trigger.len() > self.trigger_table.len() {
-            return Err(Error::TriggerTable(trigger.len()));
-        }
-        self.command.set(0);
-        for (register, byte) in self.trigger_table.iter().zip(trigger) {
-            register.set(*byte);
-        }
-        self.trigger_pointer.set(self.trigger_table.as_ptr() as u64);
-        let p = &self.parameters;
-        for register in [
-            &p.error_type,
-            &p.vendor_extension_offset,
-            &p.flags,
-            &p.processor,
-        ]
-        .into_iter()
-        .chain(&p.memory_address)
-        .chain(&p.memory_mask)
-        {
-            register.set(0);
-        }
-        p.pcie_sbdf.set(0);
-        Ok(self.error_types.extract())
-    }
+const BUFFER_ALIGN: u64 = align_of::<u64>() as u64;
+const TRIGGER_TABLE_LEN: usize = 0x80;
+const OFFSET_TRIGGER_TABLE: usize = 0x080;
 
-    /// Name the device vendor-defined types inject into: segment and bus 0,
-    /// `device`.`function` with config dword 0 `id` (the vendor names DF F0,
-    /// 00:18.0). Points the parameters at the extension; the PSP's OEM
-    /// qword stays.
-    pub fn describe_vendor_device(&self, device: u8, function: u8, id: u32) {
-        let e = &self.vendor_extension;
-        e.length.set(size_of::<VendorExtension>() as u32);
-        e.sbdf
-            .write(SBDF::DEVICE.val(device.into()) + SBDF::FUNCTION.val(function.into()));
-        e.id.set(id);
-        e.revision.set(0);
-        for register in &e.oem {
-            register.set(0);
-        }
-        self.parameters
-            .vendor_extension_offset
-            .set(size_of::<Parameters>() as u32);
+/// Lay the buffer at `base` out as `ApeiEinjInstall` leaves it: no command
+/// pending, `trigger` (the trigger action table) in place and pointed
+/// to, the parameters cleared. Returns the supported types.
+///
+/// # Safety
+/// `base` is the PSP's EINJ command buffer (see [`Mailbox::buffer`]),
+/// identity mapped, and the caller is its only user until the OS runs.
+pub unsafe fn prepare(
+    base: u64,
+    trigger: &[u8],
+) -> Result<LocalRegisterCopy<u32, ERROR_TYPES::Register>, Error> {
+    if trigger.len() > TRIGGER_TABLE_LEN {
+        return Err(Error::TriggerTable(trigger.len()));
     }
+    // SAFETY: the caller's contract; `Mailbox::buffer` checked its
+    // alignment and that all of it is in the hole.
+    let buf = unsafe { buffer::Real::new(MmioBus::from_addr(base as usize)) };
+    buf.command().set(0);
+    for (i, byte) in trigger.iter().enumerate() {
+        buf.trigger_table().at(i).set(*byte);
+    }
+    buf.trigger_pointer()
+        .set(base + OFFSET_TRIGGER_TABLE as u64);
+    let p = buf.parameters();
+    p.error_type().set(0);
+    p.vendor_extension_offset().set(0);
+    p.flags().set(0);
+    p.processor().set(0);
+    for i in 0..2 {
+        p.memory_address().at(i).set(0);
+    }
+    for i in 0..2 {
+        p.memory_mask().at(i).set(0);
+    }
+    p.pcie_sbdf().set(0);
+    Ok(buf.error_types().extract())
+}
+
+/// Name the device vendor-defined types inject into: segment and bus 0,
+/// `device`.`function` with config dword 0 `id` (the vendor names DF F0,
+/// 00:18.0). Points the parameters at the extension; the PSP's OEM
+/// qword stays.
+pub fn describe_vendor_device(buf: buffer::Real, device: u8, function: u8, id: u32) {
+    let e = buf.vendor_extension();
+    e.length()
+        .set(vendor_extension::Real::<MmioBus>::SIZE as u32);
+    e.sbdf()
+        .write(SBDF::DEVICE.val(device.into()) + SBDF::FUNCTION.val(function.into()));
+    e.id().set(id);
+    e.revision().set(0);
+    for i in 0..5 {
+        e.oem().at(i).set(0);
+    }
+    buf.parameters()
+        .vendor_extension_offset()
+        .set(parameters::Real::<MmioBus>::SIZE as u32);
 }
 
 /// RasEinj (C2P 41h), sent from SMM with the SMM flag: action 1 opens the
@@ -284,16 +286,16 @@ where
     }
 
     /// The command buffer, which must be in the ABL's `ReservedRasEinj`
-    /// hole, all of it, and aligned as a [`Buffer`] ([`Buffer::at`]).
+    /// hole, all of it, and aligned as a [`buffer`] ([`prepare`]).
     pub fn buffer(&self, timer: &impl Timer, reserved: &Range<u64>) -> Result<u64, Error> {
         let mut address = 0;
         for word in 0..ADDRESS_WORDS {
             address |= u64::from(self.request(timer, word, 0)?) << (16 * word);
         }
         if address < reserved.start
-            || !address.is_multiple_of(align_of::<Buffer>() as u64)
+            || !address.is_multiple_of(BUFFER_ALIGN)
             || address
-                .checked_add(size_of::<Buffer>() as u64)
+                .checked_add(buffer::Real::<MmioBus>::SIZE as u64)
                 .is_none_or(|end| end > reserved.end)
         {
             return Err(Error::Placement(address));
@@ -306,7 +308,6 @@ where
 /// mailbox at `mailbox` (the vendor template, `AdjustInjectionInstEntries`).
 #[cfg(feature = "acpi")]
 pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
-    use core::mem::offset_of;
     use fstart_acpi::einj::{Action, Entry, Instruction, Register};
     use fstart_acpi::gas::AccessSize;
     let word = |offset: usize| Register::memory(buffer + offset as u64, 32);
@@ -315,35 +316,35 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
         Entry::new(
             Action::BeginOperation,
             Instruction::WriteRegisterValue,
-            word(offset_of!(Buffer, command)),
+            word(0x010),
             1,
             0xffff_ffff,
         ),
         Entry::new(
             Action::GetTriggerActionTable,
             Instruction::ReadRegister,
-            qword(offset_of!(Buffer, trigger_pointer)),
+            qword(0x020),
             0,
             u64::MAX,
         ),
         Entry::new(
             Action::SetErrorType,
             Instruction::WriteRegister,
-            word(offset_of!(Buffer, error_type)),
+            word(0x008),
             0,
             0xffff_ffff,
         ),
         Entry::new(
             Action::GetErrorType,
             Instruction::ReadRegister,
-            word(offset_of!(Buffer, error_types)),
+            word(0x000),
             0,
             0xffff_ffff,
         ),
         Entry::new(
             Action::EndOperation,
             Instruction::WriteRegisterValue,
-            word(offset_of!(Buffer, end)),
+            word(0x02c),
             1,
             0xffff_ffff,
         ),
@@ -357,14 +358,14 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
         Entry::new(
             Action::CheckBusyStatus,
             Instruction::ReadRegisterValue,
-            word(offset_of!(Buffer, command)),
+            word(0x010),
             1,
             1,
         ),
         Entry::new(
             Action::GetCommandStatus,
             Instruction::ReadRegister,
-            word(offset_of!(Buffer, command)).field(COMMAND::STATUS.shift as u8, 31),
+            word(0x010).field(COMMAND::STATUS.shift as u8, 31),
             0,
             0xffff_ffff,
         )
@@ -373,14 +374,14 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
         Entry::new(
             Action::SetErrorTypeWithAddress,
             Instruction::WriteRegister,
-            qword(offset_of!(Buffer, parameters)),
+            qword(0x030),
             0,
             u64::MAX,
         ),
         Entry::new(
             Action::GetExecuteOperationTimings,
             Instruction::ReadRegister,
-            qword(offset_of!(Buffer, timings)),
+            qword(0x100),
             0,
             u64::MAX,
         ),
@@ -388,15 +389,14 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
 }
 
 /// The trigger action table's one entry, which firmware writes at
-/// [`Buffer::trigger_table`]: a doorbell write of 1 (the vendor template).
+/// `buffer::trigger_table`: a doorbell write of 1 (the vendor template).
 #[cfg(feature = "acpi")]
 pub fn trigger(buffer: u64) -> fstart_acpi::einj::Entry {
-    use core::mem::offset_of;
     use fstart_acpi::einj::{Action, Entry, Instruction, Register};
     Entry::new(
         Action::TriggerError,
         Instruction::WriteRegisterValue,
-        Register::memory(buffer + offset_of!(Buffer, trigger_doorbell) as u64, 32),
+        Register::memory(buffer + 0x028, 32),
         1,
         0xffff_ffff,
     )
@@ -501,17 +501,16 @@ mod tests {
 
     #[test]
     fn prepare_bounds_the_trigger_table() {
-        let mut memory = [0xa5a5_a5a5_a5a5_a5a5u64; size_of::<Buffer>() / 8];
+        let mut memory = [0xa5a5_a5a5_a5a5_a5a5u64; buffer::Real::<MmioBus>::SIZE / 8];
         memory[0] = 0x8000_01f8;
         let base = memory.as_mut_ptr() as u64;
         // SAFETY: host memory of the buffer's size and alignment.
-        let buffer = unsafe { Buffer::at(base) };
         assert_eq!(
-            buffer.prepare(&[0x5a; 0x81]).map(|t| t.get()),
+            unsafe { prepare(base, &[0x5a; 0x81]) }.map(|t| t.get()),
             Err(Error::TriggerTable(0x81))
         );
         assert_eq!(
-            buffer.prepare(&[0x5a; 0x30]).map(|t| t.get()),
+            unsafe { prepare(base, &[0x5a; 0x30]) }.map(|t| t.get()),
             Ok(0x8000_01f8)
         );
     }

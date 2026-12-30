@@ -9,16 +9,13 @@
 #[cfg(feature = "stage")]
 use fstart_arch::x86::cpu::intel::smm::SmramControl;
 use fstart_arch::x86::cpu::intel::smm::{SmmCpu, SmrrPair, X86SaveStateFormat};
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, tock_registers};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _, tock_registers};
 use fstart_driver_intel::gmch::smram;
 use fstart_driver_intel::southbridge::smi::{ICH8_GPE0, IchSmi};
-use tock_registers::{
-    interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields,
-};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 use crate::q35::Q35HostBridge;
-use fstart_pci::EcamDevice;
+use fstart_pci::{EcamDevice, type0_header};
 
 register_bitfields![u8,
     ESMRAMC [
@@ -33,61 +30,62 @@ register_bitfields![u8,
     ]
 ];
 
-fstart_pci::pci_type0_config! {
+register_map! {
+    #![bus(MmioBus)]
     /// Q35 MCH SMRAM configuration, sharing the GMCH SMRAM field definitions.
-    struct Q35SmramConfig {
-        (0x40 => _q35_reserved0),
+    q35_smram_config {
+        0x00 => header: type0_header,
+        0x40 => _,
         // Retain the existing low-byte then high-byte read sequence.
-        (0x50 => extended_tseg_mbytes: [MmioReadOnly<u8>; 2]),
-        (0x52 => _q35_reserved1),
-        (0x9d => smramc: MmioReadWrite<u8, smram::SMRAM::Register>),
-        (0x9e => esmramc: MmioReadWrite<u8, ESMRAMC::Register>),
-        (0x9f => _q35_reserved2),
-        (0xa0 => @END),
+        0x50 => extended_tseg_mbytes: [u8; 2] { Read },
+        0x52 => _,
+        0x9d => smramc: smram::SMRAM::Register { Read, Write },
+        0x9e => esmramc: ESMRAMC::Register { Read, Write },
+        0x9f => _: 1,
+    },
+}
+
+use q35_smram_config::Interface as _;
+
+fn tseg_size(regs: q35_smram_config::Real) -> u32 {
+    // Permanent SMRAM always uses TSEG: decode its configured size even
+    // while T_EN is clear, then enable it after installation in close().
+    match regs
+        .esmramc()
+        .read_as_enum(ESMRAMC::TSEG_SIZE)
+        .expect("all two-bit TSEG size encodings are defined")
+    {
+        ESMRAMC::TSEG_SIZE::Value::OneMiB => 1 << 20,
+        ESMRAMC::TSEG_SIZE::Value::TwoMiB => 2 << 20,
+        ESMRAMC::TSEG_SIZE::Value::EightMiB => 8 << 20,
+        ESMRAMC::TSEG_SIZE::Value::Extended => u32::from(u16::from_le_bytes([
+            regs.extended_tseg_mbytes().at(0).get(),
+            regs.extended_tseg_mbytes().at(1).get(),
+        ]))
+        .saturating_mul(1 << 20),
     }
 }
 
-impl Q35SmramConfig {
-    fn tseg_size(&self) -> u32 {
-        // Permanent SMRAM always uses TSEG: decode its configured size even
-        // while T_EN is clear, then enable it after installation in close().
-        match self
-            .esmramc
-            .read_as_enum(ESMRAMC::TSEG_SIZE)
-            .expect("all two-bit TSEG size encodings are defined")
-        {
-            ESMRAMC::TSEG_SIZE::Value::OneMiB => 1 << 20,
-            ESMRAMC::TSEG_SIZE::Value::TwoMiB => 2 << 20,
-            ESMRAMC::TSEG_SIZE::Value::EightMiB => 8 << 20,
-            ESMRAMC::TSEG_SIZE::Value::Extended => u32::from(u16::from_le_bytes([
-                self.extended_tseg_mbytes[0].get(),
-                self.extended_tseg_mbytes[1].get(),
-            ]))
-            .saturating_mul(1 << 20),
-        }
-    }
-
-    fn open(&self) -> bool {
-        self.smramc.set(smram::open());
-        self.esmramc.modify(ESMRAMC::T_EN::CLEAR);
-        smram::is_open(self.smramc.get())
-    }
-
-    fn close(&self) {
-        self.smramc.set(smram::closed());
-        self.esmramc.modify(ESMRAMC::T_EN::SET);
-    }
-
-    fn lock(&self) -> bool {
-        self.smramc.set(smram::locked());
-        smram::is_locked(self.smramc.get()) && self.esmramc.is_set(ESMRAMC::T_EN)
-    }
+fn open(regs: q35_smram_config::Real) -> bool {
+    regs.smramc().set(smram::open());
+    regs.esmramc().modify(ESMRAMC::T_EN::CLEAR);
+    smram::is_open(regs.smramc().get())
 }
 
-fn mch_config() -> &'static Q35SmramConfig {
+fn close(regs: q35_smram_config::Real) {
+    regs.smramc().set(smram::closed());
+    regs.esmramc().modify(ESMRAMC::T_EN::SET);
+}
+
+fn lock(regs: q35_smram_config::Real) -> bool {
+    regs.smramc().set(smram::locked());
+    smram::is_locked(regs.smramc().get()) && regs.esmramc().is_set(ESMRAMC::T_EN)
+}
+
+fn mch_config() -> q35_smram_config::Real {
     // SAFETY: the verified Q35 host bridge owns 00:00.0; shared ECAM is
     // initialized before TSEG discovery and remains mapped through SMM setup.
-    unsafe { EcamDevice::new(0, 0, 0).regs() }
+    unsafe { EcamDevice::new(0, 0, 0).reg_map() }
 }
 
 /// ICH9 PMBASE programmed by [`Q35HostBridge::setup_ich9_pm_io`](crate::q35).
@@ -127,7 +125,7 @@ fn long_mode() -> bool {
 }
 
 pub(crate) fn decode_tseg_size() -> u32 {
-    mch_config().tseg_size()
+    tseg_size(mch_config())
 }
 
 #[cfg(feature = "stage")]
@@ -137,15 +135,15 @@ impl SmramControl for Q35HostBridge {
     }
 
     fn smram_open(&self) -> bool {
-        mch_config().open()
+        open(mch_config())
     }
 
     fn smram_close(&self) {
-        mch_config().close();
+        close(mch_config());
     }
 
     fn smram_lock(&self) -> bool {
-        mch_config().lock()
+        lock(mch_config())
     }
 }
 
@@ -158,10 +156,10 @@ mod tests {
     struct ConfigBytes(UnsafeCell<[u8; 0xa0]>);
 
     impl ConfigBytes {
-        fn regs(&self) -> &Q35SmramConfig {
+        fn regs(&self) -> q35_smram_config::Real {
             // SAFETY: aligned, initialized backing storage with interior
             // mutability; the complete overlay fits and cannot outlive it.
-            unsafe { &*self.0.get().cast::<Q35SmramConfig>() }
+            unsafe { q35_smram_config::Real::new(MmioBus::from_addr(self.0.get() as usize)) }
         }
 
         fn byte(&self, offset: usize) -> u8 {
@@ -174,13 +172,13 @@ mod tests {
     fn window_control_preserves_tseg_configuration_and_neighbor_bytes() {
         let image = ConfigBytes(UnsafeCell::new([0xa5; 0xa0]));
         let regs = image.regs();
-        assert!(regs.open());
+        assert!(open(regs));
         assert_eq!(image.byte(0x9d), 0x4a);
         assert_eq!(image.byte(0x9e), 0xa4);
-        regs.close();
+        close(regs);
         assert_eq!(image.byte(0x9d), 0x0a);
         assert_eq!(image.byte(0x9e), 0xa5);
-        assert!(regs.lock());
+        assert!(lock(regs));
         assert_eq!(image.byte(0x9d), 0x1a);
         assert_eq!(image.byte(0x9e), 0xa5);
         assert_eq!(image.byte(0x9c), 0xa5);
@@ -198,9 +196,9 @@ mod tests {
             (ESMRAMC::TSEG_SIZE::EightMiB, 8),
             (ESMRAMC::TSEG_SIZE::Extended, 0x0110),
         ] {
-            regs.esmramc.write(size + ESMRAMC::T_EN::CLEAR);
-            assert_eq!(regs.tseg_size(), mbytes << 20);
-            assert!(!regs.esmramc.is_set(ESMRAMC::T_EN));
+            regs.esmramc().write(size + ESMRAMC::T_EN::CLEAR);
+            assert_eq!(tseg_size(regs), mbytes << 20);
+            assert!(!regs.esmramc().is_set(ESMRAMC::T_EN));
         }
     }
 }

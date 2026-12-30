@@ -9,7 +9,6 @@ use core::marker::PhantomData;
 
 use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;
-use tock_registers::interfaces::ReadWriteable;
 
 use crate::ecam::PcieFlags;
 use crate::{
@@ -3201,6 +3200,9 @@ impl PciEcam {
     /// ([`Self::decodes_only_what_it_placed`]); then nothing changed.
     pub fn forward_legacy_vga(&self, display: PciAddress) -> Option<usize> {
         use crate::PCI_BRIDGE_CONTROL_BITS::{DISCARD_TIMER_STATUS, VGA_ENABLE};
+        use crate::type0_header::{self, Interface as _};
+        use crate::type1_header::Interface as _;
+        use tock_registers::Write as _;
         let root = self.root_of(display)?;
         let path = self.device_path(display)?;
         if let Some(&address) = path
@@ -3215,8 +3217,8 @@ impl PciEcam {
             let device = self.device(address)?;
             // SAFETY: an enumerated function; the type-0 and type-1 headers
             // share the command register.
-            let header = unsafe { device.regs::<crate::PciType0Config>() };
-            header.command.modify(
+            let header = unsafe { device.reg_map::<type0_header::Real>() };
+            header.command().modify(
                 crate::PCI_COMMAND_BITS::IO_SPACE::SET + crate::PCI_COMMAND_BITS::MEMORY_SPACE::SET,
             );
         }
@@ -3225,7 +3227,7 @@ impl PciEcam {
             .filter(|(address, _)| path.contains(address))
         {
             bridge
-                .bridge_control
+                .bridge_control()
                 .modify(VGA_ENABLE::SET + DISCARD_TIMER_STATUS::CLEAR);
         }
         Some(root)
@@ -3254,13 +3256,15 @@ impl PciEcam {
 
     fn close_legacy_vga_except(&self, path: &[PciAddress]) {
         use crate::PCI_BRIDGE_CONTROL_BITS::{DISCARD_TIMER_STATUS, VGA_ENABLE};
+        use crate::type1_header::Interface as _;
+        use tock_registers::Write as _;
         for (_, bridge) in self
             .type1_bridges()
             .filter(|(address, _)| !path.contains(address))
         {
             // Discard Timer Status is W1C: written as 0, it stays.
             bridge
-                .bridge_control
+                .bridge_control()
                 .modify(VGA_ENABLE::CLEAR + DISCARD_TIMER_STATUS::CLEAR);
         }
     }
@@ -3270,25 +3274,25 @@ impl PciEcam {
     pub fn forwards_legacy_vga(&self, display: PciAddress) -> bool {
         use crate::PCI_BRIDGE_CONTROL_BITS::VGA_ENABLE;
         use crate::PCI_COMMAND_BITS::{IO_SPACE, MEMORY_SPACE};
-        use tock_registers::interfaces::Readable;
+        use crate::type0_header::{self, Interface as _};
+        use crate::type1_header::Interface as _;
+        use tock_registers::Read as _;
         let Some(path) = self.device_path(display) else {
             return false;
         };
         path.iter().all(|&address| {
             self.device(address).is_some_and(|device| {
                 // SAFETY: an enumerated function; read only.
-                let header = unsafe { device.regs::<crate::PciType0Config>() };
-                header.command.is_set(IO_SPACE) && header.command.is_set(MEMORY_SPACE)
+                let header = unsafe { device.reg_map::<type0_header::Real>() };
+                header.command().is_set(IO_SPACE) && header.command().is_set(MEMORY_SPACE)
             })
         }) && self.type1_bridges().all(|(address, bridge)| {
-            bridge.bridge_control.is_set(VGA_ENABLE) == path.contains(&address)
+            bridge.bridge_control().is_set(VGA_ENABLE) == path.contains(&address)
         })
     }
 
     /// The type-1 bridges enumeration found, with their headers.
-    fn type1_bridges(
-        &self,
-    ) -> impl Iterator<Item = (PciAddress, &'static crate::PciType1Config)> + '_ {
+    fn type1_bridges(&self) -> impl Iterator<Item = (PciAddress, crate::type1_header::Real)> + '_ {
         self.devices
             .iter()
             .filter(|device| device.header_type == PCI_HEADER_TYPE_BRIDGE)
@@ -3296,7 +3300,7 @@ impl PciEcam {
                 let config = self.device(device.addr)?;
                 // SAFETY: an enumerated function with a type-1 header.
                 Some((device.addr, unsafe {
-                    config.regs::<crate::PciType1Config>()
+                    config.reg_map::<crate::type1_header::Real>()
                 }))
             })
     }

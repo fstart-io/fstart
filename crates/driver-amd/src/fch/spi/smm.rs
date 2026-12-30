@@ -6,14 +6,8 @@
 //! Uses only the SPI100 FIFO registers at [`super::SPI_BASE`] with no `rflasher`
 //! or panicking slice indexing so the SMM handler links panic-free.
 
-use fstart_core::{
-    mmio::{MmioReadOnly, MmioReadWrite},
-    services::timer::Timer,
-};
-use tock_registers::{
-    interfaces::{Readable, Writeable},
-    register_bitfields, register_structs,
-};
+use fstart_core::{mmio::MmioBus, services::timer::Timer};
+use tock_registers::{Read, RegisterArray as _, Write, register_bitfields, register_map};
 
 use super::{
     ERASE_SIZE, Extent, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI_BASE, SpiMode, Status,
@@ -47,22 +41,23 @@ register_bitfields![u8,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// AMD SPI100 command engine MMIO registers at `SPI_BASE`.
-    Regs {
-        (0x00 => _reserved0),
-        (0x45 => cmd_code: MmioReadWrite<u8>),
-        (0x46 => _reserved1),
-        (0x47 => cmd_trigger: MmioReadWrite<u8, CmdTrigger::Register>),
-        (0x48 => tx_count: MmioReadWrite<u8>),
-        (0x49 => _reserved2),
-        (0x4b => rx_count: MmioReadWrite<u8>),
-        (0x4c => status: MmioReadOnly<u32, Status::Register>),
-        (0x50 => _reserved3),
-        (0x80 => fifo: [MmioReadWrite<u8>; FIFO_DEPTH]),
-        (0xc7 => @END),
-    }
+    regs {
+        0x00 => _,
+        0x45 => cmd_code: u8 { Read, Write },
+        0x46 => _,
+        0x47 => cmd_trigger: CmdTrigger::Register { Read, Write },
+        0x48 => tx_count: u8 { Read, Write },
+        0x49 => _,
+        0x4b => rx_count: u8 { Read, Write },
+        0x4c => status: Status::Register { Read },
+        0x50 => _,
+        0x80 => fifo: [u8; 71] { Read, Write },
+    },
 }
+use regs::Interface as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -104,14 +99,17 @@ impl<T: Timer> Drop for SmmSpi<T> {
     fn drop(&mut self) {
         let regs = self.regs();
         // A command that timed out still uses them.
-        if regs.status.is_set(Status::BUSY) {
+        if regs.status().is_set(Status::BUSY) {
             return;
         }
-        regs.cmd_code.set(self.interrupted.cmd_code);
-        regs.tx_count.set(self.interrupted.tx_count);
-        regs.rx_count.set(self.interrupted.rx_count);
-        for (register, &byte) in regs.fifo.iter().zip(&self.interrupted.fifo) {
-            register.set(byte);
+        regs.cmd_code().set(self.interrupted.cmd_code);
+        regs.tx_count().set(self.interrupted.tx_count);
+        regs.rx_count().set(self.interrupted.rx_count);
+        let fifo = regs.fifo();
+        for (i, &byte) in self.interrupted.fifo.iter().enumerate() {
+            if let Some(register) = fifo.get(i) {
+                register.set(byte);
+            }
         }
     }
 }
@@ -129,17 +127,20 @@ impl<T: Timer> SmmSpi<T> {
         // SAFETY: the caller's contract.
         let claim = unsafe { Claim::try_new() }.ok_or(Error::Busy)?;
         // SAFETY: as above.
-        let regs = unsafe { &*(SPI_BASE as *const Regs) };
+        let regs = unsafe { regs::Real::new(MmioBus::from_addr(SPI_BASE as usize)) };
         let mut fifo = [0; FIFO_DEPTH];
-        for (byte, register) in fifo.iter_mut().zip(&regs.fifo) {
-            *byte = register.get();
+        let regs_fifo = regs.fifo();
+        for (i, byte) in fifo.iter_mut().enumerate() {
+            if let Some(register) = regs_fifo.get(i) {
+                *byte = register.get();
+            }
         }
         let spi = Self {
             timer,
             interrupted: Interrupted {
-                cmd_code: regs.cmd_code.get(),
-                tx_count: regs.tx_count.get(),
-                rx_count: regs.rx_count.get(),
+                cmd_code: regs.cmd_code().get(),
+                tx_count: regs.tx_count().get(),
+                rx_count: regs.rx_count().get(),
                 fifo,
             },
             _claim: claim,
@@ -152,16 +153,16 @@ impl<T: Timer> SmmSpi<T> {
         Ok(spi)
     }
 
-    fn regs(&self) -> &Regs {
+    fn regs(&self) -> regs::Real {
         // SAFETY: validated at construction.
-        unsafe { &*(SPI_BASE as *const Regs) }
+        unsafe { regs::Real::new(MmioBus::from_addr(SPI_BASE as usize)) }
     }
 
     fn wait_idle(&self) -> Result<(), Error> {
         let regs = self.regs();
         let start = self.timer.timestamp_us();
         loop {
-            if !regs.status.is_set(Status::BUSY) {
+            if !regs.status().is_set(Status::BUSY) {
                 return Ok(());
             }
             if self.timer.timestamp_us().wrapping_sub(start) >= CMD_TIMEOUT_US {
@@ -178,20 +179,17 @@ impl<T: Timer> SmmSpi<T> {
         }
         self.wait_idle()?;
         let regs = self.regs();
-        regs.cmd_code.set(opcode);
-        regs.tx_count.set(tx.len() as u8);
-        regs.rx_count.set(rx.len() as u8);
+        regs.cmd_code().set(opcode);
+        regs.tx_count().set(tx.len() as u8);
+        regs.rx_count().set(rx.len() as u8);
+        let fifo = regs.fifo();
         for (i, &b) in tx.iter().enumerate() {
-            regs.fifo.get(i).ok_or(Error::InvalidRange)?.set(b);
+            fifo.get(i).ok_or(Error::InvalidRange)?.set(b);
         }
-        regs.cmd_trigger.write(CmdTrigger::EXECUTE::SET);
+        regs.cmd_trigger().write(CmdTrigger::EXECUTE::SET);
         self.wait_idle()?;
         for (i, slot) in rx.iter_mut().enumerate() {
-            *slot = regs
-                .fifo
-                .get(tx.len() + i)
-                .ok_or(Error::InvalidRange)?
-                .get();
+            *slot = fifo.get(tx.len() + i).ok_or(Error::InvalidRange)?.get();
         }
         Ok(())
     }

@@ -6,10 +6,9 @@
 //! edk2-platforms AmpereAltraPkg `MailboxInterfaceLib` and
 //! `SystemFirmwareInterfaceLib`.
 
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, MmioWriteOnly};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::{Timer, timer::poll_until};
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 /// Doorbell 0 of socket 0.
 const DOORBELL: usize = 0x1000_0054_0000;
@@ -39,18 +38,20 @@ register_bitfields![u32,
     ],
 ];
 
-register_structs! {
-    Doorbell {
-        (0x00 => message_in: MmioReadOnly<u32, MESSAGE_IN::Register>),
-        (0x04 => data_in: [MmioReadOnly<u32>; 2]),
-        (0x0c => _reserved0),
-        (0x10 => message_out: MmioWriteOnly<u32, MESSAGE_OUT::Register>),
-        (0x14 => data_out: [MmioWriteOnly<u32>; 2]),
-        (0x1c => _reserved1),
-        (0x20 => status: MmioReadWrite<u32, STATUS::Register>),
-        (0x24 => @END),
-    }
+register_map! {
+    #![bus(MmioBus)]
+    doorbell {
+        0x00 => message_in: MESSAGE_IN::Register { Read },
+        0x04 => data_in: [u32; 2] { Read },
+        0x0c => _,
+        0x10 => message_out: MESSAGE_OUT::Register { Write },
+        0x14 => data_out: [u32; 2] { Write },
+        0x1c => _,
+        0x20 => status: STATUS::Register { Read, Write },
+    },
 }
+
+use doorbell::Interface as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ufmt::derive::uDebug)]
 pub enum Error {
@@ -65,7 +66,7 @@ pub enum Error {
 /// Register accesses through the SMpro. A timeout takes the doorbell away: a
 /// late reply must not be taken for the answer to the next request.
 pub struct Mailbox<'a> {
-    doorbell: Option<&'static Doorbell>,
+    doorbell: Option<doorbell::Real>,
     timer: &'a dyn Timer,
 }
 
@@ -77,7 +78,7 @@ impl<'a> Mailbox<'a> {
     pub unsafe fn new(timer: &'a dyn Timer) -> Self {
         Self {
             // SAFETY: forwarded from the caller.
-            doorbell: Some(unsafe { &*(DOORBELL as *const Doorbell) }),
+            doorbell: Some(unsafe { doorbell::Real::new(MmioBus::from_addr(DOORBELL)) }),
             timer,
         }
     }
@@ -85,9 +86,9 @@ impl<'a> Mailbox<'a> {
     pub fn read(&mut self, address: u64) -> Result<u32, Error> {
         self.send(MESSAGE_OUT::COMMAND::Read, address, 0)?;
         let doorbell = self.wait(STATUS::AVAILABLE::SET)?;
-        let value = doorbell.data_in[0].get();
-        let allowed = doorbell.message_in.read(MESSAGE_IN::STATUS) != 0;
-        doorbell.status.write(STATUS::AVAILABLE::SET);
+        let value = doorbell.data_in().at(0).get();
+        let allowed = doorbell.message_in().read(MESSAGE_IN::STATUS) != 0;
+        doorbell.status().write(STATUS::AVAILABLE::SET);
         allowed.then_some(value).ok_or(Error::Refused)
     }
 
@@ -104,16 +105,16 @@ impl<'a> Mailbox<'a> {
         let doorbell = self.doorbell.ok_or(Error::Abandoned)?;
         // Drop what an earlier user of the doorbell may have left.
         doorbell
-            .status
+            .status()
             .write(STATUS::ACKNOWLEDGED::SET + STATUS::AVAILABLE::SET);
         // The message holds bits 47:32, the first data word the rest.
-        doorbell.data_out[0].set(address as u32);
-        doorbell.data_out[1].set(value);
+        doorbell.data_out().at(0).set(address as u32);
+        doorbell.data_out().at(1).set(value);
         doorbell
-            .message_out
+            .message_out()
             .write(command + MESSAGE_OUT::ADDRESS_HIGH.val((address >> 32) as u32));
         self.wait(STATUS::ACKNOWLEDGED::SET)?
-            .status
+            .status()
             .write(STATUS::ACKNOWLEDGED::SET);
         Ok(())
     }
@@ -121,10 +122,10 @@ impl<'a> Mailbox<'a> {
     fn wait(
         &mut self,
         flag: tock_registers::fields::FieldValue<u32, STATUS::Register>,
-    ) -> Result<&'static Doorbell, Error> {
+    ) -> Result<doorbell::Real, Error> {
         let doorbell = self.doorbell.take().ok_or(Error::Abandoned)?;
         poll_until(self.timer, TIMEOUT_US, || {
-            doorbell.status.matches_any(&[flag]).then_some(())
+            doorbell.status().matches_any(&[flag]).then_some(())
         })
         .ok_or(Error::Timeout)?;
         self.doorbell = Some(doorbell);

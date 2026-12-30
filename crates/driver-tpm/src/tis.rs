@@ -8,10 +8,9 @@
 
 use crate::POLL_US;
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
+use tock_registers::{LocalRegisterCopy, Read, Write, register_bitfields, register_map};
 
 use crate::{Error, Family, HEADER_SIZE, TpmResponseHeader, Transport};
 use zerocopy::FromBytes;
@@ -95,30 +94,32 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// One locality's register page.
-    pub Locality {
-        (0x000 => pub access: MmioReadWrite<u8, Access::Register>),
-        (0x001 => _reserved0),
-        (0x008 => pub int_enable: MmioReadWrite<u32, IntEnable::Register>),
-        (0x00C => pub int_vector: MmioReadWrite<u8>),
-        (0x00D => _reserved1),
-        (0x010 => pub int_status: MmioReadWrite<u32>),
-        (0x014 => pub intf_capability: MmioReadOnly<u32, IntfCapability::Register>),
-        (0x018 => pub sts: MmioReadWrite<u8, Sts::Register>),
-        (0x019 => pub burst_count: [MmioReadOnly<u8>; 2]),
-        (0x01B => pub sts3: MmioReadWrite<u8, Sts3::Register>),
-        (0x01C => _reserved2),
-        (0x024 => pub data_fifo: MmioReadWrite<u8>),
-        (0x025 => _reserved3),
-        (0x030 => pub interface_id: MmioReadWrite<u32, InterfaceId::Register>),
-        (0x034 => _reserved4),
-        (0xF00 => pub did_vid: MmioReadOnly<u32, DidVid::Register>),
-        (0xF04 => pub rid: MmioReadOnly<u8>),
-        (0xF05 => _reserved5),
-        (0x1000 => @END),
-    }
+    pub locality {
+        0x000 => access: Access::Register { Read, Write },
+        0x001 => _,
+        0x008 => int_enable: IntEnable::Register { Read, Write },
+        0x00C => int_vector: u8 { Read, Write },
+        0x00D => _,
+        0x010 => int_status: u32 { Read, Write },
+        0x014 => intf_capability: IntfCapability::Register { Read },
+        0x018 => sts: Sts::Register { Read, Write },
+        0x019 => burst_count: [u8; 2] { Read },
+        0x01B => sts3: Sts3::Register { Read, Write },
+        0x01C => _,
+        0x024 => data_fifo: u8 { Read, Write },
+        0x025 => _,
+        0x030 => interface_id: InterfaceId::Register { Read, Write },
+        0x034 => _,
+        0xF00 => did_vid: DidVid::Register { Read },
+        0xF04 => rid: u8 { Read },
+        0xF05 => _: 0xFB,
+    },
 }
+
+use locality::Interface as _;
 
 /// TIS timeouts A to D (TIS 1.3 table 13), in microseconds. C and D are the
 /// TPM 1.2 values; PTP allows TPM 2.0 shorter ones (200 and 30 ms), so these
@@ -193,15 +194,15 @@ impl<D: DelayNs> Tis<D> {
         self.base + usize::from(locality) * LOCALITY_SIZE
     }
 
-    fn regs(&self, locality: u8) -> &Locality {
+    fn regs(&self, locality: u8) -> locality::Real {
         // SAFETY: `new` guarantees the window; the page is in range.
-        unsafe { &*(self.locality_base(locality) as *const Locality) }
+        unsafe { locality::Real::new(MmioBus::from_addr(self.locality_base(locality))) }
     }
 
     fn poll<T>(
         &mut self,
         timeout_us: u32,
-        mut check: impl FnMut(&Locality) -> Option<T>,
+        mut check: impl FnMut(locality::Real) -> Option<T>,
     ) -> Option<T> {
         let addr = self.locality_base(self.locality);
         poll_tries(
@@ -210,44 +211,44 @@ impl<D: DelayNs> Tis<D> {
             POLL_US,
             || {
                 // SAFETY: `new` guarantees the window; the page is in range.
-                check(unsafe { &*(addr as *const Locality) })
+                check(unsafe { locality::Real::new(MmioBus::from_addr(addr)) })
             },
         )
     }
 
-    fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(&Locality) -> bool) -> bool {
+    fn wait(&mut self, timeout_us: u32, mut done: impl FnMut(locality::Real) -> bool) -> bool {
         self.poll(timeout_us, |regs| done(regs).then_some(()))
             .is_some()
     }
 
     pub fn probe(&self) -> Option<Identity> {
         let regs = self.regs(0);
-        let access = regs.access.get();
-        if access == 0xFF || !regs.access.is_set(Access::VALID) {
+        let access = regs.access().get();
+        if access == 0xFF || !regs.access().is_set(Access::VALID) {
             return None;
         }
-        let did_vid = regs.did_vid.extract();
+        let did_vid = regs.did_vid().extract();
         let family = fifo_family(
             did_vid.get(),
-            regs.interface_id.get(),
-            regs.intf_capability.get(),
+            regs.interface_id().get(),
+            regs.intf_capability().get(),
         )?;
         Some(Identity {
             family,
             vendor: did_vid.read(DidVid::VID) as u16,
             device: did_vid.read(DidVid::DID) as u16,
-            revision: regs.rid.get(),
+            revision: regs.rid().get(),
         })
     }
 
     /// Active LPC interrupt route, or `None` if no valid ISA IRQ (1..=15) is programmed.
     pub fn irq(&self) -> Option<Irq> {
         let regs = self.regs(0);
-        let vector = regs.int_vector.get();
+        let vector = regs.int_vector().get();
         if !(1..=15).contains(&vector) {
             return None;
         }
-        let mode = regs.int_enable.extract();
+        let mode = regs.int_enable().extract();
         Some(Irq {
             vector,
             low: mode.is_set(IntEnable::ACTIVE_LOW),
@@ -256,21 +257,21 @@ impl<D: DelayNs> Tis<D> {
     }
 
     pub fn is_crb(&self) -> bool {
-        let id = self.regs(0).interface_id.extract();
+        let id = self.regs(0).interface_id().extract();
         id.get() != u32::MAX && id.matches_all(InterfaceId::INTERFACE_TYPE::Crb)
     }
 
     pub fn request_locality(&mut self) -> Result<(), Error> {
         let regs = self.regs(self.locality);
         if regs
-            .access
+            .access()
             .matches_all(Access::VALID::SET + Access::ACTIVE_LOCALITY::SET)
         {
             return Ok(());
         }
-        regs.access.write(Access::REQUEST_USE::SET);
+        regs.access().write(Access::REQUEST_USE::SET);
         if self.wait(TIMEOUT_A, |regs| {
-            regs.access
+            regs.access()
                 .matches_all(Access::VALID::SET + Access::ACTIVE_LOCALITY::SET)
         }) {
             Ok(())
@@ -281,14 +282,14 @@ impl<D: DelayNs> Tis<D> {
 
     pub fn release_locality(&mut self) {
         self.regs(self.locality)
-            .access
+            .access()
             .write(Access::ACTIVE_LOCALITY::SET);
     }
 
     fn burst_count(&mut self) -> Result<usize, Error> {
         self.poll(TIMEOUT_D, |regs| {
-            let count = usize::from(regs.burst_count[0].get())
-                | usize::from(regs.burst_count[1].get()) << 8;
+            let count = usize::from(regs.burst_count().at(0).get())
+                | usize::from(regs.burst_count().at(1).get()) << 8;
             (count != 0).then_some(count)
         })
         .ok_or(Error::Timeout)
@@ -296,15 +297,17 @@ impl<D: DelayNs> Tis<D> {
 
     fn status(&mut self) -> Result<LocalRegisterCopy<u8, Sts::Register>, Error> {
         self.poll(TIMEOUT_C, |regs| {
-            let status = regs.sts.extract();
+            let status = regs.sts().extract();
             status.is_set(Sts::VALID).then_some(status)
         })
         .ok_or(Error::Timeout)
     }
 
     fn ready(&mut self) -> Result<(), Error> {
-        self.regs(self.locality).sts.write(Sts::COMMAND_READY::SET);
-        if self.wait(TIMEOUT_B, |regs| regs.sts.is_set(Sts::COMMAND_READY)) {
+        self.regs(self.locality)
+            .sts()
+            .write(Sts::COMMAND_READY::SET);
+        if self.wait(TIMEOUT_B, |regs| regs.sts().is_set(Sts::COMMAND_READY)) {
             Ok(())
         } else {
             Err(Error::Timeout)
@@ -331,7 +334,7 @@ impl<D: DelayNs> Tis<D> {
         while sent < body.len() {
             self.credit(&mut credit)?;
             let burst = credit.min(body.len() - sent);
-            let fifo = &self.regs(self.locality).data_fifo;
+            let fifo = self.regs(self.locality).data_fifo();
             body[sent..sent + burst]
                 .iter()
                 .for_each(|&byte| fifo.set(byte));
@@ -342,11 +345,11 @@ impl<D: DelayNs> Tis<D> {
             return Err(Error::Protocol);
         }
         self.credit(&mut credit)?;
-        self.regs(self.locality).data_fifo.set(*last);
+        self.regs(self.locality).data_fifo().set(*last);
         if self.status()?.is_set(Sts::EXPECT) {
             return Err(Error::Protocol);
         }
-        self.regs(self.locality).sts.write(Sts::GO::SET);
+        self.regs(self.locality).sts().write(Sts::GO::SET);
         Ok(())
     }
 
@@ -359,7 +362,7 @@ impl<D: DelayNs> Tis<D> {
             }
             self.credit(credit)?;
             let burst = (*credit).min(buf.len() - received);
-            let fifo = &self.regs(self.locality).data_fifo;
+            let fifo = self.regs(self.locality).data_fifo();
             buf[received..received + burst]
                 .iter_mut()
                 .for_each(|byte| *byte = fifo.get());
@@ -374,7 +377,7 @@ impl<D: DelayNs> Tis<D> {
     /// resent: that would execute it, e.g. extend a PCR, twice.
     fn receive(&mut self, response: &mut [u8]) -> Result<usize, Error> {
         let data_avail = Sts::VALID::SET + Sts::DATA_AVAIL::SET;
-        if !self.wait(TIMEOUT_COMMAND, |regs| regs.sts.matches_all(data_avail)) {
+        if !self.wait(TIMEOUT_COMMAND, |regs| regs.sts().matches_all(data_avail)) {
             return Err(Error::Timeout);
         }
         let mut result = self.receive_once(response);
@@ -382,8 +385,10 @@ impl<D: DelayNs> Tis<D> {
             if !matches!(result, Err(Error::Protocol | Error::Timeout)) {
                 break;
             }
-            self.regs(self.locality).sts.write(Sts::RESPONSE_RETRY::SET);
-            if !self.wait(TIMEOUT_C, |regs| regs.sts.matches_all(data_avail)) {
+            self.regs(self.locality)
+                .sts()
+                .write(Sts::RESPONSE_RETRY::SET);
+            if !self.wait(TIMEOUT_C, |regs| regs.sts().matches_all(data_avail)) {
                 break;
             }
             result = self.receive_once(response);
@@ -417,7 +422,9 @@ impl<D: DelayNs> Transport for Tis<D> {
             .and_then(|()| self.send(command))
             .and_then(|()| self.receive(response));
         // Back to idle: drops a partial response and readies the next command.
-        self.regs(self.locality).sts.write(Sts::COMMAND_READY::SET);
+        self.regs(self.locality)
+            .sts()
+            .write(Sts::COMMAND_READY::SET);
         result
     }
 

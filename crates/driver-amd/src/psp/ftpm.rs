@@ -3,12 +3,16 @@
 
 use core::sync::atomic::{Ordering, fence};
 
+use fstart_core::mmio::MmioBus;
 use fstart_core::services::timer::Timer;
 use fstart_driver_tpm::{
     Error, HEADER_SIZE, TpmResponseHeader, Transport,
-    crb::{CONTROL_AREA_OFFSET, ControlArea, CtrlStart, CtrlSts},
+    crb::{
+        CONTROL_AREA_OFFSET, CtrlStart, CtrlSts,
+        control_area::{self, Interface as _},
+    },
 };
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 use zerocopy::FromBytes;
 use zeroize::Zeroize;
 
@@ -110,21 +114,20 @@ impl<T: Timer> Ftpm<T> {
         fence(Ordering::SeqCst);
 
         // SAFETY: `base` is the PSP fTPM CRB register block.
-        let regs = unsafe { &*(resources.control_area as *const ControlArea) };
-        let buffers = [
-            (&regs.cmd_size, resources.buf_size),
-            (&regs.cmd_laddr, resources.cmd_addr),
-            (&regs.cmd_haddr, 0),
-            (&regs.rsp_size, resources.buf_size),
-            (&regs.rsp_laddr, resources.rsp_addr),
-            (&regs.rsp_haddr, 0),
-        ];
-        for (register, value) in &buffers {
-            register.set(*value);
-        }
-        if buffers
-            .iter()
-            .any(|(register, value)| register.get() != *value)
+        let regs =
+            unsafe { control_area::Real::new(MmioBus::from_addr(resources.control_area as usize)) };
+        regs.cmd_size().set(resources.buf_size);
+        regs.cmd_laddr().set(resources.cmd_addr);
+        regs.cmd_haddr().set(0);
+        regs.rsp_size().set(resources.buf_size);
+        regs.rsp_laddr().set(resources.rsp_addr);
+        regs.rsp_haddr().set(0);
+        if regs.cmd_size().get() != resources.buf_size
+            || regs.cmd_laddr().get() != resources.cmd_addr
+            || regs.cmd_haddr().get() != 0
+            || regs.rsp_size().get() != resources.buf_size
+            || regs.rsp_laddr().get() != resources.rsp_addr
+            || regs.rsp_haddr().get() != 0
         {
             return Err(InitError::RegisterMismatch);
         }
@@ -140,13 +143,13 @@ impl<T: Timer> Ftpm<T> {
         self.resources
     }
 
-    fn regs(&self) -> &'static ControlArea {
+    fn regs(&self) -> control_area::Real {
         // SAFETY: `bind` got its buffer addresses back from this block.
-        unsafe { &*(self.resources.control_area as *const ControlArea) }
+        unsafe { control_area::Real::new(MmioBus::from_addr(self.resources.control_area as usize)) }
     }
 
     fn response(&self, response: &mut [u8]) -> Result<usize, Error> {
-        if self.regs().sts.is_set(CtrlSts::TPM_STS) {
+        if self.regs().sts().is_set(CtrlSts::TPM_STS) {
             return Err(Error::Protocol);
         }
         let (header, _) =
@@ -168,19 +171,19 @@ impl<T: Timer> Transport for Ftpm<T> {
 
         let regs = self.regs();
         // The PSP still has the buffers after a command that timed out.
-        if regs.start.is_set(CtrlStart::START) {
+        if regs.start().is_set(CtrlStart::START) {
             return Err(Error::Timeout);
         }
         self.cmd
             .get_mut(..command.len())
             .ok_or(Error::Protocol)?
             .copy_from_slice(command);
-        regs.rsp_size.set(self.resources.buf_size);
+        regs.rsp_size().set(self.resources.buf_size);
         fence(Ordering::SeqCst);
-        regs.start.write(CtrlStart::START::SET);
+        regs.start().write(CtrlStart::START::SET);
 
         fstart_core::services::timer::poll_until(&self.timer, TIMEOUT_US, || {
-            (!regs.start.is_set(CtrlStart::START)).then_some(())
+            (!regs.start().is_set(CtrlStart::START)).then_some(())
         })
         .ok_or(Error::Timeout)?;
         fence(Ordering::SeqCst);

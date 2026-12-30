@@ -2,12 +2,14 @@
 
 #![no_std]
 
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::{Console, ConsoleDevice, ServiceError};
-use fstart_pci::{PCI_COMMAND_BITS, PciAddress, PciType0Config, ecam};
+use fstart_pci::{
+    PCI_COMMAND_BITS, PciAddress, ecam,
+    type0_header::{self, Interface as _},
+};
 use spin::mutex::SpinMutex;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
+use tock_registers::{LocalRegisterCopy, Read, Write, register_bitfields, register_map};
 use zerocopy::byteorder::{LE, U16};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
@@ -80,30 +82,32 @@ register_bitfields![u16,
         PME_ENABLE OFFSET(8) NUMBITS(1) []
     ]
 ];
-register_structs! {
-    Caps {
-        (0x00 => length: MmioReadOnly<u8>),
-        (0x01 => _reserved),
-        (0x04 => structural: MmioReadOnly<u32, Structural::Register>),
-        (0x08 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    caps {
+        0x00 => length: u8 { Read },
+        0x01 => _,
+        0x04 => structural: Structural::Register { Read },
     },
-    Operational {
-        (0x00 => command: MmioReadWrite<u32, Command::Register>),
-        (0x04 => status: MmioReadOnly<u32, Status::Register>),
-        (0x08 => interrupts: MmioReadWrite<u32>),
-        (0x0c => _reserved),
-        (0x40 => configured: MmioReadWrite<u32, Configured::Register>),
-        (0x44 => ports: [MmioReadWrite<u32, Port::Register>; 15]),
-        (0x80 => @END),
+    operational {
+        0x00 => command: Command::Register { Read, Write },
+        0x04 => status: Status::Register { Read },
+        0x08 => interrupts: u32 { Read, Write },
+        0x0c => _,
+        0x40 => configured: Configured::Register { Read, Write },
+        0x44 => ports: [Port::Register; 15] { Read, Write },
     },
-    DebugPort {
-        (0x00 => control: MmioReadWrite<u32, Control::Register>),
-        (0x04 => pids: MmioReadWrite<u32, Pids::Register>),
-        (0x08 => data: [MmioReadWrite<u32>; 2]),
-        (0x10 => address: MmioReadWrite<u32, Address::Register>),
-        (0x14 => @END),
-    }
+    debug_port {
+        0x00 => control: Control::Register { Read, Write },
+        0x04 => pids: Pids::Register { Read, Write },
+        0x08 => data: [u32; 2] { Read, Write },
+        0x10 => address: Address::Register { Read, Write },
+    },
 }
+
+use caps::Interface as _;
+use debug_port::Interface as _;
+use operational::Interface as _;
 
 const DATA0: u8 = 0xc3;
 const DATA1: u8 = 0x4b;
@@ -167,15 +171,15 @@ struct SetupPacket {
 }
 
 struct Controller {
-    caps: &'static Caps,
-    op: &'static Operational,
+    caps: caps::Real,
+    op: operational::Real,
     debug: usize,
 }
 
 impl Controller {
-    fn port(&self) -> &MmioReadWrite<u32, Port::Register> {
-        let index = self.caps.structural.read(Structural::DEBUG_PORT) as usize;
-        &self.op.ports[index - 1]
+    fn port(&self) -> impl Read<DataType = Port::Register> + Write + '_ {
+        let index = self.caps.structural().read(Structural::DEBUG_PORT) as usize;
+        self.op.ports().at(index - 1)
     }
 }
 
@@ -215,9 +219,9 @@ impl State {
         }
     }
 
-    fn regs(&self) -> &DebugPort {
+    fn regs(&self) -> debug_port::Real {
         // SAFETY: init validates the debug capability's BAR/offset before use.
-        unsafe { &*(self.debug as *const DebugPort) }
+        unsafe { debug_port::Real::new(MmioBus::from_addr(self.debug)) }
     }
 
     /// `Ok(None)` when the device kept NAKing; toggle advances only on ACK (OUT)
@@ -254,14 +258,14 @@ impl State {
             return Err(ServiceError::InvalidParam);
         }
         let r = self.regs();
-        r.address
+        r.address()
             .write(Address::DEVICE.val(device.into()) + Address::ENDPOINT.val(endpoint.into()));
-        r.pids
+        r.pids()
             .write(Pids::TOKEN.val(token.into()) + Pids::DATA.val((*pid).into()));
         if token != IN {
             let packed = pack(bytes);
-            r.data[0].set(packed[0]);
-            r.data[1].set(packed[1]);
+            r.data().at(0).set(packed[0]);
+            r.data().at(1).set(packed[1]);
         }
         let ctrl = Control::OWNER::SET
             + Control::ENABLED::SET
@@ -272,11 +276,11 @@ impl State {
         let mut attempt = 0;
         while attempt < attempts {
             // DONE is W1C: clear a stale completion before asserting GO.
-            r.control.write(ctrl + Control::DONE::SET);
-            r.control.write(ctrl + Control::GO::SET);
+            r.control().write(ctrl + Control::DONE::SET);
+            r.control().write(ctrl + Control::GO::SET);
             let mut complete = false;
             for _ in 0..1000 {
-                if r.control.is_set(Control::DONE) {
+                if r.control().is_set(Control::DONE) {
                     complete = true;
                     break;
                 }
@@ -285,8 +289,8 @@ impl State {
             if !complete {
                 return Err(ServiceError::Timeout);
             }
-            let observed = r.control.extract();
-            r.control.write(ctrl + Control::DONE::SET);
+            let observed = r.control().extract();
+            r.control().write(ctrl + Control::DONE::SET);
             if observed.is_set(Control::ERROR) {
                 // A corrupted microframe is retried a few times; a hardware
                 // error (port suspended or reset) is final.
@@ -298,14 +302,17 @@ impl State {
                 }
                 return Err(ServiceError::IoError);
             }
-            let reply = r.pids.read(Pids::RECEIVED) as u8;
+            let reply = r.pids().read(Pids::RECEIVED) as u8;
             if accepted(token, *pid, reply) {
                 let length = observed.read(Control::LENGTH) as usize;
                 if length > bytes.len() || (token != IN && length != bytes.len()) {
                     return Err(ServiceError::IoError);
                 }
                 if token == IN {
-                    unpack([r.data[0].get(), r.data[1].get()], &mut bytes[..length]);
+                    unpack(
+                        [r.data().at(0).get(), r.data().at(1).get()],
+                        &mut bytes[..length],
+                    );
                 }
                 *pid ^= DATA0 ^ DATA1;
                 return Ok(Some(length));
@@ -611,13 +618,13 @@ impl EhciDebug {
             }
             let moved = self.function().and_then(|(dev, offset)| {
                 // SAFETY: the EHCI function's standard type 0 header in ECAM.
-                let header = unsafe { dev.regs::<PciType0Config>() };
-                let bar = header.bar[0].get();
+                let header = unsafe { dev.reg_map::<type0_header::Real>() };
+                let bar = header.bar().at(0).get();
                 if bar & 0x7 != 0 || bar & !0xf == 0 {
                     return Err(ServiceError::NoDevice);
                 }
                 // The allocator leaves mastering to the device's driver.
-                header.command.modify(
+                header.command().modify(
                     PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET,
                 );
                 s.debug = (bar & !0xf) as usize + offset;
@@ -656,9 +663,9 @@ impl EhciDebug {
 
     fn decoding(&self, dev: ecam::EcamDevice) -> bool {
         // SAFETY: the EHCI function's standard type 0 header in ECAM.
-        let header = unsafe { dev.regs::<PciType0Config>() };
-        header.bar[0].get() & !0xf == self.config.bar
-            && header.command.matches_all(
+        let header = unsafe { dev.reg_map::<type0_header::Real>() };
+        header.bar().at(0).get() & !0xf == self.config.bar
+            && header.command().matches_all(
                 PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET,
             )
     }
@@ -671,21 +678,23 @@ impl EhciDebug {
             dev.write16(pm + 4, control.get());
         }
         // SAFETY: the EHCI function's standard type 0 header in ECAM.
-        let header = unsafe { dev.regs::<PciType0Config>() };
-        header.command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR);
-        header.bar[0].set(self.config.bar);
+        let header = unsafe { dev.reg_map::<type0_header::Real>() };
         header
-            .command
+            .command()
+            .modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR);
+        header.bar().at(0).set(self.config.bar);
+        header
+            .command()
             .modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
     }
 
     fn controller(&self, offset: usize) -> Result<Controller, ServiceError> {
         let base = self.config.bar as usize;
         // SAFETY: BAR0 decodes the platform-reserved debug window.
-        let caps = unsafe { &*(base as *const Caps) };
-        let length = usize::from(caps.length.get());
-        let ports = caps.structural.read(Structural::PORTS) as usize;
-        let debug_port = caps.structural.read(Structural::DEBUG_PORT) as usize;
+        let caps = unsafe { caps::Real::new(MmioBus::from_addr(base)) };
+        let length = usize::from(caps.length().get());
+        let ports = caps.structural().read(Structural::PORTS) as usize;
+        let debug_port = caps.structural().read(Structural::DEBUG_PORT) as usize;
         if length < 0x10
             || length & 3 != 0
             || debug_port == 0
@@ -697,7 +706,7 @@ impl EhciDebug {
         Ok(Controller {
             caps,
             // SAFETY: inside BAR0, below the debug port (checked above).
-            op: unsafe { &*((base + length) as *const Operational) },
+            op: unsafe { operational::Real::new(MmioBus::from_addr(base + length)) },
             debug: base + offset,
         })
     }
@@ -706,10 +715,11 @@ impl EhciDebug {
     /// and the gadget enabled on its port.
     fn running(controller: &Controller) -> bool {
         // SAFETY: the debug port registers inside the decoding BAR0.
-        let control = &unsafe { &*(controller.debug as *const DebugPort) }.control;
+        let control =
+            unsafe { debug_port::Real::new(MmioBus::from_addr(controller.debug)) }.control();
         let port = controller.port();
-        !controller.op.status.is_set(Status::HALTED)
-            && controller.op.configured.is_set(Configured::CF)
+        !controller.op.status().is_set(Status::HALTED)
+            && controller.op.configured().is_set(Configured::CF)
             && port.matches_all(Port::CONNECTED::SET + Port::ENABLED::SET + Port::RESET::CLEAR)
             && control
                 .matches_all(Control::OWNER::SET + Control::ENABLED::SET + Control::IN_USE::SET)
@@ -723,7 +733,7 @@ impl EhciDebug {
                 break;
             }
             // Release the claim before retrying from the controller reset.
-            self.state.get_mut().regs().control.modify(
+            self.state.get_mut().regs().control().modify(
                 Control::OWNER::CLEAR
                     + Control::ENABLED::CLEAR
                     + Control::IN_USE::CLEAR
@@ -737,25 +747,25 @@ impl EhciDebug {
         let op = controller.op;
         let s = self.state.get_mut();
         s.debug = controller.debug;
-        op.command.modify(Command::RUN::CLEAR);
-        wait(|| op.status.is_set(Status::HALTED), 100)?;
-        op.command.modify(Command::RESET::SET);
-        wait(|| !op.command.is_set(Command::RESET), 100)?;
+        op.command().modify(Command::RUN::CLEAR);
+        wait(|| op.status().is_set(Status::HALTED), 100)?;
+        op.command().modify(Command::RESET::SET);
+        wait(|| !op.command().is_set(Command::RESET), 100)?;
         s.regs()
-            .control
+            .control()
             .modify(Control::OWNER::SET + Control::ENABLED::CLEAR + Control::IN_USE::CLEAR);
-        op.interrupts.set(0);
+        op.interrupts().set(0);
         // Run without either schedule: only debug-port transactions happen.
         // The rest of USBCMD (the interrupt threshold) keeps its reset value.
-        op.command.modify(
+        op.command().modify(
             Command::RUN::SET
                 + Command::PERIODIC::CLEAR
                 + Command::ASYNC::CLEAR
                 + Command::ASYNC_DOORBELL::CLEAR
                 + Command::LIGHT_RESET::CLEAR,
         );
-        op.configured.write(Configured::CF::SET);
-        wait(|| !op.status.is_set(Status::HALTED), 100)?;
+        op.configured().write(Configured::CF::SET);
+        wait(|| !op.status().is_set(Status::HALTED), 100)?;
         let port = controller.port();
         // Port bits that are write-1-to-clear must be written as zero.
         let keep = |mut value: LocalRegisterCopy<u32, Port::Register>| {
@@ -766,7 +776,7 @@ impl EhciDebug {
             );
             value
         };
-        if controller.caps.structural.is_set(Structural::PPC) {
+        if controller.caps.structural().is_set(Structural::PPC) {
             let mut value = keep(port.extract());
             value.modify(Port::POWER::SET);
             port.set(value.get());
@@ -793,8 +803,8 @@ impl EhciDebug {
             return Err(ServiceError::NoDevice); // not a directly attached HS device
         }
         let claim = Control::OWNER::SET + Control::ENABLED::SET + Control::IN_USE::SET;
-        s.regs().control.modify(claim);
-        if !s.regs().control.matches_all(claim) {
+        s.regs().control().modify(claim);
+        if !s.regs().control().matches_all(claim) {
             return Err(ServiceError::HardwareError);
         }
         fstart_arch::udelay(100_000);
@@ -857,7 +867,7 @@ impl ConsoleDevice for EhciDebug {
         if self.initialize().is_err() {
             let s = self.state.get_mut();
             if s.debug != 0 {
-                s.regs().control.set(0);
+                s.regs().control().set(0);
             }
             s.online = false;
         }
