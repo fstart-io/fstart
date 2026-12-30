@@ -25,10 +25,10 @@ impl IntelIbexPeak {
     pub(super) fn bootblock_init(&self) {
         // SAFETY: fixed LPC function; ECAM is up.
         let flash = unsafe { crate::southbridge::lpc::flash_config() };
-        flash.enable_prefetching_and_caching();
+        crate::southbridge::lpc::enable_prefetching_and_caching(flash);
         // Cache commits precede device finalization. Establish the same write
         // policy coreboot's spi_init() does before the first flash operation.
-        flash.prepare_firmware_writes();
+        crate::southbridge::lpc::prepare_firmware_writes(flash);
         let lpc = self.lpc_regs();
         lpc.rcba
             .write(RCBA::BASE.val(self.config.rcba as u32 >> 14) + RCBA::ENABLE::SET);

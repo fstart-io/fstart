@@ -1,14 +1,17 @@
 //! Intel ICH7 (I/O Controller Hub 7) southbridge driver.
 
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_pci::ecam;
 use fstart_pci::{
-    PCI_COMMAND_BITS, PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, PciType0Config,
-    PciType1Config,
+    PCI_COMMAND_BITS, PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, type0_header,
+    type0_header::Interface as _, type1_header, type1_header::Interface as _,
 };
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 mod regs;
+pub(crate) use regs::rcba_regs;
 use regs::*;
+use regs::{ich7_lpc_pci_config::Interface as _, rcba_regs::Interface as _};
 
 pub(crate) struct Rcba {
     base: usize,
@@ -20,9 +23,9 @@ impl Rcba {
     }
 
     #[inline]
-    pub(crate) fn regs(&self) -> &'static RcbaRegs {
+    pub(crate) fn regs(&self) -> rcba_regs::Real {
         // SAFETY: RCBA has been programmed and enabled in LPC PCI config.
-        unsafe { &*(self.base as *const RcbaRegs) }
+        unsafe { rcba_regs::Real::new(MmioBus::from_addr(self.base)) }
     }
 }
 
@@ -328,47 +331,48 @@ impl IntelIch7 {
         self.config
     }
 
-    fn lpc_regs(&self) -> &'static Ich7LpcPciConfig {
+    fn lpc_regs(&self) -> ich7_lpc_pci_config::Real {
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
 
         // SAFETY: the ICH7 LPC bridge is a fixed chipset device at 00:1f.0,
         // ECAM is initialized by the platform before this driver runs, and the
         // overlay contains the standard Type 0 header plus documented LPC
         // registers. Exact-write/W1C/BAR sequences still use raw helpers.
-        unsafe { lpc.regs::<Ich7LpcPciConfig>() }
+        unsafe { lpc.reg_map::<ich7_lpc_pci_config::Real>() }
     }
 
-    fn type0_regs(dev: ecam::EcamDevice) -> &'static PciType0Config {
+    fn type0_regs(dev: ecam::EcamDevice) -> type0_header::Real {
         // SAFETY: callers use this for present Type 0 devices and avoid typed
         // access for BAR sizing, W1C status, and exact-write errata sequences.
-        unsafe { dev.regs::<PciType0Config>() }
+        unsafe { dev.reg_map::<type0_header::Real>() }
     }
 
-    fn type1_regs(dev: ecam::EcamDevice) -> &'static PciType1Config {
+    fn type1_regs(dev: ecam::EcamDevice) -> type1_header::Real {
         // SAFETY: callers use this for present Type 1 bridge devices and avoid
         // typed access for W1C status and exact-write errata sequences.
-        unsafe { dev.regs::<PciType1Config>() }
+        unsafe { dev.reg_map::<type1_header::Real>() }
     }
 
     fn setup_cir(&self, rcba: &Rcba) {
-        rcba.regs().cir1.set(0x0011_D000);
-        rcba.regs().cir3.set(0x060F);
-        rcba.regs().cir2.set(0x8600_0040);
+        let r = rcba.regs();
+        r.cir1().set(0x0011_D000);
+        r.cir3().set(0x060F);
+        r.cir2().set(0x8600_0040);
         // Bit 6 is set but not read back.
-        rcba.regs().cir5.set(0x1003_0549);
-        rcba.regs().cir6.set(0x0002_0504);
-        rcba.regs().bcr.set(0xC5);
-        rcba.regs().cir8.modify(CIR8_REG::FIELD_1_0.val(1));
+        r.cir5().set(0x1003_0549);
+        r.cir6().set(0x0002_0504);
+        r.bcr().set(0xC5);
+        r.cir8().modify(CIR8_REG::FIELD_1_0.val(1));
 
-        rcba.regs().cir4.set(0x2008);
-        rcba.regs().cir_2027.set(0x0D);
+        r.cir4().set(0x2008);
+        r.cir_2027().set(0x0D);
 
-        rcba.regs().port_3e08.modify(PCIE_TUNING16::BIT7::SET);
-        rcba.regs().port_3e48.modify(PCIE_TUNING16::BIT7::SET);
+        r.port_3e08().modify(PCIE_TUNING16::BIT7::SET);
+        r.port_3e48().modify(PCIE_TUNING16::BIT7::SET);
         // Coreboot uses unaligned RCBA32_OR() here. In Rust, do the
         // equivalent byte-sized RMW to avoid unaligned volatile u32 access.
-        rcba.regs().port_3e0e.modify(PCIE_TUNING8::BIT7::SET);
-        rcba.regs().port_3e4e.modify(PCIE_TUNING8::BIT7::SET);
+        r.port_3e0e().modify(PCIE_TUNING8::BIT7::SET);
+        r.port_3e4e().modify(PCIE_TUNING8::BIT7::SET);
 
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
         let pci_id = lpc.read16(0x02);
@@ -376,11 +380,9 @@ impl IntelIch7 {
             0x27B9 | 0x27BC | 0x27BD => {
                 let rev = lpc.read8(0x08);
                 if rev >= 2 {
-                    rcba.regs()
-                        .cir_2034
-                        .modify(CIR_2034_REG::FIELD_19_16.val(5));
+                    r.cir_2034().modify(CIR_2034_REG::FIELD_19_16.val(5));
                 }
-                rcba.regs().gcs.modify(GCS_REG::FERR_MUX_ENABLE::SET);
+                r.gcs().modify(GCS_REG::FERR_MUX_ENABLE::SET);
             }
             _ => {}
         }
@@ -415,37 +417,34 @@ impl IntelIch7 {
         // `southbridge::pirq`), so an OS cannot be told a GSI the chipset will
         // not deliver on.
         let routing = &self.config.pirq;
-        rcba.regs().d31ip.set(routing.ip_value(ich7::LPC_DEV));
-        rcba.regs()
-            .d30ip
-            .set(routing.ip_value(ich7::SLOT_PCI_BRIDGE));
-        rcba.regs().d29ip.set(routing.ip_value(ich7::SLOT_USB));
-        rcba.regs().d28ip.set(routing.ip_value(ich7::SLOT_PCIE));
-        rcba.regs().d27ip.set(routing.ip_value(ich7::SLOT_HDA));
+        let r = rcba.regs();
+        r.d31ip().set(routing.ip_value(ich7::LPC_DEV));
+        r.d30ip().set(routing.ip_value(ich7::SLOT_PCI_BRIDGE));
+        r.d29ip().set(routing.ip_value(ich7::SLOT_USB));
+        r.d28ip().set(routing.ip_value(ich7::SLOT_PCIE));
+        r.d27ip().set(routing.ip_value(ich7::SLOT_HDA));
 
-        rcba.regs().d31ir.set(routing.ir_value(ich7::LPC_DEV));
-        rcba.regs()
-            .d30ir
-            .set(routing.ir_value(ich7::SLOT_PCI_BRIDGE));
-        rcba.regs().d29ir.set(routing.ir_value(ich7::SLOT_USB));
-        rcba.regs().d28ir.set(routing.ir_value(ich7::SLOT_PCIE));
-        rcba.regs().d27ir.set(routing.ir_value(ich7::SLOT_HDA));
+        r.d31ir().set(routing.ir_value(ich7::LPC_DEV));
+        r.d30ir().set(routing.ir_value(ich7::SLOT_PCI_BRIDGE));
+        r.d29ir().set(routing.ir_value(ich7::SLOT_USB));
+        r.d28ir().set(routing.ir_value(ich7::SLOT_PCIE));
+        r.d27ir().set(routing.ir_value(ich7::SLOT_HDA));
 
         fstart_log::info!(
             "intel-ich7: RCBA IRQ routing D31IP={:#x} D31IR={:#x} D29IP={:#x} D29IR={:#x}",
-            rcba.regs().d31ip.get(),
-            rcba.regs().d31ir.get(),
-            rcba.regs().d29ip.get(),
-            rcba.regs().d29ir.get(),
+            r.d31ip().get(),
+            r.d31ir().get(),
+            r.d29ip().get(),
+            r.d29ir().get(),
         );
     }
 
     fn enable_hpet(&self, rcba: &Rcba) {
-        rcba.regs()
-            .hptc
+        let r = rcba.regs();
+        r.hptc()
             .modify(HPTC_REG::ENABLE::SET + HPTC_REG::ADDRESS_SELECT.val(0));
         // Read back for posted write.
-        let _ = rcba.regs().hptc.get();
+        let _ = r.hptc().get();
 
         HPET.enable();
 
@@ -665,19 +664,21 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         // log-free: the SuperIO UART is not reachable yet.
 
         // SAFETY: northbridge pre-console init established ECAM first.
-        unsafe { crate::southbridge::lpc::flash_config() }.enable_prefetching_and_caching();
+        crate::southbridge::lpc::enable_prefetching_and_caching(unsafe {
+            crate::southbridge::lpc::flash_config()
+        });
         let lpc_raw = crate::southbridge::lpc::device();
 
         lpc_raw.write32(ich7::RCBA_REG, (self.config.rcba as u32 & 0xFFFF_C000) | 1);
-        lpc.pmbase.set(DEFAULT_PMBASE | 1);
-        lpc.acpi_cntl.set(0x80);
-        lpc.gpio_base.set(DEFAULT_GPIOBASE | 1);
-        lpc.gpio_cntl.set(GPIO_EN);
+        lpc.pmbase().set(DEFAULT_PMBASE | 1);
+        lpc.acpi_cntl().set(0x80);
+        lpc.gpio_base().set(DEFAULT_GPIOBASE | 1);
+        lpc.gpio_cntl().set(GPIO_EN);
 
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
 
-        rcba.regs().bios_cntl.set(1 << 2);
-        rcba.regs().gcs.modify(GCS_REG::NO_REBOOT::SET);
+        rcba.regs().bios_cntl().set(1 << 2);
+        rcba.regs().gcs().modify(GCS_REG::NO_REBOOT::SET);
 
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
@@ -685,17 +686,18 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         }
 
         let generic = self.lpc_generic_decode_regs();
-        lpc.serirq_cntl.modify(
+        lpc.serirq_cntl().modify(
             (if self.config.early_serial_irq {
                 SERIRQ_REG::ENABLE::SET + SERIRQ_REG::MODE::Continuous
             } else {
                 SERIRQ_REG::ENABLE::CLEAR + SERIRQ_REG::MODE::Quiet
             }) + SERIRQ_REG::START_PULSE::Clocks4,
         );
-        lpc.lpc_io_dec.set(self.config.lpc_decode.fixed_io.encode());
-        lpc.lpc_en.set(LPC_EN_ALL);
+        lpc.lpc_io_dec()
+            .set(self.config.lpc_decode.fixed_io.encode());
+        lpc.lpc_en().set(LPC_EN_ALL);
         for (idx, value) in generic.iter().copied().enumerate() {
-            lpc.gen_dec[idx].set(value);
+            lpc.gen_dec().at(idx).set(value);
         }
 
         // GPIO pads, like coreboot's ICH7 laptops (`setup_pch_gpios` in the
@@ -713,7 +715,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
 
         Self::type1_regs(ecam::EcamDevice::new(0, 0x1e, 0))
-            .secondary_latency_timer
+            .secondary_latency_timer()
             .set(0x20);
 
         // The RTC battery-dead flag is consumed by `rtc_init` in the ramstage,
@@ -731,15 +733,15 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
             ecam::EcamDevice::new(0, 0x1d, func).or8(0xCA, 0x1);
         }
 
-        rcba.regs().oic.set(0x03);
-        let oic = rcba.regs().oic.get(); // flush
+        rcba.regs().oic().set(0x03);
+        let oic = rcba.regs().oic().get(); // flush
         fstart_log::info!("intel-ich7: IOAPIC enabled (OIC={:#04x})", oic);
         self.setup_ioapic();
 
         self.setup_cir(&rcba);
 
         let fd = self.function_disable_mask();
-        rcba.regs().fd.set(fd.bits());
+        rcba.regs().fd().set(fd.bits());
 
         // Select the SATA personality before generic PCI resource probing.
         // ICH7 changes both the device ID and BAR layout when SATA_MAP enters
@@ -818,8 +820,8 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
             self.config.pirq_routing[6],
             self.config.pirq_routing[7],
         ]);
-        lpc.pirqa_rout.set(pirq_low);
-        lpc.pirqe_rout.set(pirq_high);
+        lpc.pirqa_rout().set(pirq_low);
+        lpc.pirqe_rout().set(pirq_high);
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
         self.setup_interrupt_routing(&rcba);
         fstart_log::info!("intel-ich7: PIRQ routing configured after DRAM init");
@@ -915,7 +917,7 @@ impl IntelIch7 {
 
         // Like coreboot lpc_init(), enable serial IRQs even on boards that
         // suppress them during their pre-console/DRAM sequence.
-        self.lpc_regs().serirq_cntl.modify(
+        self.lpc_regs().serirq_cntl().modify(
             SERIRQ_REG::ENABLE::SET
                 + SERIRQ_REG::MODE::Continuous
                 + SERIRQ_REG::START_PULSE::Clocks4,
@@ -948,7 +950,7 @@ impl IntelIch7 {
 
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
         rcba.regs()
-            .spi_ctrl
+            .spi_ctrl()
             .modify(SPI_CTRL_REG::ACCESS_REQUEST::CLEAR);
 
         self.pcie_init();
@@ -965,11 +967,11 @@ impl IntelIch7 {
         lpc.write8(0xAD, 0x03);
 
         rcba.regs()
-            .sata_prefetch
+            .sata_prefetch()
             .modify(SATA_PREFETCH_REG::ENABLE::SET);
 
         rcba.regs()
-            .fd
+            .fd()
             .modify(FD_REG::PERFORMANCE_COUNTER_DISABLE::SET);
 
         fstart_log::info!("intel-ich7: ramstage init complete");
@@ -979,7 +981,7 @@ impl IntelIch7 {
     fn sata_init(&self, sata: &SataConfig) {
         let sata_dev = ecam::EcamDevice::new(0, ich7::SATA_DEV, ich7::SATA_FUNC);
 
-        Self::type0_regs(sata_dev).command.modify(
+        Self::type0_regs(sata_dev).command().modify(
             PCI_COMMAND_BITS::IO_SPACE::SET
                 + PCI_COMMAND_BITS::MEMORY_SPACE::SET
                 + PCI_COMMAND_BITS::BUS_MASTER::SET,
@@ -991,13 +993,13 @@ impl IntelIch7 {
                 fstart_log::info!("intel-ich7: SATA in AHCI mode");
                 self.set_sata_mode(mode);
                 sata_dev.write8(0x09, 0x8F);
-                Self::type0_regs(sata_dev).interrupt_line.set(0x0A);
+                Self::type0_regs(sata_dev).interrupt_line().set(0x0A);
             }
             SataMode::Ide => {
                 fstart_log::info!("intel-ich7: SATA in IDE mode");
                 self.set_sata_mode(mode);
                 sata_dev.write8(0x09, 0x8F);
-                Self::type0_regs(sata_dev).interrupt_line.set(0xFF);
+                Self::type0_regs(sata_dev).interrupt_line().set(0xFF);
                 sata_dev.write16(0x40, 0xA307); // PRI
                 sata_dev.write16(0x42, 0xE303); // SEC
                 sata_dev.write16(0x48, 0x0005); // Sync DMA cnt
@@ -1017,12 +1019,12 @@ impl IntelIch7 {
             // prints "forcing PORTS_IMPL", then probes disabled ports.
             match sata_dev.memory_bar(ich7::SATA_ABAR) {
                 Some(abar) => {
-                    use crate::southbridge::ahci::AhciHost;
+                    use crate::southbridge::ahci::{ahci_host, ahci_host::Interface as _};
                     // SAFETY: ABAR is the 1 KiB PCI BAR5 window assigned by
                     // PciInit (covering the 0x100-byte AHCI host block) and
                     // memory decoding was enabled above.
-                    let hba = unsafe { &*(abar as usize as *const AhciHost) };
-                    hba.pi.set(u32::from(sata.ports));
+                    let hba = unsafe { ahci_host::Real::new(MmioBus::from_addr(abar as usize)) };
+                    hba.pi().set(u32::from(sata.ports));
                 }
                 None => {
                     fstart_log::error!("intel-ich7: SATA ABAR unassigned, AHCI left unconfigured")
@@ -1063,7 +1065,7 @@ impl IntelIch7 {
             }
             let uhci = ecam::EcamDevice::new(0, 0x1D, i as u8);
             Self::type0_regs(uhci)
-                .command
+                .command()
                 .modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
             // Errata workarounds.
             uhci.write8(0xCA, 0x00);
@@ -1075,7 +1077,7 @@ impl IntelIch7 {
     fn usb_ehci_init(&self) {
         let ehci = ecam::EcamDevice::new(0, 0x1D, 7);
         Self::type0_regs(ehci)
-            .command
+            .command()
             .modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
         ehci.or32(0xDC, (1 << 31) | (1 << 27));
         let v = ehci.read32(0xFC);
@@ -1099,7 +1101,7 @@ impl IntelIch7 {
     fn power_management_init(&self) {
         let lpc = self.lpc_regs();
 
-        lpc.gen_pmcon_3.modify(
+        lpc.gen_pmcon_3().modify(
             GEN_PMCON_3_REG::STATE_AFTER_G3.val(if self.options.power_on_after_fail == 0 {
                 1
             } else {
@@ -1108,7 +1110,7 @@ impl IntelIch7 {
                 + GEN_PMCON_3_REG::MIN_SLP_S4_ASSERT::CLEAR,
         );
 
-        lpc.gen_pmcon_1.modify(
+        lpc.gen_pmcon_1().modify(
             GEN_PMCON_1_REG::SMI_RATE.val(0)
                 + GEN_PMCON_1_REG::CLKRUN_EN::SET
                 + GEN_PMCON_1_REG::SPEEDSTEP_EN::SET
@@ -1139,7 +1141,7 @@ impl IntelIch7 {
 
     fn enable_clock_gating(&self) {
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
-        let mut cg = rcba.regs().cg.get();
+        let mut cg = rcba.regs().cg().get();
         cg |= (1 << 31)  // LPC
             | (1 << 30)   // PATA
             | (1 << 27) | (1 << 26) | (1 << 25) | (1 << 24)  // SATA
@@ -1149,7 +1151,7 @@ impl IntelIch7 {
             | (1 << 2); // PCIe
         cg &= !(1 << 20); // no static USB clock gating
         cg &= !((1 << 29) | (1 << 28)); // disable UHCI clock gating
-        rcba.regs().cg.set(cg);
+        rcba.regs().cg().set(cg);
         fstart_log::info!("intel-ich7: clock gating enabled");
     }
 
@@ -1196,15 +1198,16 @@ impl IntelIch7 {
 
             let regs = Self::type1_regs(port);
 
-            regs.command.modify(
+            regs.command().modify(
                 PCI_COMMAND_BITS::IO_SPACE::SET
                     + PCI_COMMAND_BITS::MEMORY_SPACE::SET
                     + PCI_COMMAND_BITS::BUS_MASTER::SET,
             );
 
-            regs.cache_line_size.set(0x10);
+            regs.cache_line_size().set(0x10);
 
-            regs.bridge_control.set(regs.bridge_control.get() & !1u16);
+            regs.bridge_control()
+                .set(regs.bridge_control().get() & !1u16);
 
             port.or32(0xD8, 1 << 7);
 
@@ -1239,7 +1242,7 @@ impl IntelIch7 {
         let hda_regs = Self::type0_regs(hda_dev);
 
         hda_regs
-            .command
+            .command()
             .modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
 
         hda_dev.or8(0x40, 1 << 3); // Set CLKDETCLR
@@ -1279,17 +1282,18 @@ impl IntelIch7 {
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
 
         // The lock freezes the opcode menu, so give the OS flasher one first.
-        if !rcba.regs().spi.is_set(SPI_REG::LOCK) {
-            spi_finalize_ops(rcba.regs(), &SPI_OPMENU);
+        let r = rcba.regs();
+        if !r.spi().is_set(SPI_REG::LOCK) {
+            spi_finalize_ops(r, &SPI_OPMENU);
             // coreboot `spi_finalize_ops`: flashprog writes SST parts with
             // AAI, and gives up when AAI or WRDI are missing.
-            if spi_read_jedec_id(rcba.regs()).is_some_and(spi_uses_aai) {
-                spi_finalize_ops(rcba.regs(), &SPI_OPMENU_SST_AAI);
+            if spi_read_jedec_id(r).is_some_and(spi_uses_aai) {
+                spi_finalize_ops(r, &SPI_OPMENU_SST_AAI);
             }
         }
-        rcba.regs().spi.modify(SPI_REG::LOCK::SET);
+        r.spi().modify(SPI_REG::LOCK::SET);
 
-        rcba.regs().gcs.modify(GCS_REG::BILD::SET);
+        r.gcs().modify(GCS_REG::BILD::SET);
 
         // Global SMI/TCO locks must not be taken before permanent SMM has
         // enabled the final SMI sources. The shared SMM installer now takes
@@ -1298,7 +1302,7 @@ impl IntelIch7 {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if self.pm().read32(pmio::SMI_EN) & pmio::GBL_SMI_EN != 0 {
             self.lpc_regs()
-                .gen_pmcon_1
+                .gen_pmcon_1()
                 .modify(GEN_PMCON_1_REG::SMI_LOCK::SET);
             self.pm().tco().lock();
         }
@@ -1352,7 +1356,7 @@ impl IntelIch7 {
         let battery_dead = self.rtc_failure();
         if battery_dead {
             self.lpc_regs()
-                .gen_pmcon_3
+                .gen_pmcon_3()
                 .modify(GEN_PMCON_3_REG::RTC_BATTERY_DEAD::CLEAR);
         }
 
@@ -1370,22 +1374,22 @@ impl IntelIch7 {
         let bridge_regs = Self::type1_regs(pci_bridge);
 
         bridge_regs
-            .command
+            .command()
             .modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
 
-        bridge_regs.interrupt_line.set(0xFF);
+        bridge_regs.interrupt_line().set(0xFF);
 
         bridge_regs
-            .bridge_control
-            .set(bridge_regs.bridge_control.get() & !(0x01 | 0x02));
+            .bridge_control()
+            .set(bridge_regs.bridge_control().get() & !(0x01 | 0x02));
 
         pci_bridge.and8_or8(SMLT, 0x07, 0x04 << 3);
 
         // Clear latched primary and secondary status errors (write-1-to-clear).
-        bridge_regs.status_raw.set(bridge_regs.status_raw.get());
+        bridge_regs.status_raw().set(bridge_regs.status_raw().get());
         bridge_regs
-            .secondary_status_raw
-            .set(bridge_regs.secondary_status_raw.get());
+            .secondary_status_raw()
+            .set(bridge_regs.secondary_status_raw().get());
 
         fstart_log::info!("intel-ich7: PCI bridge (1E.0) init");
     }
@@ -1393,7 +1397,9 @@ impl IntelIch7 {
     pub fn watchdog_off(&self) {
         let lpc = self.lpc_regs();
 
-        lpc.command.modify(PCI_COMMAND_BITS::INT_DISABLE::SET);
+        lpc.header()
+            .command()
+            .modify(PCI_COMMAND_BITS::INT_DISABLE::SET);
 
         {
             self.pm().tco().halt_and_clear_timeouts();
@@ -1457,40 +1463,42 @@ fn spi_uses_aai(id: [u8; 3]) -> bool {
 }
 
 /// Program the prefix/type/opcode menu that `SPIS.LOCK` freezes.
-fn spi_finalize_ops(rcba: &RcbaRegs, menu: &[(u8, SpiOpType); 8]) {
-    for (reg, prefix) in rcba.spi_preop.iter().zip(SPI_OPPREFIXES) {
-        reg.set(prefix);
+fn spi_finalize_ops(rcba: rcba_regs::Real, menu: &[(u8, SpiOpType); 8]) {
+    for (i, prefix) in SPI_OPPREFIXES.into_iter().enumerate() {
+        rcba.spi_preop().at(i).set(prefix);
     }
-    for (reg, (opcode, _)) in rcba.spi_opmenu.iter().zip(menu) {
-        reg.set(*opcode);
+    for (i, (opcode, _)) in menu.iter().enumerate() {
+        rcba.spi_opmenu().at(i).set(*opcode);
     }
-    rcba.spi_optype.set(spi_optype(menu));
+    rcba.spi_optype().set(spi_optype(menu));
 }
 
 /// Read the flash JEDEC ID with a software-sequencing RDID cycle from the
 /// programmed menu (flashprog `ich7_run_opcode`).
-fn spi_read_jedec_id(rcba: &RcbaRegs) -> Option<[u8; 3]> {
+fn spi_read_jedec_id(rcba: rcba_regs::Real) -> Option<[u8; 3]> {
     const TIMEOUT_US: u32 = 60_000;
-    if !fstart_arch::wait_us(TIMEOUT_US, || !rcba.spi.is_set(SPI_REG::CYCLE_IN_PROGRESS)) {
+    if !fstart_arch::wait_us(TIMEOUT_US, || {
+        !rcba.spi().is_set(SPI_REG::CYCLE_IN_PROGRESS)
+    }) {
         return None;
     }
     // Both status bits are write-1-to-clear.
-    rcba.spi
+    rcba.spi()
         .modify(SPI_REG::CYCLE_DONE::SET + SPI_REG::CYCLE_ERROR::SET);
-    rcba.spi_addr.set(0);
-    rcba.spi_ctrl.write(
+    rcba.spi_addr().set(0);
+    rcba.spi_ctrl().write(
         SPI_CTRL_REG::OPCODE_INDEX.val(SPI_RDID_INDEX)
             + SPI_CTRL_REG::DATA_BYTES.val(2)
             + SPI_CTRL_REG::DATA_CYCLE::SET
             + SPI_CTRL_REG::CYCLE_GO::SET,
     );
     let done = fstart_arch::wait_us(TIMEOUT_US, || {
-        rcba.spi.is_set(SPI_REG::CYCLE_DONE) || rcba.spi.is_set(SPI_REG::CYCLE_ERROR)
+        rcba.spi().is_set(SPI_REG::CYCLE_DONE) || rcba.spi().is_set(SPI_REG::CYCLE_ERROR)
     });
-    let failed = rcba.spi.is_set(SPI_REG::CYCLE_ERROR);
-    rcba.spi
+    let failed = rcba.spi().is_set(SPI_REG::CYCLE_ERROR);
+    rcba.spi()
         .modify(SPI_REG::CYCLE_DONE::SET + SPI_REG::CYCLE_ERROR::SET);
-    (done && !failed).then(|| core::array::from_fn(|i| rcba.spi_data[i].get()))
+    (done && !failed).then(|| core::array::from_fn(|i| rcba.spi_data().at(i).get()))
 }
 
 const fn spi_optype(menu: &[(u8, SpiOpType); 8]) -> u16 {

@@ -140,10 +140,13 @@ impl IntelBd82x6x {
     }
 
     pub(super) fn set_spi_speed(&self) {
+        use crate::southbridge::spibar::spi_regs::Interface as _;
+        use fstart_core::mmio::RegisterArrayExt as _;
+        use tock_registers::{Read, Write};
         let spi = self.spi();
-        spi.fdoc.set(0x1000);
-        let freq = ((spi.fdod.get() >> 24) & 7) as u8;
-        spi.ssfc[2].set((spi.ssfc[2].get() & !7) | freq);
+        spi.fdoc().set(0x1000);
+        let freq = ((spi.fdod().get() >> 24) & 7) as u8;
+        spi.ssfc().at(2).set((spi.ssfc().at(2).get() & !7) | freq);
     }
 
     /// coreboot `pch_enable_gbe`: the BUC GbE disable follows the board; a
@@ -168,20 +171,22 @@ impl IntelBd82x6x {
     pub(super) fn cpu_soft_reset(&self) {
         use fstart_arch::x86::cpu::intel::model_206ax;
         let ratio = model_206ax::set_flex_ratio_to_tdp_nominal();
+        use crate::southbridge::spibar::spi_regs::Interface as _;
+        use tock_registers::{Read, Write};
         let spi = self.spi();
-        let mut data = spi.soft_reset_data.get();
+        let mut data = spi.soft_reset_data().get();
         if ratio != 0 {
             data = (data & !(0x3f << 6)) | (u32::from(ratio) & 0x3f) << 6;
         }
         if model_206ax::ht_supported() {
             data = (data & !1) | u32::from(!self.config.hyper_threading);
         }
-        if spi.soft_reset_data.get() == data {
-            spi.soft_reset_lock.set(spi.soft_reset_lock.get() | 1);
+        if spi.soft_reset_data().get() == data {
+            spi.soft_reset_lock().set(spi.soft_reset_lock().get() | 1);
             return;
         }
-        spi.soft_reset_data.set(data);
-        spi.soft_reset_ctrl.set(spi.soft_reset_ctrl.get() | 1);
+        spi.soft_reset_data().set(data);
+        spi.soft_reset_ctrl().set(spi.soft_reset_ctrl().get() | 1);
         fstart_arch::x86::boot::system_reset(true);
     }
 
@@ -438,10 +443,12 @@ impl IntelBd82x6x {
         tbar.tjmax.set(tjmax << 6);
         tbar.nb_slope.set(0x808c);
         // Select PCHSTRP15 before reading FDOD.
-        let fdoc = &self.spi().fdoc;
+        use crate::southbridge::spibar::spi_regs::Interface as _;
+        use tock_registers::{Read, Write};
+        let fdoc = self.spi().fdoc();
         fdoc.set((fdoc.get() & 0xffff_8003) | 0x403c);
         tbar.nb_offset.set(0xde87);
-        if self.spi().fdod.get() & 1 << 14 != 0 {
+        if self.spi().fdod().get() & 1 << 14 != 0 {
             tbar.report.set(0);
         } else {
             // Thermal data reporting: processor, PCH and northbridge.

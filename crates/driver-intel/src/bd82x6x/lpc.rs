@@ -67,8 +67,11 @@ impl IntelBd82x6x {
             fstart_core::pio::outb(0x4d1, elcr2 | 1 << 1);
         }
         self.fixups();
-        self.spi()
-            .set_vscc(self.config.spi_uvscc, self.config.spi_lvscc);
+        crate::southbridge::spibar::set_vscc(
+            self.spi(),
+            self.config.spi_uvscc,
+            self.config.spi_lvscc,
+        );
     }
 
     fn power_options(&self) {
@@ -203,7 +206,10 @@ impl IntelBd82x6x {
             | 0xf << 1)
             & !(1 << 20);
         r.cg.set(cg);
-        r.spi.afc.set(r.spi.afc.get() | 0x7);
+        use crate::southbridge::spibar::spi_regs::Interface as _;
+        use tock_registers::{Read, Write};
+        let spi = self.spi();
+        spi.afc().set(spi.afc().get() | 0x7);
         r.cir_36d4.set(r.cir_36d4.get() | 0x6680_c004);
         r.usb_3564.set(r.usb_3564.get() | 0x3);
     }

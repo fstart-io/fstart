@@ -5,13 +5,14 @@ use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
 use fstart_core::ConstVec;
 use fstart_core::memory::FlashLayout;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError};
 use fstart_pci::ecam;
 use fstart_pci::{
-    PCI_COMMAND_BITS, PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, PciType0Config,
-    PciType1Config,
+    PCI_COMMAND_BITS, PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, type0_header,
+    type0_header::Interface as _, type1_header, type1_header::Interface as _,
 };
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 pub use crate::southbridge::gpio_ich::{
     GpiRoute, GpioConfig, GpioDir, GpioLevel, GpioMode, GpioPin, GpioReset,
@@ -203,6 +204,7 @@ pub mod ich8 {
 mod regs;
 use crate::southbridge::ich;
 use regs::*;
+use regs::{ich8_lpc_pci_config::Interface as _, rcba_regs::Interface as _};
 
 const ICH8_SPIBAR_OFFSET: usize = 0x3020;
 /// SPIBAR + 0xc1, low 16 bits of Vendor Specific Component Capabilities.
@@ -365,9 +367,9 @@ impl Rcba {
     }
 
     #[inline]
-    fn regs(&self) -> &'static RcbaRegs {
+    fn regs(&self) -> rcba_regs::Real {
         // SAFETY: RCBA has been programmed and enabled in LPC PCI config.
-        unsafe { &*(self.base as *const RcbaRegs) }
+        unsafe { rcba_regs::Real::new(MmioBus::from_addr(self.base)) }
     }
 
     #[inline]
@@ -417,26 +419,26 @@ impl IntelIch8 {
         ecam::EcamDevice::new(0, ich8::LPC_DEV, ich8::LPC_FUNC)
     }
 
-    fn lpc_regs(&self) -> &'static Ich8LpcPciConfig {
+    fn lpc_regs(&self) -> ich8_lpc_pci_config::Real {
         let lpc = self.lpc();
 
         // SAFETY: the ICH8 LPC bridge is a fixed chipset device at 00:1f.0,
         // ECAM is initialized by the platform before this driver runs, and the
         // overlay contains the standard Type 0 header plus documented LPC
         // registers. Exact-write/W1C/BAR sequences still use raw helpers.
-        unsafe { lpc.regs::<Ich8LpcPciConfig>() }
+        unsafe { lpc.reg_map::<ich8_lpc_pci_config::Real>() }
     }
 
-    fn type0_regs(dev: ecam::EcamDevice) -> &'static PciType0Config {
+    fn type0_regs(dev: ecam::EcamDevice) -> type0_header::Real {
         // SAFETY: callers use this for present Type 0 devices and avoid typed
         // access for BAR sizing, W1C status, and exact-write errata sequences.
-        unsafe { dev.regs::<PciType0Config>() }
+        unsafe { dev.reg_map::<type0_header::Real>() }
     }
 
-    fn type1_regs(dev: ecam::EcamDevice) -> &'static PciType1Config {
+    fn type1_regs(dev: ecam::EcamDevice) -> type1_header::Real {
         // SAFETY: callers use this for present Type 1 bridge devices and avoid
         // typed access for W1C status and exact-write errata sequences.
-        unsafe { dev.regs::<PciType1Config>() }
+        unsafe { dev.reg_map::<type1_header::Real>() }
     }
 
     fn rcba(&self) -> Rcba {
@@ -460,7 +462,9 @@ impl IntelIch8 {
     fn enable_spi_prefetching_and_caching(&self) {
         // Match coreboot i82801hx bootblock before extended flash reads.
         // SAFETY: northbridge pre-console init established ECAM first.
-        unsafe { crate::southbridge::lpc::flash_config() }.enable_prefetching_and_caching();
+        crate::southbridge::lpc::enable_prefetching_and_caching(unsafe {
+            crate::southbridge::lpc::flash_config()
+        });
     }
 
     fn program_fixed_bars(&self) {
@@ -468,15 +472,16 @@ impl IntelIch8 {
         // RCBA is a fixed southbridge BAR; keep this as an exact raw write.
         self.lpc()
             .write32(ich8::RCBA, (self.config.rcba as u32 & 0xffff_c000) | 1);
-        lpc.pmbase.set((ich8::DEFAULT_PMBASE as u32) | 1);
-        lpc.acpi_cntl.set(0x80);
-        lpc.gpio_base.set(ich8::DEFAULT_GPIOBASE as u32);
-        lpc.gpio_cntl.modify(GPIO_CNTL_REG::GPIO_EN::SET);
+        lpc.pmbase().set((ich8::DEFAULT_PMBASE as u32) | 1);
+        lpc.acpi_cntl().set(0x80);
+        lpc.gpio_base().set(ich8::DEFAULT_GPIOBASE as u32);
+        lpc.gpio_cntl().modify(GPIO_CNTL_REG::GPIO_EN::SET);
     }
 
     fn reset_watchdog_and_cmos(&self) {
         self.lpc_regs()
-            .command
+            .header()
+            .command()
             .modify(PCI_COMMAND_BITS::INT_DISABLE::SET);
 
         let rcba = self.rcba();
@@ -484,8 +489,8 @@ impl IntelIch8 {
          * Enable upper 128 bytes of CMOS (RCBA offset 0x3400).
          * Bit 2 enables the extended CMOS range.
          */
-        rcba.regs().bios_cntl.set(1 << 2);
-        rcba.regs().gcs.modify(GCS_REG::NO_REBOOT::SET);
+        rcba.regs().bios_cntl().set(1 << 2);
+        rcba.regs().gcs().modify(GCS_REG::NO_REBOOT::SET);
 
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
@@ -510,49 +515,46 @@ impl IntelIch8 {
     }
 
     fn setup_dmi(&self) {
-        let rcba = self.rcba();
-        rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
-        rcba.regs().cir1.set(0x0010_9000);
-        rcba.regs().cir3.set(0x060b);
-        rcba.regs().cir2.set(0x8600_0040);
-        rcba.regs().cir4.set(0x0000_2008);
-        rcba.regs().bcr.set(0x45);
-        let cir6 = rcba.regs().cir6.get();
-        rcba.regs()
-            .cir6
+        let r = self.rcba().regs();
+        r.v1cap().modify(VCAP::REFERENCE_CLOCK.val(0x12));
+        r.cir1().set(0x0010_9000);
+        r.cir3().set(0x060b);
+        r.cir2().set(0x8600_0040);
+        r.cir4().set(0x0000_2008);
+        r.bcr().set(0x45);
+        let cir6 = r.cir6().get();
+        r.cir6()
             .set((cir6 & !((1 << 7) | (0xff00 << 16))) | (0x0d00 << 16));
 
-        rcba.regs().v1ctl.modify(VCTL::ID.val(1));
-        rcba.regs().v1ctl.modify(VCTL::TC_MAP.val(0x40));
-        rcba.regs().v0ctl.modify(VCTL::TC_MAP.val(0));
-        rcba.regs().v1ctl.modify(VCTL::VC_ARB_SELECT.val(4));
+        r.v1ctl().modify(VCTL::ID.val(1));
+        r.v1ctl().modify(VCTL::TC_MAP.val(0x40));
+        r.v0ctl().modify(VCTL::TC_MAP.val(0));
+        r.v1ctl().modify(VCTL::VC_ARB_SELECT.val(4));
         for (i, val) in ich::VC1_PAT.iter().enumerate() {
-            rcba.regs().pat[i].set(*val);
+            r.pat().at(i).set(*val);
         }
-        rcba.regs().v1ctl.modify(VCTL::VC_NEGOTIATION_PENDING::SET);
-        rcba.regs().v1ctl.modify(VCTL::ENABLE::SET);
+        r.v1ctl().modify(VCTL::VC_NEGOTIATION_PENDING::SET);
+        r.v1ctl().modify(VCTL::ENABLE::SET);
 
-        rcba.regs().esd[2].set(2);
-        rcba.regs().uld[3].set(1);
-        rcba.regs().uld[2].set(1);
-        rcba.regs()
-            .ulba
-            .set(self.config.dmibar as u32 & 0xffff_f000);
+        r.esd().at(2).set(2);
+        r.uld().at(3).set(1);
+        r.uld().at(2).set(1);
+        r.ulba().set(self.config.dmibar as u32 & 0xffff_f000);
 
         // Mobile ICH8-M/HX path: enable DMI mobile power savings, then
         // advertise and enable L0s+L1.
-        let mut dmc = rcba.regs().dmc.get();
+        let mut dmc = r.dmc().get();
         dmc = (dmc & !(3 << 10)) | (1 << 10);
-        rcba.regs().dmc.set(dmc);
-        rcba.regs().dmc.modify(DMC::MOBILE_POWER_SAVINGS::SET);
-        rcba.regs().lcap.modify(LCAP_REG::ASPM_SUPPORT.val(3));
-        rcba.regs().lctl.modify(LCTL_REG::ASPM_CONTROL.val(3));
+        r.dmc().set(dmc);
+        r.dmc().modify(DMC::MOBILE_POWER_SAVINGS::SET);
+        r.lcap().modify(LCAP_REG::ASPM_SUPPORT.val(3));
+        r.lctl().modify(LCTL_REG::ASPM_CONTROL.val(3));
     }
 
     fn poll_vc1(&self) -> Result<(), ServiceError> {
-        let rcba = self.rcba();
+        let r = self.rcba().regs();
         let mut timeout = 0x7ffff;
-        while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
+        while (r.v1sts().get() & (1 << 1)) != 0 && timeout != 0 {
             timeout -= 1;
             core::hint::spin_loop();
         }
@@ -561,14 +563,14 @@ impl IntelIch8 {
             return Err(ServiceError::Timeout);
         }
 
-        if ((rcba.regs().lsts.get() >> 4) & 0x3f) == 2 {
-            rcba.regs().cir6.modify(CIR6_REG::FIELD_23_21.val(3));
-            rcba.regs().cir_20c4.modify(CIR_20C4_REG::BIT15::SET);
-            rcba.regs().cir_20e4.modify(CIR_20E4_REG::BIT15::SET);
+        if ((r.lsts().get() >> 4) & 0x3f) == 2 {
+            r.cir6().modify(CIR6_REG::FIELD_23_21.val(3));
+            r.cir_20c4().modify(CIR_20C4_REG::BIT15::SET);
+            r.cir_20e4().modify(CIR_20E4_REG::BIT15::SET);
         }
 
         timeout = 0x7ffff;
-        while (rcba.regs().v1sts.get() & 1) != 0 && timeout != 0 {
+        while (r.v1sts().get() & 1) != 0 && timeout != 0 {
             timeout -= 1;
             core::hint::spin_loop();
         }
@@ -583,10 +585,10 @@ impl IntelIch8 {
         let lpc = self.lpc_regs();
         // Match coreboot/vendor BIOS: enable USB transient-disconnect detect
         // (D31:F0 0xad bits [1:0]) and global reset on CF9 writes.
-        lpc.pmir
+        lpc.pmir()
             .modify(PMIR_REG::USB_TRANSIENT_DISCONNECT.val(3) + PMIR_REG::CF9GR::SET);
 
-        lpc.gen_pmcon_3.modify(
+        lpc.gen_pmcon_3().modify(
             GEN_PMCON_3_REG::STATE_AFTER_G3.val(if self.options.power_on_after_fail == 0 {
                 1
             } else {
@@ -608,15 +610,15 @@ impl IntelIch8 {
             (false, true) => gen_pmcon_1 + GEN_PMCON_1_REG::C5_EN::SET,
             (false, false) => gen_pmcon_1,
         };
-        lpc.gen_pmcon_1.modify(gen_pmcon_1);
+        lpc.gen_pmcon_1().modify(gen_pmcon_1);
 
         if self.config.c5_enable {
             if self.config.c6_enable {
-                lpc.c5_exit_timing.modify(
+                lpc.c5_exit_timing().modify(
                     C5_EXIT_TIMING_REG::C6_EXIT.val(5) + C5_EXIT_TIMING_REG::C5_EXIT.val(3),
                 );
             } else {
-                lpc.c5_exit_timing.modify(
+                lpc.c5_exit_timing().modify(
                     C5_EXIT_TIMING_REG::C6_EXIT.val(0) + C5_EXIT_TIMING_REG::C5_EXIT.val(1),
                 );
             }
@@ -644,21 +646,21 @@ impl IntelIch8 {
 
     fn configure_cstates(&self) {
         let lpc = self.lpc_regs();
-        lpc.cxstate_cnf.modify(
+        lpc.cxstate_cnf().modify(
             CXSTATE_CNF_REG::C3_POPUP_ENABLE::SET
                 + CXSTATE_CNF_REG::BM_STS_ZERO_ENABLE::SET
                 + CXSTATE_CNF_REG::C3_POPDOWN_ENABLE::SET,
         );
-        lpc.c4timing_cnt.modify(C4TIMING_CNT_REG::VALUE.val(0x0a));
+        lpc.c4timing_cnt().modify(C4TIMING_CNT_REG::VALUE.val(0x0a));
     }
 
     /// Configure the CMOS clock, restoring the build date when it lost power.
     pub fn rtc_init(&self) {
         // Sticky battery-dead flag, cleared here exactly like coreboot.
         let lpc = self.lpc_regs();
-        let battery_dead = lpc.gen_pmcon_3.is_set(GEN_PMCON_3_REG::RTC_BATTERY_DEAD);
+        let battery_dead = lpc.gen_pmcon_3().is_set(GEN_PMCON_3_REG::RTC_BATTERY_DEAD);
         if battery_dead {
-            lpc.gen_pmcon_3
+            lpc.gen_pmcon_3()
                 .modify(GEN_PMCON_3_REG::RTC_BATTERY_DEAD::CLEAR);
         }
 
@@ -676,10 +678,11 @@ impl IntelIch8 {
 
     fn ramstage_lpc_init(&self) {
         let rcba = self.rcba();
+        let r = rcba.regs();
         Self::configure_spi_vscc(rcba, self.config.spi_vscc);
-        ich::enable_ioapic(&self.rcba().regs().oic);
+        ich::enable_ioapic(r.oic());
         ich::lock_ioapic();
-        self.lpc_regs().serirq_cntl.set(0xc0);
+        self.lpc_regs().serirq_cntl().set(0xc0);
         self.configure_power_options();
         self.configure_cstates();
         // Like coreboot, not on resume: the OS owns the clock and its alarm.
@@ -688,15 +691,10 @@ impl IntelIch8 {
         }
         ich::init_isa_dma();
         self.i8259_init();
-        ich::enable_hpet(&self.rcba().regs().hptc);
-        rcba.regs()
-            .bios_cntl
+        ich::enable_hpet(r.hptc());
+        r.bios_cntl()
             .modify(BIOS_CNTL_REG::EXTENDED_CMOS_ENABLE::SET);
-        ich::enable_clock_gating(
-            &rcba.regs().dmic,
-            &rcba.regs().cg,
-            &rcba.regs().spi_clock_gating,
-        );
+        ich::enable_clock_gating(r.dmic(), r.cg(), r.spi_clock_gating());
         self.enable_acpi_pm1();
     }
 
@@ -727,33 +725,37 @@ impl IntelIch8 {
     }
 
     fn early_chipset_settings(&self) {
-        let rcba = self.rcba();
-        rcba.regs().gcs.modify(GCS_REG::BOOT_SMI_EN::SET);
-        rcba.regs().cir8.modify(CIR8_REG::FIELD_1_0.val(1));
-        rcba.regs().cir9.modify(CIR9_REG::FIELD_27_26.val(2));
-        rcba.regs().cir7.modify(CIR7_REG::FIELD_19_16.val(5));
-        rcba.regs().cir13.modify(CIR13_REG::FIELD_19_16.val(5));
-        rcba.regs().cir5.modify(CIR5_REG::BIT0::SET);
-        rcba.regs().cir10.modify(CIR10_REG::BIT17::CLEAR);
+        let r = self.rcba().regs();
+        r.gcs().modify(GCS_REG::BOOT_SMI_EN::SET);
+        r.cir8().modify(CIR8_REG::FIELD_1_0.val(1));
+        r.cir9().modify(CIR9_REG::FIELD_27_26.val(2));
+        r.cir7().modify(CIR7_REG::FIELD_19_16.val(5));
+        r.cir13().modify(CIR13_REG::FIELD_19_16.val(5));
+        r.cir5().modify(CIR5_REG::BIT0::SET);
+        r.cir10().modify(CIR10_REG::BIT17::CLEAR);
     }
 
     fn configure_gpi_routing(&self) {
         self.lpc_regs()
-            .gpio_rout
+            .gpio_rout()
             .set(crate::southbridge::gpio_ich::encode_gpi_routes(
                 &self.config.gpi_routing,
             ));
     }
 
     fn sata_enable_ahci_mmap(&self, sata: &SataConfig, is_mobile: bool, abar: usize) {
-        use crate::southbridge::ahci::{AhciRegs, CAP, GHC, PXCMD, VSP};
+        use crate::southbridge::ahci::{
+            CAP, GHC, PXCMD, VSP, ahci_host::Interface as _, ahci_port::Interface as _,
+            ahci_regs_6, ahci_regs_6::Interface as _,
+        };
         let port_mask = if is_mobile { 0x07 } else { 0x3f };
         let num_ports = if is_mobile { 3 } else { 6 };
         // SAFETY: `abar` is the BAR5 window PCI enumeration assigned and
         // memory decoding was enabled by the caller.
-        let hba = unsafe { &*(abar as *const AhciRegs) };
-        hba.ghc.modify(GHC::AE::SET);
-        hba.cap.modify(
+        let hba = unsafe { ahci_regs_6::Real::new(MmioBus::from_addr(abar)) };
+        let host = hba.host();
+        host.ghc().modify(GHC::AE::SET);
+        host.cap().modify(
             CAP::CCCS::SET
                 + CAP::PSC::SET
                 + CAP::SSC::SET
@@ -763,16 +765,17 @@ impl IntelIch8 {
                 + CAP::EMS::CLEAR
                 + CAP::PMS::CLEAR,
         );
-        hba.pi.set(u32::from(sata.ports & port_mask));
-        let _ = hba.pi.get();
-        let _ = hba.pi.get();
-        hba.vsp.modify(VSP::SLPD::CLEAR);
-        for (port, regs) in hba.ports.iter().take(num_ports).enumerate() {
-            let mut cmd = regs.cmd.extract();
+        host.pi().set(u32::from(sata.ports & port_mask));
+        let _ = host.pi().get();
+        let _ = host.pi().get();
+        host.vsp().modify(VSP::SLPD::CLEAR);
+        for port in 0..num_ports {
+            let regs = hba.ports().at(port);
+            let mut cmd = regs.cmd().extract();
             if (sata.hotplug_map & (1 << port)) != 0 {
                 cmd.modify(PXCMD::HPCP::SET);
             }
-            regs.cmd.set(cmd.get());
+            regs.cmd().set(cmd.get());
         }
     }
 
@@ -799,14 +802,14 @@ impl IntelIch8 {
             return;
         }
         let sata_regs = Self::type0_regs(sata);
-        let devid = sata_regs.device_id.get();
+        let devid = sata_regs.device_id().get();
         let is_mobile = matches!(
             devid,
             ich8::DID_82801HBM_SATA | ich8::DID_82801HBM_SATA_AHCI | ich8::DID_82801HBM_SATA_RAID
         );
         let port_mask = if is_mobile { 0x07 } else { 0x3f };
         let ports = config.ports & port_mask;
-        sata_regs.command.modify(
+        sata_regs.command().modify(
             PCI_COMMAND_BITS::IO_SPACE::SET
                 + PCI_COMMAND_BITS::MEMORY_SPACE::SET
                 + PCI_COMMAND_BITS::BUS_MASTER::SET,
@@ -815,7 +818,7 @@ impl IntelIch8 {
             // In AHCI mode D31:F2 does not use the legacy/native IDE bus
             // master I/O BAR; clear it so Linux does not see an overlap with
             // the separate D31:F1 PATA controller's BMIBA.
-            sata_regs.bar[4].set(0);
+            sata_regs.bar().at(4).set(0);
         }
         sata.write16(ich8::SATA_IDE_TIM_PRI, 1 << 15);
         sata.write16(ich8::SATA_IDE_TIM_SEC, 1 << 15);
@@ -872,7 +875,7 @@ impl IntelIch8 {
         // BAR or reset the controller here. Resource assignment owns BAR0;
         // ramstage only enables bus mastering and sets Intel EHCIIR bits.
         Self::type0_regs(ehci)
-            .command
+            .command()
             .modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
         ehci.or32(ich8::EHCI_INTEL_FCREG, (1 << 29) | (1 << 17));
     }
@@ -924,12 +927,12 @@ impl IntelIch8 {
             }
             let port_regs = Self::type1_regs(port);
             port_regs
-                .command
+                .command()
                 .modify(PCI_COMMAND_BITS::BUS_MASTER::SET + PCI_COMMAND_BITS::SERR_ENABLE::SET);
-            port_regs.cache_line_size.set(0x10);
+            port_regs.cache_line_size().set(0x10);
             port_regs
-                .bridge_control
-                .set(port_regs.bridge_control.get() & !1u16);
+                .bridge_control()
+                .set(port_regs.bridge_control().get() & !1u16);
             port.or32(ich8::D28FX_IOXAPIC, 1 << 7);
             port.or8(ich8::D28FX_BBCLKG, 0x0f);
             port.write32(
@@ -938,12 +941,12 @@ impl IntelIch8 {
             );
             port.or32(ich8::D28FX_CTTOMASK, 1 << 14);
             port.write32(ich8::D28FX_CEMASK, port.read32(ich8::D28FX_CEMASK));
-            port_regs.status_raw.set(port_regs.status_raw.get());
+            port_regs.status_raw().set(port_regs.status_raw().get());
             port_regs
-                .secondary_status_raw
-                .set(port_regs.secondary_status_raw.get());
+                .secondary_status_raw()
+                .set(port_regs.secondary_status_raw().get());
         }
-        let fd = ich8::FunctionDisable::from_bits_retain(self.rcba().regs().fd.get());
+        let fd = ich8::FunctionDisable::from_bits_retain(self.rcba().regs().fd().get());
         for func in (0usize..6).rev() {
             if !fd.contains(Self::pcie_fd_bit(func)) {
                 break;
@@ -953,14 +956,14 @@ impl IntelIch8 {
                 port.or32(ich8::D28FX_CIR_300, 0x3 << 16);
             }
         }
-        let rcba = self.rcba();
-        let mut rpfn = rcba.regs().rpfn.get();
+        let r = self.rcba().regs();
+        let mut rpfn = r.rpfn().get();
         for func in 0usize..6 {
             if fd.contains(Self::pcie_fd_bit(func)) {
                 rpfn |= 1 << (func * 4 + 3);
             }
         }
-        rcba.regs().rpfn.set(rpfn);
+        r.rpfn().set(rpfn);
         self.pcie_slot_config();
         ich::lock_pcie_aspm();
         fstart_log::info!("intel-ich8: PCIe root port init complete");
@@ -1050,7 +1053,7 @@ impl IntelIch8 {
     fn detect_s3_resume(&self) -> bool {
         if self
             .lpc_regs()
-            .gen_pmcon_3
+            .gen_pmcon_3()
             .is_set(GEN_PMCON_3_REG::RTC_POWER_FAILED)
         {
             return false;
@@ -1060,42 +1063,36 @@ impl IntelIch8 {
 
     fn write_pirq_routes(&self) {
         let lpc = self.lpc_regs();
-        ich::write_pirq_routes(&lpc.pirqa_rout, &lpc.pirqe_rout, &self.config.pirq_routing);
-    }
-
-    fn configure_io_traps(&self) {
-        let rcba = self.rcba();
-        let regs = rcba.regs();
-        ich::program_io_traps(
-            [
-                (&regs.iotr0_lo, &regs.iotr0_hi),
-                (&regs.iotr1_lo, &regs.iotr1_hi),
-                (&regs.iotr2_lo, &regs.iotr2_hi),
-                (&regs.iotr3_lo, &regs.iotr3_hi),
-            ],
-            self.config.io_traps.as_slice(),
+        ich::write_pirq_routes(
+            lpc.pirqa_rout(),
+            lpc.pirqe_rout(),
+            &self.config.pirq_routing,
         );
     }
 
-    fn configure_default_intmap(&self) {
-        let rcba = self.rcba();
-        let routing = &self.config.pirq;
-        rcba.regs().d31ip.set(routing.ip_value(0x1f));
-        rcba.regs().d30ip.set(routing.ip_value(0x1e));
-        rcba.regs().d29ip.set(routing.ip_value(0x1d));
-        rcba.regs().d28ip.set(routing.ip_value(0x1c));
-        rcba.regs().d27ip.set(routing.ip_value(0x1b));
-        rcba.regs().d26ip.set(routing.ip_value(0x1a));
-        rcba.regs().d25ip.set(routing.ip_value(0x19));
+    fn configure_io_traps(&self) {
+        ich::program_io_traps(self.rcba().regs().iotr(), self.config.io_traps.as_slice());
+    }
 
-        rcba.regs().d31ir.set(routing.ir_value(0x1f));
-        rcba.regs().d30ir.set(routing.ir_value(0x1e));
-        rcba.regs().d29ir.set(routing.ir_value(0x1d));
-        rcba.regs().d28ir.set(routing.ir_value(0x1c));
-        rcba.regs().d27ir.set(routing.ir_value(0x1b));
-        rcba.regs().d26ir.set(routing.ir_value(0x1a));
-        rcba.regs().d25ir.set(routing.ir_value(0x19));
-        ich::enable_ioapic(&self.rcba().regs().oic);
+    fn configure_default_intmap(&self) {
+        let r = self.rcba().regs();
+        let routing = &self.config.pirq;
+        r.d31ip().set(routing.ip_value(0x1f));
+        r.d30ip().set(routing.ip_value(0x1e));
+        r.d29ip().set(routing.ip_value(0x1d));
+        r.d28ip().set(routing.ip_value(0x1c));
+        r.d27ip().set(routing.ip_value(0x1b));
+        r.d26ip().set(routing.ip_value(0x1a));
+        r.d25ip().set(routing.ip_value(0x19));
+
+        r.d31ir().set(routing.ir_value(0x1f));
+        r.d30ir().set(routing.ir_value(0x1e));
+        r.d29ir().set(routing.ir_value(0x1d));
+        r.d28ir().set(routing.ir_value(0x1c));
+        r.d27ir().set(routing.ir_value(0x1b));
+        r.d26ir().set(routing.ir_value(0x1a));
+        r.d25ir().set(routing.ir_value(0x19));
+        ich::enable_ioapic(r.oic());
     }
 }
 
@@ -1204,9 +1201,8 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
         let lpc = self.lpc_regs();
-        lpc.serirq_cntl.set(0xd0);
-        lpc.decode
-            .program(&self.config.lpc_decode, ich::LpcEnable::Ich8);
+        lpc.serirq_cntl().set(0xd0);
+        ich::program_lpc_decode(lpc.decode(), &self.config.lpc_decode, ich::LpcEnable::Ich8);
         self.setup_gpios();
         Ok(())
     }
@@ -1217,17 +1213,17 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.enable_smbus();
         self.write_pirq_routes();
         self.clear_disabled_device_commands();
-        let rcba = self.rcba();
+        let r = self.rcba().regs();
         let fd = self.function_disable_mask();
-        rcba.regs().fd.set(fd.bits());
+        r.fd().set(fd.bits());
         if self.config.disable_lan {
-            rcba.regs().fdsw.modify(FDSW::LAN_DISABLE::SET);
+            r.fdsw().modify(FDSW::LAN_DISABLE::SET);
         }
         self.early_chipset_settings();
         // The platform samples S3 after early_init; leave GPE0_STS for
         // configure_power_options() to clear only on cold boot.
         self.pm().write32(GPE0_EN_ICH8, self.config.gpe0_en);
-        ich::enable_hpet(&self.rcba().regs().hptc);
+        ich::enable_hpet(r.hptc());
         if let Some(sata) = self.sata().as_ref() {
             self.sata_enable(sata);
         }
@@ -1301,9 +1297,9 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
     }
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        let rcba = self.rcba();
-        rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
-        rcba.regs().map.set(rcba.regs().map.get());
+        let r = self.rcba().regs();
+        r.fdsw().modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
+        r.map().set(r.map().get());
         Ok(())
     }
 }

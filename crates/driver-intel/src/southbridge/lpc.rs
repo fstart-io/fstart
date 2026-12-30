@@ -1,11 +1,8 @@
 //! Shared ICH/PCH LPC decode policy and flash register interface.
 
-use fstart_core::mmio::MmioReadWrite;
-use fstart_pci::{ecam::EcamDevice, pci_type0_config};
-use tock_registers::{
-    interfaces::{ReadWriteable, Readable},
-    register_bitfields,
-};
+use fstart_core::mmio::MmioBus;
+use fstart_pci::{ecam::EcamDevice, type0_header};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 pub const LPC_DEV: u8 = 0x1f;
 pub const LPC_FUNC: u8 = 0;
@@ -30,55 +27,59 @@ register_bitfields![u32,
     ]
 ];
 
-pci_type0_config! {
-    pub struct LpcFlashConfig {
-        (0x40 => _reserved_flash0),
-        (0xdc => pub bios_control: MmioReadWrite<u8, BIOS_CONTROL::Register>),
-        (0xdd => _reserved_flash1),
-        (0xf0 => pub rcba: MmioReadWrite<u32, ROOT_COMPLEX_BASE::Register>),
-        (0xf4 => @END),
+/// Offset of `BIOS_CNTL` in LPC (or PCH100 SPI) PCI configuration space.
+pub(crate) const BIOS_CONTROL_OFFSET: u8 = 0xdc;
+
+register_map! {
+    #![bus(MmioBus)]
+    pub lpc_flash_config {
+        0x00 => header: type0_header,
+        0x40 => _,
+        0xdc => bios_control: BIOS_CONTROL::Register { Read, Write },
+        0xdd => _,
+        0xf0 => rcba: ROOT_COMPLEX_BASE::Register { Read, Write },
     }
 }
+use lpc_flash_config::Interface as _;
 
-impl LpcFlashConfig {
-    pub fn enable_prefetching_and_caching(&self) {
-        self.bios_control
-            .modify(BIOS_CONTROL::READ_CONFIGURATION::PrefetchAndCache);
-    }
+pub fn enable_prefetching_and_caching(config: lpc_flash_config::Real) {
+    config
+        .bios_control()
+        .modify(BIOS_CONTROL::READ_CONFIGURATION::PrefetchAndCache);
+}
 
-    /// Never open BIOS writes at handoff. With no SMM-only policy, leave any
-    /// stronger existing hardware protection in place.
-    pub fn finalize_bios_protection(&self, smm_only: bool) -> bool {
-        let reg = &self.bios_control;
-        if smm_only {
-            reg.modify(
-                BIOS_CONTROL::WRITE_ENABLE::CLEAR
-                    + BIOS_CONTROL::LOCK_ENABLE::SET
-                    + BIOS_CONTROL::SMM_WRITE_PROTECT::SET,
-            );
-        } else {
-            reg.modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR);
-        }
-        let actual = reg.extract();
-        !actual.is_set(BIOS_CONTROL::WRITE_ENABLE)
-            && (!smm_only
-                || actual.is_set(BIOS_CONTROL::LOCK_ENABLE)
-                    && actual.is_set(BIOS_CONTROL::SMM_WRITE_PROTECT))
-    }
-
-    /// Platform-owned development write policy, matching coreboot's
-    /// `spi_init()` / `spi_set_smm_only_flashing(false)`. Ibex Peak deliberately
-    /// keeps this policy through payload handoff; its SPI opcode lockdown
-    /// does not restore BLE/SMM_BWP. Production relocking needs an authorized
-    /// SMM write service for subsequent flash logging/payload writes.
-    /// Regional protection and each writer's bounded extent remain enforced.
-    pub fn prepare_firmware_writes(&self) {
-        self.bios_control.modify(
-            BIOS_CONTROL::LOCK_ENABLE::CLEAR
-                + BIOS_CONTROL::SMM_WRITE_PROTECT::CLEAR
-                + BIOS_CONTROL::WRITE_ENABLE::SET,
+/// Never open BIOS writes at handoff. With no SMM-only policy, leave any
+/// stronger existing hardware protection in place.
+pub fn finalize_bios_protection(config: lpc_flash_config::Real, smm_only: bool) -> bool {
+    let reg = config.bios_control();
+    if smm_only {
+        reg.modify(
+            BIOS_CONTROL::WRITE_ENABLE::CLEAR
+                + BIOS_CONTROL::LOCK_ENABLE::SET
+                + BIOS_CONTROL::SMM_WRITE_PROTECT::SET,
         );
+    } else {
+        reg.modify(BIOS_CONTROL::WRITE_ENABLE::CLEAR);
     }
+    let actual = reg.extract();
+    !actual.is_set(BIOS_CONTROL::WRITE_ENABLE)
+        && (!smm_only
+            || actual.is_set(BIOS_CONTROL::LOCK_ENABLE)
+                && actual.is_set(BIOS_CONTROL::SMM_WRITE_PROTECT))
+}
+
+/// Platform-owned development write policy, matching coreboot's
+/// `spi_init()` / `spi_set_smm_only_flashing(false)`. Ibex Peak deliberately
+/// keeps this policy through payload handoff; its SPI opcode lockdown
+/// does not restore BLE/SMM_BWP. Production relocking needs an authorized
+/// SMM write service for subsequent flash logging/payload writes.
+/// Regional protection and each writer's bounded extent remain enforced.
+pub fn prepare_firmware_writes(config: lpc_flash_config::Real) {
+    config.bios_control().modify(
+        BIOS_CONTROL::LOCK_ENABLE::CLEAR
+            + BIOS_CONTROL::SMM_WRITE_PROTECT::CLEAR
+            + BIOS_CONTROL::WRITE_ENABLE::SET,
+    );
 }
 
 pub fn device() -> EcamDevice {
@@ -87,12 +88,13 @@ pub fn device() -> EcamDevice {
 
 /// # Safety
 /// The caller must have mapped and enabled ICH7/ICH8/ICH9 ECAM.
-pub unsafe fn flash_config() -> &'static LpcFlashConfig {
-    unsafe { device().regs() }
+pub unsafe fn flash_config() -> lpc_flash_config::Real {
+    unsafe { device().reg_map() }
 }
 
 /// Device/revision bytes used by platform cache policy, not mutable boot state.
 pub fn training_identity(header: &fstart_pci::overlay::PciType0Config) -> [u8; 5] {
+    use tock_registers::interfaces::Readable;
     let vendor = header.vendor_id.get().to_le_bytes();
     let device = header.device_id.get().to_le_bytes();
     [
@@ -354,7 +356,9 @@ impl Default for LpcDecodeConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tock_registers::interfaces::Writeable;
+    use core::cell::UnsafeCell;
+    use core::ptr::NonNull;
+    use tock_registers::Span;
 
     #[test]
     fn generic_decode_requires_a_naturally_aligned_power_of_two() {
@@ -410,27 +414,40 @@ mod tests {
 
     #[test]
     fn firmware_write_policy_preserves_read_configuration_and_neighboring_bytes() {
-        let mut bytes = [0xaaaa_aaaau32; core::mem::size_of::<LpcFlashConfig>() / 4];
-        let config = unsafe { &*(bytes.as_mut_ptr() as *const LpcFlashConfig) };
-        config.bios_control.set(0xfb);
-        config.prepare_firmware_writes();
-        assert_eq!(bytes[0xdc / 4], 0xaaaa_aad9);
-        assert!(config.finalize_bios_protection(false));
-        assert_eq!(bytes[0xdc / 4], 0xaaaa_aad8);
-        assert!(config.finalize_bios_protection(true));
-        assert_eq!(bytes[0xdc / 4], 0xaaaa_aafa);
-        assert!(config.finalize_bios_protection(false));
-        assert_eq!(bytes[0xdc / 4], 0xaaaa_aafa);
-        assert_eq!(bytes[0xe0 / 4], 0xaaaa_aaaa);
+        let bytes = UnsafeCell::new([0xaaaa_aaaau32; <lpc_flash_config::Real as Span>::SIZE / 4]);
+        // SAFETY: `bytes` covers the aligned `lpc_flash_config` layout.
+        let config = unsafe {
+            lpc_flash_config::Real::new(MmioBus::new(NonNull::new(bytes.get().cast()).unwrap()))
+        };
+        config.bios_control().set(0xfb);
+        prepare_firmware_writes(config);
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xdc / 4] }, 0xaaaa_aad9);
+        assert!(finalize_bios_protection(config, false));
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xdc / 4] }, 0xaaaa_aad8);
+        assert!(finalize_bios_protection(config, true));
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xdc / 4] }, 0xaaaa_aafa);
+        assert!(finalize_bios_protection(config, false));
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xdc / 4] }, 0xaaaa_aafa);
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xe0 / 4] }, 0xaaaa_aaaa);
     }
 
     #[test]
     fn flash_read_policy_preserves_protection_and_neighboring_bytes() {
-        let mut bytes = [0xaaaa_aaaau32; core::mem::size_of::<LpcFlashConfig>() / 4];
-        let config = unsafe { &*(bytes.as_mut_ptr() as *const LpcFlashConfig) };
-        config.bios_control.set(0xf7);
-        config.enable_prefetching_and_caching();
-        assert_eq!(bytes[0xdc / 4], 0xaaaa_aafb);
-        assert_eq!(bytes[0xe0 / 4], 0xaaaa_aaaa);
+        let bytes = UnsafeCell::new([0xaaaa_aaaau32; <lpc_flash_config::Real as Span>::SIZE / 4]);
+        // SAFETY: `bytes` covers the aligned `lpc_flash_config` layout.
+        let config = unsafe {
+            lpc_flash_config::Real::new(MmioBus::new(NonNull::new(bytes.get().cast()).unwrap()))
+        };
+        config.bios_control().set(0xf7);
+        enable_prefetching_and_caching(config);
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xdc / 4] }, 0xaaaa_aafb);
+        // SAFETY: no concurrent access in this unit test.
+        assert_eq!(unsafe { (*bytes.get())[0xe0 / 4] }, 0xaaaa_aaaa);
     }
 }

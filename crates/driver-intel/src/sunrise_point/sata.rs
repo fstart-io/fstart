@@ -12,13 +12,19 @@ use super::{
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
 };
-use crate::southbridge::ahci::{AhciRegs, CAP, CAP2, GHC, PXCMD, PXDEVSLP};
+use crate::southbridge::ahci::{
+    CAP, CAP2, GHC, PXCMD, PXDEVSLP, ahci_host::Interface as _, ahci_port::Interface as _,
+    ahci_regs_8, ahci_regs_8::Interface as _,
+};
 use embedded_hal::delay::DelayNs;
-use fstart_core::{indexed::Indexed, mmio::MmioRegister};
+use fstart_core::{
+    indexed::Indexed,
+    mmio::{MmioBus, MmioRegister, RegisterArrayExt as _},
+};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
 use registers::*;
 use tock_registers::{
-    RegisterLongName,
+    Read, RegisterLongName, Span, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
 };
 
@@ -28,7 +34,7 @@ pub const TEMP_BASE: usize = 0xfc90_0000;
 // SATAGC.ASSEL=0 selects a 2 KiB BAR5. MSS describes BAR0, not BAR5.
 const ABAR_BYTES: u64 = 0x800;
 const TEMP_BYTES: usize = 0x2000;
-const _: () = assert!(core::mem::size_of::<AhciRegs<8>>() as u64 <= ABAR_BYTES);
+const _: () = assert!(<ahci_regs_8::Real as Span>::SIZE as u64 <= ABAR_BYTES);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SpeedLimit {
@@ -424,7 +430,8 @@ impl Controller {
             self.sir::<()>(base + stride * pair).set(low | high);
         }
     }
-    fn disable(&self, hba: &AhciRegs<8>) -> Result<(), Error> {
+    fn disable(&self, hba: ahci_regs_8::Real) -> Result<(), Error> {
+        let host = hba.host();
         match self.kind {
             super::dmi::Kind::H => {
                 unsafe { self.device.register::<u16, PortEnable::Register>(0x94) }
@@ -435,10 +442,10 @@ impl Controller {
                     .modify(LpPcs::PORTS.val(0));
             }
         }
-        hba.pi.set(0);
-        let _ = hba.pi.get();
-        let _ = hba.pi.get();
-        if hba.pi.get() != 0 {
+        host.pi().set(0);
+        let _ = host.pi().get();
+        let _ = host.pi().get();
+        if host.pi().get() != 0 {
             return Err(Error::Readback);
         }
         unsafe { self.device.register::<u16, PCI_COMMAND_BITS::Register>(4) }
@@ -477,16 +484,17 @@ impl Controller {
         Ok(())
     }
 }
-fn quiescent(hba: &AhciRegs<8>) -> Result<(), Error> {
-    if hba.ghc.is_set(GHC::HR) {
+fn quiescent(hba: ahci_regs_8::Real) -> Result<(), Error> {
+    let host = hba.host();
+    if host.ghc().is_set(GHC::HR) {
         return Err(Error::Busy);
     }
-    hba.ghc.modify(GHC::AE::SET);
-    if !hba.ghc.is_set(GHC::AE) {
+    host.ghc().modify(GHC::AE::SET);
+    if !host.ghc().is_set(GHC::AE) {
         return Err(Error::Readback);
     }
-    let count = hba.cap.read(CAP::NP) + 1;
-    let implemented = hba.pi.get();
+    let count = host.cap().read(CAP::NP) + 1;
+    let implemented = host.pi().get();
     if count > 8 || implemented & !0xff != 0 || implemented.count_ones() > count {
         return Err(Error::Device);
     }
@@ -497,16 +505,17 @@ fn quiescent(hba: &AhciRegs<8>) -> Result<(), Error> {
     } else {
         implemented
     };
-    for (index, port) in hba.ports.iter().enumerate() {
+    for index in 0..8 {
         if ports & (1 << index) == 0 {
             continue;
         }
-        if port.cmd.is_set(PXCMD::ST)
-            || port.cmd.is_set(PXCMD::FRE)
-            || port.cmd.is_set(PXCMD::FR)
-            || port.cmd.is_set(PXCMD::CR)
-            || port.ci.get() != 0
-            || port.sact.get() != 0
+        let port = hba.ports().at(index);
+        if port.cmd().is_set(PXCMD::ST)
+            || port.cmd().is_set(PXCMD::FRE)
+            || port.cmd().is_set(PXCMD::FR)
+            || port.cmd().is_set(PXCMD::CR)
+            || port.ci().get() != 0
+            || port.sact().get() != 0
         {
             return Err(Error::Busy);
         }
@@ -539,17 +548,18 @@ fn any_lane(silicon: hsio::Silicon, pcr: &Pcr) -> Result<bool, Error> {
 /// Initial CAP/PI programming precedes COMRESET; presence is NOT sampled here.
 fn early_ahci(
     controller: &Controller,
-    hba: &AhciRegs<8>,
+    hba: ahci_regs_8::Real,
     policy: AhciPolicy,
     base: usize,
 ) -> Result<AhciPolicy, Error> {
+    let host = hba.host();
     let (requested, _, _) = policy.maps()?;
     // Like the native PI write, allow SKU-reserved port bits to read zero.
     // CAP.NP counts ports; it does not identify their physical indices.
-    let before = hba.pi.get();
-    hba.pi.set(before | u32::from(requested));
-    let _ = hba.pi.get();
-    let implemented = hba.pi.get();
+    let before = host.pi().get();
+    host.pi().set(before | u32::from(requested));
+    let _ = host.pi().get();
+    let implemented = host.pi().get();
     let configured = requested & implemented as u8;
     if implemented & before != before || configured == 0 {
         return Err(Error::Readback);
@@ -569,7 +579,7 @@ fn early_ahci(
         );
     }
     let (_, _, spin) = policy.maps()?;
-    hba.cap.modify(
+    host.cap().modify(
         CAP::SIS::CLEAR
             + CAP::SSS.val(u32::from(spin))
             + CAP::SALP.val(u32::from(policy.salp))
@@ -581,7 +591,7 @@ fn early_ahci(
             + CAP::SCLO::SET
             + CAP::PMD::SET,
     );
-    hba.cap2
+    host.cap2()
         .modify(CAP2::APST::SET + CAP2::SDS::SET + CAP2::SADM::SET + CAP2::DESO::SET);
     match controller.kind {
         super::dmi::Kind::H => {
@@ -662,7 +672,8 @@ pub(crate) unsafe fn prepare(
     let capabilities = controller.discover_cycles()?;
     let lease = unsafe { temporary::Temporary::bind(device, 0x24, TEMP_BASE, TEMP_BYTES) }?;
     let result = (|| {
-        let hba = lease.registers();
+        // SAFETY: `lease` keeps TEMP_BASE decoded and exclusively owned here.
+        let hba = unsafe { ahci_regs_8::Real::new(MmioBus::from_addr(TEMP_BASE)) };
         if let Some(reason) = disable {
             quiescent(hba)?;
             controller.disable(hba)?;
@@ -738,26 +749,27 @@ pub(crate) unsafe fn finish(early: Early, window: Option<PciWindow>) -> Result<O
     command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::IO_SPACE::SET);
     // Defer the source BME enable until after checking idle engines and
     // completing policy. No DMA rings or transfer requests are installed.
-    let hba = unsafe { &*(base as *const AhciRegs<8>) };
+    let hba = unsafe { ahci_regs_8::Real::new(MmioBus::from_addr(base)) };
+    let host = hba.host();
     quiescent(hba)?;
     let controller = Controller {
         device,
         kind: prepared.kind,
     };
     let (configured, hotplug, _) = prepared.policy.maps()?;
-    if hba.pi.get() & u32::from(configured) != u32::from(configured) {
+    if host.pi().get() & u32::from(configured) != u32::from(configured) {
         return Err(Error::Readback);
     }
     let present = controller.present() & configured;
     let final_ports = prepared.policy.final_ports(present)?;
-    let spin = hba.cap.is_set(CAP::SSS);
+    let spin = host.cap().is_set(CAP::SSS);
     for (index, policy) in prepared.policy.ports.into_iter().enumerate() {
         if !policy.enabled {
             continue;
         }
-        let port = &hba.ports[index];
+        let port = hba.ports().at(index);
         // Source clears only these policy bits; SUD is ORed only when SSS.
-        port.cmd.modify(
+        port.cmd().modify(
             PXCMD::ASP::CLEAR
                 + PXCMD::ALPE::SET
                 + PXCMD::FBSCP::CLEAR
@@ -766,13 +778,13 @@ pub(crate) unsafe fn finish(early: Early, window: Option<PciWindow>) -> Result<O
                 + PXCMD::HPCP.val(u32::from(policy.hotplug)),
         );
         if spin {
-            port.cmd.modify(PXCMD::SUD::SET);
+            port.cmd().modify(PXCMD::SUD::SET);
         }
         if policy.devslp {
-            port.devslp
+            port.devslp()
                 .modify(PXDEVSLP::DSP::SET + PXDEVSLP::DM.val(15) + PXDEVSLP::DITO.val(625));
         } else {
-            port.devslp.modify(PXDEVSLP::DSP::CLEAR);
+            port.devslp().modify(PXDEVSLP::DSP::CLEAR);
         }
     }
     // No RST remapping: source disables ABAR decode and locks every unused CR.

@@ -1,7 +1,6 @@
 use super::Function;
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SataConfig {
@@ -89,13 +88,19 @@ pub fn init(config: &SataConfig) {
 
     if config.ahci {
         if let Some(base) = sata.memory_bar(0x24).filter(|&base| base != 0) {
-            use crate::southbridge::ahci::{AhciRegs, CAP, CAP2, GHC, PXCMD};
+            use crate::southbridge::ahci::{
+                CAP, CAP2, GHC, PXCMD, ahci_host::Interface as _, ahci_port::Interface as _,
+                ahci_regs_2, ahci_regs_2::Interface as _,
+            };
+            use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
+            use tock_registers::{Read, Write};
             sata.or16(0x04, 0x2);
             // SAFETY: SATA ABAR is a 2 KiB MMIO window assigned by PCI enumeration.
-            let hba = unsafe { &*(base as usize as *const AhciRegs<2>) };
+            let hba = unsafe { ahci_regs_2::Real::new(MmioBus::from_addr(base as usize)) };
+            let host = hba.host();
             // SAFETY: same 2 KiB ABAR window for the Bay Trail-specific 0xc8 register.
             let abar = unsafe { MmioWindow::new(base as usize, 0x800) };
-            hba.cap.modify(
+            host.cap().modify(
                 CAP::PSC::SET
                     + CAP::SSC::SET
                     + CAP::SALP::SET
@@ -106,15 +111,15 @@ pub fn init(config: &SataConfig) {
                     + CAP::EMS::CLEAR
                     + CAP::PMS::CLEAR,
             );
-            hba.pi
-                .set((hba.pi.get() & !0x3f) | u32::from(config.port_map));
+            host.pi()
+                .set((host.pi().get() & !0x3f) | u32::from(config.port_map));
             // Two extra reads latch the port enables.
-            let _ = hba.pi.get();
-            let _ = hba.pi.get();
-            hba.cap2
+            let _ = host.pi().get();
+            let _ = host.pi().get();
+            host.cap2()
                 .write(CAP2::DESO::SET + CAP2::SADM::SET + CAP2::SDS::SET);
-            for port in &hba.ports {
-                port.cmd.modify(
+            for index in 0..2 {
+                hba.ports().at(index).cmd().modify(
                     PXCMD::ASP::CLEAR
                         + PXCMD::ALPE::CLEAR
                         + PXCMD::FBSCP::CLEAR
@@ -125,7 +130,7 @@ pub fn init(config: &SataConfig) {
                 );
             }
             abar.write32(0xc8, 0);
-            hba.ghc.modify(GHC::IE::SET);
+            host.ghc().modify(GHC::IE::SET);
         } else {
             fstart_log::warn!("baytrail: SATA ABAR unassigned");
         }

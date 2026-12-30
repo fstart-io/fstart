@@ -1,7 +1,7 @@
 //! Shared AHCI HBA register layout. Chipset capability policy remains in the
 //! family driver; this module neither starts DMA nor allocates command rings.
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u32,
     /// CAP is R/WO on Intel SATA controllers.
@@ -76,46 +76,42 @@ pub unsafe fn sir<R: tock_registers::RegisterLongName>(
     unsafe { fstart_core::indexed::Indexed::new(dev.register(0xa0), dev.register(0xa4), index) }
 }
 
-register_structs! {
-    pub AhciPort {
-        (0x00 => _reserved0),
-        (0x18 => pub cmd: MmioReadWrite<u32, PXCMD::Register>),
-        (0x1c => _reserved1),
-        (0x34 => pub sact: MmioReadWrite<u32>),
-        (0x38 => pub ci: MmioReadWrite<u32>),
-        (0x3c => _reserved2),
-        (0x44 => pub devslp: MmioReadWrite<u32, PXDEVSLP::Register>),
-        (0x48 => _reserved3),
-        (0x80 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    pub ahci_port {
+        0x00 => _,
+        0x18 => cmd: PXCMD::Register { Read, Write },
+        0x1c => _,
+        0x34 => sact: u32 { Read, Write },
+        0x38 => ci: u32 { Read, Write },
+        0x3c => _,
+        0x44 => devslp: PXDEVSLP::Register { Read, Write },
+        0x48 => _: 0x38,
     },
-    pub AhciHost {
-        (0x000 => pub cap: MmioReadWrite<u32, CAP::Register>),
-        (0x004 => pub ghc: MmioReadWrite<u32, GHC::Register>),
-        (0x008 => _interrupt_status),
-        (0x00c => pub pi: MmioReadWrite<u32>),
-        (0x010 => _reserved0),
-        (0x024 => pub cap2: MmioReadWrite<u32, CAP2::Register>),
-        (0x028 => _reserved1),
-        (0x0a0 => pub vsp: MmioReadWrite<u32, VSP::Register>),
-        (0x0a4 => _reserved2),
-        (0x100 => @END),
-    }
+    pub ahci_host {
+        0x000 => cap: CAP::Register { Read, Write },
+        0x004 => ghc: GHC::Register { Read, Write },
+        0x008 => _,
+        0x00c => pi: u32 { Read, Write },
+        0x010 => _,
+        0x024 => cap2: CAP2::Register { Read, Write },
+        0x028 => _,
+        0x0a0 => vsp: VSP::Register { Read, Write },
+        0x0a4 => _: 0x5c,
+    },
+    /// AHCI register block with 2 ports (0x200 bytes).
+    pub ahci_regs_2 {
+        0x000 => host: ahci_host,
+        0x100 => ports: [ahci_port; 2],
+    },
+    /// AHCI register block with 6 ports (0x400 bytes).
+    pub ahci_regs_6 {
+        0x000 => host: ahci_host,
+        0x100 => ports: [ahci_port; 6],
+    },
+    /// AHCI register block with 8 ports (0x500 bytes).
+    pub ahci_regs_8 {
+        0x000 => host: ahci_host,
+        0x100 => ports: [ahci_port; 8],
+    },
 }
-/// Six ports preserve the existing ICH layout/API; PCH-H binds eight without
-/// duplicating the common AHCI header or port definitions.
-#[repr(C)]
-pub struct AhciRegs<const PORTS: usize = 6> {
-    pub host: AhciHost,
-    pub ports: [AhciPort; PORTS],
-}
-impl<const PORTS: usize> core::ops::Deref for AhciRegs<PORTS> {
-    type Target = AhciHost;
-    fn deref(&self) -> &AhciHost {
-        &self.host
-    }
-}
-const _: () = {
-    assert!(core::mem::size_of::<AhciRegs>() == 0x400);
-    assert!(core::mem::offset_of!(AhciRegs<8>, ports) == 0x100);
-    assert!(core::mem::size_of::<AhciRegs<8>>() == 0x500);
-};

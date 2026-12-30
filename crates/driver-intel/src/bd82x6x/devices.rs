@@ -547,11 +547,17 @@ impl IntelBd82x6x {
 }
 
 fn ahci_init(abar: usize, sata: &SataConfig) {
-    use crate::southbridge::ahci::{AhciRegs, CAP, GHC, PXCMD};
+    use crate::southbridge::ahci::{
+        CAP, GHC, PXCMD, ahci_host::Interface as _, ahci_port::Interface as _, ahci_regs_6,
+        ahci_regs_6::Interface as _,
+    };
+    use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
+    use tock_registers::{Read, Write};
     // SAFETY: ABAR is the controller's assigned and decoded MMIO window.
-    let hba = unsafe { &*(abar as *const AhciRegs) };
-    hba.ghc.modify(GHC::AE::SET);
-    let mut cap = hba.cap.extract();
+    let hba = unsafe { ahci_regs_6::Real::new(MmioBus::from_addr(abar)) };
+    let host = hba.host();
+    host.ghc().modify(GHC::AE::SET);
+    let mut cap = host.cap().extract();
     cap.modify(
         CAP::PSC::SET
             + CAP::SSC::SET
@@ -564,19 +570,20 @@ fn ahci_init(abar: usize, sata: &SataConfig) {
     if let Some(speed) = sata.interface_speed {
         cap.modify(CAP::ISS.val(u32::from(speed as u8)));
     }
-    hba.cap.set(cap.get());
-    hba.pi.set(u32::from(sata.ports));
+    host.cap().set(cap.get());
+    host.pi().set(u32::from(sata.ports));
     // Read back twice so the write-once value latches.
-    let _ = hba.pi.get();
-    let _ = hba.pi.get();
-    hba.cap2.set(hba.cap2.get() & !2);
-    hba.vsp.set(hba.vsp.get() & !5);
-    for (index, port) in hba.ports.iter().enumerate() {
-        let mut cmd = port.cmd.extract();
+    let _ = host.pi().get();
+    let _ = host.pi().get();
+    host.cap2().set(host.cap2().get() & !2);
+    host.vsp().set(host.vsp().get() & !5);
+    for index in 0..6 {
+        let port = hba.ports().at(index);
+        let mut cmd = port.cmd().extract();
         if sata.hotplug_ports & 1 << index != 0 {
             cmd.modify(PXCMD::HPCP::SET);
         }
-        port.cmd.set(cmd.get());
+        port.cmd().set(cmd.get());
     }
 }
 

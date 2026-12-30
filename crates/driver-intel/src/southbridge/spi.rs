@@ -5,9 +5,12 @@
 //! to a caller-supplied, linked mutable extent. Construct/use it only from RAM;
 //! erasing the flash while executing XIP controller code is not safe.
 
-use crate::southbridge::lpc::{self, BIOS_CONTROL, ROOT_COMPLEX_BASE};
+use crate::southbridge::lpc::{
+    self, BIOS_CONTROL, ROOT_COMPLEX_BASE, lpc_flash_config::Interface as _,
+};
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_pci::ecam::EcamDevice;
+use fstart_pci::type0_header::Interface as _;
 use rflasher_core::spi::{SpiCommand, opcodes};
 use rflasher_internal::chipset::IchChipset;
 use rflasher_internal::controller::Controller;
@@ -15,6 +18,7 @@ use rflasher_internal::{
     DetectedChipset, HostAccess, IchSpiController, InternalError, MmioAccess, PciAddress,
     PciConfigAccess, SpiMode,
 };
+use tock_registers::Read;
 use tock_registers::interfaces::{ReadWriteable, Readable};
 
 /// Where SPIBAR lives: RCBA+0x3020 on ICH7/ICH8, RCBA+0x3800 on ICH9 and the
@@ -117,7 +121,7 @@ impl HostAccess for FirmwareHost {
         let expected = match self {
             Self::Rcba { spi_offset } => {
                 // SAFETY: inherited from map_mmio's enabled ECAM/RCBA contract.
-                let rcba = unsafe { lpc::flash_config() }.rcba.extract();
+                let rcba = unsafe { lpc::flash_config() }.rcba().extract();
                 rcba.is_set(ROOT_COMPLEX_BASE::ENABLE)
                     .then(|| (u64::from(rcba.read(ROOT_COMPLEX_BASE::BASE)) << 14) + spi_offset)
             }
@@ -171,7 +175,7 @@ impl FlashExtent {
 /// entry BIOSWE value and refuse BLE/SMM-only protection present at call time.
 /// They do not establish or lock the platform's global flash policy: Ibex Peak
 /// explicitly opens that policy for development cache/log and payload writes
-/// through `LpcFlashConfig::prepare_firmware_writes` before this driver runs.
+/// through `lpc::prepare_firmware_writes` before this driver runs.
 /// Software sequencing requires positively identified page-program NOR
 /// geometry; unsupported chips remain read-only rather than guessing opcodes.
 /// Sunrise Point only has hardware sequencing, which programs and erases with
@@ -197,9 +201,9 @@ impl CacheSpi {
         // SAFETY: new's caller guarantees live ECAM and ICH register mappings.
         let lpc = unsafe { lpc::flash_config() };
         let entry = rflasher_internal::find_chipset(
-            lpc.vendor_id.get(),
-            lpc.device_id.get(),
-            Some(lpc.revision_id.get()),
+            lpc.header().vendor_id().get(),
+            lpc.header().device_id().get(),
+            Some(lpc.header().revision_id().get()),
         )
         .ok_or(ServiceError::NotSupported)?;
         let host = match entry.chipset {
@@ -228,7 +232,7 @@ impl CacheSpi {
             bus: 0,
             device: lpc::LPC_DEV,
             function: lpc::LPC_FUNC,
-            revision_id: lpc.revision_id.get(),
+            revision_id: lpc.header().revision_id().get(),
         };
         let mut controller =
             IchSpiController::new_with_host(host, &chipset, SpiMode::SoftwareSequencing)
@@ -252,7 +256,7 @@ impl CacheSpi {
                     .bcr
                     .get()
             }
-            None => u32::from(lpc.bios_control.get()),
+            None => u32::from(lpc.bios_control().get()),
         };
         // Construction is outside the console's write callback. Keep status
         // diagnostics here, never in program/erase/unlock (logger re-entry).
@@ -294,9 +298,9 @@ impl CacheSpi {
         // SAFETY: new_pch's caller guarantees live ECAM.
         let lpc = unsafe { lpc::flash_config() };
         let entry = rflasher_internal::find_chipset(
-            lpc.vendor_id.get(),
-            lpc.device_id.get(),
-            Some(lpc.revision_id.get()),
+            lpc.header().vendor_id().get(),
+            lpc.header().device_id().get(),
+            Some(lpc.header().revision_id().get()),
         )
         .filter(|entry| entry.chipset == IchChipset::Series100SunrisePoint)
         .ok_or(ServiceError::NotSupported)?;
@@ -307,7 +311,7 @@ impl CacheSpi {
             bus: 0,
             device: lpc::LPC_DEV,
             function: lpc::LPC_FUNC,
-            revision_id: lpc.revision_id.get(),
+            revision_id: lpc.header().revision_id().get(),
         };
         let controller = IchSpiController::new_with_host(
             FirmwareHost::Pci(spi),

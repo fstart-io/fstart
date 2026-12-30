@@ -38,7 +38,7 @@ use regs::{
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 pub use crate::southbridge::ehci_debug::EhciController;
-use crate::southbridge::spibar::{SpiRegs, SwseqConfig};
+use crate::southbridge::spibar::{self, SwseqConfig, spi_regs};
 pub use usb::{Location, Usb2Port, Usb3Port};
 
 /// Fixed Root Complex Base Address (`RCBA`, 16 KiB).
@@ -404,8 +404,12 @@ pub(crate) fn finalize_lpc_menu(rcba: MmioWindow) {
     /// RCBA `0x3a6c` (32 bits), LPC final configuration lock, bit 0.
     const LPC_FINAL_LOCK_OFF: u32 = 0x3a6c;
     // SAFETY: the callers' RCBA window holds SPIBAR and stays mapped.
-    let spi = unsafe { &*(rcba.subwindow(0x3800, 0x200).base() as *const SpiRegs) };
-    spi.finalize_ops(&SwseqConfig::DEFAULT);
+    let spi = unsafe {
+        spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(
+            rcba.subwindow(0x3800, 0x200).base(),
+        ))
+    };
+    spibar::finalize_ops(spi, &SwseqConfig::DEFAULT);
     rcba.setbits32(LPC_FINAL_LOCK_OFF, LPC_FINAL_LOCK::LOCK::SET.value);
 }
 
@@ -609,10 +613,10 @@ impl IntelSouthbridgeDriver for LynxPoint {
             .rcba
             .write(RCBA_REG::BASE.val((RCBA as u32) >> 14) + RCBA_REG::ENABLE::SET);
         let flash = unsafe { lpc::flash_config() };
-        flash.enable_prefetching_and_caching();
+        lpc::enable_prefetching_and_caching(flash);
         // Clear reset-default SMM_BWP so ramstage can commit the MRC cache to
         // flash before finalize() restores BIOS write protection.
-        flash.prepare_firmware_writes();
+        lpc::prepare_firmware_writes(flash);
         let r = rcba_regs();
         r.gcs.modify(GCS::RPR::CLEAR);
         r.fdoc.set(0x1000);
@@ -812,7 +816,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         }
         let protected = self.config.smm_bios_protection;
         let installed = self.smm_installed.load(Ordering::Acquire);
-        let flash_ok = unsafe { lpc::flash_config() }.finalize_bios_protection(protected)
+        let flash_ok = lpc::finalize_bios_protection(unsafe { lpc::flash_config() }, protected)
             && (!protected || (installed && self.pm().read32(pmio::SMI_EN) & pmio::TCO_EN != 0));
         let r_win = rcba_window();
         let r_regs = rcba_regs();

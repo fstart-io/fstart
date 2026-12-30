@@ -269,6 +269,15 @@ impl IntelIbexPeak {
         unsafe { &*(self.config.rcba as usize as *const RcbaRegs) }
     }
 
+    pub(crate) fn spi(&self) -> crate::southbridge::spibar::spi_regs::Real {
+        // SAFETY: RCBA is enabled at this validated base and SPI sits at +0x3800.
+        unsafe {
+            crate::southbridge::spibar::spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(
+                self.config.rcba as usize + 0x3800,
+            ))
+        }
+    }
+
     pub(crate) fn rcba_raw(&self) -> fstart_core::mmio::MmioWindow {
         // SAFETY: RCBA is enabled at this validated 16 KiB base in pre-console init.
         unsafe { fstart_core::mmio::MmioWindow::new(self.config.rcba as usize, 0x4000) }

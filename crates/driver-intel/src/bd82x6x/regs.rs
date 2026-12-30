@@ -1,4 +1,3 @@
-use crate::southbridge::spibar::SpiRegs;
 use fstart_core::mmio::MmioReadWrite;
 use fstart_pci::pci_type0_config;
 use tock_registers::{register_bitfields, register_structs};
@@ -418,7 +417,7 @@ register_structs! {
         (0x35b4 => _reserved62),
         (0x36d4 => pub cir_36d4: MmioReadWrite<u32>),
         (0x36d8 => _reserved63),
-        (0x3800 => pub spi: SpiRegs),
+        (0x3800 => _spi_gap: [u8; 0x200]),
         (0x3a00 => _reserved64),
         (0x3a28 => pub cir24: MmioReadWrite<u32>),
         (0x3a2c => pub cir25: MmioReadWrite<u32>),

@@ -4,16 +4,22 @@
 
 use fstart_core::indexed::Indexed;
 use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout, IntelIfdRegion};
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, MmioRegister};
+use fstart_core::mmio::{MmioBus, MmioRegister, RegisterArrayExt as _};
 use fstart_core::services::{FirmwareImage, FirmwareWindow, ServiceError};
 use fstart_pci::ecam;
-use fstart_pci::{PCI_COMMAND_BITS, PCI_EXPRESS_CAPABILITIES, PciType0Config, PciType1Config};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, RegisterLongName, register_bitfields, register_structs};
+use fstart_pci::{
+    PCI_COMMAND_BITS, PCI_EXPRESS_CAPABILITIES, type0_header, type0_header::Interface as _,
+    type1_header, type1_header::Interface as _,
+};
+use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::{
+    LocalRegisterCopy, Read, RegisterArray, RegisterLongName, Write, array::Len,
+    register_bitfields, register_map,
+};
 
 use super::PciePowerLimit;
 use super::hda::{CodecMask, HdaConfig, HdaController};
-use super::lpc::IoTrapConfig;
+use super::lpc::{IOTR_HI, IOTR_LO, IoTrapConfig};
 use super::pmio_ich as pmio;
 use super::smbus::I801SmBus;
 use fstart_arch::x86::Udelay;
@@ -71,53 +77,56 @@ register_bitfields! [u16,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// ICH8/9 LPC PCI decode registers, starting at 0x80.
-    pub LpcDecodeRegs {
-        (0x00 => fixed: MmioReadWrite<u16>),
-        (0x02 => enable: MmioReadWrite<u16, LPC_EN::Register>),
-        (0x04 => generic: [MmioReadWrite<u32>; 4]),
-        (0x14 => @END),
+    pub lpc_decode_regs {
+        0x00 => fixed: u16 { Read, Write },
+        0x02 => enable: LPC_EN::Register { Read, Write },
+        0x04 => generic: [u32; 4] { Read, Write },
     }
 }
+use lpc_decode_regs::Interface as _;
 
 pub(crate) enum LpcEnable {
     Ich8,
     Ich9,
 }
 
-impl LpcDecodeRegs {
-    pub(crate) fn program(&self, config: &super::lpc::LpcDecodeConfig, chipset: LpcEnable) {
-        let mut enable = LPC_EN::CNF2::SET
-            + LPC_EN::CNF1::SET
-            + LPC_EN::MC::SET
-            + LPC_EN::KBC::SET
-            + LPC_EN::COMB::SET
-            + LPC_EN::COMA::SET;
-        if matches!(chipset, LpcEnable::Ich9) {
-            enable += LPC_EN::GAME.val(3);
-        }
-        if config.fixed_io.lpt.is_some() {
-            enable += LPC_EN::LPT::SET;
-        }
-        if config.fixed_io.fdd.is_some() {
-            enable += LPC_EN::FDD::SET;
-        }
-        self.fixed.set(config.fixed_io.encode());
-        self.enable.write(enable);
-        let ranges = config.generic_io.as_slice();
-        for (index, reg) in self.generic.iter().enumerate() {
-            reg.set(
-                ranges
-                    .get(index)
-                    .and_then(|range| range.encode())
-                    .unwrap_or(0),
-            );
-        }
+pub(crate) fn program_lpc_decode(
+    decode: lpc_decode_regs::Real,
+    config: &super::lpc::LpcDecodeConfig,
+    chipset: LpcEnable,
+) {
+    let mut enable = LPC_EN::CNF2::SET
+        + LPC_EN::CNF1::SET
+        + LPC_EN::MC::SET
+        + LPC_EN::KBC::SET
+        + LPC_EN::COMB::SET
+        + LPC_EN::COMA::SET;
+    if matches!(chipset, LpcEnable::Ich9) {
+        enable += LPC_EN::GAME.val(3);
+    }
+    if config.fixed_io.lpt.is_some() {
+        enable += LPC_EN::LPT::SET;
+    }
+    if config.fixed_io.fdd.is_some() {
+        enable += LPC_EN::FDD::SET;
+    }
+    decode.fixed().set(config.fixed_io.encode());
+    decode.enable().write(enable);
+    let ranges = config.generic_io.as_slice();
+    for index in 0..4 {
+        decode.generic().at(index).set(
+            ranges
+                .get(index)
+                .and_then(|range| range.encode())
+                .unwrap_or(0),
+        );
     }
 }
 
-pub(crate) fn enable_ioapic(oic: &MmioReadWrite<u8, OIC_REG::Register>) {
+pub(crate) fn enable_ioapic(oic: impl Read<DataType = OIC_REG::Register> + Write) {
     oic.write(OIC_REG::AEN::SET + OIC_REG::OAEN::SET);
     let _ = oic.get();
 }
@@ -128,7 +137,7 @@ pub(crate) fn lock_ioapic() {
     unsafe { fstart_arch::x86::ioapic::IoApic::new(0xfec0_0000) }.lock_redirection_entries();
 }
 
-pub(crate) fn enable_hpet(hptc: &MmioReadWrite<u32, HPTC::Register>) {
+pub(crate) fn enable_hpet(hptc: impl Read<DataType = HPTC::Register> + Write) {
     hptc.modify(HPTC::ENABLE::SET + HPTC::ADDRESS_SELECT.val(0));
     let _ = hptc.get();
     // SAFETY: HPTC address select zero decodes the UC HPET block here.
@@ -136,9 +145,9 @@ pub(crate) fn enable_hpet(hptc: &MmioReadWrite<u32, HPTC::Register>) {
 }
 
 pub(crate) fn enable_clock_gating(
-    dmic: &MmioReadWrite<u32, DMIC::Register>,
-    cg: &MmioReadWrite<u32, CG::Register>,
-    spi: &MmioReadWrite<u32, SPI_CLOCK_GATING::Register>,
+    dmic: impl Read<DataType = DMIC::Register> + Write,
+    cg: impl Read<DataType = CG::Register> + Write,
+    spi: impl Read<DataType = SPI_CLOCK_GATING::Register> + Write,
 ) {
     dmic.modify(DMIC::VIRTUAL_CHANNEL_ENABLE.val(3));
     cg.modify(
@@ -211,33 +220,34 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// ICH8/ICH9 SPIBAR descriptor-inspection registers.
-    IchSpiDescRegs {
-        (0x00 => _res0: [u8; 0x04]),
+    ich_spi_desc_regs {
+        0x00 => _: 0x04,
         /// Hardware Sequencing Flash Status/Control (`HSFS`/`HSFC`, offset `0x04`, 32-bit).
-        (0x04 => hsfs: MmioReadOnly<u32, SPI_HSFS::Register>),
-        (0x08 => _res1: [u8; 0x4c]),
+        0x04 => hsfs: SPI_HSFS::Register { Read },
+        0x08 => _: 0x4c,
         /// Flash Region 0..4 registers (offsets `0x54..=0x64`, 5 × 32-bit).
-        (0x54 => freg: [MmioReadOnly<u32, SPI_FREG::Register>; 5]),
-        (0x68 => _res2: [u8; 0x48]),
+        0x54 => freg: [SPI_FREG::Register; 5] { Read },
+        0x68 => _: 0x48,
         /// Flash Descriptor Observability Control (offset `0xb0`, 32-bit).
-        (0xb0 => fdoc: MmioReadWrite<u32>),
+        0xb0 => fdoc: u32 { Read, Write },
         /// Flash Descriptor Observability Data (offset `0xb4`, 32-bit).
-        (0xb4 => fdod: MmioReadOnly<u32>),
-        (0xb8 => @END),
+        0xb4 => fdod: u32 { Read },
     }
 }
+use ich_spi_desc_regs::Interface as _;
 
 /// Read one 32-bit word from the Intel Flash Descriptor via `FDOC`/`FDOD`.
 #[inline]
-fn spi_descriptor_word(regs: &IchSpiDescRegs, fdoc: u32) -> u32 {
-    regs.fdoc.set(fdoc);
-    regs.fdod.get()
+fn spi_descriptor_word(regs: ich_spi_desc_regs::Real, fdoc: u32) -> u32 {
+    regs.fdoc().set(fdoc);
+    regs.fdod().get()
 }
 
 /// Decode total SPI flash component size from `FLMAP0` + `FLCOMP`.
-fn spi_flash_component_size(regs: &IchSpiDescRegs) -> u32 {
+fn spi_flash_component_size(regs: ich_spi_desc_regs::Real) -> u32 {
     // Match coreboot southbridge/intel/common/spi.c: observe descriptor
     // component section 0 (FDOC=0x1000) and decode density fields.
     let flmap0 = LocalRegisterCopy::<u32, SPI_FLMAP0::Register>::new(spi_descriptor_word(regs, 4));
@@ -251,8 +261,8 @@ fn spi_flash_component_size(regs: &IchSpiDescRegs) -> u32 {
 }
 
 /// Decode `(offset, size)` in bytes for `FREG[index]` (ICH8/ICH9 implement FREG0..4).
-fn spi_ifd_region(regs: &IchSpiDescRegs, index: usize) -> (u32, u32) {
-    let Some(freg) = regs.freg.get(index) else {
+fn spi_ifd_region(regs: ich_spi_desc_regs::Real, index: usize) -> (u32, u32) {
+    let Some(freg) = regs.freg().get(index) else {
         return (0, 0);
     };
     let reg = LocalRegisterCopy::<u32, SPI_FREG::Register>::new(freg.get());
@@ -278,8 +288,8 @@ pub(crate) unsafe fn verify_ifd_flash_layout(
     expected: &IntelIfdFlashLayout,
 ) -> Result<(), ServiceError> {
     // SAFETY: caller guarantees `spibar_base` is a mapped ICH SPIBAR block.
-    let regs = unsafe { &*(spibar_base as *const IchSpiDescRegs) };
-    if !regs.hsfs.is_set(SPI_HSFS::DESCRIPTOR_VALID) {
+    let regs = unsafe { ich_spi_desc_regs::Real::new(MmioBus::from_addr(spibar_base)) };
+    if !regs.hsfs().is_set(SPI_HSFS::DESCRIPTOR_VALID) {
         fstart_log::error!("{}: SPI descriptor valid bit is clear", label);
         return Err(ServiceError::HardwareError);
     }
@@ -362,8 +372,8 @@ pub(crate) unsafe fn ifd_firmware_image(
     label: &str,
 ) -> Result<FirmwareImage, ServiceError> {
     // SAFETY: caller guarantees `spibar_base` is a mapped ICH SPIBAR block.
-    let regs = unsafe { &*(spibar_base as *const IchSpiDescRegs) };
-    if !regs.hsfs.is_set(SPI_HSFS::DESCRIPTOR_VALID) {
+    let regs = unsafe { ich_spi_desc_regs::Real::new(MmioBus::from_addr(spibar_base)) };
+    if !regs.hsfs().is_set(SPI_HSFS::DESCRIPTOR_VALID) {
         fstart_log::error!("{}: SPI descriptor valid bit is clear", label);
         return Err(ServiceError::HardwareError);
     }
@@ -442,13 +452,13 @@ pub(crate) fn init_pci_bridge() {
         return;
     }
     // SAFETY: ECAM is established by northbridge init; D30:F0 is a Type 1 bridge.
-    let bridge_regs = unsafe { bridge.regs::<PciType1Config>() };
-    bridge_regs.interrupt_line.set(0xff);
+    let bridge_regs = unsafe { bridge.reg_map::<type1_header::Real>() };
+    bridge_regs.interrupt_line().set(0xff);
     bridge.and8_or8(D30F0_SMLT, 0x07, 0x04 << 3);
-    bridge_regs.status_raw.set(bridge_regs.status_raw.get());
+    bridge_regs.status_raw().set(bridge_regs.status_raw().get());
     bridge_regs
-        .secondary_status_raw
-        .set(bridge_regs.secondary_status_raw.get());
+        .secondary_status_raw()
+        .set(bridge_regs.secondary_status_raw().get());
 }
 
 register_bitfields! [u32,
@@ -590,11 +600,13 @@ pub(crate) fn clear_pci_command(dev: u8, func: u8) {
     let pci = ecam::EcamDevice::new(0, dev, func);
     if pci.read16(0) != 0xffff {
         // SAFETY: ECAM is established by northbridge init.
-        unsafe { pci.regs::<PciType0Config>() }.command.modify(
-            PCI_COMMAND_BITS::IO_SPACE::CLEAR
-                + PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR
-                + PCI_COMMAND_BITS::BUS_MASTER::CLEAR,
-        );
+        unsafe { pci.reg_map::<type0_header::Real>() }
+            .command()
+            .modify(
+                PCI_COMMAND_BITS::IO_SPACE::CLEAR
+                    + PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR
+                    + PCI_COMMAND_BITS::BUS_MASTER::CLEAR,
+            );
     }
 }
 
@@ -662,8 +674,8 @@ pub(crate) fn enable_uhci_controllers(controllers: &[(u8, u8)], enabled: &[bool]
         let uhci = ecam::EcamDevice::new(0, dev, func);
         if uhci.read16(0) != 0xffff {
             // SAFETY: ECAM is established by northbridge init.
-            unsafe { uhci.regs::<PciType0Config>() }
-                .command
+            unsafe { uhci.reg_map::<type0_header::Real>() }
+                .command()
                 .modify(PCI_COMMAND_BITS::IO_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
         }
     }
@@ -690,8 +702,8 @@ pub(crate) fn init_hda_ich8_ich9(label: &str, hda_dev: u8, hda_func: u8, config:
         return;
     };
     // SAFETY: ECAM is established by northbridge init.
-    unsafe { hda.regs::<PciType0Config>() }
-        .command
+    unsafe { hda.reg_map::<type0_header::Real>() }
+        .command()
         .modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
 
     // SAFETY: BAR0 as PCI enumeration assigned it, memory decode enabled
@@ -717,8 +729,8 @@ pub(crate) fn init_hda_ich8_ich9(label: &str, hda_dev: u8, hda_func: u8, config:
 
 /// Write `PIRQA..D` and `PIRQE..H` routing bytes to the LPC bridge registers.
 pub(crate) fn write_pirq_routes(
-    pirqa_rout: &MmioReadWrite<u32>,
-    pirqe_rout: &MmioReadWrite<u32>,
+    pirqa_rout: impl Write<DataType = u32>,
+    pirqe_rout: impl Write<DataType = u32>,
     routing: &[u8; 8],
 ) {
     pirqa_rout.set(u32::from_le_bytes([
@@ -729,22 +741,28 @@ pub(crate) fn write_pirq_routes(
     ]));
 }
 
-/// Pair of low/high RCBA I/O trap registers (`IOTRn`).
-pub(crate) type IoTrapRegPair<'a, Lo, Hi> =
-    (&'a MmioReadWrite<u32, Lo>, &'a MmioReadWrite<u32, Hi>);
+register_map! {
+    #![bus(MmioBus)]
+    /// One RCBA I/O trap (`IOTRn`).
+    pub(crate) io_trap {
+        0x0 => low: IOTR_LO::Register { Read, Write },
+        0x4 => high: IOTR_HI::Register { Read, Write },
+    }
+}
 
 /// Program ICH8/ICH9 RCBA I/O trap registers `IOTR0..3`.
-pub(crate) fn program_io_traps<Lo: RegisterLongName, Hi: RegisterLongName>(
-    iotr_regs: [IoTrapRegPair<'_, Lo, Hi>; 4],
+pub(crate) fn program_io_traps<L: Len>(
+    iotr: impl RegisterArray<L, Element = io_trap::Real>,
     traps: &[IoTrapConfig],
 ) {
+    use io_trap::Interface as _;
     for trap in traps.iter().copied() {
         let Some((low, high)) = trap.encode() else {
             continue;
         };
-        if let Some((lo_reg, hi_reg)) = iotr_regs.get(usize::from(trap.index)) {
-            lo_reg.set(low);
-            hi_reg.set(high);
+        if let Some(register) = iotr.get(usize::from(trap.index)) {
+            register.low().set(low);
+            register.high().set(high);
         }
     }
 }

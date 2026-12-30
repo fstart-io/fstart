@@ -43,10 +43,16 @@ pub(super) fn serial(i: u8) -> EcamDevice {
 
 /// ABAR capabilities and `PxCMD` are R/WO: apply all board and silicon policy
 /// in the first write to each register (in particular LP's `SAM`).
-fn setup_abar(a: &ahci::AhciRegs, c: &LynxPointConfig) {
-    use ahci::{CAP, CAP2, GHC, PXCMD};
+fn setup_abar(a: ahci::ahci_regs_6::Real, c: &LynxPointConfig) {
+    use ahci::{
+        CAP, CAP2, GHC, PXCMD, ahci_host::Interface as _, ahci_port::Interface as _,
+        ahci_regs_6::Interface as _,
+    };
+    use fstart_core::mmio::RegisterArrayExt as _;
+    use tock_registers::{Read, Write};
     let lp = c.gpio.lp();
-    a.ghc.modify(GHC::AE::SET);
+    let host = a.host();
+    host.ghc().modify(GHC::AE::SET);
     let caps = CAP::PSC::SET
         + CAP::SSC::SET
         + CAP::SALP::SET
@@ -54,24 +60,26 @@ fn setup_abar(a: &ahci::AhciRegs, c: &LynxPointConfig) {
         + CAP::SXS::CLEAR
         + CAP::EMS::CLEAR
         + CAP::PMS::CLEAR;
-    a.cap.modify(if lp { caps + CAP::SAM::SET } else { caps });
-    a.pi.set(c.sata_port_map.into());
-    let _ = a.pi.get();
-    let _ = a.pi.get();
-    a.cap2.modify(if !lp {
+    host.cap()
+        .modify(if lp { caps + CAP::SAM::SET } else { caps });
+    host.pi().set(c.sata_port_map.into());
+    let _ = host.pi().get();
+    let _ = host.pi().get();
+    host.cap2().modify(if !lp {
         CAP2::NVMP::CLEAR
     } else if c.sata_devslp_disable {
         CAP2::SDS::CLEAR
     } else {
         CAP2::APST::SET + CAP2::SDS::SET + CAP2::SADM::SET + CAP2::DESO::SET
     });
-    for (i, port) in a.ports.iter().take(if lp { 4 } else { 6 }).enumerate() {
+    for i in 0..if lp { 4 } else { 6 } {
+        let port = a.ports().at(i);
         let hpcp = if c.sata_hotplug_map & (1 << i) != 0 {
             PXCMD::HPCP::SET.value
         } else {
             0
         };
-        port.cmd.set(port.cmd.get() | hpcp);
+        port.cmd().set(port.cmd().get() | hpcp);
     }
 }
 
@@ -246,7 +254,9 @@ impl LynxPoint {
         );
         // SAFETY: ABAR (BAR5) was assigned by the PCI allocator and memory-enabled above.
         setup_abar(
-            unsafe { &*(base as usize as *const ahci::AhciRegs) },
+            unsafe {
+                ahci::ahci_regs_6::Real::new(fstart_core::mmio::MmioBus::from_addr(base as usize))
+            },
             self.config,
         );
         for (addr, tx) in [0xea00_0151, 0xea00_0051]
@@ -570,16 +580,25 @@ mod tests {
                 sata_devslp_disable: disable,
                 ..LynxPointConfig::new(Gpios::Lp(&PADS))
             };
+            use ahci::{
+                ahci_host::Interface as _, ahci_port::Interface as _, ahci_regs_6::Interface as _,
+            };
+            use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
+            use tock_registers::Read;
             let mut buf = [0u32; 0x400 / 4];
             buf[0x24 / 4] = 8;
             // SAFETY: aligned ABAR buffer covering the shared AHCI layout.
-            let abar = unsafe { &*buf.as_mut_ptr().cast::<ahci::AhciRegs>() };
+            let abar = unsafe {
+                ahci::ahci_regs_6::Real::new(MmioBus::new(
+                    core::ptr::NonNull::from(&mut buf).cast(),
+                ))
+            };
             setup_abar(abar, &config);
-            assert_eq!(abar.cap.get(), 0x0404_6000);
-            assert_eq!(abar.pi.get(), 7);
-            assert_eq!(abar.cap2.get(), if disable { 0 } else { 0x3c });
-            assert_eq!(abar.ports[1].cmd.get(), 0);
-            assert_eq!(abar.ports[2].cmd.get(), 1 << 18);
+            assert_eq!(abar.host().cap().get(), 0x0404_6000);
+            assert_eq!(abar.host().pi().get(), 7);
+            assert_eq!(abar.host().cap2().get(), if disable { 0 } else { 0x3c });
+            assert_eq!(abar.ports().at(1).cmd().get(), 0);
+            assert_eq!(abar.ports().at(2).cmd().get(), 1 << 18);
         }
     }
 

@@ -577,8 +577,8 @@ impl PendingSmi {
         };
         let (bioswr, software) = tco_sources(tco_status);
         if bioswr {
-            use super::lpc::{BIOS_CONTROL, LPC_DEV, LPC_FUNC, LpcFlashConfig};
-            const CNTL: u8 = core::mem::offset_of!(LpcFlashConfig, bios_control) as u8;
+            use super::lpc::{BIOS_CONTROL, BIOS_CONTROL_OFFSET, LPC_DEV, LPC_FUNC};
+            const CNTL: u8 = BIOS_CONTROL_OFFSET;
             // SMM does not inherit ramstage's ECAM binding.
             unsafe {
                 let ctrl = fstart_pci::cf8::read8(0, LPC_DEV, LPC_FUNC, CNTL);

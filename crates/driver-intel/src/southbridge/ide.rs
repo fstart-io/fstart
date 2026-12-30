@@ -1,9 +1,8 @@
 //! ICH PATA/IDE function (0:1f.1), shared by ICH7 and ICH8.
 
 use fstart_pci::ecam::EcamDevice;
-use fstart_pci::{PCI_COMMAND_BITS, PciType0Config};
-use tock_registers::interfaces::{ReadWriteable, Writeable};
-use tock_registers::{LocalRegisterCopy, register_bitfields};
+use fstart_pci::{PCI_COMMAND_BITS, type0_header};
+use tock_registers::{LocalRegisterCopy, Write, register_bitfields};
 
 #[derive(Debug, Clone, Copy)]
 pub struct IdeConfig {
@@ -109,9 +108,10 @@ pub fn init(config: &IdeConfig) {
     if ide.read16(0) == 0xffff {
         return;
     }
+    use type0_header::Interface as _;
     // SAFETY: the PATA function is present and has a Type 0 header.
-    let regs = unsafe { ide.regs::<PciType0Config>() };
-    regs.command
+    let regs = unsafe { ide.reg_map::<type0_header::Real>() };
+    regs.command()
         .modify(PCI_COMMAND_BITS::IO_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
     // Native capable, not enabled. Prog IF is read-only in the generic overlay.
     ide.write8(PROG_IF, 0x8a);
@@ -125,7 +125,7 @@ pub fn init(config: &IdeConfig) {
     );
     ide.write32(IDE_CONFIG, io_config(config));
     // The pin is assigned through DxxIP; legacy mode needs no line.
-    regs.interrupt_line.set(0xff);
+    regs.interrupt_line().set(0xff);
 }
 
 #[cfg(test)]

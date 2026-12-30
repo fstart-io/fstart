@@ -8,7 +8,7 @@ pub mod regs;
 use crate::southbridge::gpio_ich::IchGpio;
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
-use crate::southbridge::spibar::{SpiRegs, SwseqConfig};
+use crate::southbridge::spibar::{self, SwseqConfig, spi_regs};
 use fstart_core::ConstVec;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
@@ -452,8 +452,13 @@ impl IntelBd82x6x {
         unsafe { &*(self.config.rcba as usize as *const Rcba) }
     }
 
-    fn spi(&self) -> &'static SpiRegs {
-        &self.rcba().spi
+    fn spi(&self) -> spi_regs::Real {
+        // SAFETY: RCBA is enabled at the validated base in pre_console_init and SPI sits at +0x3800.
+        unsafe {
+            spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(
+                self.config.rcba as usize + 0x3800,
+            ))
+        }
     }
 
     fn pm(&self) -> PmIo {
@@ -648,7 +653,7 @@ impl IntelBd82x6x {
         if me.device_id().is_some() {
             r.fd2.modify(FD2::MEI1::SET);
         }
-        self.spi().lock();
+        spibar::lock(self.spi());
         r.cir0.modify(regs::CIR0::TC_LOCKDOWN::SET);
         r.gcs.modify(GCS::BILD::SET);
         r.fdsw.modify(regs::FDSW::LOCK::SET);
@@ -785,10 +790,10 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the bootblock maps ECAM before southbridge init.
         let flash = unsafe { crate::southbridge::lpc::flash_config() };
-        flash.enable_prefetching_and_caching();
+        crate::southbridge::lpc::enable_prefetching_and_caching(flash);
         // Cache commits precede device finalization. Establish the same write
         // policy coreboot's spi_init() does before the first flash operation.
-        flash.prepare_firmware_writes();
+        crate::southbridge::lpc::prepare_firmware_writes(flash);
         self.early_pch_init();
         self.rcba().gcs.modify(GCS::PCI_POST::CLEAR);
         self.set_spi_speed();
@@ -913,9 +918,11 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     }
 
     fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        self.spi().finalize_ops(&self.config.spi_ops);
+        spibar::finalize_ops(self.spi(), &self.config.spi_ops);
         // SAFETY: fixed LPC function; ECAM is up.
-        unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
+        crate::southbridge::lpc::prepare_firmware_writes(unsafe {
+            crate::southbridge::lpc::flash_config()
+        });
         self.lockdown();
         Ok(())
     }

@@ -142,17 +142,19 @@ impl SouthbridgeAcpi for IntelIch9 {
             let slots = [1, 2, 3, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1f];
             #[cfg(target_os = "none")]
             let ir = {
+                use super::regs::rcba_regs::Interface as _;
+                use tock_registers::Read;
                 let r = self.rcba().regs();
                 [
                     0x3210,
                     0x3210,
                     0x3210,
-                    r.d25ir.get(),
-                    r.d26ir.get(),
-                    r.d27ir.get(),
-                    r.d28ir.get(),
-                    r.d29ir.get(),
-                    r.d31ir.get(),
+                    r.d25ir().get(),
+                    r.d26ir().get(),
+                    r.d27ir().get(),
+                    r.d28ir().get(),
+                    r.d29ir().get(),
+                    r.d31ir().get(),
                 ]
             };
             #[cfg(not(target_os = "none"))]

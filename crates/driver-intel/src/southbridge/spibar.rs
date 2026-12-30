@@ -1,8 +1,7 @@
 //! ICH9-and-later SPI controller register block (RCBA + 0x3800 on ICH9 and
 
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u16,
     pub HSFS [
@@ -26,39 +25,40 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    pub SpiRegs {
-        (0x00 => pub bfpr: MmioReadOnly<u32>),
-        (0x04 => pub hsfs: MmioReadWrite<u16, HSFS::Register>),
-        (0x06 => pub hsfc: MmioReadWrite<u16>),
-        (0x08 => pub faddr: MmioReadWrite<u32>),
-        (0x0c => _reserved0),
-        (0x10 => pub fdata: [MmioReadWrite<u32>; 16]),
-        (0x50 => pub frap: MmioReadWrite<u32>),
-        (0x54 => pub freg: [MmioReadOnly<u32, FREG::Register>; 5]),
-        (0x68 => _reserved1),
-        (0x74 => pub pr: [MmioReadWrite<u32>; 5]),
-        (0x88 => _reserved2),
-        (0x90 => pub ssfs: MmioReadWrite<u8>),
-        (0x91 => pub ssfc: [MmioReadWrite<u8>; 3]),
-        (0x94 => pub preop: MmioReadWrite<u16>),
-        (0x96 => pub optype: MmioReadWrite<u16>),
-        (0x98 => pub opmenu: [MmioReadWrite<u8>; 8]),
-        (0xa0 => _reserved3),
-        (0xb0 => pub fdoc: MmioReadWrite<u32>),
-        (0xb4 => pub fdod: MmioReadOnly<u32>),
-        (0xb8 => _reserved4),
-        (0xc0 => pub afc: MmioReadWrite<u32>),
-        (0xc4 => pub lvscc: MmioReadWrite<u32, VSCC::Register>),
-        (0xc8 => pub uvscc: MmioReadWrite<u32, VSCC::Register>),
-        (0xcc => _reserved5),
-        (0xf0 => pub soft_reset_lock: MmioReadWrite<u32>),
-        (0xf4 => pub soft_reset_ctrl: MmioReadWrite<u32>),
-        (0xf8 => pub soft_reset_data: MmioReadWrite<u32>),
-        (0xfc => _reserved6),
-        (0x200 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    pub spi_regs {
+        0x00 => bfpr: u32 { Read },
+        0x04 => hsfs: HSFS::Register { Read, Write },
+        0x06 => hsfc: u16 { Read, Write },
+        0x08 => faddr: u32 { Read, Write },
+        0x0c => _,
+        0x10 => fdata: [u32; 16] { Read, Write },
+        0x50 => frap: u32 { Read, Write },
+        0x54 => freg: [FREG::Register; 5] { Read },
+        0x68 => _,
+        0x74 => pr: [u32; 5] { Read, Write },
+        0x88 => _,
+        0x90 => ssfs: u8 { Read, Write },
+        0x91 => ssfc: [u8; 3] { Read, Write },
+        0x94 => preop: u16 { Read, Write },
+        0x96 => optype: u16 { Read, Write },
+        0x98 => opmenu: [u8; 8] { Read, Write },
+        0xa0 => _,
+        0xb0 => fdoc: u32 { Read, Write },
+        0xb4 => fdod: u32 { Read },
+        0xb8 => _,
+        0xc0 => afc: u32 { Read, Write },
+        0xc4 => lvscc: VSCC::Register { Read, Write },
+        0xc8 => uvscc: VSCC::Register { Read, Write },
+        0xcc => _,
+        0xf0 => soft_reset_lock: u32 { Read, Write },
+        0xf4 => soft_reset_ctrl: u32 { Read, Write },
+        0xf8 => soft_reset_data: u32 { Read, Write },
+        0xfc => _: 0x104,
     }
 }
+use spi_regs::Interface as _;
 
 /// Software-sequencing opcode types (`OPTYPE`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,44 +94,42 @@ impl SwseqConfig {
     };
 }
 
-impl SpiRegs {
-    /// Whether `FLOCKDN` froze the configuration.
-    #[must_use]
-    pub fn locked(&self) -> bool {
-        self.hsfs.is_set(HSFS::FLOCKDN)
-    }
+/// Whether `FLOCKDN` froze the configuration.
+#[must_use]
+pub fn locked(spi: spi_regs::Real) -> bool {
+    spi.hsfs().is_set(HSFS::FLOCKDN)
+}
 
-    /// coreboot `spi_finalize_ops`: program the software-sequencing opcode
-    /// menu the OS may use once the controller is locked.
-    pub fn finalize_ops(&self, config: &SwseqConfig) {
-        if self.locked() {
-            return;
-        }
-        self.preop
-            .set(u16::from(config.prefixes[0]) | u16::from(config.prefixes[1]) << 8);
-        let mut optype = 0u16;
-        for (i, (opcode, kind)) in config.ops.iter().enumerate() {
-            optype |= (*kind as u16) << (2 * i);
-            self.opmenu[i].set(*opcode);
-        }
-        self.optype.set(optype);
+/// coreboot `spi_finalize_ops`: program the software-sequencing opcode
+/// menu the OS may use once the controller is locked.
+pub fn finalize_ops(spi: spi_regs::Real, config: &SwseqConfig) {
+    if locked(spi) {
+        return;
     }
+    spi.preop()
+        .set(u16::from(config.prefixes[0]) | u16::from(config.prefixes[1]) << 8);
+    let mut optype = 0u16;
+    for (i, (opcode, kind)) in config.ops.iter().enumerate() {
+        optype |= (*kind as u16) << (2 * i);
+        spi.opmenu().at(i).set(*opcode);
+    }
+    spi.optype().set(optype);
+}
 
-    /// Program the vendor component capabilities and lock them.
-    pub fn set_vscc(&self, upper: u32, lower: u32) {
-        if upper != 0 {
-            self.uvscc.set(upper);
-        }
-        if lower != 0 {
-            self.lvscc.set(lower);
-        }
-        if upper != 0 || lower != 0 {
-            self.lvscc.modify(VSCC::LOCK::SET);
-        }
+/// Program the vendor component capabilities and lock them.
+pub fn set_vscc(spi: spi_regs::Real, upper: u32, lower: u32) {
+    if upper != 0 {
+        spi.uvscc().set(upper);
     }
+    if lower != 0 {
+        spi.lvscc().set(lower);
+    }
+    if upper != 0 || lower != 0 {
+        spi.lvscc().modify(VSCC::LOCK::SET);
+    }
+}
 
-    /// Set `FLOCKDN`. The other writable bits of HSFS are write-1-to-clear.
-    pub fn lock(&self) {
-        self.hsfs.write(HSFS::FLOCKDN::SET);
-    }
+/// Set `FLOCKDN`. The other writable bits of HSFS are write-1-to-clear.
+pub fn lock(spi: spi_regs::Real) {
+    spi.hsfs().write(HSFS::FLOCKDN::SET);
 }

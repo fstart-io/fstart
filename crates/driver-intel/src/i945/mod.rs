@@ -5,7 +5,7 @@ use self::fields::*;
 
 use crate::gma::types::{Cpu, PciAddress};
 use crate::gmch::{panel, poll};
-use crate::ich7::Rcba;
+use crate::ich7::{Rcba, rcba_regs::Interface as _};
 use fstart_core::mmio::{BarReg, MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
@@ -638,10 +638,11 @@ impl IntelI945 {
     }
 
     fn ich7_setup_dmi_rcrb(&self) {
+        use tock_registers::{Read, Write};
         let r = self.rcba().regs();
-        r.lctl.set((r.lctl.get() & !3) | 3);
-        r.v0ctl.set(0x8000_0001);
-        r.v1cap.set(0x0312_8010);
+        r.lctl().set((r.lctl().get() & !3) | 3);
+        r.v0ctl().set(0x8000_0001);
+        r.v1cap().set(0x0312_8010);
 
         for (dev, func) in [(0x1c, 0), (0x1c, 4), (0x1c, 5)] {
             let rp = ecam::EcamDevice::new(0, dev, func);
@@ -650,11 +651,11 @@ impl IntelI945 {
         ecam::EcamDevice::new(0, 0x1c, 4).write32(0x54, 0x0048_0ce0);
         ecam::EcamDevice::new(0, 0x1c, 5).write32(0x54, 0x0050_0ce0);
 
-        let mut v1ctl = r.v1ctl.get();
+        let mut v1ctl = r.v1ctl().get();
         v1ctl &= !((0x7f << 1) | (7 << 17) | (7 << 24));
         v1ctl |= (0x40 << 1) | (4 << 17) | (1 << 24) | (1 << 31);
-        r.v1ctl.set(v1ctl);
-        r.lcap.set(r.lcap.get() | (3 << 10));
+        r.v1ctl().set(v1ctl);
+        r.lcap().set(r.lcap().get() | (3 << 10));
     }
 
     fn setup_dmi_rcrb(&self) {
@@ -904,19 +905,25 @@ impl IntelI945 {
     }
 
     fn ich7_setup_root_complex_topology(&self) {
+        use tock_registers::{Read, Write};
         let r = self.rcba().regs();
-        r.esd.set(r.esd.get() | (2 << 16));
-        r.uld.set(r.uld.get() | (1 << 24) | (1 << 16));
+        r.esd().set(r.esd().get() | (2 << 16));
+        r.uld().set(r.uld().get() | (1 << 24) | (1 << 16));
         // ULBA is 64-bit; coreboot writes the low 32 bits.
-        r.ulba_lo.set(self.config.dmibar as u32);
-        for reg in [&r.rp1d, &r.rp2d, &r.rp3d, &r.rp4d, &r.hdd, &r.rp5d, &r.rp6d] {
-            reg.set(reg.get() | (2 << 16));
-        }
+        r.ulba_lo().set(self.config.dmibar as u32);
+        r.rp1d().set(r.rp1d().get() | (2 << 16));
+        r.rp2d().set(r.rp2d().get() | (2 << 16));
+        r.rp3d().set(r.rp3d().get() | (2 << 16));
+        r.rp4d().set(r.rp4d().get() | (2 << 16));
+        r.hdd().set(r.hdd().get() | (2 << 16));
+        r.rp5d().set(r.rp5d().get() | (2 << 16));
+        r.rp6d().set(r.rp6d().get() | (2 << 16));
     }
 
     fn ich7_setup_pci_express(&self) {
+        use tock_registers::{Read, Write};
         let r = self.rcba().regs();
-        r.cg.set(r.cg.get() | (1 << 0));
+        r.cg().set(r.cg().get() | (1 << 0));
         ecam::EcamDevice::new(0, 0x1c, 0).write32(0x54, 0x0000_0060);
         ecam::EcamDevice::new(0, 0x1c, 0).write32(0xd8, 0x0011_0000);
     }
@@ -938,9 +945,10 @@ impl IntelI945 {
 
         self.setup_bars();
 
+        use tock_registers::{Read, Write};
         let r = self.rcba().regs();
-        r.gcs.set(r.gcs.get() & !0x04);
-        r.misc_2010.set(r.misc_2010.get() | (1 << 10));
+        r.gcs().set(r.gcs().get() & !0x04);
+        r.misc_2010().set(r.misc_2010().get() | (1 << 10));
     }
 
     fn late_initialization(&self) {

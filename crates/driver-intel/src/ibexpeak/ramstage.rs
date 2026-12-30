@@ -474,15 +474,17 @@ impl IntelIbexPeak {
     /// policy deliberately does not re-lock BLE/SMM_BWP at finalization;
     /// firmware flash logging and payload writers have no SMM write service.
     pub(super) fn spi_finalize(&self) {
-        self.rcba().spi.finalize_ops(&SwseqConfig::DEFAULT);
+        crate::southbridge::spibar::finalize_ops(self.spi(), &SwseqConfig::DEFAULT);
         // SAFETY: fixed LPC function; ECAM is up.
-        unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
+        crate::southbridge::lpc::prepare_firmware_writes(unsafe {
+            crate::southbridge::lpc::flash_config()
+        });
     }
 
     pub(super) fn finalize(&self) {
         let raw = self.rcba_raw();
         let rcba = self.rcba();
-        rcba.spi.lock();
+        crate::southbridge::spibar::lock(self.spi());
         rcba.tclockdn.modify(TCLOCKDN::LOCK::SET);
         rcba.gcs.modify(GCS::BILD::SET);
         rcba.fdsw.modify(FDSW::LOCK::SET);
@@ -514,10 +516,14 @@ fn sata_map(config: &SataConfig) -> u16 {
 }
 
 fn ahci_init(abar: usize, config: &SataConfig) {
-    use crate::southbridge::ahci::{AhciRegs, CAP, CAP2};
+    use crate::southbridge::ahci::{
+        CAP, CAP2, ahci_host::Interface as _, ahci_regs_6, ahci_regs_6::Interface as _,
+    };
+    use fstart_core::mmio::MmioBus;
+    use tock_registers::{Read, Write};
     // SAFETY: ABAR is the controller's assigned and decoded MMIO window.
-    let hba = unsafe { &*(abar as *const AhciRegs) };
-    let mut cap = hba.cap.extract();
+    let hba = unsafe { ahci_regs_6::Real::new(MmioBus::from_addr(abar)) }.host();
+    let mut cap = hba.cap().extract();
     cap.modify(
         CAP::PSC::SET
             + CAP::SSC::SET
@@ -530,12 +536,12 @@ fn ahci_init(abar: usize, config: &SataConfig) {
     if config.interface_speed != 0 {
         cap.modify(CAP::ISS.val(u32::from(config.interface_speed & 3)));
     }
-    hba.cap.set(cap.get());
-    hba.pi.set(u32::from(config.ports));
-    let _ = hba.pi.get();
-    let _ = hba.pi.get();
-    hba.cap2.modify(CAP2::NVMP::CLEAR);
-    hba.vsp.set(hba.vsp.get() & !5);
+    hba.cap().set(cap.get());
+    hba.pi().set(u32::from(config.ports));
+    let _ = hba.pi().get();
+    let _ = hba.pi().get();
+    hba.cap2().modify(CAP2::NVMP::CLEAR);
+    hba.vsp().set(hba.vsp().get() & !5);
 }
 
 #[cfg(test)]
