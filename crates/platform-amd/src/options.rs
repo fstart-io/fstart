@@ -52,37 +52,6 @@ pub(crate) unsafe fn storage(
     Some(FlashStorage::new(flash, extent.size, ERASE_SIZE, writable))
 }
 
-#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
-pub(crate) fn settings(options: &Report) -> fstart_payload::crabefi::settings::FirmwareSettings {
-    fstart_payload::crabefi::settings::FirmwareSettings {
-        cfr: fstart_options::cfr::encode(options),
-        cmos: None,
-    }
-}
-
-#[cfg(all(feature = "bundle", target_os = "none", feature = "payload-uefi"))]
-pub(crate) fn hand_off(
-    handoff: &mut fstart_payload::Handoff<'_>,
-    storage: Option<FlashStorage>,
-    deferred: Option<crate::layout::Region>,
-    options: &Report,
-) {
-    use spin::mutex::{SpinMutex, SpinMutexGuard};
-    static STORAGE: SpinMutex<Option<FlashStorage>> = SpinMutex::new(None);
-    let slot = SpinMutexGuard::leak(STORAGE.lock());
-    *slot = storage;
-    handoff.uefi.settings = Some(settings(options));
-    handoff.uefi.variable_storage = slot
-        .as_mut()
-        .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-    if handoff.uefi.variable_storage.is_some()
-        && let Some(deferred) = deferred
-    {
-        handoff.uefi.deferred_buffer =
-            Some(fstart_payload::Range::new(deferred.base, deferred.size));
-    }
-}
-
 /// The settings store of `nvram` in the flash window at `flash_base`, if
 /// SPI100 is decoded at its fixed base and reads the FFS window `ffs` as
 /// the ROM window shows it.

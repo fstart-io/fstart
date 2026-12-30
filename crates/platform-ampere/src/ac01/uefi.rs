@@ -10,7 +10,7 @@ use super::{
 use alloc::vec::Vec;
 use fstart_boot::crabefi::{
     COHERENT_IDENTITY_DMA, EcamReadWidth, MemoryType, PciDmaDomain, PciEcamRegion, StorageBackend,
-    UefiLaunchConfig, UefiServices, launch_aarch64_uefi, settings::FlashStorage,
+    UefiLaunchConfig, UefiServices, launch_uefi, settings::FlashStorage,
 };
 use fstart_boot::machine::region;
 use fstart_core::services::Console;
@@ -89,7 +89,7 @@ pub fn boot<B: Ac01Board>(
     .collect();
     let mut variables = variable_storage(mm);
     watchdog::stop();
-    launch_aarch64_uefi(
+    launch_uefi(
         UefiLaunchConfig {
             services: UefiServices {
                 pci_dma_domains,
@@ -101,7 +101,6 @@ pub fn boot<B: Ac01Board>(
             acpi_s5: &[],
             acpi_devices: &[],
             console: Some(console),
-            block_devices: &mut [],
             framebuffer: None,
             acpi_rsdp: Some(ACPI.base),
             acpi_log: None,

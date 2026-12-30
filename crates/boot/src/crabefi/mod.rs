@@ -8,7 +8,7 @@ mod runtime;
 pub mod settings;
 #[cfg(all(feature = "tcg", feature = "crabefi"))]
 mod tpm;
-use runtime::{EMPTY_REGION, runtime_platform_config};
+use runtime::runtime_platform_config;
 
 #[cfg(target_arch = "x86_64")]
 use crate::machine::TscTimer;
@@ -113,39 +113,13 @@ impl BlockDevice for BlockDeviceAdapter<'_> {
     }
 }
 
-pub struct PlatformConfig<'a> {
-    pub memory_map: &'a [MemoryRegion],
-    pub timer: &'a dyn crabefi::Timer,
-    pub reset: &'a dyn crabefi::ResetHandler,
-    pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
-    /// `None` keeps variables volatile.
-    pub variable_storage: Option<&'a mut dyn StorageBackend>,
-    pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
-    pub debug_output: Option<&'a mut dyn crabefi::DebugOutput>,
-    pub console_input: Option<&'a mut dyn crabefi::ConsoleInput>,
-    pub peripherals: alloc::vec::Vec<peripheral::Peripheral>,
-    pub framebuffer: Option<FramebufferConfig>,
-    pub acpi_rsdp: Option<u64>,
-    pub smbios: Option<u64>,
-    pub fdt: Option<&'a [u8]>,
-    pub rng: Option<&'a dyn crabefi::Rng>,
-    /// Empty enables ACPI/FDT discovery.
-    pub ecam_regions: &'a [PciEcamRegion],
-    pub runtime_image: RuntimeImageSource<'a>,
-    pub runtime: RuntimePlatformConfig<'a>,
-    pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
-    pub hooks: Option<&'a dyn crabefi::PlatformHooks>,
-    pub boot_policy: BootPolicy,
-    /// Required per PCI segment when no device tree describes DMA ranges.
-    pub pci_dma_domains: alloc::vec::Vec<PciDmaDomain>,
-}
-
 /// Retained RAM window size for CrabEFI's deferred runtime variable journal.
 pub const DEFERRED_BUFFER_SIZE: u64 = 128 * 1024;
 
 #[derive(Default)]
 pub struct UefiServices<'a> {
     pub peripherals: alloc::vec::Vec<peripheral::Peripheral>,
+    pub block_devices: alloc::vec::Vec<&'a mut dyn BlockDevice>,
     /// `None` keeps variables volatile.
     pub variable_storage: Option<&'a mut dyn StorageBackend>,
     pub capsule_backend: Option<&'a mut dyn CapsuleBackend>,
@@ -164,8 +138,7 @@ pub struct UefiLaunchConfig<'a, 's> {
     pub acpi_s5: &'a [fstart_core::description::AcpiSleepControl],
     pub acpi_devices: &'a [fstart_core::acpi::AcpiGenericDevice],
     pub console: Option<&'a dyn fstart_core::services::Console>,
-    pub block_devices: &'a mut [&'a mut dyn crabefi::BlockDevice],
-    pub framebuffer: Option<FramebufferConfig>,
+    pub framebuffer: Option<fstart_core::services::FramebufferInfo>,
     pub acpi_rsdp: Option<u64>,
     /// Pre-reserved `FLOG` ACPI table (`base` = SDT address, `size` = reserved
     /// bytes including the 36-byte header) patched before OS handoff.
@@ -176,160 +149,42 @@ pub struct UefiLaunchConfig<'a, 's> {
     pub ecam_regions: &'a [PciEcamRegion],
 }
 
-fn init_platform_raw(config: PlatformConfig<'_>) -> ! {
-    enable_payload_cpu_features();
-    // Fixed-address devices with a CrabEFI driver, such as AMD eMMC, are
-    // bound by CrabEFI alongside the platform's other peripherals.
-    let mut peripherals = config.peripherals;
-    peripherals.extend(config.acpi_devices.iter().filter_map(|device| {
-        let hid = device.hid.as_str();
-        let (base, size) = device
-            .resources
-            .iter()
-            .find_map(|resource| match resource {
-                fstart_core::acpi::AcpiResource::Mmio { base, size } => Some((*base, *size)),
-                _ => None,
-            })?;
-        peripheral::mmio_supported([hid]).then(|| {
-            peripheral::Peripheral::Mmio(peripheral::MmioPeripheral {
-                ids: alloc::vec![hid.into()],
-                base,
-                size,
-            })
-        })
-    }));
-    let mut platform = crabefi::PlatformConfig::new(
-        config.memory_map,
-        config.timer,
-        config.reset,
-        config.block_devices,
-        config.runtime_image,
-        config.runtime,
-    );
-    if let Some(storage) = config.variable_storage {
-        platform.variable_storage = crabefi::VariableStorage::Platform(storage);
-    }
-    platform.firmware_info = config
-        .capsule_backend
-        .as_deref()
-        .and_then(|b| b.firmware_info())
-        .copied();
-    platform.capsule_backend = config.capsule_backend;
-    platform.debug_output = config.debug_output;
-    platform.console_input = config.console_input;
-    platform.peripherals = peripherals;
-    platform.framebuffer = config.framebuffer;
-    platform.acpi_rsdp = config.acpi_rsdp;
-    platform.smbios = config.smbios;
-    platform.fdt = config.fdt;
-    if !config.pci_dma_domains.is_empty() {
-        let mut info = crabefi::fdt::PlatformInfo::new();
-        // More domains than CrabEFI holds panic here: a segment without its
-        // domain would lose its devices silently.
-        info.pci_dma_domains = config.pci_dma_domains.into_iter().collect();
-        platform.acpi_info = Some(info);
-    }
-    platform.hooks = config.hooks;
-    platform.rng = config.rng;
-    platform.ecam_regions = config.ecam_regions;
-    platform.boot_policy = config.boot_policy;
-    #[cfg(all(feature = "tcg", feature = "crabefi"))]
-    {
-        platform.tpm_event_log = tpm::event_log_config();
-    }
-    crabefi::init_platform(platform)
-}
-
-pub fn init_platform(config: PlatformConfig<'_>) -> ! {
-    init_platform_raw(config)
-}
-
 #[cfg(target_arch = "riscv64")]
 pub fn set_riscv_boot_hartid(hart_id: u64) {
     crabefi::efi::set_boot_hartid(hart_id);
 }
 
-#[cfg(target_arch = "x86_64")]
-pub fn launch_x86_uefi(
+#[cfg(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "riscv64"
+))]
+pub fn launch_uefi(
     launch: UefiLaunchConfig<'_, '_>,
     e820: &[E820Entry],
     platform_entries: &[MemoryRegion],
 ) -> ! {
-    fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
-    let timer = TscTimer::new();
-    let reset = X86Reset {
-        controls: launch.acpi_s5,
-    };
-    let rng = X86Rng::new();
-    let mut memory_map_buf: [MemoryRegion; 64] = [EMPTY_REGION; 64];
-    let mut reserved = [EMPTY_REGION; 16];
-    let count = collect_firmware_reservations(platform_entries, &mut reserved);
-    let memory_map_len =
-        build_efi_memory_map_from_e820(e820, &reserved[..count], &mut memory_map_buf);
-    let memory_map = &memory_map_buf[..memory_map_len];
-    launch_with_adapters(launch, memory_map, &timer, &reset, Some(&rng))
-}
+    let reserved = collect_firmware_reservations(platform_entries);
+    let memory_map = build_efi_memory_map_from_e820(e820, &reserved);
 
-pub fn launch_flat_uefi(
-    launch: UefiLaunchConfig<'_, '_>,
-    static_entries: &[MemoryRegion],
-    ram_base: u64,
-    ram_size: u64,
-    fdt_reservation: Option<(u64, u64)>,
-) -> ! {
-    #[cfg(not(target_arch = "riscv64"))]
-    let timer = ArmGenericTimer::new();
-    #[cfg(not(target_arch = "riscv64"))]
-    let reset = PsciReset;
-    let mut memory_map_buf: [MemoryRegion; 16] = [EMPTY_REGION; 16];
-    let memory_map_len = build_efi_memory_map(
-        static_entries,
-        ram_base,
-        ram_size,
-        fdt_reservation,
-        &mut memory_map_buf,
-    );
-    let memory_map = &memory_map_buf[..memory_map_len];
-
-    #[cfg(target_arch = "aarch64")]
-    launch_with_adapters(launch, memory_map, &timer, &reset, None);
-
-    #[cfg(target_arch = "riscv64")]
-    {
-        let timer = RiscvTimer;
-        let reset = RiscvSbiReset;
-        launch_with_adapters(launch, memory_map, &timer, &reset, None)
+    cfg_select! {
+        target_arch = "x86_64" => {
+            fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
+            let timer = TscTimer::new();
+            let reset = X86Reset {
+                controls: launch.acpi_s5,
+            };
+            let rng = X86Rng::new();
+            launch_with_adapters(launch, &memory_map, &timer, &reset, Some(&rng))
+        }
+        target_arch = "aarch64" => {
+            let timer = ArmGenericTimer::new();
+            launch_with_adapters(launch, &memory_map, &timer, &PsciReset, None)
+        }
+        target_arch = "riscv64" => {
+            launch_with_adapters(launch, &memory_map, &RiscvTimer, &RiscvSbiReset, None)
+        }
     }
-
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "riscv64")))]
-    launch_with_adapters(launch, memory_map, &timer, &reset, None)
-}
-
-#[cfg(target_arch = "aarch64")]
-pub fn launch_aarch64_uefi(
-    launch: UefiLaunchConfig<'_, '_>,
-    ram: &[E820Entry],
-    platform_entries: &[MemoryRegion],
-) -> ! {
-    let timer = ArmGenericTimer::new();
-    let mut memory_map = [EMPTY_REGION; 64];
-    let mut reserved = [EMPTY_REGION; 32];
-    let count = collect_firmware_reservations(platform_entries, &mut reserved);
-    let len = build_efi_memory_map_from_e820(ram, &reserved[..count], &mut memory_map);
-    launch_with_adapters(launch, &memory_map[..len], &timer, &PsciReset, None)
-}
-
-/// Empty `ecam_regions` disables PCI discovery, legacy fallback included.
-#[cfg(target_arch = "x86_64")]
-pub fn launch_x86_memory_map(launch: UefiLaunchConfig<'_, '_>, memory_map: &[MemoryRegion]) -> ! {
-    let timer = TscTimer::new();
-    let reset = X86Reset {
-        controls: launch.acpi_s5,
-    };
-    let rng = X86Rng::new();
-    crabefi::drivers::pci::set_ecam_regions(launch.ecam_regions).expect("PCI ECAM regions");
-    fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
-    launch_with_adapters(launch, memory_map, &timer, &reset, Some(&rng))
 }
 
 fn launch_with_adapters(
@@ -370,44 +225,80 @@ fn launch_with_adapters(
     };
     let hooks = (has_settings || (cfg!(feature = "acpi-log") && launch.acpi_log.is_some()))
         .then_some(&platform_hooks as &dyn crabefi::PlatformHooks);
-    let mut block_devices: alloc::vec::Vec<&mut dyn crabefi::BlockDevice> = launch
-        .block_devices
+    let mut block_devices_src = launch.services.block_devices;
+    let mut block_devices: alloc::vec::Vec<&mut dyn crabefi::BlockDevice> = block_devices_src
         .iter_mut()
         .map(|dev| &mut **dev as &mut dyn crabefi::BlockDevice)
         .collect();
-    init_platform_raw(PlatformConfig {
+
+    enable_payload_cpu_features();
+    // Fixed-address devices with a CrabEFI driver, such as AMD eMMC, are
+    // bound by CrabEFI alongside the platform's other peripherals.
+    let mut peripherals = launch.services.peripherals;
+    peripherals.extend(launch.acpi_devices.iter().filter_map(|device| {
+        let hid = device.hid.as_str();
+        let (base, size) = device
+            .resources
+            .iter()
+            .find_map(|resource| match resource {
+                fstart_core::acpi::AcpiResource::Mmio { base, size } => Some((*base, *size)),
+                _ => None,
+            })?;
+        peripheral::mmio_supported([hid]).then(|| {
+            peripheral::Peripheral::Mmio(peripheral::MmioPeripheral {
+                ids: alloc::vec![hid.into()],
+                base,
+                size,
+            })
+        })
+    }));
+    let mut platform = crabefi::PlatformConfig::new(
         memory_map,
         timer,
         reset,
-        block_devices: block_devices.as_mut_slice(),
-        capsule_backend: capsule_backend
-            .as_mut()
-            .map(|b| &mut **b as &mut dyn CapsuleBackend),
-        variable_storage: variable_storage
-            .as_mut()
-            .map(|storage| &mut **storage as &mut dyn StorageBackend),
-        hooks,
-        debug_output: debug_output
-            .as_mut()
-            .map(|d| d as &mut dyn crabefi::DebugOutput),
-        // Serial input reaches CrabEFI through DebugOutput, which decodes
-        // escape sequences; ConsoleInput is for real key sources.
-        console_input: None,
-        peripherals: launch.services.peripherals,
-        framebuffer: launch.framebuffer,
-        acpi_rsdp: launch.acpi_rsdp,
-        smbios: launch.smbios,
-        fdt: launch.fdt,
-        rng,
-        ecam_regions: launch.ecam_regions,
+        block_devices.as_mut_slice(),
         // This constant follows the effective dependency features, including
         // full/basic unification. The loader checks ABI and exact capabilities.
-        runtime_image: crabefi::BUNDLED_RUNTIME_IMAGE,
-        runtime: runtime_platform_config(deferred_buffer, launch.services.runtime_reset),
-        acpi_devices: launch.acpi_devices,
-        boot_policy: launch.services.boot_policy,
-        pci_dma_domains: launch.services.pci_dma_domains,
-    })
+        crabefi::BUNDLED_RUNTIME_IMAGE,
+        runtime_platform_config(deferred_buffer, launch.services.runtime_reset),
+    );
+    if let Some(storage) = variable_storage.as_mut() {
+        platform.variable_storage = crabefi::VariableStorage::Platform(&mut **storage);
+    }
+    platform.firmware_info = capsule_backend
+        .as_deref()
+        .and_then(|b| b.firmware_info())
+        .copied();
+    platform.capsule_backend = capsule_backend
+        .as_mut()
+        .map(|b| &mut **b as &mut dyn CapsuleBackend);
+    platform.debug_output = debug_output
+        .as_mut()
+        .map(|d| d as &mut dyn crabefi::DebugOutput);
+    // Serial input reaches CrabEFI through DebugOutput, which decodes
+    // escape sequences; ConsoleInput is for real key sources.
+    platform.console_input = None;
+    platform.peripherals = peripherals;
+    platform.framebuffer = launch.framebuffer.map(crate::machine::framebuffer);
+    platform.acpi_rsdp = launch.acpi_rsdp;
+    platform.smbios = launch.smbios;
+    platform.fdt = launch.fdt;
+    if !launch.services.pci_dma_domains.is_empty() {
+        let mut info = crabefi::fdt::PlatformInfo::new();
+        // More domains than CrabEFI holds panic here: a segment without its
+        // domain would lose its devices silently.
+        info.pci_dma_domains = launch.services.pci_dma_domains.into_iter().collect();
+        platform.acpi_info = Some(info);
+    }
+    platform.hooks = hooks;
+    platform.rng = rng;
+    platform.ecam_regions = launch.ecam_regions;
+    platform.boot_policy = launch.services.boot_policy;
+    #[cfg(all(feature = "tcg", feature = "crabefi"))]
+    {
+        platform.tpm_event_log = tpm::event_log_config();
+    }
+    crabefi::init_platform(platform)
 }
 
 struct FstartHooks {
@@ -540,50 +431,13 @@ impl<C: fstart_core::services::Console + ?Sized> fmt::Write for ConsoleAdapter<'
 // ConsoleAdapter holds an immutable reference to it, which is Send.
 unsafe impl<C: fstart_core::services::Console + ?Sized> Send for ConsoleAdapter<'_, C> {}
 
-/// # Safety
-///
-/// `fdt_addr` must be null or point to a readable, immutable FDT blob.
-pub unsafe fn fdt_page_aligned_size(fdt_addr: u64) -> u64 {
-    // SAFETY: caller guarantees null or a readable FDT blob at `fdt_addr`.
-    let Some(bytes) = (unsafe { fstart_fdt::blob_from_addr(fdt_addr) }) else {
-        return 0;
-    };
-    let Ok(view) = fstart_fdt::FdtView::new(bytes) else {
-        return 0;
-    };
-    (view.total_size() as u64)
-        .checked_add(0xFFF)
-        .map_or(0, |n| n & !0xFFF)
-}
-
-pub fn build_efi_memory_map(
-    static_entries: &[MemoryRegion],
-    ram_base: u64,
-    ram_size: u64,
-    fdt_reservation: Option<(u64, u64)>,
-    buf: &mut [MemoryRegion],
-) -> usize {
-    let mut reserved = [EMPTY_REGION; 16];
-    let mut count = collect_firmware_reservations(static_entries, &mut reserved);
-    if let Some((base, size)) = fdt_reservation.filter(|(_, size)| *size > 0) {
-        reserved[count] = region(Range::new(base, size), MemoryType::Reserved);
-        count += 1;
-    }
-    let ram = E820Entry {
-        addr: ram_base,
-        size: ram_size,
-        kind: 1,
-    };
-    build_efi_memory_map_from_e820(&[ram], &reserved[..count], buf)
-}
-
 pub use fstart_core::services::memory_detect::E820Entry;
 
-fn collect_firmware_reservations(entries: &[MemoryRegion], buf: &mut [MemoryRegion]) -> usize {
+fn collect_firmware_reservations(entries: &[MemoryRegion]) -> alloc::vec::Vec<MemoryRegion> {
     // The stage's live memory is boot firmware, not runtime code or data:
     // CrabEFI allocates and describes the separate runtime image itself.
     let firmware = live_ranges().map(|range| region(range, MemoryType::Reserved));
-    let mut count = 0;
+    let mut buf = alloc::vec::Vec::with_capacity(entries.len() + firmware.len());
     for entry in entries
         .iter()
         .chain(&firmware)
@@ -593,17 +447,16 @@ fn collect_firmware_reservations(entries: &[MemoryRegion], buf: &mut [MemoryRegi
             .base
             .checked_add(entry.size)
             .expect("memory region overflow");
-        if buf[..count].iter().any(|previous| {
+        if buf.iter().any(|previous: &MemoryRegion| {
             previous.region_type == entry.region_type
                 && previous.base <= entry.base
                 && previous.base + previous.size >= end
         }) {
             continue;
         }
-        buf[count] = *entry;
-        count += 1;
+        buf.push(*entry);
     }
-    count
+    buf
 }
 
 pub struct ArmGenericTimer {
@@ -814,27 +667,23 @@ impl crabefi::Rng for X86Rng {
 pub fn build_efi_memory_map_from_e820(
     e820: &[E820Entry],
     rom_entries: &[MemoryRegion],
-    buf: &mut [MemoryRegion],
-) -> usize {
-    let mut idx = 0;
+) -> alloc::vec::Vec<MemoryRegion> {
+    let mut out = alloc::vec::Vec::with_capacity(e820.len() + rom_entries.len() * 2);
 
     // Static entries overlapping e820 ranges are emitted while splitting RAM
     // below; copying them here would create overlapping EFI descriptors.
     for entry in rom_entries {
         let entry_end = entry.base.saturating_add(entry.size);
-        let overlaps_ram = e820.iter().any(|e| {
-            e.kind == 1 && entry.base < e.addr.saturating_add(e.size) && entry_end > e.addr
-        });
-        let overlaps_non_ram = e820.iter().any(|e| {
-            e.kind != 1 && entry.base < e.addr.saturating_add(e.size) && entry_end > e.addr
-        });
-        if overlaps_ram || overlaps_non_ram {
+        let overlaps_e820 = e820
+            .iter()
+            .any(|e| entry.base < e.addr.saturating_add(e.size) && entry_end > e.addr);
+        if overlaps_e820 {
             continue;
         }
-        buf[idx] = *entry;
-        idx += 1;
+        out.push(*entry);
     }
 
+    let mut holes = alloc::vec::Vec::with_capacity(rom_entries.len());
     for e in e820 {
         let r_start = e.addr;
         let r_end = e
@@ -844,53 +693,41 @@ pub fn build_efi_memory_map_from_e820(
         let region_type = e820_type(e.kind);
 
         if region_type != MemoryType::Ram {
-            buf[idx] = region(Range::new(e.addr, e.size), region_type);
-            idx += 1;
+            out.push(region(Range::new(e.addr, e.size), region_type));
             continue;
         }
 
-        let mut holes: [(u64, u64, MemoryType); 16] = [(0, 0, MemoryType::Reserved); 16];
-        let mut n_holes = 0;
-
+        holes.clear();
         for entry in rom_entries {
             let h_start = entry.base.max(r_start);
             let h_end = entry.base.saturating_add(entry.size).min(r_end);
             if h_start < h_end {
-                holes[n_holes] = (h_start, h_end, entry.region_type);
-                n_holes += 1;
+                holes.push((h_start, h_end, entry.region_type));
             }
         }
-
-        for i in 1..n_holes {
-            let mut j = i;
-            while j > 0 && holes[j - 1].0 > holes[j].0 {
-                holes.swap(j - 1, j);
-                j -= 1;
-            }
-        }
+        holes.sort_by_key(|&(start, _, _)| start);
 
         let mut cursor = r_start;
-        for &(h_start, h_end, h_type) in holes.iter().take(n_holes) {
+        for &(h_start, h_end, h_type) in &holes {
             if cursor < h_start {
-                buf[idx] = region(Range::new(cursor, h_start - cursor), MemoryType::Ram);
-                idx += 1;
+                out.push(region(
+                    Range::new(cursor, h_start - cursor),
+                    MemoryType::Ram,
+                ));
             }
-
             if h_end > cursor {
                 let start = h_start.max(cursor);
-                buf[idx] = region(Range::new(start, h_end - start), h_type);
-                idx += 1;
+                out.push(region(Range::new(start, h_end - start), h_type));
                 cursor = h_end;
             }
         }
 
         if cursor < r_end {
-            buf[idx] = region(Range::new(cursor, r_end - cursor), MemoryType::Ram);
-            idx += 1;
+            out.push(region(Range::new(cursor, r_end - cursor), MemoryType::Ram));
         }
     }
 
-    idx
+    out
 }
 
 #[cfg(test)]
@@ -902,15 +739,13 @@ mod memory_map_tests {
     #[should_panic(expected = "E820 region address overflow")]
     fn overflowing_e820_range_is_rejected() {
         let entry = E820Entry::new(u64::MAX - 0xfff, 0x2000, E820Kind::Ram);
-        let mut output = [EMPTY_REGION; 4];
-        build_efi_memory_map_from_e820(&[entry], &[], &mut output);
+        let _ = build_efi_memory_map_from_e820(&[entry], &[]);
     }
 
     #[test]
     #[should_panic(expected = "E820 region address overflow")]
     fn overflowing_non_ram_e820_range_is_rejected() {
         let entry = E820Entry::new(u64::MAX - 0xfff, 0x2000, E820Kind::Reserved);
-        let mut output = [EMPTY_REGION; 4];
-        build_efi_memory_map_from_e820(&[entry], &[], &mut output);
+        let _ = build_efi_memory_map_from_e820(&[entry], &[]);
     }
 }

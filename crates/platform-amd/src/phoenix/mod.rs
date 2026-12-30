@@ -394,7 +394,7 @@ impl crate::flow::Soc for Phoenix {
                 )
             };
             let deferred = _ctx.config.placement.deferred_buffer();
-            crate::options::hand_off(&mut handoff, storage, Some(deferred), _options);
+            handoff.attach_uefi_options(storage, Some(deferred.into()), Some((_options, None)));
         }
         fstart_payload::boot(handoff)
     }

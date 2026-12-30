@@ -103,24 +103,6 @@ impl PayloadBoot {
         Some((start, end - start))
     }
 
-    /// Linux boot params from the loaded entries. Unlike
-    /// [`Self::checked_boot_params`], this compares them with no configured
-    /// address.
-    #[must_use]
-    pub const fn boot_params<'a>(&self, bootargs: &'a str) -> BootLinuxParams<'a> {
-        BootLinuxParams {
-            kernel_addr: self.kernel_addr,
-            dtb_addr: self.fdt_addr,
-            fw_addr: self.firmware_addr,
-            rsdp_addr: 0,
-            bootargs,
-            e820_entries: &[],
-            zero_page_addr: 0,
-            hart_id: 0,
-            print_x86_mtrrs: false,
-        }
-    }
-
     pub fn load_firmware(&mut self) -> Result<(), ServiceError> {
         self.firmware_addr = load_file(FileType::Firmware, &Measurement::NONE)?;
         Ok(())

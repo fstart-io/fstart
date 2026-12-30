@@ -261,7 +261,11 @@ impl<S: DieSoc> crate::flow::Soc for S {
                     S::LAYOUT.flash.base,
                 )
             };
-            crate::options::hand_off(&mut handoff, storage, S::DEFERRED_BUFFER, _options);
+            handoff.attach_uefi_options(
+                storage,
+                S::DEFERRED_BUFFER.map(Into::into),
+                Some((_options, None)),
+            );
         }
         fstart_payload::boot(handoff)
     }

@@ -815,7 +815,11 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
             // SAFETY: the BSP, from DRAM, launching the payload; `nvram` is
             // the SoC's settings store.
             let storage = unsafe { crate::server::storage(fch, _ctx.clock, &booted(), nvram) };
-            crate::options::hand_off(&mut handoff, storage, V::DEFERRED_BUFFER, _options);
+            handoff.attach_uefi_options(
+                storage,
+                V::DEFERRED_BUFFER.map(Into::into),
+                Some((_options, None)),
+            );
         }
         fstart_payload::boot(handoff)
     }

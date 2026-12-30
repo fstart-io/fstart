@@ -99,7 +99,7 @@ mod stage {
             use fstart_core::services::memory_detect::{E820Entry, E820Kind};
             use fstart_payload::crabefi::{
                 COHERENT_IDENTITY_DMA, EcamReadWidth, MemoryRegion, MemoryType, PciDmaDomain,
-                PciEcamRegion, UefiLaunchConfig, UefiServices, launch_aarch64_uefi,
+                PciEcamRegion, UefiLaunchConfig, UefiServices, launch_uefi,
             };
             let root = self.config.pci.root_info();
             let ecam = [PciEcamRegion {
@@ -121,13 +121,12 @@ mod stage {
                 size,
                 region_type: MemoryType::Mmio,
             };
-            launch_aarch64_uefi(
+            launch_uefi(
                 UefiLaunchConfig {
                     services,
                     acpi_s5: &[],
                     acpi_devices: &[],
                     console: Some(&self.console),
-                    block_devices: &mut [],
                     framebuffer: None,
                     acpi_rsdp: None,
                     acpi_log: None,

@@ -438,11 +438,10 @@ pub(crate) fn launch<F>(
         // half's settings store.
         let storage =
             unsafe { crate::server::storage(&soc.fch, soc.timer, &flow.booted, layout::NVRAM) };
-        crate::options::hand_off(
-            &mut handoff,
+        handoff.attach_uefi_options(
             storage,
-            Some(layout::DEFERRED_BUFFER),
-            options,
+            Some(layout::DEFERRED_BUFFER.into()),
+            Some((options, None)),
         );
         if handoff.uefi.variable_storage.is_some()
             && Generation::of(state.soc.generation) == Generation::Rome
