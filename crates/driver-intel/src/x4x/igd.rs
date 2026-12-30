@@ -27,7 +27,7 @@ pub struct X4xIgdConfig {
 }
 
 impl IntelX4x {
-    fn igd(&self) -> EcamDevice {
+    pub(super) fn igd(&self) -> EcamDevice {
         EcamDevice::new(0, IGD_DEV, 0)
     }
 
@@ -53,18 +53,6 @@ impl IntelX4x {
         // SAFETY: enumeration assigned GTTMMADR, and memory decoding is on.
         let gtt_mmio = unsafe { MmioWindow::new(bars.gtt_mmio as usize, GTTMMADR_SIZE) };
         crate::igd::clear_gtt_table(gtt_mmio.subwindow(GTT_OFFSET, GTT_SIZE));
-    }
-
-    pub(super) fn igd_restore_opregion(&self, opregion: Option<u32>) {
-        if self.igd_bars.is_none() {
-            return;
-        }
-        match opregion {
-            Some(address) => {
-                crate::igd::register_opregion(&self.igd(), crate::igd::OpRegionSci::Swsci, address);
-            }
-            None => fstart_log::error!("x4x: no OpRegion to restore on resume"),
-        }
     }
 
     pub(super) fn igd_publish_and_modeset(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {

@@ -88,25 +88,16 @@ mod ehci {
     any(target_arch = "x86", target_arch = "x86_64")
 ))]
 mod flash {
-    use fstart_core::FlashLayout;
     use fstart_driver_flash_console::{FlashConsole, XipImage};
-    use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
+    use fstart_driver_intel::southbridge::spi::CacheSpi;
     use fstart_log::StaticConsole;
 
     static LOG: StaticConsole<FlashConsole<CacheSpi>> = StaticConsole::new();
 
     pub(super) fn install<B: crate::IntelBoard>() {
         let facts = B::FACTS;
-        let bios_offset = match facts.flash {
-            FlashLayout::IntelIfd(layout) => layout.bios_region().map_or(0, |bios| bios.offset),
-            FlashLayout::X86Legacy(_) => 0,
-        };
         let size = crate::facts::FLASH_CONSOLE_SIZE;
-        let extent = FlashExtent {
-            offset: bios_offset + facts.mutable_prefix(true) - size,
-            size,
-            chip_size: facts.flash_size,
-        };
+        let extent = facts.flash_extent(facts.mutable_prefix(true) - size, size);
         // CacheSpi reaches the LPC bridge through the stage's ECAM accessor,
         // whose typed overlay panics while it is unbound.
         if fstart_pci::ecam::base() == 0 {

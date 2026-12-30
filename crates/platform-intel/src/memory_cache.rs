@@ -444,15 +444,14 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     geometry: crate::layout::IntelBootLayout<'static>,
     store: &fstart_store::Store,
 ) -> Result<(), ServiceError> {
-    use fstart_driver_intel::southbridge::spi::FlashExtent;
     let size = B::FACTS.memory_cache_size();
     if !fstart_stage::ffs::mounted()
         .is_some_and(|ffs| ffs.has_raw_region("mrc-cache", 0, size, 0xff))
     {
         return Err(ServiceError::InvalidParam);
     }
-    // The bootblock publishes a record only after training; a replayed boot
-    // has nothing to commit.
+    // The bootblock publishes a record unless it resumed, which does not get
+    // here.
     let pending = store
         .find(fstart_store::tag::TRAINING)
         .ok_or(ServiceError::NotInitialized)?;
@@ -463,24 +462,9 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     if record.key != runtime_key::<B>(chipset, geometry)? {
         return Err(ServiceError::HardwareError);
     }
-    let bios_offset = match B::FACTS.flash {
-        fstart_core::FlashLayout::IntelIfd(layout) => {
-            layout
-                .bios_region()
-                .ok_or(ServiceError::InvalidParam)?
-                .offset
-        }
-        fstart_core::FlashLayout::X86Legacy(_) => 0,
-    };
     // Constructing the controller is deliberately confined to ramstage; its
     // dependency's code and constants reside in the RAM-linked image.
-    let mut flash = unsafe {
-        crate::mutable_flash::<B>(FlashExtent {
-            offset: bios_offset,
-            size,
-            chip_size: B::FACTS.flash_size,
-        })?
-    };
+    let mut flash = unsafe { crate::mutable_flash::<B>(B::FACTS.flash_extent(0, size))? };
     let journal = Journal::new(B::FACTS.mutable_block(), size)?;
     let changed = journal.save(&mut flash, &record, BootPath::Normal)?;
     fstart_log::info!(

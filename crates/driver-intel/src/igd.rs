@@ -469,6 +469,14 @@ pub fn register_opregion(igd: &fstart_pci::ecam::EcamDevice, sci: OpRegionSci, a
     igd.write16(sci_reg, (igd.read16(sci_reg) & !1) | (1 << 15));
 }
 
+/// S3 resume: point ASLS at the OpRegion of the cold boot again.
+pub fn restore_opregion(igd: &fstart_pci::ecam::EcamDevice, address: Option<u32>) {
+    match address {
+        Some(address) => register_opregion(igd, OpRegionSci::Swsci, address),
+        None => fstart_log::error!("igd: no OpRegion to restore on resume"),
+    }
+}
+
 const IGD_BAR0_GTTMMADR: u16 = 0x10;
 const IGD_BAR2_GMADR: u16 = 0x18;
 const IGD_BAR3_GTTADR: u16 = 0x1c;

@@ -172,11 +172,12 @@ pub struct BoardFacts {
     pub flash_size: u32,
     /// Board-owned files packaged into the FFS as verified data assets.
     pub data_assets: &'static [&'static str],
-    /// Reserve two 64-KiB erase banks at the beginning of the BIOS mapping.
+    /// Reserve [`Self::memory_cache_size`] at the beginning of the BIOS mapping.
     /// Training payloads and flash writes are owned by the shared Intel flow.
     pub memory_cache: bool,
-    /// Reserve a 256-KiB mutable `"varstore"` region at the beginning of the
-    /// BIOS mapping (after any memory cache) and a 128-KiB warm-reset-preserved
+    /// Reserve a mutable `"varstore"` region of [`Self::varstore_size`] at the
+    /// beginning of the BIOS mapping (after any memory cache) and a 128-KiB
+    /// warm-reset-preserved
     /// deferred variable buffer for CrabEFI runtime variable persistence.
     pub variable_storage: bool,
     /// Build every stage for 32-bit protected mode instead of long mode, for
@@ -238,6 +239,29 @@ impl BoardFacts {
     pub const fn with_uefi_usb_on_demand(mut self) -> Self {
         self.uefi_usb_on_demand = true;
         self
+    }
+
+    /// A range of the BIOS mapping, as the flash controller addresses it.
+    #[must_use]
+    pub const fn flash_extent(
+        &self,
+        offset: u32,
+        size: u32,
+    ) -> fstart_driver_intel::southbridge::spi::FlashExtent {
+        let (bios_offset, descriptor) = match self.flash {
+            FlashLayout::IntelIfd(layout) => match layout.bios_region() {
+                Some(bios) => (bios.offset, true),
+                // `bios_size` is 0, so there is no image.
+                None => (0, true),
+            },
+            FlashLayout::X86Legacy(_) => (0, false),
+        };
+        fstart_driver_intel::southbridge::spi::FlashExtent {
+            offset: bios_offset + offset,
+            size,
+            chip_size: self.flash_size,
+            descriptor,
+        }
     }
 
     const fn has_small_bios(&self) -> bool {

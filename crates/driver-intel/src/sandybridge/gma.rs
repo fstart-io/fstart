@@ -330,14 +330,8 @@ impl IntelSandybridge {
 
     /// S3 resume: re-point ASLS at the cold boot's OpRegion.
     pub(super) fn igd_restore_opregion(&self, opregion: Option<u32>) {
-        if self.igd_bars.is_none() {
-            return;
-        }
-        match opregion {
-            Some(address) => {
-                crate::igd::register_opregion(&self.igd(), crate::igd::OpRegionSci::Swsci, address)
-            }
-            None => fstart_log::error!("sandybridge: no OpRegion to restore on resume"),
+        if self.igd_bars.is_some() {
+            crate::igd::restore_opregion(&self.igd(), opregion);
         }
     }
 
