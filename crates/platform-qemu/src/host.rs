@@ -304,7 +304,7 @@ mod tests {
                         _ => None,
                     })
                     .unwrap();
-                let prolog_body = flash_step.prolog_body.as_ref().unwrap();
+                let prolog_body = flash_step.prolog_body().unwrap();
                 assert_eq!(
                     prolog_body.prolog_ram,
                     span(

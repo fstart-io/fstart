@@ -144,7 +144,6 @@ pub fn resolve(
     };
     let assembly = Assembly {
         platform: Platform::Riscv64,
-        flash: None,
         bootstrap: vec![],
         stages: vec![FfsStage {
             name: "stage".into(),
@@ -162,14 +161,12 @@ pub fn resolve(
         file_alignments: vec![],
         smm: None,
         fsp: None,
-        full_flash_image: false,
         boot_image_format: BootImageFormat::None,
         build: BoardBuildPolicy {
             firmware_image: FirmwareImagePolicy::memory_mapped(
                 firmware_image.base,
                 firmware_image.size,
             ),
-            flash_image: None,
             ..Default::default()
         },
     };

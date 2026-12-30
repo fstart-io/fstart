@@ -30,9 +30,16 @@ fn arbitrary_named_units_share_selections_and_content_bound_artifacts() {
     .unwrap();
     plan.units[0].name = "launch".into();
     plan.stages = vec!["launch".into()];
-    if let fstart_image_build::build_plan::ImageOperation::Ffs(ffs) = &mut plan.images[0].operation
-    {
-        ffs.stages[0].name = "launch".into();
+    for step in &mut plan.images {
+        match &mut step.operation {
+            fstart_image_build::build_plan::ImageOperation::Ffs(ffs) => {
+                ffs.stages[0].name = "launch".into();
+            }
+            fstart_image_build::build_plan::ImageOperation::XipFlash(xip) => {
+                xip.stage_unit = "launch".into();
+            }
+            _ => {}
+        }
     }
     let mut producer = plan.units[0].clone();
     producer.name = "digest-maker".into();

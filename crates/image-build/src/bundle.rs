@@ -226,9 +226,7 @@ impl Bundle {
         match self
             .manifest
             .plan
-            .ffs_assembly()?
-            .flash
-            .as_ref()
+            .flash_layout()
             .map(crate::plan::FlashTransport::decode)
             .transpose()?
         {

@@ -519,7 +519,6 @@ fn resolve_for<P: IntelPlatform>(
         .collect::<Vec<_>>();
     let assembly = FfsAssembly {
         platform,
-        flash: Some(flash),
         bootstrap: vec![
             ("postcar".into(), BootstrapRole::Postcar),
             ("ramstage".into(), BootstrapRole::Mainstage),
@@ -543,7 +542,6 @@ fn resolve_for<P: IntelPlatform>(
             amd_tseg_check: None,
         }),
         fsp,
-        full_flash_image: true,
         boot_image_format: BootImageFormat::None,
         build: fstart_core::BoardBuildPolicy {
             mutable_regions,
@@ -554,13 +552,23 @@ fn resolve_for<P: IntelPlatform>(
             ..Default::default()
         },
     };
+    let flash_step = fstart_image_build::build_plan::ImageStep::new(
+        "flash",
+        fstart_image_build::build_plan::ImageOperation::X86Flash(std::boxed::Box::new(
+            fstart_image_build::x86_flash::X86FlashAssembly {
+                ffs: fstart_image_build::build_plan::ImageStep::FFS.into(),
+                stage_unit: IntelStage::Bootblock.name().into(),
+                kind: fstart_image_build::x86_flash::X86FlashKind::Intel(flash),
+            },
+        )),
+    );
     let resolved = BuildPlan {
         options: Default::default(),
         payload: payload.name().into(),
         units,
         stages: roles.iter().map(|r| r.name().into()).collect(),
         platform,
-        images: vec![assembly.into()],
+        images: vec![assembly.into(), flash_step],
         // QEMU emulates none of these chipsets: q35 is not an i945, and
         // its own boards (fstart-platform-qemu) carry its run recipe.
         run: None,
@@ -1380,13 +1388,7 @@ mod tests {
             ]
         );
         assert!(matches!(
-            plan.ffs_assembly()
-                .unwrap()
-                .flash
-                .as_ref()
-                .unwrap()
-                .decode()
-                .unwrap(),
+            plan.flash_layout().unwrap().decode().unwrap(),
             fstart_core::FlashLayout::X86Legacy(fstart_core::X86LegacyFlashLayout {
                 size: 0x80000
             })

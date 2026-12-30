@@ -6,19 +6,23 @@ use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
         BootImageFormat, BootstrapRole, BuildPlan, CompilationUnit, FfsAssembly as Assembly,
-        FfsStage, ImageStep, InputFile, StageUnit, UnitOutput,
+        FfsStage, ImageOperation, ImageStep, InputFile, StageUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{RamStage, Xip, resolved_ram_stage},
     plan::{BuildSelection, HostPlan, NoOptions, PlanError, ResolvedPlan, Span},
     run::{RunArtifact, RunMedia, RunRecipe},
+    xip_flash::XipFlashAssembly,
 };
 use std::{
+    boxed::Box,
     format,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
+
+const FLASH_STEP: &str = "flash";
 
 /// On-chip SRAM below the boot timestamp table.
 const fn stage_sram(layout: &Layout) -> Span {
@@ -138,7 +142,6 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     let main = main_stage(bundle, platform, soc)?;
     let assembly = Assembly {
         platform,
-        flash: None,
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
         stages,
         security: default_security_config(),
@@ -149,7 +152,6 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         file_alignments: vec![],
         smm: None,
         fsp: None,
-        full_flash_image: true,
         boot_image_format: BootImageFormat::AspeedSpi,
         build: BoardBuildPolicy {
             reserved_regions: if flash_console {
@@ -162,10 +164,18 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
                 Default::default()
             },
             firmware_image: FirmwareImagePolicy::memory_mapped(image.base, image.size),
-            flash_image: Some(FirmwareImagePolicy::memory_mapped(flash.base, flash.size)),
             ..Default::default()
         },
     };
+    let flash_step = ImageStep::new(
+        FLASH_STEP,
+        ImageOperation::XipFlash(Box::new(XipFlashAssembly {
+            ffs: ImageStep::FFS.into(),
+            stage_unit: "bootblock".into(),
+            flash,
+            firmware: image,
+        })),
+    );
     // The payload ELF, as loaded: it goes below the main stage, and so do its
     // stored bytes. The assembler enforces that those fit the flash.
     let inputs: Vec<InputFile> = if elf {
@@ -214,7 +224,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         ],
         stages: vec!["bootblock".into(), "main".into()],
         platform: assembly.platform,
-        images: vec![assembly.into()],
+        images: vec![assembly.into(), flash_step],
         run: facts
             .emulator
             .map(|emulator| run(emulator, &facts))
@@ -283,7 +293,7 @@ fn run(emulator: AspeedEmulator, facts: &BoardFacts) -> Result<RunRecipe, String
         smp: None,
         nographic: true,
         media: vec![RunMedia::Mtd {
-            artifact: RunArtifact::Step(ImageStep::FFS.into()),
+            artifact: RunArtifact::Step(FLASH_STEP.into()),
         }],
         devices: vec![],
         args: vec!["-no-reboot".into()],
@@ -406,12 +416,13 @@ mod tests {
         for unit in &plan.units {
             assert!(unit.features.iter().any(|f| f == "flash-console"));
         }
-        let [image] = &plan.images[..] else {
-            panic!("one image")
+        let [image, flash] = &plan.images[..] else {
+            panic!("ffs and flash steps")
         };
         let ImageOperation::Ffs(assembly) = &image.operation else {
             panic!("an FFS image")
         };
+        assert!(matches!(flash.operation, ImageOperation::XipFlash(_)));
         let reserved = &assembly.build.reserved_regions;
         assert_eq!(reserved.len(), 1);
         assert_eq!(

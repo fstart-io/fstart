@@ -1,11 +1,11 @@
 use crate::build_plan::{BootImageFormat, FfsAssembly, FfsStage};
 use crate::files::Files;
 use crate::image_steps::ImageContext;
-use crate::summary::{FlashArea, Placement};
 use fstart_core::ffs::{
-    Compression, FileType, SegmentFlags, SegmentKind, Signature, VerificationKey,
+    Compression, FileType, ImageManifest, SegmentFlags, SegmentKind, Signature, VerificationKey,
+    trust::TRUST_SIZE,
 };
-use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout};
+use fstart_core::memory::FlashLayout;
 use fstart_core::{FdtSource, PayloadKind};
 use fstart_ffs::builder::{
     BootRootConfig, ExternalInputFile, FfsImage, FfsImageConfig, FileAlignment,
@@ -16,10 +16,23 @@ use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
 
+/// Artefacts produced by [`FfsStep::assemble`] for downstream flash steps.
+pub(crate) struct FfsOutput {
+    pub path: PathBuf,
+    pub ffs_size: u64,
+    pub anchor_offset: usize,
+    pub trust_bytes: [u8; TRUST_SIZE],
+    pub external_files: Vec<FinalizedExternalFile>,
+    pub fit: Option<crate::intel_fit::Resolved>,
+    pub manifest: ImageManifest,
+}
+
 /// One FFS image step.
 pub(crate) struct FfsStep<'a> {
     pub ctx: &'a ImageContext<'a>,
     pub image: &'a FfsAssembly,
+    /// Physical flash layout from a downstream `X86Flash` step, if any.
+    pub flash_layout: Option<&'a FlashLayout>,
     /// The SMM image the plan's unit produced.
     pub smm_image: Option<&'a [u8]>,
     /// The signed root opens the image, where an x86 prolog looks for it.
@@ -29,15 +42,11 @@ pub(crate) struct FfsStep<'a> {
 }
 
 impl FfsStep<'_> {
-    /// Collect the files, lay them out, sign them and write the image.
-    pub(crate) fn assemble(&self) -> Result<PathBuf, String> {
+    /// Collect the files, lay them out, sign them and write `.ffs` (and `.cap`
+    /// if a signed update was requested).
+    pub(crate) fn assemble(&self) -> Result<FfsOutput, String> {
         let ctx = self.ctx;
         let image = self.image;
-        let flash_layout = image
-            .flash
-            .as_ref()
-            .map(crate::plan::FlashTransport::decode)
-            .transpose()?;
         let (signing_key, verification_key) =
             load_signing_key(ctx.files, ctx.signing_key, &image.security)?;
 
@@ -46,13 +55,7 @@ impl FfsStep<'_> {
         self.add_payload(&mut ro_files)?;
         let fit_enabled = matches!(&image.microcode, Some(fstart_core::board::MicrocodeConfig::Intel(mc)) if mc.fit);
         let fit_plan = if fit_enabled {
-            if !image.full_flash_image
-                || !matches!(
-                    image.platform,
-                    fstart_core::Platform::X86 | fstart_core::Platform::X86_64
-                )
-                || image.build.flash_image.is_some()
-            {
+            if !image.platform.is_x86() || self.flash_layout.is_none() {
                 return Err("Intel FIT requires a single-bank x86 full-flash image".into());
             }
             let elf = ctx
@@ -66,7 +69,7 @@ impl FfsStep<'_> {
         };
         let mut image_config = FfsImageConfig {
             keys: vec![verification_key],
-            regions: ffs_input_regions(image, flash_layout.as_ref(), ro_files)?,
+            regions: ffs_input_regions(image, self.flash_layout, ro_files)?,
         };
         if let Some(fsp) = &image.fsp {
             let fd = ctx
@@ -124,16 +127,16 @@ impl FfsStep<'_> {
         if image.boot_image_format == BootImageFormat::AllwinnerEgon {
             finalize_egon(&mut ffs_image, ctx.stages, &sign)?;
         }
-        // The sealed reset image, then the files placed around it.
-        let (initial, placed): (Vec<_>, Vec<_>) =
-            (ffs_image.external_files.iter()).partition(|file| file.file == ctx.stages[0].name);
-        let finalized_initial = match (fit_enabled, initial.as_slice()) {
-            (true, [initial]) => Some(*initial),
-            (true, _) => {
-                return Err("FIT requires exactly one sealed external reset image".into());
-            }
-            (false, _) => None,
-        };
+        if fit_enabled
+            && ffs_image
+                .external_files
+                .iter()
+                .filter(|file| file.file == ctx.stages[0].name)
+                .count()
+                != 1
+        {
+            return Err("FIT requires exactly one sealed external reset image".into());
+        }
         let image_bytes = &ffs_image.image;
         if let Some(region) = image
             .build
@@ -180,26 +183,6 @@ impl FfsStep<'_> {
                 .write(&path, &crate::capsule::sign(&slot, &signing_key)?)?;
             eprintln!("[fstart] signed update: {}", path.display());
         }
-        let (out_path, placement) = if image.full_flash_image {
-            let full_flash = FullFlashInput {
-                files: ctx.files,
-                board_name: ctx.board_name,
-                image,
-                flash_layout: flash_layout.as_ref(),
-                bootblock_elf: &ctx.stages[0].path,
-                bootblock_bin: &ctx.stages[0].run_path,
-                ffs_data: image_bytes,
-                trust_bytes: &ffs_image.trust_bytes,
-                finalized_initial,
-                placed: &placed,
-                fit: resolved_fit.as_ref(),
-                ffs_anchor_offset: ffs_image.anchor_offset,
-                ffs_path: &image_path,
-            };
-            create_full_flash_image(full_flash)?
-        } else {
-            (image_path, Placement::bare())
-        };
 
         let manifest = {
             let reader = fstart_ffs::FfsReader::new(image_bytes);
@@ -210,25 +193,16 @@ impl FfsStep<'_> {
                 .read_manifest(&anchor)
                 .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?
         };
-        let file_size = ctx
-            .files
-            .len(&out_path)
-            .map_err(|e| format!("failed to stat {}: {e}", out_path.display()))?;
-        let shown_path = out_path
-            .strip_prefix(ctx.workspace_root)
-            .unwrap_or(&out_path);
-        eprint!(
-            "\n{}",
-            crate::summary::render(
-                &shown_path.display().to_string(),
-                file_size,
-                image_bytes.len() as u64,
-                &manifest,
-                &placement,
-            )
-        );
 
-        Ok(out_path)
+        Ok(FfsOutput {
+            path: image_path,
+            ffs_size: image_bytes.len() as u64,
+            anchor_offset: ffs_image.anchor_offset,
+            trust_bytes: ffs_image.trust_bytes,
+            external_files: ffs_image.external_files,
+            fit: resolved_fit,
+            manifest,
+        })
     }
 
     /// The linked stages. An external one is only in the image's container.
@@ -521,41 +495,42 @@ fn finalize_egon(
     )
 }
 
+fn firmware_window_size_u32(image: &FfsAssembly) -> Result<u32, String> {
+    let flash_image = policy_window(image.build.firmware_image)
+        .ok_or_else(|| "flash image requires a firmware image build policy".to_string())?;
+    u32::try_from(flash_image.size)
+        .map_err(|_| format!("flash size {:#x} exceeds FFS u32 limits", flash_image.size))
+}
+
 fn ffs_input_regions(
     image: &FfsAssembly,
     flash_layout: Option<&FlashLayout>,
     ro_files: Vec<InputFile>,
 ) -> Result<Vec<InputRegion>, String> {
     let has_mutable = !image.build.mutable_regions.is_empty();
-    if has_mutable && !image.full_flash_image {
-        return Err("mutable flash prefixes require a full-flash image".into());
-    }
     let reserved = &image.build.reserved_regions;
-    if !reserved.is_empty() && (!image.full_flash_image || has_mutable || flash_layout.is_some()) {
+    if !reserved.is_empty() && (has_mutable || flash_layout.is_some()) {
         return Err(
-            "reserved flash regions need a full-flash image without a flash layout or mutable prefix"
+            "reserved flash regions need a flash image without a flash layout or mutable prefix"
                 .into(),
         );
     }
     let Some(FlashLayout::IntelIfd(layout)) = flash_layout else {
-        if image.full_flash_image {
-            let flash_image = policy_window(image.build.firmware_image).ok_or_else(|| {
-                "full_flash_image requires a firmware image build policy".to_string()
-            })?;
-            let flash_size = flash_image.size;
-            let flash_size_u32 = u32::try_from(flash_size)
-                .map_err(|_| format!("flash size {flash_size:#x} exceeds FFS u32 limits"))?;
-            if has_mutable {
-                return cached_ro_regions(image, flash_layout, ro_files, flash_size_u32, 0);
+        if has_mutable {
+            let flash_size_u32 = firmware_window_size_u32(image)?;
+            return cached_ro_regions(image, flash_layout, ro_files, flash_size_u32, 0);
+        }
+        if !reserved.is_empty() {
+            let flash_size_u32 = firmware_window_size_u32(image)?;
+            if image.platform.is_x86() && image.stages.first().is_some_and(|stage| stage.xip) {
+                return Err("reserved flash regions need a bottom-aligned bootblock".into());
             }
+            return reserved_raw_regions(ro_files, reserved, flash_size_u32);
+        }
+        if image.platform.is_x86() && image.stages.first().is_some_and(|stage| stage.xip) {
+            let flash_size_u32 = firmware_window_size_u32(image)?;
             let (files, external_files) =
                 externalize_xip_bootblock(image, flash_layout, ro_files, flash_size_u32)?;
-            if !reserved.is_empty() {
-                if !external_files.is_empty() {
-                    return Err("reserved flash regions need a bottom-aligned bootblock".into());
-                }
-                return reserved_raw_regions(files, reserved, flash_size_u32);
-            }
             if !external_files.is_empty() {
                 return Ok(vec![InputRegion::Container {
                     name: "ro".to_string(),
@@ -777,188 +752,6 @@ fn input_file_stored_size(file: &InputFile) -> Result<u32, String> {
     })
 }
 
-#[derive(Clone, Copy)]
-struct FullFlashInput<'a> {
-    files: &'a dyn Files,
-    board_name: &'a str,
-    image: &'a FfsAssembly,
-    flash_layout: Option<&'a FlashLayout>,
-    bootblock_elf: &'a Path,
-    bootblock_bin: &'a Path,
-    ffs_data: &'a [u8],
-    trust_bytes: &'a [u8; fstart_core::ffs::trust::TRUST_SIZE],
-    ffs_anchor_offset: usize,
-    ffs_path: &'a Path,
-    finalized_initial: Option<&'a FinalizedExternalFile>,
-    fit: Option<&'a crate::intel_fit::Resolved>,
-    /// Files placed at fixed offsets of the BIOS mapping, beside the FFS.
-    placed: &'a [&'a FinalizedExternalFile],
-}
-
-/// Compose a non-x86 XIP image from the linked stage and its separate FFS
-/// window. The two windows are board data: no board-name dispatch is needed.
-#[expect(clippy::too_many_arguments, reason = "the full-flash inputs, unpacked")]
-fn create_xip_flash_image(
-    files: &dyn Files,
-    board_name: &str,
-    assembly: &FfsAssembly,
-    bootblock_elf: &Path,
-    bootblock_bin: &Path,
-    ffs_data: &[u8],
-    trust_bytes: &[u8; fstart_core::ffs::trust::TRUST_SIZE],
-    ffs_anchor_offset: usize,
-    ffs_path: &Path,
-) -> Result<(PathBuf, Placement), String> {
-    let flash_image = assembly
-        .build
-        .flash_image
-        .and_then(policy_window)
-        .and_then(|image| image.contiguous_window())
-        .ok_or_else(|| "XIP flash image requires a contiguous flash_image policy".to_string())?;
-    let ffs_image = policy_window(assembly.build.firmware_image)
-        .and_then(|image| image.contiguous_window())
-        .ok_or_else(|| "XIP flash image requires a contiguous firmware image policy".to_string())?;
-    let flash_end = flash_image
-        .cpu_base
-        .checked_add(flash_image.size)
-        .ok_or_else(|| "XIP flash image window overflows".to_string())?;
-    let ffs_end = ffs_image
-        .cpu_base
-        .checked_add(ffs_image.size)
-        .ok_or_else(|| "FFS window overflows".to_string())?;
-    if ffs_image.cpu_base < flash_image.cpu_base || ffs_end > flash_end {
-        return Err("FFS window lies outside the composite flash image".to_string());
-    }
-    if ffs_data.len() > ffs_image.size as usize {
-        return Err(format!(
-            "FFS image ({} bytes) exceeds its firmware window ({} bytes)",
-            ffs_data.len(),
-            ffs_image.size
-        ));
-    }
-
-    let elf_data = files.read(Path::new(bootblock_elf)).map_err(|e| {
-        format!(
-            "failed to read bootblock ELF {}: {e}",
-            bootblock_elf.display()
-        )
-    })?;
-    let segments = crate::elf::load_segments(&elf_data, bootblock_elf)?;
-    let mut image = vec![0xff; flash_image.size as usize];
-    let mut stage_segment_count = 0;
-    for segment in segments.into_iter().filter(|segment| segment.filesz != 0) {
-        let segment_end = segment
-            .paddr
-            .checked_add(segment.filesz)
-            .ok_or_else(|| "stage ELF segment address overflows".to_string())?;
-        if segment.paddr < flash_image.cpu_base || segment_end > flash_end {
-            continue;
-        }
-        let dst_start = usize::try_from(segment.paddr - flash_image.cpu_base)
-            .map_err(|_| "stage ELF segment offset is too large".to_string())?;
-        let size = usize::try_from(segment.filesz)
-            .map_err(|_| "stage ELF segment size is too large".to_string())?;
-        let src_start = usize::try_from(segment.offset)
-            .map_err(|_| "stage ELF segment file offset is too large".to_string())?;
-        let src_end = src_start
-            .checked_add(size)
-            .ok_or_else(|| "stage ELF segment file range overflows".to_string())?;
-        if src_end > elf_data.len() {
-            return Err("stage ELF segment extends past end of file".to_string());
-        }
-        image[dst_start..dst_start + size].copy_from_slice(&elf_data[src_start..src_end]);
-        stage_segment_count += 1;
-    }
-    let ffs_start = usize::try_from(ffs_image.cpu_base - flash_image.cpu_base)
-        .map_err(|_| "FFS offset is too large".to_string())?;
-    if stage_segment_count == 0 {
-        // A RAM-linked stage is still flashed at offset zero for its reset
-        // stub to relocate. Its flat binary is already contiguous by PT_LOAD
-        // address, unlike an ELF whose addresses intentionally lie in RAM.
-        let stage = files.read(Path::new(bootblock_bin)).map_err(|e| {
-            format!(
-                "failed to read RAM-linked bootblock binary {}: {e}",
-                bootblock_bin.display()
-            )
-        })?;
-        if stage.len() > ffs_start {
-            return Err(format!(
-                "RAM-linked stage ({} bytes) overlaps the FFS window at {ffs_start:#x}",
-                stage.len()
-            ));
-        }
-        image[..stage.len()].copy_from_slice(&stage);
-    }
-
-    let ffs_end = ffs_start
-        .checked_add(ffs_data.len())
-        .ok_or_else(|| "FFS range overflows composite flash image".to_string())?;
-    image[ffs_start..ffs_end].copy_from_slice(ffs_data);
-    if ffs_start != 0 {
-        // Two-bank placement has a separate uncompressed reset copy. In the
-        // single-bank packed case the builder already finalized the initial
-        // stage at offset zero, including its locator and constant policy.
-        patch_initial_trust(&mut image[..ffs_start], trust_bytes);
-        patch_stage_anchor(&mut image, ffs_data, ffs_anchor_offset)?;
-    }
-
-    let mib = image.len() / (1024 * 1024);
-    let out_path = ffs_path.with_file_name(format!("{board_name}-{mib}m.pflash"));
-    files.write(&out_path, &image).map_err(|e| {
-        format!(
-            "failed to write XIP flash image {}: {e}",
-            out_path.display()
-        )
-    })?;
-    Ok((
-        out_path,
-        Placement {
-            areas: vec![
-                FlashArea::new("stage", 0u64, ffs_start as u64),
-                FlashArea::new("ffs", ffs_start as u64, ffs_image.size),
-            ],
-            ffs_offset: ffs_start as u64,
-        },
-    ))
-}
-
-/// Patch only the uncompressed initial extent, with the identical constant
-/// policy used by the builder before hashing external/inline file inputs.
-fn patch_initial_trust(
-    initial: &mut [u8],
-    trust_bytes: &[u8; fstart_core::ffs::trust::TRUST_SIZE],
-) {
-    use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
-    let mut placeholder = [0; TRUST_SIZE];
-    TrustBlock::placeholder().write_to(&mut placeholder);
-    for offset in (0..initial.len().saturating_sub(TRUST_SIZE - 1)).step_by(8) {
-        if initial[offset..offset + TRUST_SIZE] == placeholder {
-            initial[offset..offset + TRUST_SIZE].copy_from_slice(trust_bytes);
-        }
-    }
-}
-
-fn patch_stage_anchor(
-    image: &mut [u8],
-    ffs_data: &[u8],
-    ffs_anchor_offset: usize,
-) -> Result<(), String> {
-    let anchor_size = fstart_core::ffs::LOCATOR_SIZE;
-    let anchor_end = ffs_anchor_offset
-        .checked_add(anchor_size)
-        .ok_or_else(|| "FFS anchor range overflows".to_string())?;
-    let anchor = ffs_data
-        .get(ffs_anchor_offset..anchor_end)
-        .ok_or_else(|| "FFS anchor lies outside the FFS image".to_string())?;
-    let placeholder = fstart_core::ffs::LocatorBlock::placeholder();
-    let offset = image
-        .windows(anchor_size)
-        .position(|window| window == zerocopy::IntoBytes::as_bytes(&placeholder))
-        .ok_or_else(|| "stage anchor placeholder not found in composite flash image".to_string())?;
-    image[offset..offset + anchor_size].copy_from_slice(anchor);
-    Ok(())
-}
-
 fn policy_window(
     policy: fstart_core::FirmwareImagePolicy,
 ) -> Option<fstart_core::services::FirmwareImage> {
@@ -968,361 +761,6 @@ fn policy_window(
         ),
         fstart_core::FirmwareImagePolicy::Auto | fstart_core::FirmwareImagePolicy::None => None,
     }
-}
-
-fn create_full_flash_image(input: FullFlashInput<'_>) -> Result<(PathBuf, Placement), String> {
-    let FullFlashInput {
-        files,
-        board_name,
-        image: assembly,
-        flash_layout,
-        bootblock_elf,
-        bootblock_bin,
-        ffs_data,
-        trust_bytes,
-        ffs_anchor_offset,
-        ffs_path,
-        finalized_initial,
-        placed,
-        fit,
-    } = input;
-
-    if let Some(FlashLayout::IntelIfd(layout)) = flash_layout {
-        return create_intel_ifd_flash_image(input, layout);
-    }
-    if !placed.is_empty() {
-        return Err("files at fixed addresses need an Intel descriptor flash layout".into());
-    }
-
-    if assembly.build.flash_image.is_some() {
-        return create_xip_flash_image(
-            files,
-            board_name,
-            assembly,
-            bootblock_elf,
-            bootblock_bin,
-            ffs_data,
-            trust_bytes,
-            ffs_anchor_offset,
-            ffs_path,
-        );
-    }
-
-    let (flash_base, flash_size) = match flash_layout {
-        Some(FlashLayout::X86Legacy(layout)) => (layout.base(), layout.size() as usize),
-        Some(FlashLayout::IntelIfd(_)) => unreachable!("IFD layout handled above"),
-        None => {
-            let flash_image = policy_window(assembly.build.firmware_image).ok_or_else(|| {
-                "full_flash_image requires a firmware image build policy".to_string()
-            })?;
-            let flash_window = flash_image.contiguous_window().ok_or_else(|| {
-                "full_flash_image requires a contiguous firmware image window".to_string()
-            })?;
-            (flash_window.cpu_base, flash_image.size as usize)
-        }
-    };
-
-    if ffs_data.len() > flash_size {
-        return Err(format!(
-            "FFS image ({} bytes) exceeds flash size ({} bytes)",
-            ffs_data.len(),
-            flash_size
-        ));
-    }
-
-    let mut image = vec![0xffu8; flash_size];
-
-    image[..ffs_data.len()].copy_from_slice(ffs_data);
-
-    let elf_data = files.read(Path::new(bootblock_elf)).map_err(|e| {
-        format!(
-            "failed to read bootblock ELF {}: {e}",
-            bootblock_elf.display()
-        )
-    })?;
-    let load_segments = crate::elf::load_segments(&elf_data, bootblock_elf)?;
-
-    let mut first_flash_load: Option<usize> = None;
-    for segment in load_segments {
-        if segment.filesz == 0 {
-            continue;
-        }
-        let paddr = segment.paddr;
-        if paddr < flash_base {
-            continue;
-        }
-        let off = (paddr - flash_base) as usize;
-        let size = segment.filesz as usize;
-        if off + size > flash_size {
-            return Err(format!(
-                "bootblock segment paddr={paddr:#x} size={size:#x} outside flash image"
-            ));
-        }
-        first_flash_load = Some(first_flash_load.map_or(off, |first| first.min(off)));
-    }
-
-    let bootblock_data = initial_bytes(files, bootblock_bin, trust_bytes, finalized_initial)?;
-    if bootblock_data.len() > flash_size {
-        return Err(format!(
-            "bootblock flat binary is {} bytes, larger than flash size {}",
-            bootblock_data.len(),
-            flash_size
-        ));
-    }
-    let xip_offset = flash_size - bootblock_data.len();
-    if ffs_data.len() > xip_offset {
-        return Err(format!(
-            "FFS image ({} bytes) overlaps top-aligned bootblock at flash offset {xip_offset:#x}",
-            ffs_data.len()
-        ));
-    }
-    if let Some(first_flash_load) = first_flash_load
-        && xip_offset != first_flash_load
-    {
-        return Err(format!(
-            "top-aligned bootblock offset {xip_offset:#x} does not match first ELF load offset {first_flash_load:#x}"
-        ));
-    }
-    image[xip_offset..xip_offset + bootblock_data.len()].copy_from_slice(&bootblock_data);
-
-    if finalized_initial.is_none() {
-        patch_xip_anchor(&mut image, ffs_data, ffs_anchor_offset, 0)?;
-    }
-    verify_sealed_initial(&image, finalized_initial, fit)?;
-
-    let mib = flash_size / (1024 * 1024);
-    let out_path = ffs_path.with_file_name(format!("{board_name}-{mib}m.pflash"));
-    files.write(&out_path, &image).map_err(|e| {
-        format!(
-            "failed to write full flash image {}: {e}",
-            out_path.display()
-        )
-    })?;
-    Ok((
-        out_path,
-        Placement {
-            areas: vec![
-                FlashArea::new("ffs", 0u64, ffs_data.len() as u64),
-                FlashArea::new("bootblock", xip_offset as u64, bootblock_data.len() as u64),
-            ],
-            ffs_offset: 0,
-        },
-    ))
-}
-
-fn create_intel_ifd_flash_image(
-    input: FullFlashInput<'_>,
-    layout: &IntelIfdFlashLayout,
-) -> Result<(PathBuf, Placement), String> {
-    let FullFlashInput {
-        files,
-        board_name,
-        bootblock_elf,
-        bootblock_bin,
-        ffs_data,
-        trust_bytes,
-        ffs_anchor_offset,
-        ffs_path,
-        finalized_initial,
-        placed,
-        fit,
-        ..
-    } = input;
-    let bios = layout
-        .bios_region()
-        .ok_or_else(|| "Intel IFD flash_layout requires a BIOS region".to_string())?;
-    let bios_end = bios
-        .offset
-        .checked_add(bios.size)
-        .ok_or_else(|| "Intel IFD BIOS region overflows u32".to_string())?;
-    if bios_end > layout.size() {
-        return Err(format!(
-            "Intel IFD BIOS region [{:#x}..{:#x}) exceeds flash size {:#x}",
-            bios.offset,
-            bios_end,
-            layout.size()
-        ));
-    }
-    if ffs_data.len() > bios.size as usize {
-        return Err(format!(
-            "FFS image ({} bytes) exceeds Intel IFD BIOS region ({} bytes)",
-            ffs_data.len(),
-            bios.size
-        ));
-    }
-
-    let mut image = vec![0xffu8; layout.size() as usize];
-
-    let bios_start = bios.offset as usize;
-    image[bios_start..bios_start + ffs_data.len()].copy_from_slice(ffs_data);
-    // The FFS builder checked these against the FFS and each other.
-    for file in placed {
-        let start = bios_start + file.offset as usize;
-        image
-            .get_mut(start..start + file.data.len())
-            .filter(|_| start + file.data.len() <= bios_end as usize)
-            .ok_or_else(|| format!("'{}' lies outside the BIOS region", file.file))?
-            .copy_from_slice(&file.data);
-    }
-
-    let elf_data = files.read(Path::new(bootblock_elf)).map_err(|e| {
-        format!(
-            "failed to read bootblock ELF {}: {e}",
-            bootblock_elf.display()
-        )
-    })?;
-    let load_segments = crate::elf::load_segments(&elf_data, bootblock_elf)?;
-
-    let mut first_flash_load: Option<usize> = None;
-    for segment in load_segments {
-        if segment.filesz == 0 {
-            continue;
-        }
-        let paddr = segment.paddr;
-        let bios_base = layout.end() - u64::from(bios.size);
-        if paddr < bios_base || paddr >= layout.end() {
-            continue;
-        }
-        let off = bios.offset as usize + (paddr - bios_base) as usize;
-        let size = segment.filesz as usize;
-        if off
-            .checked_add(size)
-            .is_none_or(|end| end > bios_end as usize)
-        {
-            return Err(format!(
-                "bootblock segment paddr={paddr:#x} size={size:#x} outside Intel BIOS region"
-            ));
-        }
-        first_flash_load = Some(first_flash_load.map_or(off, |first| first.min(off)));
-    }
-
-    let bootblock_data = initial_bytes(files, bootblock_bin, trust_bytes, finalized_initial)?;
-    if bootblock_data.len() > bios.size as usize {
-        return Err(format!(
-            "bootblock flat binary is {} bytes, larger than BIOS region size {}",
-            bootblock_data.len(),
-            bios.size
-        ));
-    }
-    let xip_offset = bios_end as usize - bootblock_data.len();
-    let ffs_end = bios_start + ffs_data.len();
-    if ffs_end > xip_offset {
-        return Err(format!(
-            "BIOS FFS image [{bios_start:#x}..{ffs_end:#x}) overlaps top-aligned bootblock at flash offset {xip_offset:#x}"
-        ));
-    }
-    if let Some(first_flash_load) = first_flash_load
-        && xip_offset != first_flash_load
-    {
-        return Err(format!(
-            "top-aligned bootblock offset {xip_offset:#x} does not match first ELF load offset {first_flash_load:#x}"
-        ));
-    }
-    image[xip_offset..xip_offset + bootblock_data.len()].copy_from_slice(&bootblock_data);
-
-    if finalized_initial.is_none() {
-        patch_xip_anchor(&mut image, ffs_data, ffs_anchor_offset, bios.offset)?;
-    }
-    verify_sealed_initial(
-        &image[bios_start..bios_end as usize],
-        finalized_initial,
-        fit,
-    )?;
-
-    let mib = layout.size() as usize / (1024 * 1024);
-    let out_path = ffs_path.with_file_name(format!("{board_name}-{mib}m.pflash"));
-    files.write(&out_path, &image).map_err(|e| {
-        format!(
-            "failed to write Intel IFD flash image {}: {e}",
-            out_path.display()
-        )
-    })?;
-    Ok((
-        out_path,
-        Placement {
-            areas: layout
-                .regions
-                .as_slice()
-                .iter()
-                .filter(|region| region.size != 0)
-                .map(|region| FlashArea::new(region.kind.as_str(), region.offset, region.size))
-                .collect(),
-            ffs_offset: bios.offset.into(),
-        },
-    ))
-}
-
-fn initial_bytes(
-    files: &dyn Files,
-    path: &Path,
-    trust: &[u8; fstart_core::ffs::trust::TRUST_SIZE],
-    sealed: Option<&FinalizedExternalFile>,
-) -> Result<Vec<u8>, String> {
-    if let Some(file) = sealed {
-        return Ok(file.data.clone());
-    }
-    let mut data = files.read(path).map_err(|e| {
-        format!(
-            "failed to read bootblock flat binary {}: {e}",
-            path.display()
-        )
-    })?;
-    patch_initial_trust(&mut data, trust);
-    Ok(data)
-}
-
-fn verify_sealed_initial(
-    bios: &[u8],
-    sealed: Option<&FinalizedExternalFile>,
-    fit: Option<&crate::intel_fit::Resolved>,
-) -> Result<(), String> {
-    if let Some(file) = sealed {
-        let start = file.offset as usize;
-        let end = start
-            .checked_add(file.data.len())
-            .ok_or("sealed reset range overflow")?;
-        if bios.get(start..end) != Some(file.data.as_slice()) {
-            return Err("emitted reset bytes differ from sealed FFS file".into());
-        }
-    } else if fit.is_some() {
-        return Err("FIT image lacks sealed reset bytes".into());
-    }
-    if let Some(fit) = fit {
-        fit.verify(bios)?;
-    }
-    Ok(())
-}
-
-fn patch_xip_anchor(
-    image: &mut [u8],
-    ffs_data: &[u8],
-    ffs_anchor_offset: usize,
-    image_base_delta: u32,
-) -> Result<(), String> {
-    let anchor_size = fstart_core::ffs::LOCATOR_SIZE;
-    let ffs_end = ffs_anchor_offset
-        .checked_add(anchor_size)
-        .ok_or("FFS anchor offset overflows")?;
-    let ffs_bytes = ffs_data
-        .get(ffs_anchor_offset..ffs_end)
-        .ok_or_else(|| format!("FFS anchor offset {ffs_anchor_offset:#x} outside FFS image"))?;
-    let mut placeholder = [0u8; fstart_core::ffs::LOCATOR_SIZE];
-    fstart_core::ffs::LocatorBlock::placeholder().write_to(&mut placeholder);
-    let xip_anchor = image
-        .windows(anchor_size)
-        .position(|window| window == placeholder)
-        .ok_or_else(|| {
-            "bootblock XIP anchor placeholder not found in full flash image".to_string()
-        })?;
-    let mut anchor = fstart_core::ffs::LocatorBlock::parse(ffs_bytes)
-        .ok_or_else(|| "invalid FFS anchor in image".to_string())?;
-    let offset = u32::try_from(xip_anchor)
-        .ok()
-        .and_then(|offset| offset.checked_sub(image_base_delta))
-        .ok_or_else(|| "XIP anchor lies outside BIOS image".to_string())?;
-    anchor.anchor_offset.set(offset);
-    anchor.write_to(&mut image[xip_anchor..xip_anchor + anchor_size]);
-    Ok(())
 }
 
 /// Concatenate `names`: blobs, or relative paths taken from `base`
@@ -1815,7 +1253,7 @@ mod trust_copy_tests {
                 .image_family,
             decoy.image_family
         );
-        patch_initial_trust(&mut initial, &built.trust_bytes);
+        crate::patch::patch_trust(&mut initial, &built.trust_bytes).unwrap();
         assert_eq!(&initial[64..64 + TRUST_SIZE], &built.trust_bytes);
     }
 }

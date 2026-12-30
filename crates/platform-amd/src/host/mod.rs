@@ -189,7 +189,6 @@ fn ffs(
     let layout = host.layout();
     FfsAssembly {
         platform: Platform::X86_64,
-        flash: None,
         bootstrap: vec![],
         stages: vec![FfsStage {
             name: STAGE_UNIT.into(),
@@ -213,7 +212,6 @@ fn ffs(
             }),
         }),
         fsp: None,
-        full_flash_image: false,
         boot_image_format: BootImageFormat::None,
         build: BoardBuildPolicy {
             firmware_image: FirmwareImagePolicy::memory_mapped(window.base, window.size),

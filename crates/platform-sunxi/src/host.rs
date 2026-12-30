@@ -266,7 +266,6 @@ pub fn resolve<H>(
 
     let assembly = Assembly {
         platform: policy.platform,
-        flash: None,
         // The eGON finalizer patches the SPL bootstrap pin from the named
         // mainstage descriptor; the SPL itself carries no directory role.
         bootstrap: vec![("main".into(), BootstrapRole::Mainstage)],
@@ -279,7 +278,6 @@ pub fn resolve<H>(
         file_alignments: vec![],
         smm: None,
         fsp: None,
-        full_flash_image: false,
         boot_image_format: BootImageFormat::AllwinnerEgon,
         build: BoardBuildPolicy::default(),
     };
@@ -432,7 +430,7 @@ mod tests {
         let assembly = plan.ffs_assembly().unwrap();
         assert_eq!(assembly.platform, Platform::Armv7);
         assert_eq!(assembly.boot_image_format, BootImageFormat::AllwinnerEgon);
-        assert!(!assembly.full_flash_image);
+        assert_eq!(plan.images.len(), 1);
         assert!(matches!(
             assembly.bootstrap.as_slice(),
             [(name, BootstrapRole::Mainstage)] if name == "main"

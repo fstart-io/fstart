@@ -116,12 +116,6 @@ pub struct BoardBuildPolicy {
     /// How host tooling should map the runtime firmware filesystem.
     #[cfg_attr(feature = "host", serde(default))]
     pub firmware_image: FirmwareImagePolicy,
-    /// Complete flash aperture for composite XIP firmware images.
-    ///
-    /// This is distinct from `firmware_image` when the stage and FFS
-    /// occupy separate windows, as on QEMU virt.
-    #[cfg_attr(feature = "host", serde(default))]
-    pub flash_image: Option<FirmwareImagePolicy>,
     /// Optional stage feature for the board/platform PCI root implementation.
     ///
     /// When absent, `PciInit` uses the generic ECAM implementation.

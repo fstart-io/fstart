@@ -15,7 +15,7 @@ use super::{
 use crate::build_plan::FileBinding;
 use fstart_amdfw_format::{
     BiosSource, Flash, Profile,
-    anchor::{ANCHOR_SIZE, FlashAnchor},
+    anchor::FlashAnchor,
     directory::{FileHeader, bios},
     efs::{BiosDirectorySlot, PROBES, SIGNATURE},
 };
@@ -738,9 +738,14 @@ impl AmdAssembly {
             let count = if slots.is_ab() { 2 } else { 1 };
             let anchor = FlashAnchor::new(self.flash_size, window.offset, ffs.len() as u32)
                 .with_slots(count, slots.state_sectors().0, slot.size);
-            let site = find_unique(&stage, FlashAnchor::placeholder().as_bytes(), 8)
-                .ok_or("slots need a stage with a flash anchor")?;
-            stage[site..site + ANCHOR_SIZE].copy_from_slice(anchor.as_bytes());
+            crate::patch::patch_unique(
+                &mut stage,
+                FlashAnchor::placeholder().as_bytes(),
+                anchor.as_bytes(),
+                8,
+                "flash anchor",
+            )
+            .map_err(|e| format!("slots need a stage with a flash anchor: {e}"))?;
         }
         // The EFS, the BIOS directory and the reset image's flash offset
         // the PSP must find.
@@ -1064,36 +1069,11 @@ impl PspFiles {
 /// The stage with the FFS's locator and verification policy in the places
 /// of its placeholders.
 fn patch_stage(reset: &[u8], ffs: &[u8]) -> Result<Vec<u8>, String> {
-    use fstart_core::ffs::{
-        LOCATOR_SIZE, LocatorBlock,
-        trust::{TRUST_SIZE, TrustBlock},
-    };
     let mut stage = reset.to_vec();
     let anchor = fstart_ffs::FfsReader::new(ffs)
         .scan_for_anchor()
         .map_err(|e| format!("FFS anchor not found: {e:?}"))?;
-    let mut placeholder = [0; LOCATOR_SIZE];
-    LocatorBlock::placeholder().write_to(&mut placeholder);
-    let site = find_unique(&stage, &placeholder, 1).ok_or("no unique anchor site in the stage")?;
-    stage[site..site + LOCATOR_SIZE].copy_from_slice(&ffs[anchor..anchor + LOCATOR_SIZE]);
-
-    let mut trust_placeholder = [0; TRUST_SIZE];
-    TrustBlock::placeholder().write_to(&mut trust_placeholder);
-    let trust = (0..ffs.len().saturating_sub(TRUST_SIZE - 1))
-        .step_by(8)
-        .filter(|&o| ffs[o..o + TRUST_SIZE] != trust_placeholder)
-        .find_map(|o| TrustBlock::parse(&ffs[o..o + TRUST_SIZE]).filter(|b| b.key_count > 0))
-        .ok_or("no finalized trust block in the FFS")?;
-    let site =
-        find_unique(&stage, &trust_placeholder, 8).ok_or("no unique trust site in the stage")?;
-    trust.write_to(&mut stage[site..site + TRUST_SIZE]);
+    crate::patch::patch_locator(&mut stage, ffs, anchor)?;
+    crate::patch::patch_trust_from_ffs(&mut stage, ffs)?;
     Ok(stage)
-}
-
-fn find_unique(haystack: &[u8], needle: &[u8], step: usize) -> Option<usize> {
-    let mut sites = (0..haystack.len().saturating_sub(needle.len() - 1))
-        .step_by(step)
-        .filter(|&o| &haystack[o..o + needle.len()] == needle);
-    let first = sites.next()?;
-    sites.next().is_none().then_some(first)
 }

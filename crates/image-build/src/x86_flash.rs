@@ -1,12 +1,17 @@
-//! An x86 flash image mapped below 4 GiB, as QEMU's q35 maps its
-//! `-bios` image: the FFS at its offset in the flash and the linked
-//! stage's file-backed flash segments (bootblock, reset vector) at their
-//! load addresses, with the stage's anchor and trust copies patched from
-//! the FFS it carries.
+//! x86 flash image composition below 4 GiB:
+//! - monolithic x86 flash (QEMU Q35): ELF `PT_LOAD` segments + FFS + patched
+//!   `_fstart_anchor_early` and `TrustBlock`;
+//! - split prolog+body x86 flash (QEMU Q35): top-of-4-GiB prolog + FFS
+//!   (optionally with RO/A(/B) slots) + `_fstart_prolog_config`;
+//! - Intel legacy and descriptor-mode (IFD) flash: FFS + optional FSP
+//!   components + sealed top-aligned XIP bootblock + optional Intel FIT.
 use crate::build_plan::BuildPlan;
-use crate::plan::Span;
-use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
+use crate::plan::{FlashTransport, Span};
+use crate::summary::{FlashArea, Placement};
+use fstart_core::ffs::trust::TRUST_SIZE;
+use fstart_core::memory::FlashLayout;
 use fstart_core::prolog::{PROLOG_CONFIG_MAGIC, PROLOG_CONFIG_VERSION, PrologConfig};
+use fstart_ffs::builder::FinalizedExternalFile;
 use fstart_ffs::slot_state::{ERASED_BYTE, SECTOR_SIZE, SlotExtent, SlotLayout};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -323,6 +328,33 @@ pub struct X86PrologBodyFlash {
     pub slot_layout: Option<X86SlotLayout>,
 }
 
+/// Layout and composition mode of an x86 flash image.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum X86FlashKind {
+    /// Monolithic x86 stage overlaid at its ELF `PT_LOAD` addresses with
+    /// `_fstart_anchor_early` and `TrustBlock` patched from the FFS.
+    TopAligned {
+        /// Flash size; the flash ends at 4 GiB.
+        size: u64,
+        /// Where the FFS sits in the flash.
+        ffs_offset: u64,
+    },
+    /// Split prolog+body placement (load-and-jump or XIP-alias) with optional
+    /// RO/A(/B) slots.
+    PrologBody {
+        /// Flash size; the flash ends at 4 GiB.
+        size: u64,
+        /// Where the RO FFS sits in the flash.
+        ffs_offset: u64,
+        #[serde(flatten)]
+        config: X86PrologBodyFlash,
+    },
+    /// Intel legacy or descriptor-mode (IFD) flash: top-aligned XIP bootblock
+    /// sealed by the FFS builder, optional fixed-address FSP components, and
+    /// optional Intel FIT verification.
+    Intel(FlashTransport),
+}
+
 /// The x86 flash image operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct X86FlashAssembly {
@@ -330,16 +362,28 @@ pub struct X86FlashAssembly {
     pub ffs: String,
     /// The stage unit whose linked ELF supplies the flash segments.
     pub stage_unit: String,
-    /// Flash size; the flash ends at 4 GiB.
-    pub size: u64,
-    /// Where the FFS sits in the flash.
-    pub ffs_offset: u64,
-    /// Optional split prolog+body placement (load-and-jump or XIP-alias).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prolog_body: Option<X86PrologBodyFlash>,
+    pub kind: X86FlashKind,
 }
 
 impl X86FlashAssembly {
+    /// Split prolog+body configuration, if this is a prolog+body flash.
+    #[must_use]
+    pub fn prolog_body(&self) -> Option<&X86PrologBodyFlash> {
+        match &self.kind {
+            X86FlashKind::PrologBody { config, .. } => Some(config),
+            _ => None,
+        }
+    }
+
+    /// Physical flash layout, if this is an Intel legacy or IFD flash.
+    #[must_use]
+    pub fn intel_layout(&self) -> Option<&FlashTransport> {
+        match &self.kind {
+            X86FlashKind::Intel(transport) => Some(transport),
+            _ => None,
+        }
+    }
+
     pub fn validate(&self, plan: &BuildPlan) -> Result<(), String> {
         if !plan.platform.is_x86() {
             return Err("an x86 flash image needs an x86 plan".into());
@@ -350,58 +394,92 @@ impl X86FlashAssembly {
                 self.stage_unit
             ));
         }
-        if self.size == 0 || self.size > 1 << 32 || self.ffs_offset >= self.size {
-            return Err("x86 flash size or FFS offset out of range".into());
-        }
-        if let Some(cfg) = &self.prolog_body {
-            let flash_base = (1u64 << 32) - self.size;
-            let prolog_end = cfg.prolog.end()?;
-            let prolog_ram_end = cfg.prolog_ram.end()?;
-            let region_base = flash_base
-                .checked_add(self.ffs_offset)
-                .ok_or("x86 prolog+body FFS base overflow")?;
-            let region_end = region_base
-                .checked_add(cfg.region_size)
-                .ok_or("x86 prolog+body FFS window overflow")?;
-            if prolog_end != 1u64 << 32
-                || cfg.prolog.base < flash_base
-                || !cfg.prolog.base.is_multiple_of(4096)
-                || !self.ffs_offset.is_multiple_of(4096)
-                || cfg.region_size == 0
-                || !cfg.region_size.is_multiple_of(4096)
-                || region_end > cfg.prolog.base
-                || !cfg.prolog_ram.base.is_multiple_of(4096)
-                || !cfg.prolog_ram.size.is_multiple_of(4096)
-                || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_RAM_MIN_SIZE
-                || prolog_ram_end > 1u64 << 32
-                || cfg.prolog_ram.overlaps(cfg.prolog)
-            {
-                return Err("x86 prolog+body flash parameters out of range".into());
+        match &self.kind {
+            X86FlashKind::Intel(transport) => {
+                let _ = transport.decode()?;
+                Ok(())
             }
-            if let Some(slot_layout) = cfg.slot_layout {
-                let ro_off = u32::try_from(self.ffs_offset).map_err(|_| "RO offset exceeds u32")?;
-                slot_layout
-                    .to_slot_layout()
-                    .validate(ro_off)
-                    .map_err(|e| format!("x86 prolog+body slot layout invalid: {e:?}"))?;
+            X86FlashKind::TopAligned { size, ffs_offset } => {
+                if *size == 0 || *size > 1 << 32 || *ffs_offset >= *size {
+                    return Err("x86 flash size or FFS offset out of range".into());
+                }
+                Ok(())
+            }
+            X86FlashKind::PrologBody {
+                size,
+                ffs_offset,
+                config: cfg,
+            } => {
+                if *size == 0 || *size > 1 << 32 || *ffs_offset >= *size {
+                    return Err("x86 flash size or FFS offset out of range".into());
+                }
+                let flash_base = (1u64 << 32) - *size;
+                let prolog_end = cfg.prolog.end()?;
+                let prolog_ram_end = cfg.prolog_ram.end()?;
+                let region_base = flash_base
+                    .checked_add(*ffs_offset)
+                    .ok_or("x86 prolog+body FFS base overflow")?;
+                let region_end = region_base
+                    .checked_add(cfg.region_size)
+                    .ok_or("x86 prolog+body FFS window overflow")?;
+                if prolog_end != 1u64 << 32
+                    || cfg.prolog.base < flash_base
+                    || !cfg.prolog.base.is_multiple_of(4096)
+                    || !ffs_offset.is_multiple_of(4096)
+                    || cfg.region_size == 0
+                    || !cfg.region_size.is_multiple_of(4096)
+                    || region_end > cfg.prolog.base
+                    || !cfg.prolog_ram.base.is_multiple_of(4096)
+                    || !cfg.prolog_ram.size.is_multiple_of(4096)
+                    || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_RAM_MIN_SIZE
+                    || prolog_ram_end > 1u64 << 32
+                    || cfg.prolog_ram.overlaps(cfg.prolog)
+                {
+                    return Err("x86 prolog+body flash parameters out of range".into());
+                }
+                if let Some(slot_layout) = cfg.slot_layout {
+                    let ro_off = u32::try_from(*ffs_offset).map_err(|_| "RO offset exceeds u32")?;
+                    slot_layout
+                        .to_slot_layout()
+                        .validate(ro_off)
+                        .map_err(|e| format!("x86 prolog+body slot layout invalid: {e:?}"))?;
+                }
+                Ok(())
             }
         }
-        Ok(())
     }
 
-    /// The flash image of `ffs` and the linked `stage_elf`. Returns the
-    /// image and what was patched where.
+    /// The flash image of `ffs` and the linked `stage_elf` for QEMU Q35
+    /// (`TopAligned` or `PrologBody`). Returns the image and what was patched
+    /// where.
     pub fn compose(
         &self,
         ffs: &[u8],
         stage_elf: &[u8],
         stage_path: &Path,
     ) -> Result<(Vec<u8>, Vec<String>), String> {
-        if let Some(cfg) = &self.prolog_body {
-            return self.compose_prolog_body(cfg, ffs, stage_elf, stage_path);
-        }
-        let size = usize::try_from(self.size).map_err(|_| "x86 flash size exceeds memory")?;
-        let flash_base = (1u64 << 32) - self.size;
+        let (flash_size, ffs_off) = match &self.kind {
+            X86FlashKind::TopAligned { size, ffs_offset } => (*size, *ffs_offset),
+            X86FlashKind::PrologBody {
+                size,
+                ffs_offset,
+                config,
+            } => {
+                return self.compose_prolog_body(
+                    *size,
+                    *ffs_offset,
+                    config,
+                    ffs,
+                    stage_elf,
+                    stage_path,
+                );
+            }
+            X86FlashKind::Intel(_) => {
+                return Err("Intel flash images must be composed via compose_intel".into());
+            }
+        };
+        let size = usize::try_from(flash_size).map_err(|_| "x86 flash size exceeds memory")?;
+        let flash_base = (1u64 << 32) - flash_size;
         let mut flash = vec![0xffu8; size];
         let mut notes = Vec::new();
         overlay_elf_segments(stage_elf, stage_path, &mut flash, flash_base)?;
@@ -410,7 +488,7 @@ impl X86FlashAssembly {
             stage_path.display()
         ));
 
-        let ffs_offset = self.ffs_offset as usize;
+        let ffs_offset = ffs_off as usize;
         let ffs_end = ffs_offset
             .checked_add(ffs.len())
             .ok_or("FFS range overflows the x86 flash")?;
@@ -423,10 +501,10 @@ impl X86FlashAssembly {
         }
         flash[ffs_offset..ffs_end].copy_from_slice(ffs);
 
-        let ffs_anchor = ffs_anchor_offset(ffs)
+        let ffs_anchor = crate::patch::find_ffs_anchor_offset(ffs)
             .ok_or("failed to locate the patched FSTART anchor in the FFS image")?;
         let stage_anchor =
-            elf_symbol_flash_offset(stage_elf, "_fstart_anchor_early", flash_base, self.size)?
+            elf_symbol_flash_offset(stage_elf, "_fstart_anchor_early", flash_base, flash_size)?
                 .ok_or_else(|| {
                     format!(
                         "missing _fstart_anchor_early in {} while building the x86 flash",
@@ -446,7 +524,7 @@ impl X86FlashAssembly {
         ));
         // The trust search must see final bytes, and the patched site must
         // not overlap the FFS window it was just copied beside.
-        let trust = patch_stage_trust(&mut flash, ffs)?;
+        let trust = crate::patch::patch_trust_from_ffs(&mut flash, ffs)?;
         if trust < ffs_end && trust + TRUST_SIZE > ffs_offset {
             return Err(format!(
                 "stage trust at flash offset {trust:#x} overlaps the FFS window \
@@ -459,8 +537,164 @@ impl X86FlashAssembly {
         Ok((flash, notes))
     }
 
+    /// Compose an Intel legacy or descriptor-mode (IFD) flash image with a
+    /// sealed top-aligned XIP bootblock, optional FSP components, and optional
+    /// FIT verification.
+    pub(crate) fn compose_intel(
+        &self,
+        ffs: &[u8],
+        stage_elf: &[u8],
+        stage_elf_path: &Path,
+        sealed: &FinalizedExternalFile,
+        placed: &[&FinalizedExternalFile],
+        fit: Option<&crate::intel_fit::Resolved>,
+    ) -> Result<(Vec<u8>, Placement), String> {
+        let transport = self
+            .intel_layout()
+            .ok_or("Intel flash composition requires an Intel flash layout")?;
+        let (flash_win, bios_win) = transport.windows()?;
+        let flash_size = usize::try_from(flash_win.size).map_err(|_| "flash size exceeds usize")?;
+        let bios_size = usize::try_from(bios_win.size).map_err(|_| "BIOS size exceeds usize")?;
+        let bios_base = bios_win.base;
+        let (bios_offset, ifd_areas) = match transport.decode()? {
+            FlashLayout::IntelIfd(ifd) => {
+                let bios = ifd
+                    .bios_region()
+                    .ok_or("Intel IFD flash_layout requires a BIOS region")?;
+                let bios_end = bios
+                    .offset
+                    .checked_add(bios.size)
+                    .ok_or("Intel IFD BIOS region overflows u32")?;
+                if bios_end > ifd.size() {
+                    return Err(format!(
+                        "Intel IFD BIOS region [{:#x}..{:#x}) exceeds flash size {:#x}",
+                        bios.offset,
+                        bios_end,
+                        ifd.size()
+                    ));
+                }
+                let areas: Vec<FlashArea> = ifd
+                    .regions
+                    .as_slice()
+                    .iter()
+                    .filter(|region| region.size != 0)
+                    .map(|region| FlashArea::new(region.kind.as_str(), region.offset, region.size))
+                    .collect();
+                (bios.offset, Some(areas))
+            }
+            FlashLayout::X86Legacy(_) => (0, None),
+        };
+
+        if !placed.is_empty() && ifd_areas.is_none() {
+            return Err("files at fixed addresses need an Intel descriptor flash layout".into());
+        }
+        if ffs.len() > bios_size {
+            return Err(format!(
+                "FFS image ({} bytes) exceeds BIOS region ({bios_size} bytes)",
+                ffs.len()
+            ));
+        }
+
+        let mut image = vec![0xffu8; flash_size];
+        let bios_start = bios_offset as usize;
+        let bios_end = bios_start + bios_size;
+        image[bios_start..bios_start + ffs.len()].copy_from_slice(ffs);
+
+        // The FFS builder checked these against the FFS and each other.
+        for file in placed {
+            let start = bios_start + file.offset as usize;
+            let end = start
+                .checked_add(file.data.len())
+                .filter(|&end| end <= bios_end)
+                .ok_or_else(|| format!("'{}' lies outside the BIOS region", file.file))?;
+            image[start..end].copy_from_slice(&file.data);
+        }
+
+        let bios_cpu_end = bios_base + bios_size as u64;
+        let mut first_flash_load: Option<usize> = None;
+        for segment in crate::elf::load_segments(stage_elf, stage_elf_path)? {
+            if segment.filesz == 0 || segment.paddr < bios_base || segment.paddr >= bios_cpu_end {
+                continue;
+            }
+            let off = bios_start + (segment.paddr - bios_base) as usize;
+            let seg_size = segment.filesz as usize;
+            if off.checked_add(seg_size).is_none_or(|end| end > bios_end) {
+                return Err(format!(
+                    "bootblock segment paddr={:#x} size={seg_size:#x} outside BIOS region",
+                    segment.paddr
+                ));
+            }
+            first_flash_load = Some(first_flash_load.map_or(off, |first| first.min(off)));
+        }
+
+        let bootblock_data = &sealed.data;
+        if bootblock_data.len() > bios_size {
+            return Err(format!(
+                "bootblock flat binary is {} bytes, larger than BIOS region size {bios_size}",
+                bootblock_data.len()
+            ));
+        }
+        let xip_offset = bios_end - bootblock_data.len();
+        let ffs_end = bios_start + ffs.len();
+        if ffs_end > xip_offset {
+            return Err(format!(
+                "BIOS FFS image [{bios_start:#x}..{ffs_end:#x}) overlaps top-aligned bootblock at flash offset {xip_offset:#x}"
+            ));
+        }
+        if let Some(first_flash_load) = first_flash_load
+            && xip_offset != first_flash_load
+        {
+            return Err(format!(
+                "top-aligned bootblock offset {xip_offset:#x} does not match first ELF load offset {first_flash_load:#x}"
+            ));
+        }
+        image[xip_offset..xip_offset + bootblock_data.len()].copy_from_slice(bootblock_data);
+
+        let bios_slice = &image[bios_start..bios_end];
+        let start = sealed.offset as usize;
+        let end = start
+            .checked_add(sealed.data.len())
+            .ok_or("sealed reset range overflow")?;
+        if bios_slice.get(start..end) != Some(sealed.data.as_slice()) {
+            return Err("emitted reset bytes differ from sealed FFS file".into());
+        }
+        // Require a patched locator inside the sealed reset image so a
+        // missing placeholder cannot silently produce an unbootable ROM.
+        let has_locator = sealed
+            .data
+            .windows(fstart_core::ffs::LOCATOR_SIZE)
+            .enumerate()
+            .any(|(off, window)| {
+                fstart_core::ffs::LocatorBlock::parse(window).is_some_and(|loc| {
+                    loc.anchor_offset.get() as usize == start + off && loc.root_size.get() != 0
+                })
+            });
+        if !has_locator {
+            return Err("sealed reset image contains no patched FFS locator".into());
+        }
+        if let Some(fit) = fit {
+            fit.verify(bios_slice)?;
+        }
+
+        let areas = ifd_areas.unwrap_or_else(|| {
+            vec![
+                FlashArea::new("ffs", 0u64, ffs.len() as u64),
+                FlashArea::new("bootblock", xip_offset as u64, bootblock_data.len() as u64),
+            ]
+        });
+        Ok((
+            image,
+            Placement {
+                areas,
+                ffs_offset: u64::from(bios_offset),
+            },
+        ))
+    }
+
     fn compose_prolog_body(
         &self,
+        flash_size: u64,
+        ffs_off: u64,
         cfg: &X86PrologBodyFlash,
         ffs: &[u8],
         stage_elf: &[u8],
@@ -469,8 +703,8 @@ impl X86FlashAssembly {
         use fstart_core::ffs::{Compression, EntryContent, FileType};
         use fstart_ffs::FfsReader;
 
-        let size = usize::try_from(self.size).map_err(|_| "x86 flash size exceeds memory")?;
-        let flash_base = (1u64 << 32) - self.size;
+        let size = usize::try_from(flash_size).map_err(|_| "x86 flash size exceeds memory")?;
+        let flash_base = (1u64 << 32) - flash_size;
         let prolog_end = cfg.prolog.end()?;
         let mut flash = vec![0xffu8; size];
         let mut notes = Vec::new();
@@ -497,7 +731,7 @@ impl X86FlashAssembly {
 
         // 2. Check flash layout non-overlap and place the signed FFS image.
         let region_base = flash_base
-            .checked_add(self.ffs_offset)
+            .checked_add(ffs_off)
             .ok_or("FFS region base overflow")?;
         let region_end = region_base
             .checked_add(cfg.region_size)
@@ -514,7 +748,7 @@ impl X86FlashAssembly {
                 .map_or(SlotLayoutKind::Plain, X86SlotLayout::kind);
             return Err(format_unfitting_layout_error(
                 ffs.len() as u64,
-                self.size,
+                flash_size,
                 cfg.prolog.size,
                 cfg.slot_layout
                     .map_or(0, |layout| layout.to_slot_layout().state_sectors().0),
@@ -522,7 +756,7 @@ impl X86FlashAssembly {
                 cfg.region_size,
             ));
         }
-        let ffs_offset = self.ffs_offset as usize;
+        let ffs_offset = ffs_off as usize;
         let ffs_end = ffs_offset
             .checked_add(ffs.len())
             .ok_or("FFS range overflows the x86 flash")?;
@@ -534,7 +768,7 @@ impl X86FlashAssembly {
         flash[ffs_offset..ffs_end].copy_from_slice(ffs);
         if let Some(slot_layout) = cfg.slot_layout {
             let layout = slot_layout.to_slot_layout();
-            let ro_off_u32 = u32::try_from(self.ffs_offset).map_err(|_| "RO offset exceeds u32")?;
+            let ro_off_u32 = u32::try_from(ffs_off).map_err(|_| "RO offset exceeds u32")?;
             layout
                 .validate(ro_off_u32)
                 .map_err(|e| format!("x86 slot layout invalid: {e:?}"))?;
@@ -548,7 +782,7 @@ impl X86FlashAssembly {
                 if ffs.len() as u64 > u64::from(extent.size) {
                     return Err(format_unfitting_layout_error(
                         ffs.len() as u64,
-                        self.size,
+                        flash_size,
                         cfg.prolog.size,
                         layout.state_sectors().0,
                         slot_layout.kind(),
@@ -572,7 +806,7 @@ impl X86FlashAssembly {
 
         // 3. Locate and verify the body inside the FFS `stage` entry.
         let reader = FfsReader::new(ffs);
-        let ffs_anchor = ffs_anchor_offset(ffs)
+        let ffs_anchor = crate::patch::find_ffs_anchor_offset(ffs)
             .ok_or("failed to locate the patched FSTART anchor in the FFS image")?;
         let anchor = reader
             .read_anchor(ffs_anchor)
@@ -628,8 +862,7 @@ impl X86FlashAssembly {
                 self.stage_unit, cfg.region_size
             ));
         }
-        let body_flash_off = self
-            .ffs_offset
+        let body_flash_off = ffs_off
             .checked_add(entry_ffs_off)
             .ok_or("body flash offset overflow")?;
         let body_phys = region_base
@@ -675,17 +908,17 @@ impl X86FlashAssembly {
                 self.stage_unit,
             ));
         }
-        let mut trust_placeholder = [0u8; TRUST_SIZE];
-        TrustBlock::placeholder().write_to(&mut trust_placeholder);
         let stage_bytes = reader.read_segment_data(seg, ro, entry).map_err(|e| {
             format!(
                 "failed to read FFS stage '{}' bytes: {e:?}",
                 self.stage_unit
             )
         })?;
-        if (0..stage_bytes.len().saturating_sub(TRUST_SIZE - 1))
-            .step_by(8)
-            .any(|off| stage_bytes[off..off + TRUST_SIZE] == trust_placeholder)
+        let trust_placeholder = crate::patch::trust_placeholder();
+        if stage_bytes.len() >= TRUST_SIZE
+            && (0..=stage_bytes.len() - TRUST_SIZE)
+                .step_by(8)
+                .any(|off| stage_bytes[off..off + TRUST_SIZE] == trust_placeholder)
         {
             return Err(format!(
                 "unpatched trust placeholder found in FFS stage '{}'",
@@ -748,7 +981,7 @@ impl X86FlashAssembly {
             body_entry: U64::new(cfg.body_entry),
             tables_base: U64::new(cfg.prolog_ram.base),
             flash_base: U64::new(flash_base),
-            flash_size: U64::new(self.size),
+            flash_size: U64::new(flash_size),
             slot_count: U32::new(0),
             state_sector_0: U32::new(0),
             state_sector_1: U32::new(0),
@@ -786,25 +1019,6 @@ impl X86FlashAssembly {
         ));
         Ok((flash, notes))
     }
-}
-
-/// The offset of the FFS's own anchor: the `FSTART01` block whose total
-/// image size and anchor offset fields describe this image.
-fn ffs_anchor_offset(ffs: &[u8]) -> Option<usize> {
-    use fstart_core::ffs::{LOCATOR_MAGIC, LocatorBlock};
-    use zerocopy::FromBytes;
-
-    ffs.windows(LOCATOR_MAGIC.len())
-        .enumerate()
-        .find_map(|(offset, window)| {
-            if window != LOCATOR_MAGIC {
-                return None;
-            }
-            let (locator, _) = LocatorBlock::read_from_prefix(&ffs[offset..]).ok()?;
-            (locator.total_image_size.get() as usize == ffs.len()
-                && locator.anchor_offset.get() as usize == offset)
-                .then_some(offset)
-        })
 }
 
 fn elf_symbol_flash_offset(
@@ -884,34 +1098,6 @@ fn overlay_elf_segments_range(
         ));
     }
     Ok(())
-}
-
-/// Copy the finalized FFS trust policy over the stage's placeholder trust
-/// block. The ELF overlay carries linked placeholder bytes, but runtime
-/// reads its expected keys from linked code, so the ROM copy must carry
-/// the policy the image builder finalized. Returns the patched offset.
-fn patch_stage_trust(flash: &mut [u8], ffs: &[u8]) -> Result<usize, String> {
-    let mut placeholder = [0u8; TRUST_SIZE];
-    TrustBlock::placeholder().write_to(&mut placeholder);
-    let trust = (0..ffs.len().saturating_sub(TRUST_SIZE - 1))
-        .step_by(8)
-        .filter_map(|offset| {
-            let window = &ffs[offset..offset + TRUST_SIZE];
-            if window == placeholder {
-                return None;
-            }
-            TrustBlock::parse(window).filter(|block| block.key_count > 0)
-        })
-        .next()
-        .ok_or("no finalized trust block found in the FFS image")?;
-    let mut patched = [0u8; TRUST_SIZE];
-    trust.write_to(&mut patched);
-    let destination = (0..flash.len().saturating_sub(TRUST_SIZE - 1))
-        .step_by(8)
-        .find(|&offset| flash[offset..offset + TRUST_SIZE] == placeholder)
-        .ok_or("stage trust placeholder not found in the x86 flash")?;
-    flash[destination..destination + TRUST_SIZE].copy_from_slice(&patched);
-    Ok(destination)
 }
 
 /// Apply one boot-test slot corruption to a copy of a slot-layout flash image.

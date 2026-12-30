@@ -147,11 +147,15 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
         image: ctx.output_dir.to_path_buf(),
         notes: Vec::new(),
     };
+    let mut ffs_outputs: BTreeMap<String, crate::assemble::FfsOutput> = BTreeMap::new();
+    let flash_layout = plan
+        .flash_layout()
+        .map(crate::plan::FlashTransport::decode)
+        .transpose()?;
     for step in &plan.images {
         // validate() checked that a consumed step comes earlier.
-        let consumed = step
-            .operation
-            .consumes()
+        let consumed_name = step.operation.consumes();
+        let consumed = consumed_name
             .map(|name| {
                 outputs
                     .artifacts
@@ -160,6 +164,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     .ok_or_else(|| format!("image step {name} produced no artefact"))
             })
             .transpose()?;
+        let consumed_ffs = consumed_name.and_then(|name| ffs_outputs.get(name));
         let artifact = match &step.operation {
             ImageOperation::Ffs(image) => {
                 let smm_bytes = match &image.smm {
@@ -178,20 +183,32 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     None => None,
                 };
                 let root_at_start = plan.slot_layout().is_some()
-                    || plan.images.iter().any(|later| {
+                    || plan.images.iter().any(|step| {
                         matches!(
-                            &later.operation,
-                            ImageOperation::X86Flash(flash) if flash.prolog_body.is_some()
+                            &step.operation,
+                            ImageOperation::X86Flash(flash) if flash.prolog_body().is_some()
                         )
                     });
-                crate::assemble::FfsStep {
+                let ffs_out = crate::assemble::FfsStep {
                     ctx,
                     image,
+                    flash_layout: flash_layout.as_ref(),
                     smm_image: smm_bytes.as_deref(),
                     root_at_start,
                     capsule,
                 }
-                .assemble()?
+                .assemble()?;
+                let path = ffs_out.path.clone();
+                let has_flash_summary = plan.images.iter().any(|step| match &step.operation {
+                    ImageOperation::XipFlash(_) => true,
+                    ImageOperation::X86Flash(flash) => flash.intel_layout().is_some(),
+                    _ => false,
+                });
+                if !has_flash_summary {
+                    print_summary(ctx, &path, &ffs_out, &crate::summary::Placement::bare())?;
+                }
+                ffs_outputs.insert(step.name.clone(), ffs_out);
+                path
             }
             ImageOperation::AmdEfs(halves) => amd_efs(
                 ctx,
@@ -200,8 +217,15 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                 seed.take().as_ref(),
                 &mut outputs.notes,
             )?,
-            ImageOperation::X86Flash(operation) => {
-                x86_flash(ctx, operation, consumed.as_deref(), &mut outputs.notes)?
+            ImageOperation::X86Flash(operation) => x86_flash(
+                ctx,
+                operation,
+                consumed.as_deref(),
+                consumed_ffs,
+                &mut outputs.notes,
+            )?,
+            ImageOperation::XipFlash(operation) => {
+                xip_flash(ctx, operation, consumed_ffs, &mut outputs.notes)?
             }
             ImageOperation::AmpereFlash(operation) => {
                 ampere_flash(ctx, operation, &mut outputs.notes)?
@@ -265,29 +289,130 @@ fn validate_amd_smm_tseg(_image: &[u8], _tseg_size: u64, _max_cpus: u16) -> Resu
     Ok(())
 }
 
+fn print_summary(
+    ctx: &ImageContext<'_>,
+    out_path: &Path,
+    ffs: &crate::assemble::FfsOutput,
+    placement: &crate::summary::Placement,
+) -> Result<(), String> {
+    let file_size = ctx
+        .files
+        .len(out_path)
+        .map_err(|e| format!("failed to stat {}: {e}", out_path.display()))?;
+    let shown_path = out_path
+        .strip_prefix(ctx.workspace_root)
+        .unwrap_or(out_path);
+    eprint!(
+        "\n{}",
+        crate::summary::render(
+            &shown_path.display().to_string(),
+            file_size,
+            ffs.ffs_size,
+            &ffs.manifest,
+            placement,
+        )
+    );
+    Ok(())
+}
+
 /// Compose the consumed FFS artefact and the linked stage into an x86
-/// flash image, written next to the FFS as `<ffs>.rom`.
+/// flash image: `<board>-<mib>m.pflash` for Intel legacy/IFD layouts, or
+/// `<ffs>.rom` for QEMU Q35.
 fn x86_flash(
     ctx: &ImageContext<'_>,
     operation: &crate::x86_flash::X86FlashAssembly,
     ffs: Option<&Path>,
+    ffs_output: Option<&crate::assemble::FfsOutput>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
     let ffs_path = ffs_artifact(ffs, "x86 flash")?;
     let stage = stage(ctx.stages, &operation.stage_unit)?;
-    let (image, composed) = operation.compose(
-        &ctx.files.read(&ffs_path)?,
-        &ctx.files.read(&stage.path)?,
-        &stage.path,
-    )?;
+    let ffs_bytes = ctx.files.read(&ffs_path)?;
+    let stage_elf = ctx.files.read(&stage.path)?;
+    if operation.intel_layout().is_some() {
+        let ffs_out = ffs_output.ok_or("Intel flash step missing FFS output metadata")?;
+        let (initial, placed): (Vec<_>, Vec<_>) = ffs_out
+            .external_files
+            .iter()
+            .partition(|file| file.file == stage.name);
+        let [sealed] = initial.as_slice() else {
+            return Err(format!(
+                "Intel flash requires exactly one sealed external '{}' image (found {})",
+                stage.name,
+                initial.len()
+            ));
+        };
+        let (image, placement) = operation.compose_intel(
+            &ffs_bytes,
+            &stage_elf,
+            &stage.path,
+            sealed,
+            &placed,
+            ffs_out.fit.as_ref(),
+        )?;
+        let mib = image.len() / (1024 * 1024);
+        let out = ffs_path.with_file_name(format!("{}-{mib}m.pflash", ctx.board_name));
+        ctx.files.write(&out, &image)?;
+        print_summary(ctx, &out, ffs_out, &placement)?;
+        return Ok(out);
+    }
+    let (image, composed) = operation.compose(&ffs_bytes, &stage_elf, &stage.path)?;
     notes.extend(composed);
     let out = ffs_path.with_extension("rom");
     ctx.files.write(&out, &image)?;
+    let ffs_offset = match &operation.kind {
+        crate::x86_flash::X86FlashKind::TopAligned { ffs_offset, .. }
+        | crate::x86_flash::X86FlashKind::PrologBody { ffs_offset, .. } => *ffs_offset,
+        crate::x86_flash::X86FlashKind::Intel(_) => unreachable!(),
+    };
     notes.push(format!(
-        "x86 flash image: {} ({} MiB, FFS at {:#x})",
+        "x86 flash image: {} ({} MiB, FFS at {ffs_offset:#x})",
         out.display(),
         image.len() >> 20,
-        operation.ffs_offset
+    ));
+    Ok(out)
+}
+
+/// Compose a non-x86 XIP flash image (`<board>-<mib>m.pflash`) for ASPEED BMC
+/// or QEMU banked/pflash machines.
+fn xip_flash(
+    ctx: &ImageContext<'_>,
+    operation: &crate::xip_flash::XipFlashAssembly,
+    ffs_output: Option<&crate::assemble::FfsOutput>,
+    notes: &mut Vec<String>,
+) -> Result<PathBuf, String> {
+    let ffs_out = ffs_output.ok_or("XIP flash step names no FFS step")?;
+    let stage = stage(ctx.stages, &operation.stage_unit)?;
+    let ffs_bytes = ctx.files.read(&ffs_out.path)?;
+    let (image, placement) = operation.compose(
+        &ffs_bytes,
+        &ffs_out.trust_bytes,
+        ffs_out.anchor_offset,
+        || {
+            ctx.files
+                .read(&stage.path)
+                .map_err(|e| format!("failed to read bootblock ELF {}: {e}", stage.path.display()))
+        },
+        &stage.path,
+        || {
+            ctx.files.read(&stage.run_path).map_err(|e| {
+                format!(
+                    "failed to read RAM-linked bootblock binary {}: {e}",
+                    stage.run_path.display()
+                )
+            })
+        },
+    )?;
+    let mib = image.len() / (1024 * 1024);
+    let out = ffs_out
+        .path
+        .with_file_name(format!("{}-{mib}m.pflash", ctx.board_name));
+    ctx.files.write(&out, &image)?;
+    print_summary(ctx, &out, ffs_out, &placement)?;
+    notes.push(format!(
+        "XIP flash image: {} ({mib} MiB, FFS at {:#x})",
+        out.display(),
+        placement.ffs_offset
     ));
     Ok(out)
 }
