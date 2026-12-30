@@ -112,7 +112,7 @@ pub trait BootblockChipset: Chipset {
 }
 
 /// A chipset in the ramstage, in the order of the calls. An S3 resume makes
-/// the same calls but for [`Self::before_payload`].
+/// the same calls.
 pub trait RamstageChipset: Chipset {
     /// The started processors, as [`Self::finish_cpus`] takes them.
     type Cpus: AsRef<MpHandle>;
@@ -157,14 +157,13 @@ pub trait RamstageChipset: Chipset {
     ) -> Result<Option<FramebufferInfo>, ServiceError>;
     /// Lock the memory configuration: before the tables on a cold boot.
     fn lock_memory(&mut self) -> Result<(), ServiceError>;
-    /// Lock the rest, with everything set up.
-    fn lock(&mut self) -> Result<(), ServiceError>;
-    /// The last word before the payload.
+    /// Lock the rest and take the other processors out of the firmware
+    /// ([`park`]), in the order the chips want. The machine is the payload's or
+    /// the OS's after this.
     ///
     /// # Safety
-    /// [`Self::init_devices`] succeeded on this boot, and the other processors
-    /// are parked.
-    unsafe fn before_payload(&mut self) -> Result<(), ServiceError>;
+    /// [`Self::init_devices`] succeeded on this boot.
+    unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError>;
 }
 
 /// Which boot this is, of a chipset that resumes. A wake from S3 comes first:
@@ -178,6 +177,21 @@ pub(crate) fn boot_path(s3_wake: bool, kept_memory: impl FnOnce() -> bool) -> Bo
         BootPath::Normal
     }
 }
+
+/// Take the other processors out of the firmware. They poll its mailboxes until
+/// then, in memory the payload or the OS will use, so the system resets if one
+/// does not answer.
+pub(crate) fn park(chipset: &impl Chipset, mp: MpHandle) -> Parked {
+    if mp.park().is_err() {
+        fstart_log::error!("failed to quiesce APs for OS handoff; resetting");
+        fstart_log::flush();
+        chipset.reset();
+    }
+    Parked(())
+}
+
+/// The other processors are out of the firmware. Only [`park`] makes one.
+pub struct Parked(());
 
 /// The memory map as `northbridge` decodes it.
 pub(crate) fn detect_dram(

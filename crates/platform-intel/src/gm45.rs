@@ -430,7 +430,9 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
+        chipset::{
+            BootstrapWindows, Graphics, Parked, TrainingIdentity, boot_path, detect_dram, park,
+        },
         legacy_cpu::{CpuPowerPolicy, LegacyCpu},
         mp::{Cpus, Relocation},
     };
@@ -644,13 +646,9 @@ mod stage {
             Ok(())
         }
 
-        fn lock(&mut self) -> Result<(), ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
             self.ich.lock();
-            Ok(())
-        }
-
-        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
-            Ok(())
+            Ok(park(self, mp))
         }
     }
 

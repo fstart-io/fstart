@@ -79,7 +79,7 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, Graphics, TrainingIdentity, detect_dram},
+        chipset::{BootstrapWindows, Graphics, Parked, TrainingIdentity, detect_dram, park},
         fsp,
         mp::{Cpus, Relocation},
     };
@@ -292,16 +292,18 @@ mod stage {
             Ok(())
         }
 
-        fn lock(&mut self) -> Result<(), ServiceError> {
-            self.pch.finalize_init()
-        }
-
-        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
-            // SAFETY: the caller's contract; `init_devices` ran `post_dram_init`.
+        /// The processors lock their decoders and the FSP ends with the others
+        /// parked.
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
+            self.pch.finalize_init()?;
+            let parked = park(self, mp);
+            // SAFETY: the caller's contract; `init_devices` ran `post_dram_init`,
+            // and the others are parked.
             let left = unsafe { self.processors.leave_firmware(PAYLOAD_ACCESS) };
             fsp::finish("FSP-S before the payload", left, |reset| {
                 self.pch.fsp_reset(reset)
-            })
+            })?;
+            Ok(parked)
         }
     }
 

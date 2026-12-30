@@ -986,18 +986,9 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             if matches!(os, Os::Wake(_)) {
                 machine.chipset.lock_memory()?;
             }
-            machine.chipset.lock()
+            // SAFETY: the phases before this one initialized the devices.
+            unsafe { machine.chipset.finish(mp) }
         });
-        // The others poll firmware mailboxes until the machine is the OS's, which
-        // a payload and an S3 resume both hand over to.
-        if mp.park().is_err() {
-            fstart_log::error!(
-                "{}: failed to quiesce APs for OS handoff; resetting",
-                B::Platform::NAME
-            );
-            fstart_log::flush();
-            machine.reset_system();
-        }
         let (shown, tables) = match os {
             Os::Payload(shown, tables) => (shown, tables),
             Os::Wake(Some(vector)) => {
@@ -1013,11 +1004,6 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
                 machine.reset_system();
             }
         };
-        // SAFETY: the devices are initialized, and the others were parked above.
-        if let Err(error) = unsafe { machine.chipset.before_payload() } {
-            fstart_log::error!("{} ramstage: {:?}", B::Platform::NAME, error);
-            machine.fail("the last silicon init");
-        }
         fstart_timestamp::add(fstart_timestamp::id::LOAD_PAYLOAD);
         machine.hand_off(&shown, &tables)
     }
