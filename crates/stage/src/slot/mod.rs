@@ -17,6 +17,7 @@ use crate::root::{SliceBootMedia, read_boot_root_with_digest};
 pub mod prolog;
 #[cfg(feature = "ffs-signature")]
 pub mod ro;
+pub mod tries;
 
 /// Authenticated RW slot selected by RO (never [`Slot::Recovery`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -329,6 +329,6 @@ pub trait IntelBoardFacts {
 /// century/alarm bytes; the last two hold the checksum.
 pub const OPTION_WINDOW: fstart_options::cmos::Window = fstart_options::cmos::Window {
     first: 0x40,
-    last: 0x7f,
+    last: fstart_options::cmos::SLOT_TRIES - 1,
 };
 const _: () = assert!(OPTION_WINDOW.check());
