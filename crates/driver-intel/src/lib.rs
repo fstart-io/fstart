@@ -55,6 +55,8 @@ pub enum BootPath {
 /// ([`fstart_core::services::MemoryInit::Input`]): the SMBus its SPDs are
 /// on and its training cache.
 pub struct SpdTraining<'a> {
+    /// Which boot this is: whether DRAM kept its content.
+    pub boot_path: BootPath,
     pub smbus: &'a mut dyn fstart_core::services::SmBus,
     /// A training record to replay. The chipset validates it against the
     /// SPDs it reads first.

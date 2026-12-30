@@ -439,7 +439,6 @@ pub struct IntelI945 {
     config: &'static IntelI945Config,
     options: crate::igd::options::Options,
     detected_size: u64,
-    boot_path: crate::BootPath,
     low_dram_end: Option<u64>,
     display: super::igd::IgdDisplay,
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
@@ -1261,7 +1260,6 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
             config,
             options: Self::board_options(config),
             detected_size: 0,
-            boot_path: crate::BootPath::Normal,
             low_dram_end: None,
             display: super::igd::IgdDisplay::new(),
             memory_info: None,
@@ -1286,10 +1284,6 @@ impl IntelI945 {
 
     pub fn detect_warm_reset(&self) -> bool {
         self.mchbar().read16(mchbar::SSKPD) == 0xcafe
-    }
-
-    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
     }
 
     pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
@@ -1571,7 +1565,7 @@ impl fstart_core::services::MemoryInit for IntelI945 {
     type Output = Option<usize>;
 
     fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
-        let result = raminit::sdram_initialize(self, input.smbus);
+        let result = raminit::sdram_initialize(self, input.boot_path, input.smbus);
         if let Ok(size) = self.total_ram_bytes() {
             self.detected_size = size;
         }

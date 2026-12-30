@@ -135,7 +135,6 @@ mod stage {
         config: &'static SkylakeSunrisePointConfig,
         system_agent: nb::IntelSkylake,
         pch: sb::IntelSunrisePoint,
-        resume: bool,
     }
 
     impl SkylakeChipset {
@@ -144,7 +143,6 @@ mod stage {
                 config,
                 system_agent: nb::IntelSkylake::new_from_config(config.northbridge)?,
                 pch: sb::IntelSunrisePoint::new_from_config(config.southbridge)?,
-                resume: false,
             })
         }
     }
@@ -170,11 +168,11 @@ mod stage {
             })
         }
 
-        fn reset(&self, resume: bool) -> ! {
-            if resume {
+        fn reset(&self) -> ! {
+            if self.pch.is_resume() {
                 self.system_agent.prepare_resume_reset();
             }
-            sb::IntelSunrisePoint::reset_failed_resume()
+            Self::Southbridge::reset_failed_resume()
         }
     }
 
@@ -191,15 +189,17 @@ mod stage {
             self.pch.early_init()
         }
 
-        /// Nothing tells whether DRAM kept its content over a warm reset.
+        /// No warm reset gets here: the PCH turns it into a cold boot before the
+        /// console.
         fn boot_path(&mut self) -> BootPath {
-            let path = boot_path(self.pch.detect_s3_resume(), || false);
-            self.system_agent.set_boot_path(path);
-            self.pch.set_resume(path == BootPath::S3Resume);
-            path
+            boot_path(self.pch.detect_s3_resume(), || false)
         }
 
-        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
             Ok(())
         }
 
@@ -207,12 +207,19 @@ mod stage {
         /// PCH captured in its early init.
         unsafe fn train_memory(
             &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
             let pre_memory = (self.pch.pre_memory_context()).ok_or(ServiceError::NotInitialized)?;
             self.system_agent.set_pre_memory(pre_memory);
-            crate::train_from_spds(&mut self.system_agent, &mut self.pch, cached, capture)
+            crate::train_from_spds(
+                &mut self.system_agent,
+                &mut self.pch,
+                boot_path,
+                cached,
+                capture,
+            )
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
@@ -234,7 +241,6 @@ mod stage {
             resume: bool,
         ) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
-            this.resume = resume;
             this.pch.set_resume(resume);
             this.system_agent.pre_console_init()?;
             this.pch.pre_console_init()?;
@@ -273,10 +279,7 @@ mod stage {
                 fstart_driver_intel::southbridge::set_subsystem,
             );
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            if self.resume {
-                self.system_agent.set_boot_path(BootPath::S3Resume);
-            }
-            self.system_agent.init_post_memory()?;
+            self.system_agent.init_post_memory(self.pch.is_resume())?;
             self.system_agent.bind_scanout(pci);
             self.pch.post_pci_init(pci)?;
             let display_audio = self.system_agent.display_audio()?;
@@ -292,7 +295,7 @@ mod stage {
                 SkylakeCpuDriver::new(self.config.northbridge.cpu, fstart_stage::microcode_blob());
             crate::mp::Start {
                 max_cpus: self.config.max_cpus,
-                resume: self.resume,
+                resume: self.pch.is_resume(),
                 smm_image,
                 relocation: Relocation::AfterSetup,
             }
@@ -302,7 +305,7 @@ mod stage {
         /// The system agent locks its memory map before the display is set up.
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             self.system_agent.lock()?;
-            if self.resume {
+            if self.pch.is_resume() {
                 self.system_agent.restore_opregion(opregion);
             }
             Ok(())

@@ -156,7 +156,6 @@ impl Default for IntelSandybridgeConfig {
 
 pub struct IntelSandybridge {
     config: &'static IntelSandybridgeConfig,
-    boot_path: BootPath,
     /// DRAM was trained in this power cycle (SSKPD_HI marker).
     dram_ready: bool,
     options: crate::igd::options::Options,
@@ -677,10 +676,10 @@ impl IntelSandybridge {
     /// coreboot `init_dram_ddr3` with the platform's training cache.
     fn raminit(
         &mut self,
+        s3: bool,
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
     ) -> Result<Option<raminit::TrainingRecord>, ServiceError> {
-        let s3 = self.boot_path == BootPath::S3Resume;
         let cpuid = self.cpuid();
         let spds = raminit::read_spds(smbus, &self.config.spd_addresses)?;
         let crcs = raminit::spd_crcs(&spds);
@@ -857,7 +856,6 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         }
         Ok(Self {
             config,
-            boot_path: BootPath::Normal,
             dram_ready: false,
             options: Self::board_options(config),
             low_dram_end: None,
@@ -880,7 +878,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
 impl IntelSandybridge {
     /// Bring up the DMI link before DRAM training, after the PCH prepared its
     /// side (coreboot trains DMI from inside raminit, before the controller).
-    pub fn train_dmi(&mut self) -> Result<(), ServiceError> {
+    pub fn train_dmi(&mut self, boot_path: BootPath) -> Result<(), ServiceError> {
         if self.dram_ready {
             fstart_log::info!("sandybridge: keeping initialized DMI/ME links after CPU reset");
             return Ok(());
@@ -896,7 +894,7 @@ impl IntelSandybridge {
         let lpc = ecam::EcamDevice::new(0, 0x1f, 0);
         if lpc.read16(0xa2) & 0xa0 == 0x20
             && mch.sskpd.get() != 0
-            && self.boot_path != BootPath::S3Resume
+            && boot_path != BootPath::S3Resume
         {
             mch.sskpd.set(0);
             self.reset();
@@ -986,10 +984,6 @@ impl IntelSandybridge {
     pub fn ramstage_early_init(&mut self) {
         self.enable_ecam();
         self.dram_ready = self.raminit_done() && self.memory_map().is_ok();
-    }
-
-    pub fn set_boot_path(&mut self, boot_path: BootPath) {
-        self.boot_path = boot_path;
     }
 
     pub fn mark_memory_trained(&mut self) {
@@ -1102,13 +1096,14 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
         }: crate::SpdTraining<'_>,
     ) -> Result<Option<usize>, ServiceError> {
         use zerocopy::IntoBytes;
-        if self.dram_ready && self.boot_path == BootPath::WarmReset {
+        if self.dram_ready && boot_path == BootPath::WarmReset {
             self.memory_map()?;
             fstart_log::info!(
                 "sandybridge: kept the initialized memory controller after CPU reset"
@@ -1116,13 +1111,14 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
             return Ok(None);
         }
         self.dram_ready = false;
-        let record = self.raminit(smbus, cached)?;
+        let resume = boot_path == BootPath::S3Resume;
+        let record = self.raminit(resume, smbus, cached)?;
         self.memory_map()?;
         self.dram_ready = true;
         let Some(record) = record else {
             return Ok(None);
         };
-        if capture.is_empty() || self.boot_path == BootPath::S3Resume {
+        if capture.is_empty() || resume {
             return Ok(None);
         }
         let bytes = record.as_bytes();

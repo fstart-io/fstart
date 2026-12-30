@@ -143,7 +143,7 @@ mod stage {
             None
         }
 
-        fn reset(&self, _resume: bool) -> ! {
+        fn reset(&self) -> ! {
             fstart_arch::x86::boot::system_reset(true)
         }
     }
@@ -164,12 +164,17 @@ mod stage {
             BootPath::Normal
         }
 
-        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
             self.pch.pre_raminit_init()
         }
 
         unsafe fn train_memory(
             &mut self,
+            _boot_path: BootPath,
             _cached: Option<&[u8]>,
             _capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {

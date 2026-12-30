@@ -467,7 +467,6 @@ pub struct IntelGm965 {
     config: &'static IntelGm965Config,
     options: crate::igd::options::Options,
     detected_size: u64,
-    boot_path: crate::BootPath,
     s3_enabled: bool,
     /// Selected before DRAM allocation; the IGD stays visible for clock setup.
     peg_display: bool,
@@ -1319,7 +1318,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
             config,
             options: Self::board_options(config),
             detected_size: 0,
-            boot_path: crate::BootPath::Normal,
             s3_enabled: false,
             peg_display: false,
             low_dram_end: None,
@@ -1361,10 +1359,6 @@ impl IntelGm965 {
         // In particular, never re-probe PEG or re-enable a no-stolen-memory IGD.
         self.peg_display = self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0;
         self.hide_unused_igd();
-    }
-
-    pub fn set_boot_path(&mut self, boot: crate::BootPath) {
-        self.boot_path = boot;
     }
 
     pub fn set_s3_enabled(&mut self, enabled: bool) {
@@ -1589,6 +1583,7 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
@@ -1596,15 +1591,9 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
     ) -> Result<Option<usize>, ServiceError> {
         let mut info = raminit::probe_dimms(&mut *smbus, &self.config.spd_addresses, cached)?;
         self.detected_size = info.total_bytes();
-        raminit::initialize(
-            &mut info,
-            &self.mchbar(),
-            self.igd_ggc(),
-            self.boot_path,
-            cached,
-        )?;
+        raminit::initialize(&mut info, &self.mchbar(), self.igd_ggc(), boot_path, cached)?;
         self.memory_info = Some(info.memory_info(&self.config.spd_addresses));
-        if self.boot_path == crate::BootPath::S3Resume {
+        if boot_path == crate::BootPath::S3Resume {
             return Ok(None);
         }
         self.memory_test()?;

@@ -500,16 +500,25 @@ impl IntelIbexPeak {
         self.early_thermal_init();
     }
 
-    pub fn detect_s3_resume(&self) -> bool {
-        self.detect_s3()
-    }
-
     pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
 
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.detect_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
     pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
     pub fn training_identity(&self) -> Option<[u8; 5]> {

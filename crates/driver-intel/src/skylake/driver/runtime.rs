@@ -103,14 +103,14 @@ impl IntelSkylake {
         .map_err(|_| ServiceError::HardwareError)
     }
 
-    fn program_post_memory(&self) -> Result<(), Error> {
+    fn program_post_memory(&self, resume: bool) -> Result<(), Error> {
         let (resources, dmi) = self.live_resources().map_err(Error::Service)?;
         let map = self
             .programmed_map()
             .ok_or(Error::Service(ServiceError::NotInitialized))?;
         let cpu = Cpu::from_signature(fstart_arch::x86::cpuid(1).0)
             .map_err(|_| Error::Service(ServiceError::NotSupported))?;
-        let mode = if self.boot_path == crate::BootPath::S3Resume {
+        let mode = if resume {
             MemoryBootMode::S3
         } else {
             MemoryBootMode::Cold
@@ -337,12 +337,12 @@ impl IntelSkylake {
         result
     }
 
-    pub fn init_post_memory(&mut self) -> Result<(), ServiceError> {
+    pub fn init_post_memory(&mut self, resume: bool) -> Result<(), ServiceError> {
         if self.state != State::Observed || self.sa_phase != SaPhase::Devices {
             return Err(ServiceError::NotSupported);
         }
         self.sa_phase = SaPhase::Running;
-        match self.program_post_memory() {
+        match self.program_post_memory(resume) {
             Ok(()) => {
                 self.sa_phase = SaPhase::PostMemory;
                 Ok(())
@@ -399,10 +399,6 @@ impl IntelSkylake {
 
     pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
-    }
-
-    pub fn set_boot_path(&mut self, path: crate::BootPath) {
-        self.boot_path = path;
     }
 
     pub fn prepare_resume_reset(&self) {

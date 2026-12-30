@@ -256,7 +256,7 @@ impl BaytrailSouth {
         }))
     }
 
-    pub fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         let ps = PowerState::read();
         fstart_log::debug!(
             "baytrail: pm1_sts {:#06x} pm1_en {:#06x} pm1_cnt {:#010x}",
@@ -289,8 +289,21 @@ impl BaytrailSouth {
         self.s3_enabled = enabled;
     }
 
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
     pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
     pub fn enable_devices(&mut self) {
@@ -353,6 +366,7 @@ impl BaytrailSouth {
         regs.etr.modify(pmc::ETR::CF9LOCK::SET);
     }
 
+    /// Reset the system, with the PMC decoded.
     pub fn system_reset(&self) -> ! {
         pmc::regs()
             .etr

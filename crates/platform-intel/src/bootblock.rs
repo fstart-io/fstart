@@ -163,7 +163,7 @@ fn fail<B: IntelBoard>(chipset: &ChipsetOf<B>, path: BootPath, what: &str) -> ! 
             "{}: invalid retained boot state; resetting cleanly",
             B::Platform::NAME
         );
-        chipset.reset(true);
+        chipset.reset();
     }
     fstart_arch::x86::boot::halt()
 }
@@ -258,7 +258,7 @@ impl<B: IntelBoard> Bootblock<B, Console> {
         fstart_timestamp::add(fstart_timestamp::id::INITRAM_START);
         let prepared = machine
             .bootstrap_windows()
-            .and_then(|windows| machine.chipset.prepare_memory(windows));
+            .and_then(|windows| machine.chipset.prepare_memory(machine.boot_path, windows));
         machine.check("memory preparation", prepared);
         fstart_log::info!("{}: initializing DRAM", B::Platform::NAME);
         let trained = machine.dram_init();
@@ -303,6 +303,7 @@ impl<B: IntelBoard> Machine<B> {
         // SAFETY: the one bootblock memory init on the BSP's CAR and stack.
         let length = unsafe {
             self.chipset.train_memory(
+                self.boot_path,
                 cached.as_ref().map(|record| record.payload()),
                 &mut *capture,
             )
@@ -324,7 +325,7 @@ impl<B: IntelBoard> Machine<B> {
             return Err(ServiceError::NotSupported);
         }
         // SAFETY: the one bootblock memory init on the BSP's CAR and stack.
-        unsafe { self.chipset.train_memory(None, &mut []) }.map(drop)
+        unsafe { self.chipset.train_memory(self.boot_path, None, &mut []) }.map(drop)
     }
 }
 

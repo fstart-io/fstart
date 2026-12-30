@@ -330,7 +330,6 @@ mod stage {
         config: &'static Gm965Ich8Platform,
         gmch: IntelGm965,
         ich: IntelIch8,
-        resume: bool,
         _cpu: PhantomData<C>,
     }
 
@@ -340,7 +339,6 @@ mod stage {
                 config,
                 gmch: IntelGm965::new_from_config(&config.northbridge)?,
                 ich: IntelIch8::new_from_config(&config.southbridge)?,
-                resume: false,
                 _cpu: PhantomData,
             })
         }
@@ -369,11 +367,11 @@ mod stage {
             })
         }
 
-        fn reset(&self, resume: bool) -> ! {
-            if resume {
+        fn reset(&self) -> ! {
+            if self.ich.is_resume() {
                 self.gmch.prepare_resume_reset();
             }
-            fstart_arch::x86::boot::system_reset(true)
+            Self::Southbridge::reset_failed_resume()
         }
     }
 
@@ -393,22 +391,24 @@ mod stage {
 
         /// Nothing tells whether DRAM kept its content over a warm reset.
         fn boot_path(&mut self) -> BootPath {
-            let path = boot_path(self.ich.detect_s3_resume(), || false);
-            self.gmch.set_boot_path(path);
-            self.ich.set_resume(path == BootPath::S3Resume);
-            path
+            boot_path(self.ich.detect_s3_resume(), || false)
         }
 
-        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
             Ok(())
         }
 
         unsafe fn train_memory(
             &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
-            crate::train_from_spds(&mut self.gmch, &mut self.ich, cached, capture)
+            crate::train_from_spds(&mut self.gmch, &mut self.ich, boot_path, cached, capture)
         }
 
         /// The two ends of DMI wait for each other.
@@ -432,7 +432,6 @@ mod stage {
     impl<C: LegacyCpu> RamstageChipset for Gm965Chipset<C> {
         fn open(config: &'static Gm965Ich8Platform, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
-            this.resume = resume;
             this.ich.set_resume(resume);
             this.gmch.pre_console_init()?;
             this.ich.pre_console_init();
@@ -478,7 +477,7 @@ mod stage {
             );
             crate::mp::Start {
                 max_cpus: self.config.max_cpus,
-                resume: self.resume,
+                resume: self.ich.is_resume(),
                 smm_image,
                 relocation: Relocation::AfterSetup,
             }
@@ -486,7 +485,7 @@ mod stage {
         }
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.resume {
+            if self.ich.is_resume() {
                 self.gmch.restore_opregion(opregion);
             } else {
                 self.gmch.init_graphics();

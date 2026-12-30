@@ -135,7 +135,7 @@ impl<B: IntelBoard> Machine<B> {
     }
 
     fn reset_system(&self) -> ! {
-        self.chipset.reset(self.resume)
+        self.chipset.reset()
     }
 
     /// Something an S3 resume needs was not retained: the OS must not be

@@ -60,7 +60,6 @@ pub struct BaytrailNorth {
     config: &'static NorthConfig,
     spd: Option<&'static [u8]>,
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
-    boot_path: BootPath,
     /// BMBOUND and BMBOUND_HI latched before the bus scan (0 until then):
     /// the B-unit stops answering host reads during device init.
     tolm: u32,
@@ -228,7 +227,6 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
             config,
             spd: None,
             memory_info: None,
-            boot_path: BootPath::Normal,
             tolm: 0,
             high_end: 0,
         })
@@ -263,10 +261,6 @@ impl BaytrailNorth {
             warm
         );
         warm
-    }
-
-    pub fn set_boot_path(&mut self, boot_path: BootPath) {
-        self.boot_path = boot_path;
     }
 
     pub fn training_identity(&self) -> Option<[u8; 32]> {
@@ -361,7 +355,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
         let mut buffer = [0u8; 256];
         let spd = self.spd_bytes(input.smbus, &mut buffer)?;
         let txe_mb = txe::uma_size_mb(self.config.txe);
-        if self.boot_path == BootPath::WarmReset
+        if input.boot_path == BootPath::WarmReset
             && iosf
                 .reg(raminit::dunit::DCO_REG)
                 .is_set(raminit::dunit::DCO::IC)
@@ -406,7 +400,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
             fstart_log::info!("baytrail: kept the initialized memory controller after CPU reset");
             return Ok(None);
         }
-        if self.boot_path == BootPath::S3Resume {
+        if input.boot_path == BootPath::S3Resume {
             let Some(cached) = input.cached else {
                 fstart_log::error!("baytrail: S3 resume without training cache");
                 return Err(ServiceError::NotInitialized);
@@ -418,7 +412,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
             return Ok(None);
         }
         let replayed = match input.cached {
-            Some(cached) if self.boot_path == BootPath::WarmReset => {
+            Some(cached) if input.boot_path == BootPath::WarmReset => {
                 raminit::sdram_resume(&iosf, spd, Self::igd_stolen(), txe_mb, cached)
                     .inspect_err(|error| {
                         fstart_log::warn!(

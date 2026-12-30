@@ -865,8 +865,21 @@ impl IntelBd82x6x {
         self.s3_enabled = enabled;
     }
 
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
     pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
     pub fn training_identity(&self) -> Option<[u8; 5]> {

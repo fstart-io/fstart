@@ -42,7 +42,7 @@ pub trait Chipset: Sized + 'static {
     /// policy, and the southbridge. `None` without a training cache.
     fn training_identity(&self) -> Option<TrainingIdentity>;
     /// Reset the system. An S3 resume gives up its retained memory.
-    fn reset(&self, resume: bool) -> !;
+    fn reset(&self) -> !;
 }
 
 /// The hardware a cached training was made on, as [`crate::memory_cache`]
@@ -67,7 +67,11 @@ pub trait BootblockChipset: Chipset {
     /// Which boot this is. Asked once, since reading it can clear it.
     fn boot_path(&mut self) -> BootPath;
     /// What comes before the training cache is read.
-    fn prepare_memory(&mut self, windows: BootstrapWindows) -> Result<(), ServiceError>;
+    fn prepare_memory(
+        &mut self,
+        boot_path: BootPath,
+        windows: BootstrapWindows,
+    ) -> Result<(), ServiceError>;
     /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
     ///
     /// # Safety
@@ -75,6 +79,7 @@ pub trait BootblockChipset: Chipset {
     /// cache-as-RAM and linked stack.
     unsafe fn train_memory(
         &mut self,
+        boot_path: BootPath,
         cached: Option<&[u8]>,
         capture: &mut [u8],
     ) -> Result<Option<usize>, ServiceError>;

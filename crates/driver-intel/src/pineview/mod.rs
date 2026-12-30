@@ -155,7 +155,6 @@ pub struct IntelPineview {
     config: &'static IntelPineviewConfig,
     options: crate::igd::options::Options,
     detected_size: u64,
-    boot_path: crate::BootPath,
     display: super::igd::IgdDisplay,
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
@@ -528,7 +527,6 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
             config,
             options: Self::board_options(config),
             detected_size: 0,
-            boot_path: crate::BootPath::Normal,
             display: super::igd::IgdDisplay::new(),
             memory_info: None,
         })
@@ -545,10 +543,6 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
 }
 
 impl IntelPineview {
-    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
-    }
-
     pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
@@ -739,6 +733,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
@@ -747,7 +742,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
         let initialized = raminit::sdram_initialize(
             &self.mchbar(),
             smbus,
-            self.boot_path,
+            boot_path,
             self.platform_type(),
             &self.config.spd_addresses,
             cached,
@@ -755,7 +750,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
         )?;
         self.detected_size = initialized.total_bytes;
         self.memory_info = Some(initialized.memory_info);
-        if self.boot_path != crate::BootPath::S3Resume {
+        if boot_path != crate::BootPath::S3Resume {
             fstart_timestamp::add(fstart_timestamp::id::RAMINIT_MEMORY_TEST);
             self.memory_test()?;
         }

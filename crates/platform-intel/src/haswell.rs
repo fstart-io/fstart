@@ -169,7 +169,6 @@ mod stage {
         config: &'static Config<LP>,
         system_agent: Haswell,
         pch: LynxPoint,
-        resume: bool,
     }
 
     impl<const LP: bool> HaswellChipset<LP> {
@@ -183,7 +182,6 @@ mod stage {
                 config,
                 system_agent,
                 pch,
-                resume: false,
             })
         }
     }
@@ -209,8 +207,8 @@ mod stage {
             })
         }
 
-        fn reset(&self, resume: bool) -> ! {
-            if resume {
+        fn reset(&self) -> ! {
+            if self.pch.is_resume() {
                 self.system_agent.prepare_resume_reset();
             }
             self.pch.system_reset()
@@ -232,29 +230,37 @@ mod stage {
         }
 
         fn boot_path(&mut self) -> BootPath {
-            let path = boot_path(self.pch.detect_s3_resume(), || {
+            boot_path(self.pch.detect_s3_resume(), || {
                 self.system_agent.detect_warm_reset()
-            });
-            self.system_agent.set_boot_path(path);
-            self.pch.set_resume(path == BootPath::S3Resume);
-            path
+            })
         }
 
         /// The system agent samples whether the CPU was replaced and DRAM kept
         /// its power, before the PCH starts its own setup.
-        fn prepare_memory(&mut self, windows: BootstrapWindows) -> Result<(), ServiceError> {
+        fn prepare_memory(
+            &mut self,
+            boot_path: BootPath,
+            windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
             self.system_agent
                 .set_bootstrap_windows(windows.postcar, windows.ramstage);
-            self.system_agent.prepare_training()?;
+            self.system_agent.prepare_training(boot_path)?;
             self.pch.early_pch_init()
         }
 
         unsafe fn train_memory(
             &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
-            crate::train_from_spds(&mut self.system_agent, &mut self.pch, cached, capture)
+            crate::train_from_spds(
+                &mut self.system_agent,
+                &mut self.pch,
+                boot_path,
+                cached,
+                capture,
+            )
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
@@ -273,7 +279,6 @@ mod stage {
     impl<const LP: bool> RamstageChipset for HaswellChipset<LP> {
         fn open(config: &'static Config<LP>, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
-            this.resume = resume;
             this.pch.set_resume(resume);
             this.system_agent.pre_console_init()?;
             this.pch.pre_console_init()?;
@@ -295,7 +300,7 @@ mod stage {
         ) -> Result<(), ServiceError> {
             detect_dram(HaswellLynxPoint::<LP>::NAME, &self.system_agent, e820)?;
             let cold = crate::acpi_bars::cold_snapshot(store);
-            if self.resume && !self.pch.matches_acpi_population(cold) {
+            if self.pch.is_resume() && !self.pch.matches_acpi_population(cold) {
                 return Err(ServiceError::HardwareError);
             }
             self.system_agent.hide_unused();
@@ -327,8 +332,8 @@ mod stage {
             // A suspended OS keeps the cold DSDT. Never hide Serial IO at a
             // different address; failure takes the cold reset path on S3.
             let retained = match self.pch.acpi_bar_snapshot() {
-                Ok(bars) => crate::acpi_bars::retain(store, &bars, self.resume)?,
-                Err(e) if self.resume => return Err(e),
+                Ok(bars) => crate::acpi_bars::retain(store, &bars, self.pch.is_resume())?,
+                Err(e) if self.pch.is_resume() => return Err(e),
                 Err(e) => {
                     fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
                     false
@@ -352,7 +357,7 @@ mod stage {
             };
             crate::mp::Start {
                 max_cpus: self.config.max_cpus,
-                resume: self.resume,
+                resume: self.pch.is_resume(),
                 smm_image,
                 // Microcode loads a second time after the relocation, before
                 // the model setup.
@@ -364,7 +369,7 @@ mod stage {
         }
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.resume {
+            if self.pch.is_resume() {
                 self.system_agent.resume_graphics(opregion)
             } else {
                 self.system_agent.init_graphics()

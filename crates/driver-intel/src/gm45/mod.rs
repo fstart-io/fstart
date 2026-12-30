@@ -128,7 +128,6 @@ pub struct IntelGm45 {
     low_dram_end: Option<u64>,
     bootstrap_windows: Option<[(u32, u32); 2]>,
     dram: DramState,
-    boot_path: crate::BootPath,
     igd_bars: Option<crate::igd::IgdBars>,
     panel_pwm_hz: Option<NonZeroU16>,
     display: crate::igd::IgdDisplay,
@@ -431,7 +430,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             low_dram_end: None,
             bootstrap_windows: None,
             dram: DramState::Unavailable,
-            boot_path: crate::BootPath::Normal,
             igd_bars: None,
             panel_pwm_hz: None,
             display: crate::igd::IgdDisplay::new(),
@@ -556,10 +554,6 @@ impl IntelGm45 {
         Ok(())
     }
 
-    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
-    }
-
     pub fn set_bootstrap_windows(
         &mut self,
         postcar: core::ops::Range<u64>,
@@ -590,11 +584,11 @@ impl IntelGm45 {
     /// replays it, cold boots always train like coreboot.
     fn raminit(
         &mut self,
+        resume: bool,
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
     ) -> Result<raminit::TrainingRecord, ServiceError> {
         self.dram = DramState::Unavailable;
-        let resume = self.boot_path == crate::BootPath::S3Resume;
         if self.bootstrap_windows.is_none() {
             return Err(ServiceError::NotInitialized);
         }
@@ -688,14 +682,16 @@ impl fstart_core::services::MemoryInit for IntelGm45 {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
         }: crate::SpdTraining<'_>,
     ) -> Result<Option<usize>, ServiceError> {
         use zerocopy::IntoBytes;
-        let record = self.raminit(smbus, cached)?;
-        if self.boot_path == crate::BootPath::S3Resume || capture.is_empty() {
+        let resume = boot_path == crate::BootPath::S3Resume;
+        let record = self.raminit(resume, smbus, cached)?;
+        if resume || capture.is_empty() {
             return Ok(None);
         }
         let bytes = record.as_bytes();
@@ -1003,7 +999,6 @@ mod tests {
             driver.detect_memory(&mut entries),
             Err(ServiceError::NotInitialized)
         ));
-        assert_eq!(driver.boot_path, crate::BootPath::Normal);
         struct NoBus;
         impl SmBus for NoBus {
             fn read_byte(&mut self, _: u8, _: u8) -> Result<u8, ServiceError> {
@@ -1017,6 +1012,7 @@ mod tests {
             fstart_core::services::MemoryInit::bring_up(
                 &mut driver,
                 crate::SpdTraining {
+                    boot_path: crate::BootPath::Normal,
                     smbus: &mut NoBus,
                     cached: None,
                     capture: &mut [],
@@ -1042,8 +1038,6 @@ mod tests {
                 .set_bootstrap_windows(16 << 20..17 << 20, 64 << 20..80 << 20)
                 .is_ok()
         );
-        driver.set_boot_path(crate::BootPath::S3Resume);
-        assert_eq!(driver.boot_path, crate::BootPath::S3Resume);
         assert!(!driver.dram.is_ready());
         assert_eq!(driver.graphics_policy(), Gm45GraphicsPolicy::Integrated);
         driver.set_graphics_policy(Gm45GraphicsPolicy::Discrete);

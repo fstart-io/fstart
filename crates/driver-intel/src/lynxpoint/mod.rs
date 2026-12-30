@@ -693,7 +693,7 @@ impl LynxPoint {
         self.bus = I801SmBus::enable_on_i801(dev::SMBUS, 0x400);
     }
 
-    pub fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         ich::detect_s3_resume(&self.pm())
     }
 
@@ -701,8 +701,21 @@ impl LynxPoint {
         self.s3 = v;
     }
 
-    pub fn set_resume(&mut self, v: bool) {
-        self.resume = v;
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
+    pub fn set_resume(&mut self, resume: bool) {
+        self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
     /// A debug console runs on bus-0 `devfn` at MMIO `bar`: USB initialization

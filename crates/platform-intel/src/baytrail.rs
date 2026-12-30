@@ -270,7 +270,6 @@ mod stage {
         config: &'static BaytrailPlatform,
         north: BaytrailNorth,
         south: BaytrailSouth,
-        resume: bool,
     }
 
     impl BaytrailChipset {
@@ -279,7 +278,6 @@ mod stage {
                 config,
                 north: BaytrailNorth::new_from_config(&config.north)?,
                 south: BaytrailSouth::new_from_config(&config.south)?,
-                resume: false,
             })
         }
     }
@@ -305,7 +303,7 @@ mod stage {
             })
         }
 
-        fn reset(&self, _resume: bool) -> ! {
+        fn reset(&self) -> ! {
             self.south.system_reset()
         }
     }
@@ -324,24 +322,26 @@ mod stage {
         }
 
         fn boot_path(&mut self) -> BootPath {
-            let path = boot_path(self.south.detect_s3_resume(), || {
+            boot_path(self.south.detect_s3_resume(), || {
                 self.north.detect_warm_reset()
-            });
-            self.north.set_boot_path(path);
-            self.south.set_resume(path == BootPath::S3Resume);
-            path
+            })
         }
 
-        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
             Ok(())
         }
 
         unsafe fn train_memory(
             &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
-            crate::train_from_spds(&mut self.north, &mut self.south, cached, capture)
+            crate::train_from_spds(&mut self.north, &mut self.south, boot_path, cached, capture)
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
@@ -360,7 +360,6 @@ mod stage {
     impl RamstageChipset for BaytrailChipset {
         fn open(config: &'static BaytrailPlatform, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
-            this.resume = resume;
             this.south.set_resume(resume);
             this.north.pre_console_init()?;
             this.south.pre_console_init();
@@ -402,7 +401,7 @@ mod stage {
             let cpu = SilvermontCpuDriver::new(fstart_stage::microcode_blob());
             crate::mp::Start {
                 max_cpus: self.config.max_cpus,
-                resume: self.resume,
+                resume: self.south.is_resume(),
                 smm_image,
                 relocation: Relocation::AfterSetup,
             }
@@ -410,7 +409,7 @@ mod stage {
         }
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.resume {
+            if self.south.is_resume() {
                 self.north.restore_opregion(opregion);
             }
             Ok(())

@@ -227,6 +227,7 @@ pub(crate) unsafe fn mutable_flash<B: IntelBoard>(
 pub(crate) fn train_from_spds<N, S>(
     northbridge: &mut N,
     southbridge: &mut S,
+    boot_path: BootPath,
     cached: Option<&[u8]>,
     capture: &mut [u8],
 ) -> Result<Option<usize>, fstart_core::services::ServiceError>
@@ -241,6 +242,7 @@ where
         .smbus_mut()
         .ok_or(fstart_core::services::ServiceError::NotInitialized)?;
     northbridge.bring_up(fstart_driver_intel::SpdTraining {
+        boot_path,
         smbus,
         cached,
         capture,

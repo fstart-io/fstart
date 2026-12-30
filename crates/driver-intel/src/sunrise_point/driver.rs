@@ -302,11 +302,6 @@ impl IntelSunrisePoint {
         })
     }
 
-    /// Whether this stage is executing an ACPI S3 resume path.
-    pub fn is_resume(&self) -> bool {
-        self.resume
-    }
-
     /// Populate synthetic host-side state so `check-acpi` can assemble the
     /// PCH ACPI tables without touching live PCI/MMIO/PCR hardware.
     #[cfg(not(target_os = "none"))]
@@ -729,7 +724,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
 }
 
 impl IntelSunrisePoint {
-    pub fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         self.pre_memory
             .map(early::PreMemory::power)
             .or(self.saved_power)
@@ -740,8 +735,21 @@ impl IntelSunrisePoint {
         self.s3_enabled = enabled;
     }
 
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
     pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
     pub fn training_identity(&self) -> Option<[u8; 5]> {
@@ -843,7 +851,7 @@ impl IntelSunrisePoint {
                 fstart_log::DebugValue(&power.mode()),
             );
         }
-        let s3 = self.detect_s3_resume();
+        let s3 = self.woke_from_s3();
         let result = (|| {
             self.existing()?;
             let mut cse = unsafe { cse::MmioCse::bind(self.heci, Budgets::SOURCE) }?;

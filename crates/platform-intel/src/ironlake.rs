@@ -415,7 +415,6 @@ mod stage {
         config: &'static IronlakeIbexPeakPlatform,
         north: IntelIronlake,
         pch: IntelIbexPeak,
-        resume: bool,
     }
 
     impl IronlakeChipset {
@@ -424,7 +423,6 @@ mod stage {
                 config,
                 north: IntelIronlake::new_from_config(&config.northbridge)?,
                 pch: IntelIbexPeak::new_from_config(&config.southbridge)?,
-                resume: false,
             })
         }
     }
@@ -451,8 +449,8 @@ mod stage {
             })
         }
 
-        fn reset(&self, _resume: bool) -> ! {
-            fstart_arch::x86::boot::system_reset(true)
+        fn reset(&self) -> ! {
+            Self::Southbridge::reset_failed_resume()
         }
     }
 
@@ -472,23 +470,25 @@ mod stage {
 
         /// Nothing tells whether DRAM kept its content over a warm reset.
         fn boot_path(&mut self) -> BootPath {
-            let path = boot_path(self.pch.detect_s3_resume(), || false);
-            self.north.set_boot_path(path);
-            self.pch.set_resume(path == BootPath::S3Resume);
-            path
+            boot_path(self.pch.detect_s3_resume(), || false)
         }
 
-        fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
             self.pch.early_pch_init();
             Ok(())
         }
 
         unsafe fn train_memory(
             &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
-            crate::train_from_spds(&mut self.north, &mut self.pch, cached, capture)
+            crate::train_from_spds(&mut self.north, &mut self.pch, boot_path, cached, capture)
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
@@ -511,7 +511,6 @@ mod stage {
             resume: bool,
         ) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
-            this.resume = resume;
             this.pch.set_resume(resume);
             this.north.pre_console_init()?;
             this.pch.pre_console_init();
@@ -564,7 +563,7 @@ mod stage {
             );
             crate::mp::Start {
                 max_cpus: self.config.max_cpus,
-                resume: self.resume,
+                resume: self.pch.is_resume(),
                 smm_image,
                 relocation: Relocation::AfterSetup,
             }
@@ -572,7 +571,7 @@ mod stage {
         }
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.resume {
+            if self.pch.is_resume() {
                 self.north.resume_graphics(opregion)
             } else {
                 self.north.init_graphics()
