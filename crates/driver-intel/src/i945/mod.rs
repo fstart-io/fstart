@@ -12,6 +12,7 @@ use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
 use fstart_pci::ecam;
+use fstart_pci::type1_header::{self, Interface as _};
 use fstart_pci::{
     PCI_AER_CORRECTABLE_STATUS, PCI_AER_ROOT_STATUS, PCI_AER_UNCORRECTABLE_STATUS,
     PCI_BRIDGE_CONTROL, PCI_BRIDGE_CTL_BUS_RESET, PCI_CLASS_REVISION, PCI_CMD_BUS_MASTER,
@@ -773,11 +774,11 @@ impl IntelI945 {
         // Temporary bus number for link probing (`pci_s_bridge_set_secondary`):
         // config cycles forward only up to the subordinate bus.
         // SAFETY: D1:F0 was just enabled in DEVEN and has a Type 1 header.
-        let bridge = unsafe { p2peg.regs::<fstart_pci::PciType1Config>() };
-        bridge.secondary_bus.set(0);
-        bridge.subordinate_bus.set(0);
-        bridge.secondary_bus.set(PEG_PROBE_BUS);
-        bridge.subordinate_bus.set(PEG_PROBE_BUS);
+        let bridge = unsafe { p2peg.reg_map::<type1_header::Real>() };
+        bridge.secondary_bus().set(0);
+        bridge.subordinate_bus().set(0);
+        bridge.secondary_bus().set(PEG_PROBE_BUS);
+        bridge.subordinate_bus().set(PEG_PROBE_BUS);
         p2peg.and32(0x224, !(1 << 8));
         mch.clrbits16(mchbar::UPMC1, (1 << 5) | (1 << 0));
         p2peg.or16(PEG_CAP, 1 << 8);

@@ -19,3 +19,7 @@ disallowed-types = [
   { path = "tock_registers::Mmio32Nullable", reason = "use fstart_core::mmio::MmioBus" },
   { path = "tock_registers::Mmio64Nullable", reason = "use fstart_core::mmio::MmioBus" },
 ]
+# Its overlays are references to device memory, which is unsound.
+disallowed-macros = [
+  { path = "tock_registers::register_structs", reason = "use tock_registers::register_map" },
+]

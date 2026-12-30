@@ -244,7 +244,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
     fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: ECAM is live once pre_console_init has run.
         Some(crate::southbridge::lpc::training_identity(unsafe {
-            lpc::device().regs()
+            lpc::device().reg_map()
         }))
     }
 

@@ -841,7 +841,7 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
 
     fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: the LPC bridge is the fixed 00:1f.0.
-        let header = unsafe { Self::lpc().regs::<fstart_pci::PciType0Config>() };
+        let header = unsafe { Self::lpc().reg_map() };
         Some(crate::southbridge::lpc::training_identity(header))
     }
 

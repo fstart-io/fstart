@@ -94,16 +94,16 @@ pub unsafe fn flash_config() -> lpc_flash_config::Real {
 }
 
 /// Device/revision bytes used by platform cache policy, not mutable boot state.
-pub fn training_identity(header: &fstart_pci::overlay::PciType0Config) -> [u8; 5] {
-    use tock_registers::interfaces::Readable;
-    let vendor = header.vendor_id.get().to_le_bytes();
-    let device = header.device_id.get().to_le_bytes();
+pub fn training_identity(header: type0_header::Real) -> [u8; 5] {
+    use type0_header::Interface as _;
+    let vendor = header.vendor_id().get().to_le_bytes();
+    let device = header.device_id().get().to_le_bytes();
     [
         vendor[0],
         vendor[1],
         device[0],
         device[1],
-        header.revision_id.get(),
+        header.revision_id().get(),
     ]
 }
 

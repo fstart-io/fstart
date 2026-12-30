@@ -870,7 +870,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
     }
 
     fn training_identity(&self) -> Option<[u8; 5]> {
-        Some(lpc::training_identity(unsafe { lpc::device().regs() }))
+        Some(lpc::training_identity(unsafe { lpc::device().reg_map() }))
     }
 
     fn matches_acpi_population(&self, cold: &[u8]) -> bool {

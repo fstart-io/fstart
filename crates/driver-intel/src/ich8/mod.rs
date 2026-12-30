@@ -1255,7 +1255,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 
     fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: platform calls after ECAM/early chipset initialization.
-        let header = unsafe { self.lpc().regs() };
+        let header = unsafe { self.lpc().reg_map() };
         Some(crate::southbridge::lpc::training_identity(header))
     }
 

@@ -28,17 +28,12 @@ pub use ecam_host::{
     PciExcludedFunctions, PciFixedBar, PciFixedBarType, PciFixedBars, PciHotplugPort,
     PciHotplugResources,
 };
-pub use overlay::{PciType0Config, PciType1Config, type0_header, type1_header};
+pub use overlay::{type0_header, type1_header};
 pub use pci_types::{
     ConfigRegionAccess, EndpointHeader, HeaderType, PciAddress, PciHeader, capability,
 };
 pub use register::{ConfigRegister, address, bdf, devfn, devfn_parts};
 pub use window::{PciWindow, PciWindowKind};
-
-#[doc(hidden)]
-pub mod fstart_core {
-    pub use fstart_core::*;
-}
 
 pub use fstart_core::description::PciRootInfo;
 

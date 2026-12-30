@@ -194,31 +194,18 @@ impl EcamDevice {
         Self::new(bus, device, function)
     }
 
-    /// Return a typed config-space overlay for this device.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that the bound mapping (or global ECAM) is stable, this BDF is
-    /// present, `T` is a valid `register_structs!` overlay for PCI config
-    /// space, and each accessed register is safe to manipulate through typed
-    /// volatile register methods. Do not use typed overlays for BAR sizing,
-    /// write-1-to-clear status handling, capability traversal, or exact-write
-    /// errata sequences unless the replacement has been proven equivalent.
-    #[inline]
-    pub unsafe fn regs<T>(&self) -> &'static T {
-        // SAFETY: guaranteed by the caller of this unsafe function.
-        unsafe { &*(self.addr(0, 1) as *const T) }
-    }
-
     /// Bind a `tock_registers::register_map!` handle rooted at byte 0 of this
     /// function's 4 KiB ECAM configuration space, bounds-checked against
     /// `S::SIZE`.
     ///
     /// # Safety
     ///
-    /// Same ownership, presence, and exact-width MMIO requirements as
-    /// [`Self::regs`], and `S` must accurately describe this function's ECAM
-    /// layout.
+    /// The caller must ensure that the bound mapping (or global ECAM) is
+    /// stable, this BDF is present, `S` accurately describes this function's
+    /// ECAM layout, and each accessed register is safe to access at its width.
+    /// Do not use register maps for BAR sizing, write-1-to-clear status
+    /// handling, capability traversal, or exact-write errata sequences unless
+    /// the replacement has been proven equivalent.
     #[inline]
     pub unsafe fn reg_map<S>(&self) -> S
     where
