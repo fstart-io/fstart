@@ -361,8 +361,7 @@ fn prepare_test_flash(
     let mut bytes = fs::read(source).map_err(|e| format!("read {}: {e}", source.display()))?;
     if !test.damage.is_empty() {
         let layout = flash_op
-            .prolog_body
-            .as_ref()
+            .prolog_body()
             .and_then(|cfg| cfg.slot_layout)
             .ok_or("boot test requests slot damage on a non-slot flash layout")?;
         for &(slot, kind) in &test.damage {

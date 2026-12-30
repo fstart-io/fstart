@@ -1593,9 +1593,9 @@ async function assemble() {
   }
 }
 
-// As in the native assembler, take the descriptor from the plan's FFS step.
+// As in the native assembler, take the descriptor from the plan's X86Flash step.
 function ifdLayout(plan) {
-  const flash = plan?.images.find(step => step.operation.Ffs)?.operation.Ffs.flash;
+  const flash = plan?.images.find(step => step.operation.X86Flash?.kind?.Intel)?.operation.X86Flash.kind.Intel;
   if (flash?.IntelDescriptor) return flash.IntelDescriptor;
   const regions = flash?.IntelIfd;
   return regions ? { regions, capacity: Math.max(...regions.map(([, offset, size]) => offset + size)) } : null;

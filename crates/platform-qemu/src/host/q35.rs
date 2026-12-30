@@ -14,7 +14,7 @@ use fstart_image_build::{
     plan::{BuildSelection, PlanError, Span, X86LinuxOptions},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
     smm_image::ImageOptions,
-    x86_flash::{SlotLayoutKind, X86FlashAssembly, compute_slot_layout},
+    x86_flash::{SlotLayoutKind, X86FlashAssembly, X86FlashKind, compute_slot_layout},
     x86_payload::X86Payload,
 };
 extern crate std;
@@ -210,9 +210,11 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
         flash: X86FlashAssembly {
             ffs: ImageStep::FFS.into(),
             stage_unit: "stage".into(),
-            size,
-            ffs_offset,
-            prolog_body: Some(layout.flash_config(region_size, slot_layout)?),
+            kind: X86FlashKind::PrologBody {
+                size,
+                ffs_offset,
+                config: layout.flash_config(region_size, slot_layout)?,
+            },
         },
     })
 }
@@ -266,9 +268,10 @@ fn link_top_aligned() -> Result<Linked, PlanError> {
         flash: X86FlashAssembly {
             ffs: ImageStep::FFS.into(),
             stage_unit: "stage".into(),
-            size: FLASH.size,
-            ffs_offset: FFS_BASE - FLASH.base,
-            prolog_body: None,
+            kind: X86FlashKind::TopAligned {
+                size: FLASH.size,
+                ffs_offset: FFS_BASE - FLASH.base,
+            },
         },
     })
 }
@@ -357,7 +360,7 @@ fn build_plan(
     run: RunRecipe,
 ) -> Result<BuildPlan, PlanError> {
     // The prolog finds the body through the FFS and reads it from flash.
-    let (bootstrap, file_alignments) = if linked.flash.prolog_body.is_some() {
+    let (bootstrap, file_alignments) = if linked.flash.prolog_body().is_some() {
         let body = FileAlignment {
             file: "stage".into(),
             alignment: 4096,
@@ -368,7 +371,6 @@ fn build_plan(
     };
     let assembly = Assembly {
         platform,
-        flash: None,
         bootstrap,
         stages: vec![FfsStage {
             name: "stage".into(),
@@ -389,14 +391,12 @@ fn build_plan(
             amd_tseg_check: None,
         }),
         fsp: None,
-        full_flash_image: false,
         boot_image_format: BootImageFormat::None,
         build: BoardBuildPolicy {
             firmware_image: FirmwareImagePolicy::memory_mapped(
                 linked.firmware.base,
                 linked.firmware.size,
             ),
-            flash_image: None,
             ..Default::default()
         },
     };

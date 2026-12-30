@@ -51,6 +51,9 @@ pub enum ImageOperation {
     /// An x86 flash mapped below 4 GiB: the artefact of the FFS step it
     /// names at its offset and the linked stage's flash segments.
     X86Flash(Box<crate::x86_flash::X86FlashAssembly>),
+    /// A non-x86 XIP flash image (ASPEED BMC or QEMU banked/pflash): the
+    /// artefact of the FFS step it names and, when two-bank, the initial stage.
+    XipFlash(Box<crate::xip_flash::XipFlashAssembly>),
     /// The flash of an Altra machine with the stage as its BL33.
     AmpereFlash(crate::ampere::AmpereFlash),
 }
@@ -65,6 +68,7 @@ impl ImageOperation {
                 .find_map(|image| image.ffs.as_ref())
                 .map(|window| window.step.as_str()),
             Self::X86Flash(image) => Some(&image.ffs),
+            Self::XipFlash(image) => Some(&image.ffs),
         }
     }
 
@@ -74,7 +78,7 @@ impl ImageOperation {
         match self {
             Self::Ffs(_) => FfsAssembly::INPUTS,
             Self::AmpereFlash(_) => crate::ampere::AmpereFlash::INPUTS,
-            Self::AmdEfs(_) | Self::X86Flash(_) => &[],
+            Self::AmdEfs(_) | Self::X86Flash(_) | Self::XipFlash(_) => &[],
         }
     }
 }
@@ -105,10 +109,16 @@ impl BuildPlan {
     /// Slot geometry used for both capsule assembly and boot verification.
     pub fn slot_layout(&self) -> Option<fstart_ffs::slot_state::SlotLayout> {
         self.images.iter().find_map(|step| match &step.operation {
-            ImageOperation::X86Flash(op) => {
-                Some(op.prolog_body.as_ref()?.slot_layout?.to_slot_layout())
-            }
+            ImageOperation::X86Flash(op) => Some(op.prolog_body()?.slot_layout?.to_slot_layout()),
             ImageOperation::AmdEfs(halves) => Some(halves.first()?.slots?.to_slot_layout()),
+            _ => None,
+        })
+    }
+
+    /// Physical flash layout declared by the plan's x86 flash step, if any.
+    pub fn flash_layout(&self) -> Option<&crate::plan::FlashTransport> {
+        self.images.iter().find_map(|step| match &step.operation {
+            ImageOperation::X86Flash(op) => op.intel_layout(),
             _ => None,
         })
     }
@@ -143,8 +153,10 @@ impl BuildPlan {
     /// Intel descriptor-mode BIOS region.
     pub fn mutable_flash_prefix(&self, names: &[&str]) -> Result<std::ops::Range<usize>, String> {
         let ffs = self.ffs_assembly()?;
-        let fstart_core::FlashLayout::IntelIfd(layout) =
-            ffs.flash.as_ref().ok_or("missing flash layout")?.decode()?
+        let fstart_core::FlashLayout::IntelIfd(layout) = self
+            .flash_layout()
+            .ok_or("missing flash layout")?
+            .decode()?
         else {
             return Err("expected descriptor-mode flash".into());
         };
@@ -250,7 +262,6 @@ pub struct FfsStage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FfsAssembly {
     pub platform: fstart_core::Platform,
-    pub flash: Option<crate::plan::FlashTransport>,
     /// Explicit authenticated-bootstrap ABI bindings, independent of unit names.
     pub bootstrap: Vec<(String, BootstrapRole)>,
     pub stages: Vec<FfsStage>,
@@ -275,7 +286,6 @@ pub struct FfsAssembly {
     /// Vendor silicon initialization placed at its linked addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fsp: Option<FspImage>,
-    pub full_flash_image: bool,
     pub boot_image_format: BootImageFormat,
     pub build: fstart_core::BoardBuildPolicy,
 }
@@ -816,6 +826,7 @@ impl BuildPlan {
         }
         let mut image_names = BTreeSet::new();
         let mut ffs_steps = BTreeSet::new();
+        let mut flash_steps = 0usize;
         for step in &self.images {
             if !identifier(&step.name) || !image_names.insert(step.name.as_str()) {
                 return Err(format!("invalid or duplicate image step {}", step.name));
@@ -901,8 +912,37 @@ impl BuildPlan {
                     }
                     ffs_steps.insert(step.name.as_str());
                 }
-                ImageOperation::X86Flash(image) => image.validate(self)?,
+                ImageOperation::X86Flash(image) => {
+                    flash_steps += 1;
+                    image.validate(self)?;
+                }
+                ImageOperation::XipFlash(image) => {
+                    flash_steps += 1;
+                    image.validate(self)?;
+                }
                 _ => {}
+            }
+        }
+        if flash_steps > 1 {
+            return Err("plan has more than one flash composition step".into());
+        }
+        if let Ok(ffs) = self.ffs_assembly() {
+            let has_intel_flash = self.flash_layout().is_some();
+            let has_xip_flash = self
+                .images
+                .iter()
+                .any(|step| matches!(step.operation, ImageOperation::XipFlash(_)));
+            if !ffs.build.mutable_regions.is_empty() && !has_intel_flash {
+                return Err("mutable flash prefixes require an Intel flash step".into());
+            }
+            if !ffs.build.reserved_regions.is_empty() && !has_xip_flash {
+                return Err("reserved flash regions require an XIP flash step".into());
+            }
+            if ffs.platform.is_x86()
+                && ffs.stages.first().is_some_and(|stage| stage.xip)
+                && !has_intel_flash
+            {
+                return Err("x86 XIP initial stage requires an Intel flash step".into());
             }
         }
         Ok(())
@@ -980,7 +1020,7 @@ impl BuildPlan {
         let prolog_body = self.images.iter().any(|step| {
             matches!(
                 &step.operation,
-                ImageOperation::X86Flash(image) if image.prolog_body.is_some()
+                ImageOperation::X86Flash(image) if image.prolog_body().is_some()
             )
         });
         let bootstrap_stages = if prolog_body || self.slot_layout().is_some() {
@@ -1153,7 +1193,6 @@ mod tests {
             images: vec![
                 FfsAssembly {
                     platform: Platform::Aarch64,
-                    flash: None,
                     bootstrap: vec![],
                     stages: vec![FfsStage {
                         name: "launch".into(),
@@ -1171,7 +1210,6 @@ mod tests {
                     file_alignments: vec![],
                     smm: None,
                     fsp: None,
-                    full_flash_image: false,
                     boot_image_format: BootImageFormat::None,
                     build: BoardBuildPolicy::default(),
                 }
@@ -1248,9 +1286,10 @@ mod tests {
             ImageOperation::X86Flash(Box::new(crate::x86_flash::X86FlashAssembly {
                 ffs: ImageStep::FFS.into(),
                 stage_unit: "launch".into(),
-                size: 0x100_0000,
-                ffs_offset: 0x10_0000,
-                prolog_body: None,
+                kind: crate::x86_flash::X86FlashKind::TopAligned {
+                    size: 0x100_0000,
+                    ffs_offset: 0x10_0000,
+                },
             })),
         );
         plan.images = vec![flash.clone(), ffs];
@@ -1416,7 +1455,6 @@ mod tests {
         use fstart_core::*;
         let assembly = Assembly {
             platform: Platform::X86_64,
-            flash: None,
             bootstrap: vec![],
             stages: vec![],
             security: default_security_config(),
@@ -1427,7 +1465,6 @@ mod tests {
             file_alignments: vec![],
             smm: None,
             fsp: None,
-            full_flash_image: false,
             boot_image_format: BootImageFormat::None,
             build: BoardBuildPolicy::default(),
         };

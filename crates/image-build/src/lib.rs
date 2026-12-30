@@ -23,6 +23,7 @@ pub mod intel_plan;
 pub mod layout;
 pub mod linker;
 pub mod options;
+mod patch;
 pub mod plan;
 pub mod run;
 pub mod secure_boot;
@@ -33,6 +34,7 @@ pub mod synthetic;
 mod tfa;
 pub mod x86_flash;
 pub mod x86_payload;
+pub mod xip_flash;
 
 use std::path::PathBuf;
 

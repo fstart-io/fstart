@@ -235,53 +235,29 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
         object::Architecture::X86_64,
         object::Endianness::Little,
     );
-    fs::write(&elf, object.write().unwrap()).unwrap();
-    let assembly = FfsAssembly {
-        platform: fstart_core::Platform::X86_64,
-        flash: None,
-        bootstrap: vec![],
-        stages: vec![],
-        security: fstart_core::SecurityConfig {
-            signing_algorithm: fstart_core::SignatureAlgorithm::EcdsaP384,
-            required_digests: heapless::Vec::new(),
-        },
-        payload: None,
-        microcode: None,
-        data_assets: vec![],
-        file_assets: vec![],
-        file_alignments: vec![],
-        smm: None,
-        fsp: None,
-        full_flash_image: true,
-        boot_image_format: BootImageFormat::None,
-        build: fstart_core::BoardBuildPolicy {
-            firmware_image: fstart_core::FirmwareImagePolicy::memory_mapped(BASE, SIZE as u64),
-            ..Default::default()
-        },
+    let elf_bytes = object.write().unwrap();
+    fs::write(&elf, &elf_bytes).unwrap();
+    let legacy_flash = crate::x86_flash::X86FlashAssembly {
+        ffs: crate::build_plan::ImageStep::FFS.into(),
+        stage_unit: "bootblock".into(),
+        kind: crate::x86_flash::X86FlashKind::Intel(crate::plan::FlashTransport::X86Legacy(
+            fstart_core::X86LegacyFlashLayout { size: SIZE as u32 },
+        )),
     };
-    let missing_bin = dir.join("must-not-read.bin");
-    let path = dir.join("fixture.ffs");
-    let files = crate::files::HostFiles::default();
-    let input = FullFlashInput {
-        files: &files,
-        board_name: "fit-fixture",
-        image: &assembly,
-        flash_layout: None,
-        bootblock_elf: &elf,
-        bootblock_bin: &missing_bin,
-        ffs_data: &built.image,
-        trust_bytes: &built.trust_bytes,
-        ffs_anchor_offset: built.anchor_offset,
-        ffs_path: &path,
-        finalized_initial: Some(&built.external_files[0]),
-        placed: &[],
-        fit: Some(&resolved),
-    };
-    let (out, _) = create_full_flash_image(input).unwrap();
-    assert_eq!(fs::read(out).unwrap(), bios);
+    let (out, _) = legacy_flash
+        .compose_intel(
+            &built.image,
+            &elf_bytes,
+            &elf,
+            &built.external_files[0],
+            &[],
+            Some(&resolved),
+        )
+        .unwrap();
+    assert_eq!(out, bios);
     // The same BIOS lives at a nonzero physical SPI offset in an IFD image.
     // FIT addresses must remain CPU addresses; no OEM region bytes are inputs.
-    use fstart_core::memory::{IntelIfdRegion, IntelIfdRegionConfig};
+    use fstart_core::memory::{IntelIfdFlashLayout, IntelIfdRegion, IntelIfdRegionConfig};
     let descriptor = IntelIfdRegionConfig {
         kind: IntelIfdRegion::Descriptor,
         offset: 0,
@@ -296,15 +272,26 @@ fn signed_fit_uses_exact_ffs_owned_records_and_sealed_reset_copy() {
                 size: SIZE as u32,
             }),
     );
-    let ifd_layout = FlashLayout::IntelIfd(layout);
-    let (out, placement) = create_full_flash_image(FullFlashInput {
-        flash_layout: Some(&ifd_layout),
-        ..input
-    })
-    .unwrap();
+    let ifd_flash = crate::x86_flash::X86FlashAssembly {
+        kind: crate::x86_flash::X86FlashKind::Intel(crate::plan::FlashTransport::from(
+            FlashLayout::IntelIfd(layout),
+        )),
+        ..legacy_flash
+    };
+    let (out, placement) = ifd_flash
+        .compose_intel(
+            &built.image,
+            &elf_bytes,
+            &elf,
+            &built.external_files[0],
+            &[],
+            Some(&resolved),
+        )
+        .unwrap();
     // The BIOS region holds the same bytes as the BIOS-only image.
     assert_eq!(placement.ffs_offset, SIZE as u64);
-    assert_eq!(&fs::read(&out).unwrap()[SIZE..], bios.as_slice());
+    assert_eq!(&out[SIZE..], bios.as_slice());
+    let path = dir.join("fixture.ffs");
     fs::write(&path, &built.image).unwrap();
     crate::inspect::inspect(path.to_str().unwrap()).unwrap();
     fs::remove_dir_all(dir).unwrap();

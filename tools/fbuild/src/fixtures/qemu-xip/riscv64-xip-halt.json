@@ -10,17 +10,9 @@
           "size": 33554432
         }
       },
-      "flash_image": {
-        "MemoryMapped": {
-          "cpu_base": 536870912,
-          "size": 33554432
-        }
-      },
       "pci_root_feature": null
     },
     "data_assets": [],
-    "flash": null,
-    "full_flash_image": true,
     "microcode": null,
     "payload": null,
     "platform": "Riscv64",

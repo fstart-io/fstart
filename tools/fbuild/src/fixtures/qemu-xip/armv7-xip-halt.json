@@ -10,17 +10,9 @@
           "size": 67108864
         }
       },
-      "flash_image": {
-        "MemoryMapped": {
-          "cpu_base": 0,
-          "size": 134217728
-        }
-      },
       "pci_root_feature": null
     },
     "data_assets": [],
-    "flash": null,
-    "full_flash_image": true,
     "microcode": null,
     "payload": null,
     "platform": "Armv7",

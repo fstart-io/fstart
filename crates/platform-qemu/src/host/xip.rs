@@ -5,20 +5,24 @@ use fstart_core::layout::RegionKind as Kind;
 use fstart_core::*;
 use fstart_image_build::{
     build_plan::{
-        BootImageFormat, BuildPlan, FfsAssembly as Assembly, FfsStage, ImageStep, InputFile,
-        StageUnit, UnitOutput,
+        BootImageFormat, BuildPlan, FfsAssembly as Assembly, FfsStage, ImageOperation, ImageStep,
+        InputFile, StageUnit, UnitOutput,
     },
     layout::EncodedLayout,
     linker::{Xip, resolved_xip},
     plan::{BuildSelection, PlanError, Span},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
+    xip_flash::XipFlashAssembly,
 };
 extern crate std;
 use std::{
+    boxed::Box,
     string::{String, ToString},
     vec,
     vec::Vec,
 };
+
+const FLASH_STEP: &str = "flash";
 
 pub(super) struct Machine {
     platform: Platform,
@@ -73,7 +77,7 @@ const DTB_SIZE: u64 = 0x1_0000;
 /// The FFS image split over the two 64-MiB flash banks of the Arm machines.
 fn arm_banks() -> Vec<RunMedia> {
     vec![RunMedia::SplitPflash {
-        artifact: RunArtifact::Step(ImageStep::FFS.into()),
+        artifact: RunArtifact::Step(FLASH_STEP.into()),
         bank_size: 64 * 1024 * 1024,
     }]
 }
@@ -135,7 +139,7 @@ pub(super) fn riscv64() -> Machine {
                 "qemu-system-riscv64",
                 "virt",
                 vec![RunMedia::Pflash {
-                    artifact: RunArtifact::Step(ImageStep::FFS.into()),
+                    artifact: RunArtifact::Step(FLASH_STEP.into()),
                     unit: 0,
                     size: 32 * 1024 * 1024,
                     readonly: false,
@@ -260,7 +264,7 @@ pub(super) fn sbsa() -> Machine {
                         size: 256 * 1024 * 1024,
                     },
                     RunMedia::Pflash {
-                        artifact: RunArtifact::Step(ImageStep::FFS.into()),
+                        artifact: RunArtifact::Step(FLASH_STEP.into()),
                         unit: 1,
                         size: 256 * 1024 * 1024,
                         readonly: false,
@@ -427,7 +431,6 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
     let mapped = |window: Span| FirmwareImagePolicy::memory_mapped(window.base, window.size);
     let assembly = Assembly {
         platform: machine.platform,
-        flash: None,
         bootstrap: vec![],
         stages: vec![FfsStage {
             name: "stage".into(),
@@ -445,14 +448,25 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
         file_alignments: vec![],
         smm: None,
         fsp: None,
-        full_flash_image: machine.full_flash,
         boot_image_format: BootImageFormat::None,
         build: BoardBuildPolicy {
             firmware_image: mapped(machine.firmware),
-            flash_image: machine.full_flash.then(|| mapped(machine.flash)),
             ..Default::default()
         },
     };
+    let platform = assembly.platform;
+    let mut images = vec![assembly.into()];
+    if machine.full_flash {
+        images.push(ImageStep::new(
+            FLASH_STEP,
+            ImageOperation::XipFlash(Box::new(XipFlashAssembly {
+                ffs: ImageStep::FFS.into(),
+                stage_unit: "stage".into(),
+                flash: machine.flash,
+                firmware: machine.firmware,
+            })),
+        ));
+    }
     let features = core::iter::once(machine.bundle)
         .chain(payload.feature)
         .map(Into::into)
@@ -476,8 +490,8 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
             .into(),
         ],
         stages: vec!["stage".into()],
-        platform: assembly.platform,
-        images: vec![assembly.into()],
+        platform,
+        images,
         inputs,
         run: Some(machine.run),
     };
