@@ -442,6 +442,23 @@ impl BootRegion {
         }
     }
 
+    /// Mark the slot this boot runs from as one that has booted well, if it is
+    /// not marked yet. A platform calls it when the payload is loaded, just
+    /// before it starts, unless the payload confirms the slot. `flash` counts
+    /// as RO's layout. A failure is logged; the boot goes on.
+    #[cfg(feature = "ffs-signature")]
+    pub fn confirm(&self, flash: &mut (impl FlashRegion + ?Sized)) {
+        let Some(boot) = self.update_context(None) else {
+            return;
+        };
+        match boot.mark(flash) {
+            Ok(()) => fstart_log::info!("{}: confirmed", self.label()),
+            Err(error) => {
+                fstart_log::warn!("{}: could not be marked: {:?}", self.label(), error);
+            }
+        }
+    }
+
     #[must_use]
     pub const fn recovery_reason(&self) -> Option<RecoveryReason> {
         match self.mode {

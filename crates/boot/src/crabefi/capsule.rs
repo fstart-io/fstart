@@ -213,12 +213,14 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
         if matches!(self.window, Window::Maintenance | Window::Ready { .. })
             && let Some(boot) = &mut self.boot
             && boot.running_slot != Slot::Recovery
-            && slot_state::confirm_trial_and_sync(&mut self.flash, boot).is_err()
         {
-            fstart_log::log_str(
-                fstart_log::Level::Warn,
-                "slot maintenance failed; retry on next boot",
-            );
+            let done = slot_state::confirm_trial_and_sync(&mut self.flash, boot);
+            if done.and_then(|_| boot.mark(&mut self.flash)).is_err() {
+                fstart_log::log_str(
+                    fstart_log::Level::Warn,
+                    "slot maintenance or its mark failed; retry on next boot",
+                );
+            }
         }
         self.window = Window::Closed;
         (self.lock)(&mut self.flash).map_err(|_| StorageError::IoError)
@@ -500,6 +502,24 @@ mod tests {
         }
     }
 
+    /// Flash whose erase leaves the first byte of slot B and reports success.
+    struct BadErase(Nor);
+
+    impl FlashRegion for BadErase {
+        fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+            self.0.read(offset, bytes)
+        }
+        fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+            self.0.program(offset, bytes)
+        }
+        fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
+            let left = self.0.data[SLOT_B.offset as usize];
+            self.0.erase(offset, length)?;
+            self.0.data[SLOT_B.offset as usize] = left;
+            Ok(())
+        }
+    }
+
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_slice(&[seed; 48]).unwrap()
     }
@@ -703,8 +723,12 @@ mod tests {
             let (status, flash) = apply(&capsule, None);
             assert_eq!(status, expected, "{what}");
             assert_eq!(phase(&flash), Phase::Stable, "{what}");
-            let slots = &flash.data[SLOT_A.offset as usize..];
-            assert_eq!(slots[..SLOT_SIZE as usize], slots[SLOT_SIZE as usize..]);
+            let (a, b) = flash.data[SLOT_A.offset as usize..].split_at(SLOT_SIZE as usize);
+            assert_eq!(b, slot(&key(1), 5, STAGE.load_addr), "{what}");
+            // The boot confirms the running slot all the same.
+            let mut marked = b.to_vec();
+            fstart_ffs::mark::mark_new_flash(&mut marked);
+            assert_eq!(a, marked, "{what}");
         }
     }
 
@@ -724,6 +748,25 @@ mod tests {
             let root = &flash.data[SLOT_B.offset as usize..][..ROOT_SIZE];
             assert!(stuck < ROOT_SIZE || root.iter().all(|&b| b == ERASED_BYTE));
         }
+    }
+
+    #[test]
+    fn a_first_sector_that_does_not_erase_ends_the_update() {
+        let old = slot(&key(1), 5, STAGE.load_addr);
+        let update = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
+        let chip = |data| {
+            BadErase(Nor {
+                data,
+                stuck: None,
+                locked: false,
+            })
+        };
+        let (status, BadErase(flash)) = apply_on(&update, chip, |_| ());
+        assert_eq!(status, CapsuleResultStatus::ErrorFlashWriteFailed);
+        let (first, rest) = flash.data[SLOT_B.offset as usize..].split_at(SECTOR_SIZE);
+        assert_eq!(first[0], old[0]);
+        assert!(first[1..].iter().all(|&byte| byte == ERASED_BYTE));
+        assert_eq!(rest, &old[SECTOR_SIZE..]);
     }
 
     #[test]

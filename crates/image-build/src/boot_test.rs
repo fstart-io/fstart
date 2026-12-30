@@ -33,14 +33,18 @@ pub fn write_update_key(out: &mut impl std::io::Write) -> Result<(), String> {
 }
 
 /// A missing confirmation would silently roll back a successful Linux boot.
-/// Check the durable record and that only the target slot changed beyond
-/// the variable store and journal.
+/// Check the durable record, that only the target slot changed beyond the
+/// variable store and journal, and that it holds the image of `capsule` and
+/// one mark, as the slot confirmed last.
 pub fn check_update(
     update: Update,
     plan: &crate::build_plan::BuildPlan,
+    capsule: &[u8],
     before: &[u8],
     flash: &[u8],
 ) -> Result<(), String> {
+    use fstart_ffs::mark::{self, MARK_SIZE, MARKS_OFFSET, MARKS_SIZE};
+    use fstart_ffs::root::{ROOT_MAGIC, ROOT_SIZE};
     use fstart_ffs::slot_state::{Phase, SECTOR_SIZE, Slot, SlotLayout, scan_journal};
     let layout = plan.slot_layout().ok_or("missing update layout")?;
     let (a, b) = layout.state_sectors();
@@ -74,6 +78,23 @@ pub fn check_update(
         || before[end..] != flash[end..]
     {
         return Err("update changed flash outside its reserved regions".into());
+    }
+    let mut slot = flash[start..end].to_vec();
+    let digest = fstart_crypto::digest::hash_sha256(&slot[..ROOT_SIZE]);
+    let marks: &[u8; MARKS_SIZE] = slot[MARKS_OFFSET..][..MARKS_SIZE]
+        .try_into()
+        .expect("size of the slice");
+    // The other slot of RO/A/B has the first mark, from the image builder.
+    let counter = if fallback == Slot::A { 2 } else { 1 };
+    if mark::counter(marks, &digest) != Some(counter) {
+        return Err(format!(
+            "the updated slot has no mark with counter {counter}"
+        ));
+    }
+    slot[MARKS_OFFSET..][..MARK_SIZE].fill(fstart_ffs::slot_state::ERASED_BYTE);
+    let image = (capsule.windows(ROOT_MAGIC.len())).position(|bytes| bytes == ROOT_MAGIC);
+    if image.and_then(|at| capsule.get(at..at + slot.len())) != Some(&slot[..]) {
+        return Err("the updated slot is not the capsule's image and one mark".into());
     }
     let sector = |offset: u32| {
         flash
@@ -236,6 +257,8 @@ pub enum SlotDamage {
     CorruptRoot,
     /// Corrupt a byte inside the slot's `stage` entry while leaving `Root` intact.
     CorruptStage,
+    /// Corrupt a byte of the slot's payload file, which only the stage checks.
+    CorruptPayload,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

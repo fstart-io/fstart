@@ -823,13 +823,12 @@ impl AmdAssembly {
                 if let (Some(window), Some(ffs)) = (&self.ffs, ffs) {
                     // A new image has the same release everywhere and no
                     // slot state.
-                    let copies = [Slot::A, Slot::B]
-                        .into_iter()
-                        .filter_map(|slot| slots.as_ref()?.extent(slot))
-                        .map(|extent| extent.offset);
-                    for offset in copies.chain([window.offset]) {
-                        image[offset as usize..][..ffs.len()].copy_from_slice(ffs);
+                    for slot in [Slot::A, Slot::B] {
+                        if let Some(extent) = slots.as_ref().and_then(|s| s.extent(slot)) {
+                            crate::x86_flash::place_slot(&mut image, extent, ffs)?;
+                        }
                     }
+                    image[window.offset as usize..][..ffs.len()].copy_from_slice(ffs);
                 }
                 if let Some(seed) = seed {
                     image[seed.offset as usize..][..seed.bytes.len()].copy_from_slice(&seed.bytes);

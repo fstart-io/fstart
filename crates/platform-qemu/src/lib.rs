@@ -590,7 +590,9 @@ mod stage {
                     return Err(ServiceError::HardwareError);
                 }
             }
-            Ok(())
+            // At the XIP alias they run from the flash `hand_off` writes.
+            mp.park_for_flash_writes()
+                .map_err(|_| ServiceError::HardwareError)
         }
 
         /// Start measured boot when QEMU has a TPM: its TPM2 or TCPA table
@@ -754,7 +756,23 @@ mod stage {
                 handoff.uefi.capsule_backend = Some(&mut updater);
                 fstart_payload::boot(handoff)
             }
-            fstart_payload::boot(handoff)
+            fstart_payload::boot_and_confirm(handoff, || self.confirm_slot())
+        }
+
+        fn confirm_slot(&self) {
+            #[cfg(all(target_arch = "x86_64", not(feature = "payload-uefi")))]
+            if self.region.rw_slot().is_some()
+                && let Some(prolog) = fstart_arch::x86::boot::prolog::read()
+                && let Some(size) = prolog.ro_flash_offset()
+            {
+                fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
+                // SAFETY: a slot runs from RAM or its alias in the
+                // identity-mapped CFI chip, uncached now, and nothing else
+                // runs or writes it. The commands run from `.ramcode`.
+                let mut flash =
+                    unsafe { crate::pflash::Pflash::new(prolog.flash_base.get() as usize, size) };
+                self.region.confirm(&mut flash);
+            }
         }
     }
 

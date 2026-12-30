@@ -103,6 +103,27 @@ pub(crate) unsafe fn storage(
     unsafe { crate::options::storage(fch, clock, sharing, extent, half + EFS, probe) }
 }
 
+/// The writer of `extent`, which counts from the start of the booted half, if
+/// [`locate`] finds that.
+///
+/// # Safety
+/// As [`locate`], as long as the writer exists. Nothing runs from `extent`.
+pub(crate) unsafe fn writer(
+    fch: &impl FchHw,
+    clock: Tsc,
+    booted: &Booted,
+    mut extent: spi::flash::Extent,
+) -> Option<spi::flash::Flash<Tsc>> {
+    // SAFETY: the caller's contract.
+    let half = unsafe { locate(fch, clock, booted) }?;
+    extent.offset += half;
+    let (sharing, probe) = (spi::Sharing::Exclusive, &booted.rom[EFS as usize..][..64]);
+    // SAFETY: the caller's contract; `locate` found SPI100 decoded.
+    unsafe { spi::flash::Flash::new(clock, sharing, extent, half + EFS, probe) }
+        .ok()
+        .filter(spi::flash::Flash::writable)
+}
+
 /// What a SoC found: its DRAM, and the flash half the PSP booted.
 pub(crate) struct Machine<'a> {
     pub layout: &'a Layout,

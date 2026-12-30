@@ -103,8 +103,8 @@ impl<F> State<F> {
 }
 
 pub struct Flow {
-    #[cfg(feature = "payload-uefi")]
     booted: crate::media::Booted,
+    slots: Option<(parts::slots::Slots, fstart_stage::slot::BootRegion)>,
 }
 
 /// CPUID → revision: the generation picks the silicon steps. An unknown
@@ -265,6 +265,7 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         booted,
         ffs,
         slot_root,
+        slots,
     } = parts::flash(&hw.fch, generation, hw.timer);
     let (apob, span) = parts::read_apob(&booted, generation);
     let kind = match generation {
@@ -286,10 +287,7 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
         },
         board,
         msr,
-        Flow {
-            #[cfg(feature = "payload-uefi")]
-            booted,
-        },
+        Flow { booted, slots },
     )?;
     crate::options::resolve(
         mapped.nvram,
@@ -430,10 +428,10 @@ pub(crate) fn launch<F>(
     options: &fstart_options::Report,
 ) -> ! {
     step(0x90, "payload");
+    let soc = &state.soc;
     fstart_log::flush();
     #[cfg(feature = "payload-uefi")]
     {
-        let soc = &state.soc;
         // SAFETY: the BSP, from DRAM, launching the payload; the region is the
         // half's settings store.
         let storage =
@@ -456,7 +454,19 @@ pub(crate) fn launch<F>(
             });
         }
     }
-    fstart_payload::boot(handoff)
+    fstart_payload::boot_and_confirm(handoff, || {
+        if let Some((slots, region)) = &flow.slots
+            && region.rw_slot().is_some()
+        {
+            // SAFETY: the BSP, from DRAM; the payload does not have the
+            // command engine yet, and nothing uses the settings store now.
+            match unsafe { crate::server::writer(&soc.fch, soc.timer, &flow.booted, slots.extent) }
+            {
+                Some(mut flash) => region.confirm(&mut flash),
+                None => fstart_log::warn!("sp3: no flash writer, the slot stays unmarked"),
+            }
+        }
+    })
 }
 
 impl<S: Steps> Init for S {

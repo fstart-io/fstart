@@ -7,7 +7,7 @@ pub struct ElfPayload;
 
 impl ElfPayload {
     #[inline]
-    pub fn boot(_: Handoff<'_>) -> ! {
+    pub fn boot(_: Handoff<'_>, confirm: impl FnOnce()) -> ! {
         let Some(manifest) =
             ffs_context::read_verified_asset(ELF_MANIFEST_ASSET).and_then(ElfManifest::decode)
         else {
@@ -19,6 +19,7 @@ impl ElfPayload {
             base,
             manifest.entry
         );
+        confirm();
         fstart_stage::timestamps::handoff();
         fstart_log::flush();
         enter(manifest.entry)

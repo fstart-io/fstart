@@ -1051,8 +1051,11 @@ fn each_half_has_its_own_firmware_ffs_and_settings() {
 fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
     use crate::x86_flash::{SlotLayoutKind, compute_slot_layout};
     use fstart_amdfw_format::anchor::FlashAnchor;
+    use fstart_ffs::{mark, root::ROOT_SIZE};
     use zerocopy::IntoBytes;
-    let (ffs, mut stage) = ffs_and_stage(0x60_0000);
+    let (mut ffs, mut stage) = ffs_and_stage(0x60_0000);
+    let marks = mark::MARKS_OFFSET..mark::MARKS_OFFSET + mark::MARKS_SIZE;
+    ffs[marks.clone()].fill(0xff);
     let site = 0x3000;
     let anchor = FlashAnchor::placeholder();
     stage[site..][..anchor.as_bytes().len()].copy_from_slice(anchor.as_bytes());
@@ -1071,8 +1074,15 @@ fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
     let state = layout.state_sectors().0;
     assert!(image[state as usize..][..0x2000].iter().all(|&b| b == 0xff));
     let [a, b] = [Slot::A, Slot::B].map(|slot| layout.extent(slot).unwrap());
-    for at in [a.offset, b.offset, ro] {
-        assert_eq!(image[at as usize..][..ffs.len()], ffs);
+    let copy = |at: u32| image[at as usize..][..ffs.len()].to_vec();
+    assert_eq!(copy(ro), ffs);
+    // The slots have a mark besides, and only one.
+    let digest = fstart_crypto::digest::hash_sha256(&ffs[..ROOT_SIZE]);
+    for mut slot in [copy(a.offset), copy(b.offset)] {
+        let place = slot[marks.clone()].try_into().unwrap();
+        assert_eq!(mark::counter(&place, &digest), Some(1));
+        slot[marks.start..][..mark::MARK_SIZE].fill(0xff);
+        assert_eq!(slot, ffs);
     }
     let anchor =
         FlashAnchor::new(HALF_SIZE as u32, ro, ffs.len() as u32).with_slots(2, state, a.size);

@@ -82,6 +82,8 @@ fn measured(name: &str, payload: &str, family: TpmFamily, banks: &[Bank]) -> Boo
     })
 }
 
+const SLOT_A_CONFIRMED: &str = "slot A: confirmed";
+
 fn q35_slot_tests() -> Vec<BootTest> {
     let mut tests = Vec::new();
     for (entry_mode, suffix, is_xip) in [(None, "", false), (Some("xip-alias"), "-xip-alias", true)]
@@ -108,6 +110,31 @@ fn q35_slot_tests() -> Vec<BootTest> {
             intact = intact.expect(XIP_ALIAS_CODE_PHYS);
         }
         tests.push(intact);
+
+        // The other CPU must be out of the flash before the first command to
+        // it, which comes before both last lines.
+        for (name, payload) in [("ro-ab-smp2", "halt"), ("ro-ab-uefi-smp2", "uefi")] {
+            let test = BootTest::new(&format!("{name}{suffix}"), payload)
+                .option("layout", "ro-a-b")
+                .smp("2")
+                .expect(format!("{MP_COMPLETE} (2 CPUs)"))
+                .expect(REGION_SLOT_A);
+            tests.push(with_mode(if payload == "uefi" {
+                test.expect(CRABEFI_FINISHED)
+            } else {
+                test.expect(SLOT_A_CONFIRMED)
+            }));
+        }
+
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-payload-corrupt{suffix}"), "coreboot")
+                .option("layout", "ro-a-b")
+                .input(FfsAssembly::KERNEL, Asset::SeaBios)
+                .damage(TargetSlot::A, SlotDamage::CorruptPayload)
+                .expect(REGION_SLOT_A)
+                .expect("payload load or verification failed")
+                .reject(SLOT_A_CONFIRMED),
+        ));
 
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-slot-b-stage-corrupt{suffix}"), "halt")
@@ -164,20 +191,21 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(REGION_RO_RECOVERY),
         ));
 
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-a-repair{suffix}"), "uefi")
+                .option("layout", "ro-a")
+                .damage(TargetSlot::A, SlotDamage::CorruptRoot)
+                .disk(Asset::CapsuleDisk(Update::Repair))
+                .timeout(240)
+                .expect(REGION_RO_RECOVERY)
+                .expect("LINUX requested file capsule")
+                .expect("Capsule applied successfully")
+                .expect("selected slot A fw=2 sec=0 floor=0 trial=1")
+                .expect("selected slot A fw=2 sec=0 floor=0 trial=0")
+                .expect("LINUX returned after reboot"),
+        ));
+
         if !is_xip {
-            tests.push(
-                BootTest::new("ro-a-repair", "uefi")
-                    .option("layout", "ro-a")
-                    .damage(TargetSlot::A, SlotDamage::CorruptRoot)
-                    .disk(Asset::CapsuleDisk(Update::Repair))
-                    .timeout(240)
-                    .expect(REGION_RO_RECOVERY)
-                    .expect("LINUX requested file capsule")
-                    .expect("Capsule applied successfully")
-                    .expect("selected slot A fw=2 sec=0 floor=0 trial=1")
-                    .expect("selected slot A fw=2 sec=0 floor=0 trial=0")
-                    .expect("LINUX returned after reboot"),
-            );
             tests.push(
                 BootTest::new("ro-a-running", "uefi")
                     .option("layout", "ro-a")

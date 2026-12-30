@@ -1122,6 +1122,19 @@ impl MpHandle {
         fstart_log::info!("mp: {} APs parked for payload handoff", num_aps as u32);
         Ok(())
     }
+
+    /// [`Self::park`] for a stage in flash that it writes afterwards. An AP
+    /// reports that it is parked before it stops, as it can't afterwards, and
+    /// still runs the stage's code in between. An INIT from here ends that.
+    pub fn park_for_flash_writes(self) -> Result<(), MpError> {
+        let num_aps = self.num_aps;
+        self.park()?;
+        if num_aps != 0 {
+            Lapic::from_msr().send_init_all_but_self();
+            delay_us(10_000);
+        }
+        Ok(())
+    }
 }
 
 /// Flush caches and place an AP into hardware Wait-for-SIPI (matching coreboot

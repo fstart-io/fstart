@@ -28,6 +28,10 @@ pub const COMMIT_LINE_OFFSET: usize = 0x70;
 pub const COMMIT_LINE_SIZE: usize = 16;
 pub const COMMIT_OFFSET: usize = 0x7f;
 pub const SECTOR_SIZE: usize = 4096;
+/// All the marks of a slot (`crate::mark`).
+pub const MARKS_SIZE: usize = 256;
+/// From the start of the slot: the end of its first sector.
+pub const MARKS_OFFSET: usize = SECTOR_SIZE - MARKS_SIZE;
 pub const RECORDS_PER_SECTOR: usize = SECTOR_SIZE / RECORD_SIZE;
 pub const COMMIT_MARKER: u8 = 0x5a;
 pub const ERASED_BYTE: u8 = 0xff;
@@ -1218,6 +1222,18 @@ impl TrialConfirm {
     pub const fn may_rebuild(&self) -> bool {
         matches!(self.running_slot, Slot::Recovery) || self.journal_rebuild.is_some()
     }
+
+    /// Mark the running slot as one that has booted well ([`crate::mark`]).
+    /// RO has no mark.
+    #[cfg(feature = "sha2-digest")]
+    pub fn mark(&self, flash: &mut (impl FlashRegion + ?Sized)) -> Result<(), ServiceError> {
+        let Some(running) = self.layout.extent(self.running_slot) else {
+            return Ok(());
+        };
+        let peer = self.running_slot.other_rw();
+        let peer = peer.and_then(|slot| self.layout.extent(slot));
+        crate::mark::confirm(flash, running, &self.running_root_digest, peer)
+    }
 }
 
 /// Append a ramstage/CrabEFI journal transition, rolling over to the spare
@@ -1577,7 +1593,9 @@ pub fn confirm_trial_and_sync(
         }
 
         // Program and verify destination Root sector (offset 0) LAST.
+        // The other slot has not booted: it gets no marks.
         flash.read(src.offset, &mut src_buf)?;
+        src_buf[MARKS_OFFSET..][..MARKS_SIZE].fill(ERASED_BYTE);
         if src_buf.iter().any(|&b| b != ERASED_BYTE) {
             flash.program(dst.offset, &src_buf)?;
         }
@@ -2003,10 +2021,10 @@ mod tests {
             }
             other => panic!("expected Valid FloorPending, got {other:?}"),
         }
-        assert_eq!(
-            flash.data[2 * SECTOR_SIZE..4 * SECTOR_SIZE],
-            flash.data[4 * SECTOR_SIZE..6 * SECTOR_SIZE]
-        );
+        // All is copied except the marks.
+        let (a, b) = flash.data[2 * SECTOR_SIZE..].split_at_mut(2 * SECTOR_SIZE);
+        b[MARKS_OFFSET..][..MARKS_SIZE].fill(ERASED_BYTE);
+        assert_eq!(a, b);
     }
 
     #[test]
@@ -2091,10 +2109,9 @@ mod tests {
             ..cfg
         };
         assert!(confirm_trial_and_sync(&mut flash, &mut resume_cfg).unwrap());
-        assert_eq!(
-            flash.data[2 * SECTOR_SIZE..5 * SECTOR_SIZE],
-            flash.data[5 * SECTOR_SIZE..8 * SECTOR_SIZE]
-        );
+        let (a, b) = flash.data[2 * SECTOR_SIZE..].split_at_mut(3 * SECTOR_SIZE);
+        b[MARKS_OFFSET..][..MARKS_SIZE].fill(ERASED_BYTE);
+        assert_eq!(a, b);
         let scan2 = scan_journal_flash(&mut flash, 0, SECTOR_SIZE as u32).unwrap();
         assert!(matches!(
             scan2.status,

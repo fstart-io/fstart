@@ -357,7 +357,7 @@ pub struct Riscv64UefiPayload;
 #[cfg(all(feature = "crabefi-basic", target_arch = "riscv64"))]
 impl Riscv64UefiPayload {
     #[inline]
-    pub fn boot(handoff: Handoff<'_>) -> ! {
+    pub fn boot(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
         use fstart_stage::fixed_helpers::PayloadBoot;
 
         let placement = handoff.placement;
@@ -394,6 +394,7 @@ impl Riscv64UefiPayload {
             fstart_log::error!("RISC-V UEFI payload: insufficient FDT workspace slack");
             fstart_arch::riscv64::halt();
         }
+        confirm();
         fstart_arch::riscv64::boot_sbi(
             entry,
             fstart_arch::riscv64::boot_hart_id(),
@@ -455,7 +456,7 @@ pub struct X86LinuxPayload;
 #[cfg(all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
 impl X86LinuxPayload {
     #[inline]
-    pub fn boot(handoff: Handoff<'_>) -> ! {
+    pub fn boot(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
         let description = handoff.description;
         use fstart_stage::fixed_helpers::PayloadBoot;
 
@@ -507,6 +508,7 @@ impl X86LinuxPayload {
         measure_x86_linux_cmdline(config.bootargs);
         fstart_stage::timestamps::handoff();
         fstart_arch::x86::boot::boot_linux_with_handoff(&params, || {
+            confirm();
             #[cfg(feature = "acpi-log")]
             if let Some(log) = description.acpi.and_then(|acpi| acpi.log) {
                 // SAFETY: platform reserved this identity-mapped FLOG ACPI table
@@ -589,26 +591,48 @@ pub const SELECTED: Selected = if cfg!(feature = "crabefi-basic") {
     Selected::Halt
 };
 
-/// Boot the [`SELECTED`] payload. Inlined like the launchers: each stage
-/// has one, and its handoff need not be built in memory.
+/// Boot the [`SELECTED`] payload.
 #[inline]
 pub fn boot(handoff: Handoff<'_>) -> ! {
+    boot_and_confirm(handoff, || ())
+}
+
+/// [`boot`], with `confirm` run when the payload is loaded and verified, right
+/// before the jump to it. A damaged payload halts before that. Inlined like the
+/// launchers: each stage has one, and its handoff need not be built in memory.
+#[inline]
+pub fn boot_and_confirm(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
     cfg_select! {
-        all(feature = "crabefi-basic", target_arch = "aarch64") => Aarch64UefiPayload::boot(handoff),
-        all(feature = "crabefi-basic", target_arch = "riscv64") => Riscv64UefiPayload::boot(handoff),
-        all(feature = "crabefi-basic", target_arch = "x86_64") => X86UefiPayload::boot(handoff),
-        all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")) => {
-            X86LinuxPayload::boot(handoff)
+        all(feature = "crabefi-basic", target_arch = "aarch64") => {
+            let loaded = Aarch64UefiPayload::load(handoff);
+            confirm();
+            loaded.enter_el2().launch()
         }
-        feature = "linux" => LinuxPayload::boot(handoff),
+        all(feature = "crabefi-basic", target_arch = "riscv64") => {
+            Riscv64UefiPayload::boot(handoff, confirm)
+        }
+        all(feature = "crabefi-basic", target_arch = "x86_64") => {
+            X86UefiPayload::boot(handoff, confirm)
+        }
+        all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")) => {
+            X86LinuxPayload::boot(handoff, confirm)
+        }
+        feature = "linux" => {
+            let loaded = LinuxPayload::load(handoff);
+            confirm();
+            loaded.boot()
+        }
         all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64")) => {
-            X86BiosPayload::boot(handoff)
+            X86BiosPayload::boot(handoff, confirm)
         }
         all(feature = "coreboot", any(target_arch = "x86", target_arch = "x86_64")) => {
-            crate::coreboot::X86CorebootPayload::boot(handoff)
+            crate::coreboot::X86CorebootPayload::boot(handoff, confirm)
         }
-        feature = "elf" => crate::elf::ElfPayload::boot(handoff),
-        _ => HaltPayload::boot(handoff),
+        feature = "elf" => crate::elf::ElfPayload::boot(handoff, confirm),
+        _ => {
+            confirm();
+            HaltPayload::boot(handoff)
+        }
     }
 }
 
@@ -665,7 +689,7 @@ pub struct X86UefiPayload;
 #[cfg(all(feature = "crabefi-basic", target_arch = "x86_64"))]
 impl X86UefiPayload {
     #[inline]
-    pub fn boot(handoff: Handoff<'_>) -> ! {
+    pub fn boot(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
         use crate::crabefi::{MemoryType, UefiLaunchConfig};
 
         let description = handoff.description;
@@ -682,6 +706,7 @@ impl X86UefiPayload {
         fstart_stage::tcg::handoff(fstart_stage::tcg::Handoff::Locked);
 
         let ecam = machine::ecam_regions(&description);
+        confirm();
         fstart_stage::timestamps::handoff();
         crate::crabefi::launch_uefi(
             UefiLaunchConfig {
@@ -710,12 +735,13 @@ pub struct X86BiosPayload;
 #[cfg(all(feature = "crabios", any(target_arch = "x86", target_arch = "x86_64")))]
 impl X86BiosPayload {
     #[inline]
-    pub fn boot(handoff: Handoff<'_>) -> ! {
+    pub fn boot(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
         // crabios does not measure what it boots: end the pre-OS phase here,
         // so nothing after it can pass for firmware.
         #[cfg(feature = "tcg")]
         fstart_stage::tcg::handoff(fstart_stage::tcg::Handoff::Final);
         fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
+        confirm();
         fstart_stage::timestamps::handoff();
         // The log in the ACPI table ends here: crabios only logs to the
         // console, also while the OS runs.

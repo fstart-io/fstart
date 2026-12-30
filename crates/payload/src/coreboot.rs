@@ -46,7 +46,7 @@ pub struct X86CorebootPayload;
 
 impl X86CorebootPayload {
     #[inline]
-    pub fn boot(handoff: Handoff<'_>) -> ! {
+    pub fn boot(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
         let Some(manifest) = verified_manifest() else {
             halt("no verified coreboot payload manifest");
         };
@@ -65,6 +65,7 @@ impl X86CorebootPayload {
             manifest.entry
         );
         fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
+        confirm();
         fstart_stage::timestamps::handoff();
         fstart_log::flush();
         // SAFETY: the verified image is loaded at its linked address and the

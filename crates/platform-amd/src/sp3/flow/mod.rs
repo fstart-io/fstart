@@ -77,6 +77,7 @@ pub(crate) struct Flash {
     pub booted: Booted,
     pub ffs: Region,
     pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
+    pub slots: Option<(slots::Slots, fstart_stage::slot::BootRegion)>,
 }
 
 pub(crate) fn flash(
@@ -87,6 +88,7 @@ pub(crate) fn flash(
     let booted = crate::server::booted(generation.profile(), generation.bios_directory());
     let mut ffs = layout::FFS_WINDOW;
     let mut slot_root = None;
+    let mut found = None;
     if let Some(anchor) = slots::anchor(|| {
         // Volatile, so the linked placeholder is not folded into the code.
         let mut anchor = [0; core::mem::size_of::<FlashAnchor>()];
@@ -105,12 +107,14 @@ pub(crate) fn flash(
             ffs = Region::new(region.ffs.base, region.ffs.size);
             slot_root = slots::root(&region);
         }
+        found = Some((slots, region));
     }
     fstart_log::info!("sp3: FFS at {:#x}+{:#x}", ffs.base, ffs.size);
     Flash {
         booted,
         ffs,
         slot_root,
+        slots: found,
     }
 }
 

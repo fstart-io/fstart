@@ -227,7 +227,7 @@ impl Runner {
                 if let Err(e) = copied {
                     return Verdict::Fail(format!("copy {}: {e}", source.display()));
                 }
-                if let Some(cap) = capsule {
+                if let Some(cap) = &capsule {
                     // The disposable GPT asset has one ESP, starting at LBA 2048.
                     let result = Command::new("mcopy")
                         .arg("-i")
@@ -282,9 +282,12 @@ impl Runner {
                 .map_err(|e| format!("read {}: {e}", flash.display()))
                 .and_then(|bytes| {
                     let before = fs::read(&test_flash).map_err(|e| e.to_string())?;
+                    let capsule = capsule.as_ref().ok_or("an update without a capsule")?;
+                    let capsule = fs::read(capsule).map_err(|e| e.to_string())?;
                     fstart_image_build::boot_test::check_update(
                         update,
                         &resolved.plan,
+                        &capsule,
                         &before,
                         &bytes,
                     )
