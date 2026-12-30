@@ -13,7 +13,7 @@ use super::{
     sa_dmi,
     sa_registers::{DEVEN, GGC, GraphicsControl},
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
 use fstart_core::mmio::MmioBus;

@@ -3,14 +3,14 @@
 //! fd9b64ea09f4ba87ee35349c577e998800dbb1e837b7c228819418d7682a2b28.
 //! Cold PCH-H Disabled/SkipInit/PCI modes. ACPI/hidden/legacy-UART modes and
 //! PCH-LP controllers are not offered. No transfer engine or DMA ring starts.
-use super::{
-    dmi,
+use super::hsio;
+use crate::generic::temporary_bar::{self, TemporaryBar};
+use crate::pch::{
+    Kind,
     gpio::{self, Gpio, Pad, PadConfig, PadDw0, PadDw1},
-    hsio,
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
 };
-use crate::generic::temporary_bar::{self, TemporaryBar};
 use fstart_core::mmio::MmioReadWrite as RW;
 use fstart_pci::{
     EcamDevice, PciAddress, PciEcam, PciExcludedFunctions, PciFixedBar, PciFixedBarType,
@@ -50,10 +50,10 @@ impl Config {
     pub const DISABLED: Self = Self {
         controllers: [ControllerPolicy::DISABLED; 11],
     };
-    pub(crate) fn validate_for(&self, kind: dmi::Kind) -> Result<(), Error> {
+    pub(crate) fn validate_for(&self, kind: Kind) -> Result<(), Error> {
         let max_1v8 = match kind {
-            dmi::Kind::H => 4,
-            dmi::Kind::Lp => 2,
+            Kind::H => 4,
+            Kind::Lp => 2,
         };
         for (index, p) in self.controllers.iter().enumerate() {
             if !supported(kind, index) && p.mode != Mode::Disabled
@@ -68,13 +68,13 @@ impl Config {
         Ok(())
     }
     pub(crate) fn validate(&self) -> Result<(), Error> {
-        if self.validate_for(dmi::Kind::H).is_ok() || self.validate_for(dmi::Kind::Lp).is_ok() {
+        if self.validate_for(Kind::H).is_ok() || self.validate_for(Kind::Lp).is_ok() {
             Ok(())
         } else {
             Err(Error::Policy)
         }
     }
-    pub(crate) fn pads_for(&self, kind: dmi::Kind) -> Result<heapless::Vec<Pad, 36>, Error> {
+    pub(crate) fn pads_for(&self, kind: Kind) -> Result<heapless::Vec<Pad, 36>, Error> {
         let mut result = heapless::Vec::new();
         for (index, p) in self.controllers.iter().enumerate() {
             if p.mode == Mode::Pci {
@@ -141,10 +141,10 @@ struct Descriptor {
     disable: u32,
 }
 impl Descriptor {
-    const fn psf(&self, kind: dmi::Kind) -> u16 {
+    const fn psf(&self, kind: Kind) -> u16 {
         match kind {
-            dmi::Kind::H => self.psf_h,
-            dmi::Kind::Lp => self.psf_lp,
+            Kind::H => self.psf_h,
+            Kind::Lp => self.psf_lp,
         }
     }
 }
@@ -229,19 +229,19 @@ const DESCRIPTORS: [Descriptor; 11] = [
 ];
 const H_MASK: u32 = 0x7cf; // I2C4/5 bits 4/5 are NOT implemented on PCH-H.
 const LP_MASK: u32 = 0x7ff;
-const fn kind_mask(kind: dmi::Kind) -> u32 {
+const fn kind_mask(kind: Kind) -> u32 {
     match kind {
-        dmi::Kind::H => H_MASK,
-        dmi::Kind::Lp => LP_MASK,
+        Kind::H => H_MASK,
+        Kind::Lp => LP_MASK,
     }
 }
-const fn supported(kind: dmi::Kind, index: usize) -> bool {
+const fn supported(kind: Kind, index: usize) -> bool {
     match kind {
-        dmi::Kind::H => index < 11 && index != 4 && index != 5,
-        dmi::Kind::Lp => index < 11,
+        Kind::H => index < 11 && index != 4 && index != 5,
+        Kind::Lp => index < 11,
     }
 }
-fn desired_mask(kind: dmi::Kind, old: u32, config: &Config) -> u32 {
+fn desired_mask(kind: Kind, old: u32, config: &Config) -> u32 {
     let mut value = old;
     for (i, p) in config.controllers.iter().enumerate() {
         if supported(kind, i) {
@@ -262,7 +262,7 @@ pub struct Outcome {
     pub absent: u16,
 }
 pub(crate) struct Prepared {
-    kind: dmi::Kind,
+    kind: Kind,
     config: Config,
     outcome: Outcome,
     fixed: PciFixedBars,
@@ -331,7 +331,7 @@ register_structs! {
     }
 }
 fn pad_configs(
-    kind: dmi::Kind,
+    kind: Kind,
     index: usize,
     p: ControllerPolicy,
 ) -> Result<heapless::Vec<PadConfig, 4>, Error> {
@@ -359,8 +359,8 @@ fn pad_configs(
         [(68, 1), (69, 1), (70, 1), (71, 1)],
     ];
     let pins: &[(u16, u32)] = match (kind, index) {
-        (dmi::Kind::H, 0..=3) => &I2C_H[index],
-        (dmi::Kind::Lp, 0..=5) => &I2C_LP[index],
+        (Kind::H, 0..=3) => &I2C_H[index],
+        (Kind::Lp, 0..=5) => &I2C_LP[index],
         (_, 6..=7) => &SPI[index - 6],
         (_, 8..=10) => &UART[index - 8][..if p.uart_flow { 4 } else { 2 }],
         _ => return Err(Error::Policy),
@@ -766,23 +766,23 @@ mod tests {
     fn skip_init_preserves_static_state_and_h_policy_never_changes_lp_only_bits() {
         let mut config = Config::DISABLED;
         config.controllers[10].mode = Mode::SkipInit;
-        assert_eq!(desired_mask(dmi::Kind::H, 0, &config), 0x6cf);
-        assert_eq!(desired_mask(dmi::Kind::H, 0x130, &config), 0x7ff);
+        assert_eq!(desired_mask(Kind::H, 0, &config), 0x6cf);
+        assert_eq!(desired_mask(Kind::H, 0x130, &config), 0x7ff);
         config.controllers[0].mode = Mode::Pci;
-        assert_eq!(desired_mask(dmi::Kind::H, 0x130, &config), 0x7fe);
-        assert_eq!(desired_mask(dmi::Kind::Lp, 0, &config), 0x6fe);
+        assert_eq!(desired_mask(Kind::H, 0x130, &config), 0x7fe);
+        assert_eq!(desired_mask(Kind::Lp, 0, &config), 0x6fe);
     }
     #[test]
     fn unsupported_h_i2c_and_cross_kind_pad_settings_reject_before_hardware() {
         let mut config = Config::DISABLED;
         config.controllers[4].mode = Mode::Pci;
-        assert_eq!(config.validate_for(dmi::Kind::H), Err(Error::Policy));
-        assert_eq!(config.validate_for(dmi::Kind::Lp), Ok(()));
+        assert_eq!(config.validate_for(Kind::H), Err(Error::Policy));
+        assert_eq!(config.validate_for(Kind::Lp), Ok(()));
         config = Config::DISABLED;
         config.controllers[2].mode = Mode::Pci;
         config.controllers[2].i2c_1v8 = true;
-        assert_eq!(config.validate_for(dmi::Kind::H), Ok(()));
-        assert_eq!(config.validate_for(dmi::Kind::Lp), Err(Error::Policy));
+        assert_eq!(config.validate_for(Kind::H), Ok(()));
+        assert_eq!(config.validate_for(Kind::Lp), Err(Error::Policy));
         config = Config::DISABLED;
         config.controllers[8].i2c_1v8 = true;
         assert_eq!(config.validate(), Err(Error::Policy));

@@ -2,7 +2,7 @@
 //! Native systemagent.c Gen9 graphics power management and display-audio setup.
 
 use super::cpu::{Cpu, Family};
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{MsrAccess, PLATFORM_INFO, PlatformInfo};
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};

@@ -4,9 +4,9 @@
 //! routes. Callers still own PMC/community GPE selection and ACPI event
 //! delivery; this fact table does not initialize stages. No pad is omitted.
 
-use fstart_driver_intel::sunrise_point::{
+use fstart_driver_intel::pch::{
+    gpio::config::{self as cfg, NativeFunction, Owner, Pull, Reset, Route, Trigger},
     gpio::{Group, Pad, PadConfig},
-    gpio_config::{self as cfg, NativeFunction, Owner, Pull, Reset, Route, Trigger},
 };
 
 const fn pad(group: Group, pin: u8) -> Pad {

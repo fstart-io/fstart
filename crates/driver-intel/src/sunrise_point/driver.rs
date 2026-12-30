@@ -6,10 +6,14 @@ mod acpi;
 mod media;
 mod smm;
 use super::{
-    auxiliary, early, finalize, gpio, hda, hsio, interconnect, irq, lan, lpc, me, pcie,
+    auxiliary, early, finalize, hda, hsio, interconnect, lan, legacy, me, pcie, power, sata,
+    smbus as native_smbus, thermal, usb,
+};
+use crate::pch::{
+    gpio, irq, lpc,
     pcr::{self, Pcr},
     pmc::{self, PmcRegisters},
-    pmio, power, sata, smbus as native_smbus, smi, spi, tco, thermal, usb,
+    pmio, power_state, smi, spi, tco,
 };
 use crate::{
     IntelSouthbridgeDriver,
@@ -34,7 +38,7 @@ pub struct Config {
     pub heci1_base: u32,
     pub dci_enabled: bool,
     pub intrusion_smi: bool,
-    pub legacy: lpc::LegacyPolicy,
+    pub legacy: legacy::Policy,
     pub interrupt_devices: &'static [u8],
     pub power: power::Policy,
     pub me: me::Policy,
@@ -71,7 +75,7 @@ pub enum Error {
     ColdResetRequired,
     Early(early::Error),
     Lpc(lpc::Error),
-    Legacy(lpc::InitError),
+    Legacy(legacy::InitError),
     Pcr(pcr::Error),
     Pmc(pmc::DecodeError),
     Hsio(hsio::Error),
@@ -95,7 +99,7 @@ pub enum Error {
     Gpio(gpio::Error),
 }
 macro_rules! from_error { ($($ty:ty => $variant:ident),* $(,)?) => { $(impl From<$ty> for Error { fn from(error:$ty)->Self { Self::$variant(error) } })* }; }
-from_error! { early::Error=>Early, lpc::Error=>Lpc, lpc::InitError=>Legacy, pcr::Error=>Pcr,
+from_error! { early::Error=>Early, lpc::Error=>Lpc, legacy::InitError=>Legacy, pcr::Error=>Pcr,
 pmc::DecodeError=>Pmc, hsio::Error=>Hsio, cse::Error=>Cse, me::Error=>Me,
 irq::Error=>Irq, power::Error=>Power, spi::Error=>Spi, tco::Error=>Tco, finalize::Error=>Finalize, hda::Error=>Hda, sata::Error=>Sata, usb::Error=>Usb, pcie::Error=>Pcie, thermal::Error=>Thermal, lan::Error=>Lan, auxiliary::Error=>Auxiliary, interconnect::Error=>Interconnect, native_smbus::Error=>Smbus, gpio::Error=>Gpio }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,7 +127,7 @@ pub struct IntelSunrisePoint {
     smbus: EcamDevice,
     heci: EcamDevice,
     bus: Option<I801SmBus>,
-    saved_power: Option<early::PowerState>,
+    saved_power: Option<power_state::PowerState>,
     pre_memory: Option<early::PreMemory>,
     me: me::NativeMe,
     smi: Option<smi::Controller>,
@@ -394,7 +398,7 @@ impl IntelSunrisePoint {
     fn reject(&mut self) -> Result<(), ServiceError> {
         self.finish(Err(Error::Phase), Phase::Failed)
     }
-    fn family(&self) -> Result<super::dmi::Kind, Error> {
+    fn family(&self) -> Result<crate::pch::Kind, Error> {
         if fstart_pci::ecam::base() != self.config.ecam.base as usize {
             return Err(Error::Decode);
         }
@@ -413,12 +417,12 @@ impl IntelSunrisePoint {
         early_sa::require_ecam(&root, self.config.ecam).map_err(|_| Error::Decode)?;
         Ok(kind)
     }
-    fn existing(&self) -> Result<super::dmi::Kind, Error> {
+    fn existing(&self) -> Result<crate::pch::Kind, Error> {
         let kind = self.family()?;
         pmc::require_decodes(&self.pmc)?;
         if self.p2sb.memory_bar(0x10) != Some(u64::from(pcr::DEFAULT_BASE))
             || self.p2sb.read16(4) & 2 == 0
-            || self.spi.memory_bar(0x10) != Some(early::SPI_BASE as u64)
+            || self.spi.memory_bar(0x10) != Some(spi::SPI_BASE as u64)
             || self.spi.read16(4) & 2 == 0
             || self.smbus.vendor_id() != 0x8086
             || self.smbus.read32(0x20) != (u32::from(self.config.smbus_base) | 1)
@@ -482,7 +486,7 @@ impl IntelSunrisePoint {
             // it already enables master/slave bus mastering. No second rearm
             // transaction or unused interface snapshot is needed.
             unsafe {
-                lpc::initialize_legacy(&self.lpc, &self.pcr, pci, self.config.legacy, &mut Udelay)
+                legacy::initialize(&self.lpc, &self.pcr, pci, self.config.legacy, &mut Udelay)
             }?;
             unsafe {
                 native_smbus::finish(&self.smbus, pci, self.bus.as_ref().ok_or(Error::Phase)?)?;
@@ -664,7 +668,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             pmc::enable_decodes(&self.pmc, &self.pcr, kind)?;
             fstart_log::debug!("PCH pre-console: capture wake/reset state");
             let pmc = unsafe { PmcRegisters::at(pmc::PWRM_BASE) };
-            let saved = early::capture_power_state(pmc)?;
+            let saved = power_state::capture_power_state(pmc)?;
             self.saved_power = Some(saved);
             if saved.mode() == pmc::MemoryBootMode::Warm {
                 // A hard reset, such as the OS's reboot through CF9, keeps
@@ -893,7 +897,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
                     self.bus.as_ref().ok_or(Error::Phase)?,
                 )?;
                 spi::configure_power(&self.spi, &self.pcr)?;
-                lpc::configure_power(&self.pcr)?;
+                legacy::configure_power(&self.pcr)?;
                 interconnect::housekeeping(&self.pcr, self.config.interconnect)?;
             }
             Ok(())
@@ -1003,7 +1007,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
                 self.spi,
                 0x10,
                 PciFixedBarType::Memory32,
-                early::SPI_BASE as u64,
+                spi::SPI_BASE as u64,
                 0x1000,
             ),
             (

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native Skylake lpc.c eSPI master/slave bus mastering, bounded PCR protocol.
-use super::pcr::{self, Pcr, Port};
+use crate::pch::pcr::{self, Pcr, Port};
 use embedded_hal::delay::DelayNs;
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS};
 use tock_registers::{
@@ -106,7 +106,7 @@ fn transaction(
 pub unsafe fn initialize(
     lpc: &EcamDevice,
     pcr: &Pcr,
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
     delay: &mut impl DelayNs,
 ) -> Result<Interface, Error> {
     if lpc.address().segment() != 0
@@ -123,7 +123,7 @@ pub unsafe fn initialize(
     {
         return Ok(Interface::Lpc);
     }
-    let second = kind == super::dmi::Kind::H
+    let second = kind == crate::pch::Kind::H
         && pcr
             .register::<SoftStraps::Register>(Port::EspiSpi, 0xc210)?
             .is_set(SoftStraps::SECOND_SLAVE);

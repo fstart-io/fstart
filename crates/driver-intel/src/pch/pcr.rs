@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Sunrise Point private-configuration-register transport.
+//! Private-configuration-register transport of the PCHs from Sunrise Point on.
 //!
 //! Derived from coreboot common/block/pcr/pcr.c and p2sb/p2sblib.c.
 //! PCR writes require a same-dword completion read, not just an MMIO fence.

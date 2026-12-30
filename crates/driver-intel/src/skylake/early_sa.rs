@@ -11,7 +11,7 @@
 
 use super::capabilities::CapidA;
 use super::registers::{MCHBAR_BASE, MCHBAR_SIZE, MchRegisters, SaDecode};
-use crate::sunrise_point::{pcr, pmc::MemoryBootMode};
+use crate::pch::{pcr, pmc::MemoryBootMode};
 use fstart_pci::ecam::{self, EcamDevice};
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_bitfields;

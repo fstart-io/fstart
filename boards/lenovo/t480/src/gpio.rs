@@ -2,10 +2,10 @@
 //! ThinkPad T480 Sunrise Point-LP GPIO pad policy from
 //! `mainboard/lenovo/sklkbl_thinkpad/variants/t480/gpio.c`.
 
-use fstart_driver_intel::sunrise_point::{
-    dmi::Kind,
+use fstart_driver_intel::pch::{
+    Kind,
+    gpio::config::{self as cfg, NativeFunction, Owner, Pull, Reset, Route, Trigger},
     gpio::{Group, Pad, PadConfig},
-    gpio_config::{self as cfg, NativeFunction, Owner, Pull, Reset, Route, Trigger},
 };
 
 const fn pad(group: Group, pin: u8) -> Pad {

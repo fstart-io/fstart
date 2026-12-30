@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Sunrise Point LPC decode and required DMI mirrors.
+//! LPC decode with its DMI mirrors, and the 8259 behind the I/O APIC.
 //!
 //! Derived from coreboot common/block/lpc/lpc_lib.c and gpmr/gpmr.c.
 //! This is not the older ICH RCBA/BIOS-control register block: flash control
@@ -32,34 +32,11 @@ register_bitfields![u16,
     ]
 ];
 
-register_bitfields![u8,
-    SerialIrqControl [
-        CONTINUOUS OFFSET(6) NUMBITS(1) [],
-        ENABLE OFFSET(7) NUMBITS(1) []
-    ],
-    ClockControl [ CLKRUN OFFSET(0) NUMBITS(1) [] ],
-    PpiControl [
-        SERR_DISABLE OFFSET(2) NUMBITS(1) [],
-        STATUS OFFSET(4) NUMBITS(4) []
-    ]
-];
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SerialIrq {
-    Disabled,
-    Continuous,
-    Quiet,
-}
-
 register_bitfields![u32,
     GenericIo [
         ENABLE OFFSET(0) NUMBITS(1) [],
         BASE OFFSET(2) NUMBITS(14) [],
         LENGTH OFFSET(18) NUMBITS(6) []
-    ],
-    PowerControl [
-        LOW OFFSET(0) NUMBITS(4) [],
-        CLEAR OFFSET(8) NUMBITS(3) [],
-        BIT13 OFFSET(13) NUMBITS(1) []
     ]
 ];
 
@@ -75,24 +52,6 @@ impl From<pcr::Error> for Error {
     fn from(value: pcr::Error) -> Self {
         Self::Pcr(value)
     }
-}
-
-/// Native pch.c LPC PRC power policy; the post-PCI legacy initializer owns
-/// CLKRUN, so it is not programmed a second time here.
-/// # Safety
-/// Own the actual cold H LPC PCR, before final endpoint masks/locks.
-pub(crate) unsafe fn configure_power(pcr: &Pcr) -> Result<(), Error> {
-    use tock_registers::interfaces::ReadWriteable;
-    let r = pcr.register::<PowerControl::Register>(Port::Lpc, 0x341c)?;
-    if r.get() == u32::MAX {
-        return Err(Error::Unavailable);
-    }
-    let fields = PowerControl::LOW.val(15) + PowerControl::CLEAR.val(0) + PowerControl::BIT13::SET;
-    r.modify(fields);
-    if !r.matches_all(fields) {
-        return Err(Error::Readback);
-    }
-    Ok(())
 }
 
 /// Open one additional LPC I/O window without discarding the board's existing
@@ -227,81 +186,12 @@ pub fn configure_decodes(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct LegacyPolicy {
-    pub serial_irq: SerialIrq,
-    pub pcat: bool,
-    pub interrupts: super::irq::Policy,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InitError {
-    Device,
-    Readback,
-    Espi(super::espi::Error),
-    Irq(super::irq::Error),
-}
-
-/// Native LPC device initialization, AFTER canonical PCI resource assignment.
-/// Flash control belongs to the separately owned SPI function; never reuse an
-/// ICH BIOS-control/RCBA programming path here.
-/// # Safety
-/// Own actual PCH-H PCI/PCR, IOAPIC/LAPIC and decoded PC/AT ports. Run only in
-/// the authenticated cold successor, with interrupts disabled and no AP/OS
-/// competitors. Any partial failure is fatal, not a retry/rollback request.
-pub unsafe fn initialize_legacy(
-    lpc: &EcamDevice,
-    pcr: &Pcr,
-    pci: &fstart_pci::PciEcam,
-    policy: LegacyPolicy,
-    delay: &mut impl embedded_hal::delay::DelayNs,
-) -> Result<super::espi::Interface, InitError> {
-    use fstart_arch::x86::legacy_pc;
-    use fstart_core::pio::PioRegister;
-    use tock_registers::interfaces::ReadWriteable;
-    let silicon = super::hsio::Silicon::read(lpc).map_err(|_| InitError::Device)?;
-    policy.interrupts.validate().map_err(InitError::Irq)?;
-    legacy_pc::initialize_isa_dma();
-    let ppi = PioRegister::<u8, PpiControl::Register>::new(0x61);
-    let status = ppi.read(PpiControl::STATUS);
-    ppi.write(PpiControl::STATUS.val(status) + PpiControl::SERR_DISABLE::SET);
-    PioRegister::<u8>::new(0x70).set(0x80); // Native NMI disable, CMOS index 0.
-    unsafe { lpc.register::<u8, ClockControl::Register>(0xe0) }.modify(ClockControl::CLKRUN::SET);
-    let interface = unsafe { super::espi::initialize(lpc, pcr, silicon.kind(), delay) }
-        .map_err(InitError::Espi)?;
-    let serial = unsafe { lpc.register::<u8, SerialIrqControl::Register>(0x64) };
-    if policy.serial_irq == SerialIrq::Disabled {
-        serial.modify(SerialIrqControl::ENABLE::CLEAR);
-    } else {
-        // Quiet mode requires the initial continuous frame on this PCH.
-        serial.modify(SerialIrqControl::ENABLE::SET + SerialIrqControl::CONTINUOUS::SET);
-        if policy.serial_irq == SerialIrq::Quiet {
-            serial.modify(SerialIrqControl::CONTINUOUS::CLEAR);
-        }
-    }
-    let p2sb = EcamDevice::new(0, 0x1f, 1);
-    unsafe {
-        super::irq::initialize_ioapic(
-            pcr,
-            &p2sb,
-            super::irq::IOAPIC_ID,
-            super::irq::IOAPIC_ENTRIES,
-        )
-    }
-    .map_err(InitError::Irq)?;
-    super::irq::assign_pic_lines(pcr, pci, policy.interrupts).map_err(InitError::Irq)?;
-    if policy.pcat {
-        // SAFETY: the caller's contract, after `initialize_ioapic`.
-        unsafe { initialize_pic() }?;
-    }
-    Ok(interface)
-}
-
 /// Set up the 8259 pair behind pin 0 of the I/O APIC.
 ///
 /// # Safety
 /// Own the PC/AT ports, the I/O APIC, which must be set up, and the BSP's
 /// local APIC, with interrupts disabled.
-pub(crate) unsafe fn initialize_pic() -> Result<(), InitError> {
+pub(crate) unsafe fn initialize_pic() -> Result<(), Error> {
     use fstart_arch::x86::{ioapic::IoApic, lapic::Lapic, legacy_pc};
     use fstart_core::pio::PioRegister;
     let lapic = Lapic::from_msr();
@@ -310,9 +200,9 @@ pub(crate) unsafe fn initialize_pic() -> Result<(), InitError> {
     PioRegister::<u8>::new(legacy_pc::PIC_SLAVE_MASK).set(0xff);
     PioRegister::<u8>::new(legacy_pc::PIC_MASTER_MASK).set(0xfb);
     if !legacy_pc::configure_pic_trigger(9, true) {
-        return Err(InitError::Readback);
+        return Err(Error::Readback);
     }
-    let bsp_id = u8::try_from(lapic.id()).map_err(|_| InitError::Device)?;
+    let bsp_id = u8::try_from(lapic.id()).map_err(|_| Error::Unavailable)?;
     unsafe { IoApic::new(super::irq::IOAPIC_BASE) }.route_i8259(bsp_id);
     if let Some(masked) = previous {
         lapic.set_extint_masked(masked);

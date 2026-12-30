@@ -16,7 +16,7 @@ use super::{
     training_cache::Record,
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::pch::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::{self, cpu::msr::MsrAccess};
 use fstart_pci::EcamDevice;

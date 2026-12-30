@@ -30,7 +30,7 @@ use super::{
     turnaround_training::LatencyWorkspace,
     write_centering::WriteCenteringWorkspace,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::pch::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
 
 /// Native romstage_native.c default masks. RMT is BIT26, not relative BER.

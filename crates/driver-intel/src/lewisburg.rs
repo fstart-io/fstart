@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The Lewisburg (C620) PCH. It is a Sunrise Point-H derivative and shares
+//! The Lewisburg (C620) PCH, a Sunrise Point-H derivative. It runs the blocks
+//! of [`crate::pch`]; the FSP does the rest of its silicon setup.
 
 mod acpi;
 pub mod smm;
 
 use crate::{
     IntelSouthbridgeDriver,
-    skylake::early_sa::EcamConfig,
-    skylake_sp::ubox::Uboxes,
-    southbridge::{IoBlock, lpc::LpcGenericIoDecode, pirq::PciPin, smbus::I801SmBus},
-    sunrise_point::{
-        dmi, early,
+    pch::{
+        Kind,
         gpio::{Family, Gpio, PadConfig},
         irq,
         lpc::{self, DecodeConfig},
         pcr::{self, Pcr},
         pmc::{self, AfterPowerLoss, PmcRegisters},
-        smi, tco,
+        smi, spi, tco,
     },
+    skylake::early_sa::EcamConfig,
+    skylake_sp::ubox::Uboxes,
+    southbridge::{IoBlock, lpc::LpcGenericIoDecode, pirq::PciPin, smbus::I801SmBus},
     xeon_sp::{PCH_IO_APIC_ID, PCH_IO_APIC_PINS},
 };
 use fstart_core::services::ServiceError;
@@ -324,11 +325,11 @@ impl IntelSouthbridgeDriver for Lewisburg {
         // SAFETY: the BSP owns the SPI controller's configuration space.
         let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
         command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::BUS_MASTER::CLEAR);
-        spi.write32(0x10, early::SPI_BASE as u32);
+        spi.write32(0x10, spi::SPI_BASE as u32);
         command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::SET + PCI_COMMAND_BITS::BUS_MASTER::SET);
         step(
             "PMC decode",
-            pmc::enable_decodes_at(&Self::function(2), &self.pcr, dmi::Kind::H, ACPI_BASE),
+            pmc::enable_decodes_at(&Self::function(2), &self.pcr, Kind::H, ACPI_BASE),
         )?;
         // SAFETY: the BSP owns the SMBus function and the TCO ports.
         step("TCO timer", unsafe {
@@ -365,7 +366,7 @@ impl IntelSouthbridgeDriver for Lewisburg {
                 u64::from(pcr::DEFAULT_BASE),
                 pcr::WINDOW_SIZE as u64,
             ),
-            (5, PciFixedBarType::Memory32, early::SPI_BASE as u64, 0x1000),
+            (5, PciFixedBarType::Memory32, spi::SPI_BASE as u64, 0x1000),
         ]
         .into_iter()
         .map(|(function, kind, base, size)| (Self::function(function), kind, base, size))

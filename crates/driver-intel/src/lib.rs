@@ -31,6 +31,7 @@ pub mod p2sb;
 pub mod pineview;
 pub mod sandybridge;
 pub use fstart_arch::x86::cpu::intel::microcode;
+pub mod pch;
 pub mod skylake;
 /// Calls its 32-bit FSP from long mode.
 #[cfg(target_arch = "x86_64")]

@@ -13,7 +13,7 @@ use super::{
     training::{PopulatedRanks, cold_ranks},
     training_state::SDRAM_LANES,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use tock_registers::interfaces::ReadWriteable;
 
 /// Source additional_steps.c:meminit_force_oltm policy, not a thermal-ready flag.

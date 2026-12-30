@@ -2,9 +2,9 @@
 //! Pads of the C621 PCH, from coreboot's `tp_pch_gpio.h` in its order. Pads it
 //! calls reserved keep their reset state.
 
-use fstart_driver_intel::sunrise_point::{
+use fstart_driver_intel::pch::{
+    gpio::config::{self as cfg, NativeFunction, Owner, Pull, Reset, Route, Trigger},
     gpio::{Group, Pad, PadConfig},
-    gpio_config::{self as cfg, NativeFunction, Owner, Pull, Reset, Route, Trigger},
 };
 
 const fn pad(group: Group, pin: u8) -> Pad {

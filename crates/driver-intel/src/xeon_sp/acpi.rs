@@ -4,8 +4,8 @@
 
 use super::{Bridge, Generation, XeonSp, topology::ROOT_NAMES};
 use crate::cpu::skylake_aml;
+use crate::pch::pcr;
 use crate::southbridge::pirq::PciPin;
-use crate::sunrise_point::pcr;
 use alloc::vec::Vec;
 use fstart_acpi::{
     aml_linker::{device_vec, scope_vec},

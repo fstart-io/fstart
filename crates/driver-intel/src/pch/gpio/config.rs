@@ -3,7 +3,7 @@
 //! These encode configuration only: silicon
 //! reset translation, posted-write completion and ownership belong to Gpio.
 
-use super::gpio::{Pad, PadConfig, PadDw0, PadDw1};
+use super::{Pad, PadConfig, PadDw0, PadDw1};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]

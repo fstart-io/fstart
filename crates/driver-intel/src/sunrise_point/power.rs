@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native Skylake pmc.c power/wake policy. PCH-H only, not a thermal policy.
-use super::pmio::AcpiIo;
-use super::{
+use super::hsio;
+use crate::pch::pmio::AcpiIo;
+use crate::pch::{
     gpio::{self, Group},
-    hsio,
     pcr::{self, Pcr, Port},
     pmc::*,
 };
@@ -184,7 +184,7 @@ pub unsafe fn configure_native(
         return Err(Error::Policy);
     }
     let espi = pcr.register::<()>(Port::EspiSpi, 0xc00c)?.get() & 1 != 0;
-    let max_usb3_lane = if kind == super::dmi::Kind::H { 9 } else { 5 };
+    let max_usb3_lane = if kind == crate::pch::Kind::H { 9 } else { 5 };
     let mut usb3 = 0u32;
     for lane in 0..=max_usb3_lane {
         if silicon.lane_owner(pcr, lane)? == 1 {
@@ -289,7 +289,7 @@ pub unsafe fn configure_native(
     pmc.power_config.modify(PowerConfig::ENERGY_REPORT::SET);
     pmc.power_config.modify(PowerConfig::ENERGY_REPORT2::SET); // two native publications
     let modphy_base = pmc.modphy_config[0].get()
-        | if kind == super::dmi::Kind::Lp {
+        | if kind == crate::pch::Kind::Lp {
             0xffff_0000
         } else {
             0
@@ -305,19 +305,19 @@ pub unsafe fn configure_native(
     }
     pmc.obff.set(0x1e0a4616);
     let mut cppm = (1 << 29) | (1 << 27) | (1 << 25) | (1 << 24) | (1 << 23) | 3;
-    if kind == super::dmi::Kind::H {
+    if kind == crate::pch::Kind::H {
         cppm |= (1 << 22) | (1 << 14);
     }
     if policy.s0ix {
         cppm |= 1 << 15;
-        if kind == super::dmi::Kind::Lp {
+        if kind == crate::pch::Kind::Lp {
             cppm |= if policy.slp_s0_vm { 1 << 13 } else { 1 << 22 };
         }
     }
     pmc.cppm_control
         .set((pmc.cppm_control.get() & !((1 << 22) | (1 << 15) | (1 << 13) | 0x1ff)) | cppm);
     pmc.cppm_misc.set(0x0005db01);
-    let gate_bit = if kind == super::dmi::Kind::H {
+    let gate_bit = if kind == crate::pch::Kind::H {
         1 << 21
     } else {
         1 << 19
@@ -352,7 +352,7 @@ pub unsafe fn configure_native(
             + GenPmconB::WOL_OVERRIDE.val(u32::from(policy.wol_override)),
     );
     pmc.power_config.modify(PowerConfig::OSC_SHUTDOWN::SET);
-    if kind == super::dmi::Kind::H {
+    if kind == crate::pch::Kind::H {
         // Own the native cio2.c H-only branch here, exactly once. LP CIO2 is
         // managed separately in auxiliary.rs.
         pmc.cppm_control.modify(CppmControl::CIO2_DISABLE::SET);

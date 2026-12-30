@@ -3,7 +3,7 @@
 //! write byte(i) to the first physical4KiB, then compare all bytes20 times.
 //! This destructive check neither establishes full-RAM health nor certifies
 //! the caller's physical mapping, cache policy, initialization or usable map.
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use fstart_core::mmio::{read8, write8};
 
 pub const BLOCK_SIZE: usize = 0x1000;

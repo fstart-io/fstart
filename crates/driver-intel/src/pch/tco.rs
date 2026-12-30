@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native common/block/smbus/tco.c, independent of ACPI PMBASE.
 use super::{
-    early::PowerState,
     pcr::{Pcr, Port},
     pmc::MemoryBootMode,
+    power_state::PowerState,
 };
 use crate::southbridge::pmio_ich::{TCO1_CNT, TcoIo};
 use fstart_core::pio::PioRegister;

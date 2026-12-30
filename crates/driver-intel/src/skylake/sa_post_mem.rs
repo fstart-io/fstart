@@ -9,7 +9,7 @@ use super::{
     registers::{DdrPtm, SaPmControl},
     sa_dmi, sa_peg,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
 use fstart_core::services::poll_tries;

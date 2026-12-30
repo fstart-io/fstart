@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native me.c/finalize.c client-ME function lifecycle. No firmware download,
 //! reset execution, or fabricated EOP/MBP success. One-shot mainstage owner.
-use super::{
+use crate::pch::{
     pcr::{self, Pcr, Port},
     pmc::ExtendedReset,
 };
@@ -69,7 +69,7 @@ enum Phase {
 pub struct NativeMe {
     policy: Policy,
     phase: Phase,
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
     status: Option<FirmwareStatus>,
     visible: bool,
 }
@@ -78,7 +78,7 @@ impl NativeMe {
         Self {
             policy,
             phase: Phase::New,
-            kind: super::dmi::Kind::H,
+            kind: crate::pch::Kind::H,
             status: None,
             visible: true,
         }
@@ -90,7 +90,7 @@ impl NativeMe {
     pub unsafe fn initialize(
         &mut self,
         pcr: &Pcr,
-        kind: super::dmi::Kind,
+        kind: crate::pch::Kind,
         resume: bool,
         scratch: &mut [u8],
         delay: &mut impl DelayNs,
@@ -278,18 +278,18 @@ impl NativeMe {
         result
     }
 }
-fn shadow(pcr: &Pcr, kind: super::dmi::Kind, function: u8, disable: bool) -> Result<(), Error> {
+fn shadow(pcr: &Pcr, kind: crate::pch::Kind, function: u8, disable: bool) -> Result<(), Error> {
     let base = match (kind, function) {
-        (super::dmi::Kind::H, 0) => 0x600,
-        (super::dmi::Kind::H, 1) => 0x400,
-        (super::dmi::Kind::H, 2) => 0x800,
-        (super::dmi::Kind::H, 3) => 0x700,
-        (super::dmi::Kind::H, 4) => 0x300,
-        (super::dmi::Kind::Lp, 0) => 0xa00,
-        (super::dmi::Kind::Lp, 1) => 0x800,
-        (super::dmi::Kind::Lp, 2) => 0xc00,
-        (super::dmi::Kind::Lp, 3) => 0xb00,
-        (super::dmi::Kind::Lp, 4) => 0x700,
+        (crate::pch::Kind::H, 0) => 0x600,
+        (crate::pch::Kind::H, 1) => 0x400,
+        (crate::pch::Kind::H, 2) => 0x800,
+        (crate::pch::Kind::H, 3) => 0x700,
+        (crate::pch::Kind::H, 4) => 0x300,
+        (crate::pch::Kind::Lp, 0) => 0xa00,
+        (crate::pch::Kind::Lp, 1) => 0x800,
+        (crate::pch::Kind::Lp, 2) => 0xc00,
+        (crate::pch::Kind::Lp, 3) => 0xb00,
+        (crate::pch::Kind::Lp, 4) => 0x700,
         _ => return Err(Error::Device),
     };
     let register = pcr.register::<Shadow::Register>(Port::Psf1, base + 0x1c)?;
@@ -301,7 +301,7 @@ fn shadow(pcr: &Pcr, kind: super::dmi::Kind, function: u8, disable: bool) -> Res
 }
 fn configure_function(
     pcr: &Pcr,
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
     function: u8,
     enable: bool,
     debug_mode: bool,

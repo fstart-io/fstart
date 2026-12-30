@@ -10,10 +10,9 @@ use super::{
     early_sa,
     registers::MCHBAR_BASE,
 };
-use crate::sunrise_point::{
-    dmi::{self as pch, Kind},
-    pcr::Pcr,
-    pmc::MemoryBootMode,
+use crate::{
+    pch::{Kind, pcr::Pcr, pmc::MemoryBootMode},
+    sunrise_point::dmi as pch,
 };
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};

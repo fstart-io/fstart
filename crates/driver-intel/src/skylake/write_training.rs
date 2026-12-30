@@ -17,7 +17,7 @@ use super::{
     vref_training::vref_bounds,
     write_leveling::widen_rdrd,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 

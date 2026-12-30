@@ -396,7 +396,7 @@ impl IntelNorthbridgeDriver for IntelSkylake {
     }
 
     fn prepare_resume_reset(&self) {
-        let _ = crate::sunrise_point::pmc::clear_dram_initialized(&EcamDevice::new(0, 0x1f, 2));
+        let _ = crate::pch::pmc::clear_dram_initialized(&EcamDevice::new(0, 0x1f, 2));
     }
 
     fn resume_init(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
@@ -424,7 +424,7 @@ impl IntelNorthbridgeDriver for IntelSkylake {
                 &dmi,
                 self.programmed_map().ok_or(ServiceError::NotInitialized)?,
                 self.config.post_memory.devices.thermal,
-                self.config.dmi.pch == crate::sunrise_point::dmi::Kind::H,
+                self.config.dmi.pch == crate::pch::Kind::H,
             )
             .map_err(|_| ServiceError::HardwareError)
         })();

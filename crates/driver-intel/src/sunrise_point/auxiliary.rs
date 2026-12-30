@@ -5,11 +5,11 @@
 //! power::configure_native owns the CIO2 H-only CPPM[12] branch; no duplicate
 //! CAM FLS/PSF LP recipe or camera initialization is performed here
 //! (cio2.c 08ba739c90c082b52b557b888dc4f92125376f5ff252bd6a6c068ae2081af5ff).
-use super::{
-    dmi, hsio, ish,
+use super::{hsio, ish, serialio};
+use crate::pch::{
+    Kind,
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
-    serialio,
 };
 use fstart_pci::{EcamDevice, PciEcam, PciExcludedFunctions, PciFixedBar};
 use tock_registers::{
@@ -26,7 +26,7 @@ impl Config {
         serialio: serialio::Config::DISABLED,
         ish: ish::Policy::Disabled,
     };
-    fn check_pad_conflicts(&self, kind: dmi::Kind) -> Result<(), Error> {
+    fn check_pad_conflicts(&self, kind: Kind) -> Result<(), Error> {
         let mut seen = [false; 204];
         for pad in self.serialio.pads_for(kind)? {
             let number = pad.number_for(kind).map_err(|_| Error::Policy)?;
@@ -44,11 +44,11 @@ impl Config {
     }
     pub(crate) fn validate(&self, interrupt_devices: &[u8]) -> Result<(), Error> {
         self.serialio.validate()?;
-        if self.serialio.validate_for(dmi::Kind::H).is_ok() {
-            self.check_pad_conflicts(dmi::Kind::H)?;
+        if self.serialio.validate_for(Kind::H).is_ok() {
+            self.check_pad_conflicts(Kind::H)?;
         }
-        if self.serialio.validate_for(dmi::Kind::Lp).is_ok() {
-            self.check_pad_conflicts(dmi::Kind::Lp)?;
+        if self.serialio.validate_for(Kind::Lp).is_ok() {
+            self.check_pad_conflicts(Kind::Lp)?;
         }
         for devfn in [
             0xa8, 0xa9, 0xaa, 0xab, 0xca, 0xc9, 0xf2, 0xf3, 0xf0, 0xf1, 0xc8,
@@ -219,7 +219,7 @@ pub(crate) unsafe fn prepare(
     config.check_pad_conflicts(kind)?;
     let serialio = unsafe { serialio::prepare(config.serialio, pcr, pmc) }?;
     let ish = unsafe { ish::prepare(config.ish, pcr, pmc) }?;
-    if kind == dmi::Kind::Lp {
+    if kind == Kind::Lp {
         disable_scs_lp(lpc.read8(8), pcr, pmc)?;
         disable_cio2_lp(pcr, pmc)?;
     }

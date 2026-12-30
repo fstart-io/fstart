@@ -4,10 +4,10 @@
 //! RP grants, relaxed ordering, function mapping and FIA stay owned by pcie.
 //! VT-d routing is NOT translation, interrupt remapping or DMA protection;
 //! EOI register readback is NOT a delivered-interrupt test.
-use super::{
-    dmi,
+use super::{dmi, hsio};
+use crate::pch::{
+    Kind,
     gpio::MiscConfig,
-    hsio,
     pcr::{self, Pcr, Port},
 };
 use crate::skylake::capabilities::CapidA;
@@ -25,7 +25,7 @@ pub struct Policy {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
-    Silicon(dmi::Kind),
+    Silicon(Kind),
     P2sbDecode {
         id: u32,
         bar: Option<u64>,
@@ -95,11 +95,11 @@ register_bitfields![u32,
     ItssClock [ GATES OFFSET(0) NUMBITS(5) [] ]
 ];
 const PSFS: [Port; 4] = [Port::Psf1, Port::Psf2, Port::Psf3, Port::Psf4];
-fn eoi_config(kind: dmi::Kind, kbl: bool) -> (u16, u16, u32) {
+fn eoi_config(kind: Kind, kbl: bool) -> (u16, u16, u32) {
     match kind {
-        dmi::Kind::Lp => (0x4060, 0x4050, 0x38a00),
-        dmi::Kind::H if kbl => (0x405c, 0x404c, 0x38b00),
-        dmi::Kind::H => (0x4058, 0x4048, 0x38b00),
+        Kind::Lp => (0x4060, 0x4050, 0x38a00),
+        Kind::H if kbl => (0x405c, 0x404c, 0x38b00),
+        Kind::H => (0x4058, 0x4048, 0x38b00),
     }
 }
 fn itss_gates(policy: Policy) -> u32 {
@@ -167,7 +167,7 @@ pub(crate) unsafe fn before_root_ports(
 }
 pub(crate) struct Prepared {
     vtd_routing: bool,
-    kind: dmi::Kind,
+    kind: Kind,
     kbl: bool,
     policy: Policy,
     _bsp: core::marker::PhantomData<*mut ()>,

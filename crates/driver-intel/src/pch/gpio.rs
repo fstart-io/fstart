@@ -4,8 +4,10 @@
 //! Pad tables belong to boards. This module does not transfer CSME/ISH pad
 //! ownership or implement the non-posted SBI configuration-lock operation.
 
+pub mod config;
+
 use super::{
-    dmi,
+    Kind,
     pcr::{self, Pcr, Port},
 };
 use tock_registers::interfaces::{Readable, Writeable};
@@ -99,15 +101,15 @@ pub enum Family {
 }
 
 impl Family {
-    const fn of(kind: dmi::Kind) -> Self {
+    const fn of(kind: Kind) -> Self {
         match kind {
-            dmi::Kind::H => Self::SunrisePointH,
-            dmi::Kind::Lp => Self::SunrisePointLp,
+            Kind::H => Self::SunrisePointH,
+            Kind::Lp => Self::SunrisePointLp,
         }
     }
 }
-impl From<dmi::Kind> for Family {
-    fn from(kind: dmi::Kind) -> Self {
+impl From<Kind> for Family {
+    fn from(kind: Kind) -> Self {
         Self::of(kind)
     }
 }
@@ -138,7 +140,7 @@ impl Group {
         }
     }
 
-    pub const fn info_for(self, kind: dmi::Kind) -> Option<GroupInfo> {
+    pub const fn info_for(self, kind: Kind) -> Option<GroupInfo> {
         self.info(Family::of(kind))
     }
 
@@ -203,7 +205,7 @@ impl Group {
     }
 
     /// Construct a board pad identifier. Exact PCH-H/LP bounds are validated
-    /// when programmed against a concrete silicon `dmi::Kind`.
+    /// when programmed against a concrete silicon `Kind`.
     pub const fn pad(self, pin: u8) -> Result<Pad, Error> {
         if pin >= self.max_count() {
             return Err(Error::InvalidPad);
@@ -211,7 +213,7 @@ impl Group {
         Ok(Pad { group: self, pin })
     }
 
-    pub const fn pad_for(self, kind: dmi::Kind, pin: u8) -> Result<Pad, Error> {
+    pub const fn pad_for(self, kind: Kind, pin: u8) -> Result<Pad, Error> {
         match self.info_for(kind) {
             Some(info) if pin < info.count => Ok(Pad { group: self, pin }),
             _ => Err(Error::InvalidPad),
@@ -225,7 +227,7 @@ pub struct Pad {
     pin: u8,
 }
 impl Pad {
-    pub const fn from_number_for(kind: dmi::Kind, number: u16) -> Result<Self, Error> {
+    pub const fn from_number_for(kind: Kind, number: u16) -> Result<Self, Error> {
         const GROUPS: [Group; 10] = [
             Group::A,
             Group::B,
@@ -262,14 +264,14 @@ impl Pad {
         self.pin
     }
 
-    pub const fn number_for(self, kind: dmi::Kind) -> Result<u16, Error> {
+    pub const fn number_for(self, kind: Kind) -> Result<u16, Error> {
         match self.group.info_for(kind) {
             Some(info) if self.pin < info.count => Ok(info.first + self.pin as u16),
             _ => Err(Error::InvalidPad),
         }
     }
 
-    pub const fn info_for(self, kind: dmi::Kind) -> Result<GroupInfo, Error> {
+    pub const fn info_for(self, kind: Kind) -> Result<GroupInfo, Error> {
         self.info(Family::of(kind))
     }
 
@@ -280,7 +282,7 @@ impl Pad {
         }
     }
 
-    pub const fn config_offset_for(self, kind: dmi::Kind) -> Result<u16, Error> {
+    pub const fn config_offset_for(self, kind: Kind) -> Result<u16, Error> {
         self.config_offset(Family::of(kind))
     }
 
@@ -530,41 +532,38 @@ mod tests {
 
     #[test]
     fn pch_h_and_lp_pad_groups_match_silicon_layouts() {
-        let f_h = Group::F.pad_for(dmi::Kind::H, 0).unwrap();
-        assert_eq!(f_h.number_for(dmi::Kind::H), Ok(109));
-        assert_eq!(f_h.config_offset_for(dmi::Kind::H), Ok(0x5e8));
+        let f_h = Group::F.pad_for(Kind::H, 0).unwrap();
+        assert_eq!(f_h.number_for(Kind::H), Ok(109));
+        assert_eq!(f_h.config_offset_for(Kind::H), Ok(0x5e8));
         assert_eq!(f_h.group_bit(), 1);
-        assert_eq!(f_h.info_for(dmi::Kind::H).unwrap().index, 3);
+        assert_eq!(f_h.info_for(Kind::H).unwrap().index, 3);
         assert_eq!(
             Group::H
-                .pad_for(dmi::Kind::H, 23)
+                .pad_for(Kind::H, 23)
                 .unwrap()
-                .config_offset_for(dmi::Kind::H),
+                .config_offset_for(Kind::H),
             Ok(0x820)
         );
         assert_eq!(
             Group::I
-                .pad_for(dmi::Kind::H, 10)
+                .pad_for(Kind::H, 10)
                 .unwrap()
-                .config_offset_for(dmi::Kind::H),
+                .config_offset_for(Kind::H),
             Ok(0x450)
         );
         assert_eq!(
             Group::Gpd
-                .pad_for(dmi::Kind::H, 11)
+                .pad_for(Kind::H, 11)
                 .unwrap()
-                .config_offset_for(dmi::Kind::H),
+                .config_offset_for(Kind::H),
             Ok(0x458)
         );
-        assert_eq!(Group::E.pad_for(dmi::Kind::H, 13), Err(Error::InvalidPad));
-        assert_eq!(Group::I.pad_for(dmi::Kind::H, 11), Err(Error::InvalidPad));
-        assert_eq!(
-            Pad::from_number_for(dmi::Kind::H, 204),
-            Err(Error::InvalidPad)
-        );
+        assert_eq!(Group::E.pad_for(Kind::H, 13), Err(Error::InvalidPad));
+        assert_eq!(Group::I.pad_for(Kind::H, 11), Err(Error::InvalidPad));
+        assert_eq!(Pad::from_number_for(Kind::H, 204), Err(Error::InvalidPad));
         for n in 0..204 {
-            let pad = Pad::from_number_for(dmi::Kind::H, n).unwrap();
-            let info = pad.info_for(dmi::Kind::H).unwrap();
+            let pad = Pad::from_number_for(Kind::H, n).unwrap();
+            let info = pad.info_for(Kind::H).unwrap();
             assert!(n >= info.first && n < info.first + u16::from(info.count));
         }
 
@@ -572,35 +571,32 @@ mod tests {
         // GPD lives in Community 2 at 152, and H/I do not exist.
         assert_eq!(
             Group::E
-                .pad_for(dmi::Kind::Lp, 23)
+                .pad_for(Kind::Lp, 23)
                 .unwrap()
-                .config_offset_for(dmi::Kind::Lp),
+                .config_offset_for(Kind::Lp),
             Ok(0x638)
         );
-        let f_lp = Group::F.pad_for(dmi::Kind::Lp, 0).unwrap();
-        assert_eq!(f_lp.number_for(dmi::Kind::Lp), Ok(120));
-        assert_eq!(f_lp.info_for(dmi::Kind::Lp).unwrap().port, Port::Gpio3);
-        assert_eq!(f_lp.config_offset_for(dmi::Kind::Lp), Ok(0x400));
-        let g_lp = Group::G.pad_for(dmi::Kind::Lp, 7).unwrap();
-        assert_eq!(g_lp.number_for(dmi::Kind::Lp), Ok(151));
-        assert_eq!(g_lp.config_offset_for(dmi::Kind::Lp), Ok(0x4f8));
-        assert_eq!(Group::G.pad_for(dmi::Kind::Lp, 8), Err(Error::InvalidPad));
-        assert_eq!(Group::H.pad_for(dmi::Kind::Lp, 0), Err(Error::InvalidPad));
-        assert_eq!(Group::I.pad_for(dmi::Kind::Lp, 0), Err(Error::InvalidPad));
+        let f_lp = Group::F.pad_for(Kind::Lp, 0).unwrap();
+        assert_eq!(f_lp.number_for(Kind::Lp), Ok(120));
+        assert_eq!(f_lp.info_for(Kind::Lp).unwrap().port, Port::Gpio3);
+        assert_eq!(f_lp.config_offset_for(Kind::Lp), Ok(0x400));
+        let g_lp = Group::G.pad_for(Kind::Lp, 7).unwrap();
+        assert_eq!(g_lp.number_for(Kind::Lp), Ok(151));
+        assert_eq!(g_lp.config_offset_for(Kind::Lp), Ok(0x4f8));
+        assert_eq!(Group::G.pad_for(Kind::Lp, 8), Err(Error::InvalidPad));
+        assert_eq!(Group::H.pad_for(Kind::Lp, 0), Err(Error::InvalidPad));
+        assert_eq!(Group::I.pad_for(Kind::Lp, 0), Err(Error::InvalidPad));
         assert_eq!(
             Group::Gpd
-                .pad_for(dmi::Kind::Lp, 11)
+                .pad_for(Kind::Lp, 11)
                 .unwrap()
-                .number_for(dmi::Kind::Lp),
+                .number_for(Kind::Lp),
             Ok(163)
         );
-        assert_eq!(
-            Pad::from_number_for(dmi::Kind::Lp, 164),
-            Err(Error::InvalidPad)
-        );
+        assert_eq!(Pad::from_number_for(Kind::Lp, 164), Err(Error::InvalidPad));
         for n in 0..164 {
-            let pad = Pad::from_number_for(dmi::Kind::Lp, n).unwrap();
-            let info = pad.info_for(dmi::Kind::Lp).unwrap();
+            let pad = Pad::from_number_for(Kind::Lp, n).unwrap();
+            let info = pad.info_for(Kind::Lp).unwrap();
             assert!(n >= info.first && n < info.first + u16::from(info.count));
         }
     }

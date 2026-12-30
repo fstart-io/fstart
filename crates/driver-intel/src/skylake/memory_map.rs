@@ -14,7 +14,7 @@ use super::{
     spd::Dimms,
     uncore_prmrr,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use fstart_pci::EcamDevice;
 use tock_registers::{
     LocalRegisterCopy,

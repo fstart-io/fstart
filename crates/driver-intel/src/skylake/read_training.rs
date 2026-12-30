@@ -14,7 +14,7 @@ use super::{
     training::{PassingWindow, channels, cold_ranks},
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::MemoryBootMode;
+use crate::pch::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 

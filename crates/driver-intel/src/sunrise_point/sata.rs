@@ -7,8 +7,8 @@ mod registers;
 mod temporary;
 #[cfg(test)]
 mod tests;
-use super::{
-    hsio,
+use super::hsio;
+use crate::pch::{
     pcr::{self, Pcr, Port},
     pmc::{self, PmcRegisters},
 };
@@ -148,7 +148,7 @@ pub(crate) enum Early {
     Ahci(Prepared),
 }
 pub(crate) struct Prepared {
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
     policy: AhciPolicy,
     device_id: u16,
     cycle_capabilities: u8,
@@ -175,7 +175,7 @@ fn require_unlocked(device: &EcamDevice) -> Result<(), Error> {
 }
 struct Controller {
     device: EcamDevice,
-    kind: super::dmi::Kind,
+    kind: crate::pch::Kind,
 }
 impl Controller {
     // This binds the existing generic index/data transport to SATA SIR; no
@@ -286,7 +286,7 @@ impl Controller {
     }
     fn early_pci(&self, lpc: &EcamDevice, delay: &mut impl DelayNs) -> Result<(), Error> {
         match self.kind {
-            super::dmi::Kind::H => {
+            crate::pch::Kind::H => {
                 self.recipe(&[(0x98, 0x1ff, 0x183), (0xa4, 0, 1 << 6)]);
                 if !matches!(
                     lpc.device_id(),
@@ -323,7 +323,7 @@ impl Controller {
                     return Err(Error::Readback);
                 }
             }
-            super::dmi::Kind::Lp => {
+            crate::pch::Kind::Lp => {
                 unsafe { self.device.register::<u32, LpClockGate::Register>(0x94) }
                     .modify(LpClockGate::LOW.val(0x183));
                 let pcs = unsafe { self.device.register::<u16, LpPcs::Register>(0x92) };
@@ -350,16 +350,16 @@ impl Controller {
     }
     fn present(&self) -> u8 {
         match self.kind {
-            super::dmi::Kind::H => {
+            crate::pch::Kind::H => {
                 unsafe { self.device.register::<u32, Pcs::Register>(0x94) }.read(Pcs::PRESENT) as u8
             }
-            super::dmi::Kind::Lp => unsafe { self.device.register::<u16, LpPcs::Register>(0x92) }
+            crate::pch::Kind::Lp => unsafe { self.device.register::<u16, LpPcs::Register>(0x92) }
                 .read(LpPcs::PRESENT) as u8,
         }
     }
     fn power_optimization(&self, hotplug: u8) {
         match self.kind {
-            super::dmi::Kind::H => self.recipe(&[
+            crate::pch::Kind::H => self.recipe(&[
                 (0x90, 0, u32::from(!hotplug)),
                 (0x80, 0, u32::from(hotplug) << 16),
                 (0x8c, 0, 0x00ff00ff),
@@ -376,7 +376,7 @@ impl Controller {
                 (0xc8, 0, 1),
                 (0xc8, 0, 1 << 1),
             ]),
-            super::dmi::Kind::Lp => self.recipe(&[
+            crate::pch::Kind::Lp => self.recipe(&[
                 (0x50, 0, (0x7 << 16) & !(u32::from(hotplug & 0x7) << 16)),
                 (
                     0x70,
@@ -392,11 +392,11 @@ impl Controller {
     }
     fn late_sir(&self) {
         match self.kind {
-            super::dmi::Kind::H => self.recipe(&[
+            crate::pch::Kind::H => self.recipe(&[
                 (0xa8, 0, (1 << 18) | (1 << 17) | (1 << 16)),
                 (0xd4, 0x1321_0e17, 0x2c1e_1108),
             ]),
-            super::dmi::Kind::Lp => self.recipe(&[
+            crate::pch::Kind::Lp => self.recipe(&[
                 (0x5c, 0, (1 << 18) | (1 << 17) | (1 << 16)),
                 (0x6c, 0x1321_0e17, 0x2c1e_1108),
             ]),
@@ -407,8 +407,8 @@ impl Controller {
         // policy. Re-read actual presence; hot-plug alone is not a device.
         let present = self.present();
         let (pairs, base, stride) = match self.kind {
-            super::dmi::Kind::H => (4u8, 0x0cu8, 0x10u8),
-            super::dmi::Kind::Lp => (2u8, 0xa0u8, 0x04u8),
+            crate::pch::Kind::H => (4u8, 0x0cu8, 0x10u8),
+            crate::pch::Kind::Lp => (2u8, 0xa0u8, 0x04u8),
         };
         for pair in 0..pairs {
             let low = if present & (1 << (pair * 2)) != 0 {
@@ -426,11 +426,11 @@ impl Controller {
     }
     fn disable(&self, hba: &AhciRegs<8>) -> Result<(), Error> {
         match self.kind {
-            super::dmi::Kind::H => {
+            crate::pch::Kind::H => {
                 unsafe { self.device.register::<u16, PortEnable::Register>(0x94) }
                     .modify(PortEnable::PORTS.val(0));
             }
-            super::dmi::Kind::Lp => {
+            crate::pch::Kind::Lp => {
                 unsafe { self.device.register::<u16, LpPcs::Register>(0x92) }
                     .modify(LpPcs::PORTS.val(0));
             }
@@ -444,7 +444,7 @@ impl Controller {
         unsafe { self.device.register::<u16, PCI_COMMAND_BITS::Register>(4) }
             .modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR + PCI_COMMAND_BITS::IO_SPACE::CLEAR);
         match self.kind {
-            super::dmi::Kind::H => {
+            crate::pch::Kind::H => {
                 unsafe { self.device.register::<u32, Map::Register>(0x90) }
                     .modify(Map::DISABLE.val(255));
                 self.recipe(&[
@@ -456,7 +456,7 @@ impl Controller {
                     (0xa8, 0, (1 << 17) | (1 << 16)),
                 ]);
             }
-            super::dmi::Kind::Lp => {
+            crate::pch::Kind::Lp => {
                 unsafe { self.device.register::<u32, LpClockGate::Register>(0x94) }
                     .modify(LpClockGate::DISABLE.val(0x7));
                 let r98 = unsafe { self.device.register::<u32, ()>(0x98) };
@@ -515,7 +515,7 @@ fn quiescent(hba: &AhciRegs<8>) -> Result<(), Error> {
 }
 fn any_lane(silicon: hsio::Silicon, pcr: &Pcr) -> Result<bool, Error> {
     let candidates: &[[Option<u8>; 2]] = match silicon.kind() {
-        super::dmi::Kind::H => &[
+        crate::pch::Kind::H => &[
             [Some(18), Some(22)],
             [Some(19), Some(23)],
             [Some(24), None],
@@ -525,7 +525,7 @@ fn any_lane(silicon: hsio::Silicon, pcr: &Pcr) -> Result<bool, Error> {
             [Some(28), None],
             [Some(29), None],
         ],
-        super::dmi::Kind::Lp => &[[Some(10), None], [Some(11), Some(14)], [Some(15), None]],
+        crate::pch::Kind::Lp => &[[Some(10), None], [Some(11), Some(14)], [Some(15), None]],
     };
     for &pair in candidates {
         for lane in pair.into_iter().flatten() {
@@ -584,7 +584,7 @@ fn early_ahci(
     hba.cap2
         .modify(CAP2::APST::SET + CAP2::SDS::SET + CAP2::SADM::SET + CAP2::DESO::SET);
     match controller.kind {
-        super::dmi::Kind::H => {
+        crate::pch::Kind::H => {
             let pcs = unsafe {
                 controller
                     .device
@@ -596,7 +596,7 @@ fn early_ahci(
                 return Err(Error::Readback);
             }
         }
-        super::dmi::Kind::Lp => {
+        crate::pch::Kind::Lp => {
             let pcs = unsafe { controller.device.register::<u16, LpPcs::Register>(0x92) };
             pcs.modify(LpPcs::PORTS.val(0));
             pcs.modify(LpPcs::PORTS.val(0x7));
@@ -626,7 +626,7 @@ pub(crate) unsafe fn prepare(
     let silicon = hsio::Silicon::read(&lpc)?;
     let kind = silicon.kind();
     if let Policy::Ahci(ahci) = policy
-        && kind == super::dmi::Kind::Lp
+        && kind == crate::pch::Kind::Lp
         && ahci.ports[3..].iter().any(|p| p.enabled)
     {
         return Err(Error::Policy);
@@ -688,8 +688,8 @@ pub(crate) unsafe fn prepare(
         // Close/read back BAR/command BEFORE SCFD/FUNDIS can hide config.
         unsafe { device.register::<u32, General::Register>(0x9c) }.modify(General::SCFD::SET);
         let shadow_offset = match kind {
-            super::dmi::Kind::H => 0xc1c,
-            super::dmi::Kind::Lp => 0x101c,
+            crate::pch::Kind::H => 0xc1c,
+            crate::pch::Kind::Lp => 0x101c,
         };
         let shadow = pcr.register::<Shadow::Register>(Port::Psf1, shadow_offset)?;
         shadow.modify(Shadow::DISABLE::SET);
@@ -784,7 +784,7 @@ pub(crate) unsafe fn finish(early: Early, window: Option<PciWindow>) -> Result<O
     controller.thermal();
     controller.cycle_power(true);
     match prepared.kind {
-        super::dmi::Kind::H => {
+        crate::pch::Kind::H => {
             let map = unsafe { device.register::<u32, Map::Register>(0x90) };
             map.modify(
                 Map::SPEED_DISABLE.val(map.read(Map::SPEED_DISABLE) | u32::from(!final_ports)),
@@ -800,7 +800,7 @@ pub(crate) unsafe fn finish(early: Early, window: Option<PciWindow>) -> Result<O
                 return Err(Error::Readback);
             }
         }
-        super::dmi::Kind::Lp => {
+        crate::pch::Kind::Lp => {
             let unused = !final_ports & 0x7;
             let map = unsafe { device.register::<u16, LpMap::Register>(0x90) };
             map.modify(
