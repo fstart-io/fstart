@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 clap.workspace = true
-fstart-core = { workspace = true, features = ["host"] }
 fstart-image-build.workspace = true
 tempfile = "3.27"
 tock-registers.workspace = true

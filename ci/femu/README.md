@@ -10,8 +10,7 @@ From the fstart root, with the distribution in `target/distribution` and
 
 ```sh
 nix build .#femu-assets --out-link target/femu-assets
-cargo +stable build --release --locked -p femu-test -p fstart-image-build \
-  --bins --example amd-parity-donor --example femu-s4056
+cargo +stable build --release --locked -p femu-test
 target/release/femu-test --distribution target/distribution \
   --femu-dir ../femu/target/release --assets target/femu-assets
 ```
@@ -22,8 +21,8 @@ and write logs to `target/femu-logs` (override with `--logs DIR`). See
 
 ## Limitations and safety
 
-- **Never flash the test images.** `amd-parity-donor` and `femu-s4056` build
-  inert donors/inputs; X61 and X220 `.pflash` files contain erased bytes
+- **Never flash the test images.** `femu-test` synthesizes inert AMD
+  donors/inputs from each bundle's plan; X61 and X220 `.pflash` files contain erased bytes
   outside BIOS and `with-ifd` supplies only minimal descriptor/BIOS bounds (no
   ME, GbE, or vendor permissions).
 - femu models the AMD PSP handoff with RAM ready and answers IPMI with its BMC

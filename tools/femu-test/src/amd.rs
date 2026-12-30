@@ -4,18 +4,14 @@ use crate::{
     distribution::{Image, Input},
     runner::{Case, Evidence, FlashPolicy::*, require},
 };
-use fstart_image_build::{amd::halves::HALF_SIZE, build_plan::ImageOperation};
+use fstart_image_build::amd::halves::HALF_SIZE;
 use std::{fs, ops::Range, path::Path};
 
 fn nvram(image: &Image) -> Result<Range<usize>> {
-    // Only the final operation describes the complete flash, not the FFS it consumes.
-    let region = match image.plan.images.last().map(|step| &step.operation) {
-        Some(ImageOperation::AmdEfs(halves)) => halves[0].nvram.map(|r| (r.offset, r.size)),
-        _ => None,
-    };
-    let (offset, size) = region.ok_or("no variable store in flash plan")?;
-    Ok(usize::try_from(offset)?
-        ..usize::try_from(offset.checked_add(size).ok_or("store overflow")?)?)
+    image
+        .plan
+        .nvram_range()
+        .ok_or_else(|| "no variable store in flash plan".into())
 }
 
 enum Probe {
@@ -174,7 +170,7 @@ pub fn s8040(case: &Case) -> Result {
 }
 
 pub fn s4056(case: &Case) -> Result {
-    let image = case.compose("msi-s4056", Input::PairedStages)?;
+    let image = case.compose("msi-s4056", Input::Uefi)?;
     for (soc, window, port) in [
         ("genoa", "0x0", "00:05.1"),
         ("turin", "0x1000000", "20:03.1"),

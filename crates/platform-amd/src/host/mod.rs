@@ -43,20 +43,7 @@ pub struct Host {
 pub(super) const fn v3_layout(
     soc: crate::board::SocId,
 ) -> Option<fstart_amdfw_format::apcb::build::V3Layout> {
-    use crate::board::SocId;
-    use fstart_amdfw_format::apcb::build::V3Layout;
-    match soc {
-        SocId::Rome | SocId::Milan => Some(V3Layout::SP3),
-        SocId::Genoa => Some(V3Layout::GENOA),
-        SocId::Siena => Some(V3Layout::SIENA),
-        SocId::Picasso
-        | SocId::Zeppelin
-        | SocId::Naples
-        | SocId::Turin
-        | SocId::Phoenix
-        | SocId::Matisse
-        | SocId::Vermeer => None,
-    }
+    soc.apcb_v3_layout()
 }
 
 pub(super) fn board_apcb_overlay<B: Board>(
@@ -296,7 +283,11 @@ pub fn host<B: Board>() -> Result<Host, String> {
     Ok(match B::SOCS {
         [SocId::Picasso] => crate::noncar::host::host::<crate::picasso::Picasso>(B::MAX_CPUS),
         [SocId::Zeppelin] => crate::noncar::host::host::<crate::zeppelin::Zeppelin>(B::MAX_CPUS),
-        socs if !socs.is_empty() && socs.iter().all(|soc| soc.am4()) => {
+        socs if !socs.is_empty()
+            && socs
+                .iter()
+                .all(|&soc| matches!(soc, SocId::Matisse | SocId::Vermeer)) =>
+        {
             crate::am4::host(B::MAX_CPUS)
         }
         [SocId::Phoenix] => crate::phoenix::host(
@@ -311,7 +302,7 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
-    if options.layout.is_some() && !B::SOCS.iter().all(|soc| soc.sp3()) {
+    if options.layout.is_some() && !B::SOCS.iter().all(|&soc| crate::board::is_sp3(soc)) {
         return Err(PlanError::unsupported_option(format!(
             "layout is only supported on SP3 boards, not {}",
             B::NAME

@@ -13,6 +13,9 @@ pub mod apcb;
 pub mod directory;
 pub mod efs;
 pub mod microcode;
+pub mod soc;
+
+pub use soc::Soc;
 
 use core::ops::Range;
 use directory::{Address, BiosDirectories, BiosEntry, Directory, Entry, Levels, PspEntry};

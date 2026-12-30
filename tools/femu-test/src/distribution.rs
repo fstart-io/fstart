@@ -1,10 +1,6 @@
-//! Assemble with the fbuild shipped alongside the selected bundles. The two
-//! fixture tools are built from the same checkout as this runner.
+//! Assemble with the fbuild shipped alongside the selected bundles.
 use crate::{Options, Result, runner::Case};
-use fstart_image_build::{
-    build_plan::{BuildPlan, ImageOperation, ImageStep},
-    bundle::Bundle,
-};
+use fstart_image_build::{build_plan::BuildPlan, bundle::Bundle, synthetic::SyntheticFixture};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -14,7 +10,6 @@ use std::{
 pub struct Distribution<'a> {
     pub options: &'a Options,
     pub tmp: &'a Path,
-    helpers: PathBuf,
 }
 
 impl<'a> Distribution<'a> {
@@ -25,12 +20,7 @@ impl<'a> Distribution<'a> {
             .arg("-xzf")
             .arg(options.distribution.join("host-tools-linux-x86_64.tar.gz"))
             .arg("fbuild"))?;
-        let helpers = std::env::current_exe()?.with_file_name("examples");
-        Ok(Self {
-            options,
-            tmp,
-            helpers,
-        })
+        Ok(Self { options, tmp })
     }
 }
 
@@ -39,7 +29,6 @@ pub enum Input<'a> {
     Crabios,
     Uefi,
     Elf(&'a Path),
-    PairedStages,
 }
 
 pub struct Image {
@@ -61,56 +50,52 @@ impl Case<'_> {
             Input::SeaBios => "coreboot",
             Input::Crabios => "crabios",
             Input::Elf(_) => "elf",
-            Input::Uefi | Input::PairedStages => "uefi-ui",
+            Input::Uefi => "uefi-ui",
         };
-        let bundle = self
+        let bundle_path = self
             .dist
             .options
             .distribution
             .join(format!("{board}-{payload}.bundle.zip"));
-        let bytes = fs::read(&bundle).map_err(|e| format!("{}: {e}", bundle.display()))?;
-        let manifest = Bundle::decode(&bytes)?.manifest;
-        if manifest.board != board || manifest.payload != payload {
-            return Err(format!("{}: wrong board or payload", bundle.display()).into());
+        let bytes =
+            fs::read(&bundle_path).map_err(|e| format!("{}: {e}", bundle_path.display()))?;
+        let bundle = Bundle::decode(&bytes)?;
+        if bundle.manifest.board != board || bundle.manifest.payload != payload {
+            return Err(format!("{}: wrong board or payload", bundle_path.display()).into());
         }
         let out = self.work.join("image");
         let mut cmd = self.command(&self.dist.tmp.join("fbuild"))?;
         cmd.arg("compose-bundle")
             .arg("--bundle")
-            .arg(&bundle)
+            .arg(&bundle_path)
             .arg("--out")
             .arg(&out);
-        // These take the PSP firmware of a vendor image, here an inert one.
-        let paired = matches!(input, Input::PairedStages);
-        let amd = |step: &ImageStep| matches!(step.operation, ImageOperation::AmdEfs(_));
-        if !paired && manifest.plan.images.iter().any(amd) {
-            let donor = self.work.join("inert.rom");
-            run(self
-                .command(&self.dist.helpers.join("amd-parity-donor"))?
-                .arg(&bundle)
-                .arg(&donor))?;
-            cmd.arg("--donor").arg(donor);
+        if bundle.manifest.packed_donor.is_some() {
+            match bundle.synthesize_fixture()? {
+                SyntheticFixture::Assembled(bytes) => {
+                    if matches!(input, Input::Elf(_)) {
+                        return Err(
+                            "cannot supply an ELF input to a hash-pinned synthetic bundle".into(),
+                        );
+                    }
+                    let path = self.work.join("synthetic.rom");
+                    fs::write(&path, bytes)?;
+                    return Ok(Image {
+                        path,
+                        plan: bundle.manifest.plan,
+                    });
+                }
+                SyntheticFixture::Donor(donor) => {
+                    let path = self.work.join("inert.rom");
+                    fs::write(&path, donor)?;
+                    cmd.arg("--donor").arg(path);
+                }
+            }
         }
-        match input {
-            Input::SeaBios | Input::Crabios | Input::Uefi => (),
-            Input::Elf(elf) => {
-                let mut kernel = std::ffi::OsString::from("kernel=");
-                kernel.push(elf);
-                cmd.arg("--input").arg(kernel);
-            }
-            Input::PairedStages => {
-                // S4056 donor import requires exact vendor halves. Its test
-                // tool runs the published image plan with inert files instead.
-                let path = self.work.join("paired.rom");
-                run(self
-                    .command(&self.dist.helpers.join("femu-s4056"))?
-                    .arg(bundle)
-                    .arg(&path))?;
-                return Ok(Image {
-                    path,
-                    plan: manifest.plan,
-                });
-            }
+        if let Input::Elf(elf) = input {
+            let mut kernel = std::ffi::OsString::from("kernel=");
+            kernel.push(elf);
+            cmd.arg("--input").arg(kernel);
         }
         run(&mut cmd)?;
         let mut images = fs::read_dir(out)?
@@ -127,7 +112,7 @@ impl Case<'_> {
             .map_err(|_| format!("expected one flash image for {board}"))?;
         Ok(Image {
             path,
-            plan: manifest.plan,
+            plan: bundle.manifest.plan,
         })
     }
 }

@@ -745,8 +745,10 @@ fn smu_of<V: Variant>(state: &State, socket: u8, clock: Tsc) -> Smu<GlobalEcam, 
 /// 0 clear (`FFFFFFFEh`); the Family 19h slot's own mask (Milan's) rejects it.
 #[inline]
 fn booted() -> crate::media::Booted {
-    let slot = fstart_amdfw_format::efs::BiosDirectorySlot::Family19h;
-    crate::server::booted(fstart_amdfw_format::Profile::GENOA, slot)
+    crate::server::booted(
+        fstart_amdfw_format::Soc::Genoa.profile(),
+        fstart_amdfw_format::efs::BiosDirectorySlot::Family19h,
+    )
 }
 
 impl<V: Variant> crate::flow::Soc for Rs<V> {

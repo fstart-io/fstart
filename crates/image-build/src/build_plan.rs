@@ -128,6 +128,52 @@ impl BuildPlan {
             .ok_or_else(|| "plan has no image assembly/run/flash contract".into())
     }
 
+    /// The variable-store byte range of the plan's flash image, if it declares one.
+    pub fn nvram_range(&self) -> Option<std::ops::Range<usize>> {
+        let region = match self.images.last().map(|step| &step.operation) {
+            Some(ImageOperation::AmdEfs(halves)) => halves.first()?.nvram?,
+            _ => return None,
+        };
+        let start = usize::try_from(region.offset).ok()?;
+        let end = usize::try_from(region.offset.checked_add(region.size)?).ok()?;
+        Some(start..end)
+    }
+
+    /// Byte range of the named mutable-region prefix at the start of an
+    /// Intel descriptor-mode BIOS region.
+    pub fn mutable_flash_prefix(&self, names: &[&str]) -> Result<std::ops::Range<usize>, String> {
+        let ffs = self.ffs_assembly()?;
+        let fstart_core::FlashLayout::IntelIfd(layout) =
+            ffs.flash.as_ref().ok_or("missing flash layout")?.decode()?
+        else {
+            return Err("expected descriptor-mode flash".into());
+        };
+        let bios = layout.bios_region().ok_or("missing BIOS region")?;
+        let regions = ffs
+            .build
+            .mutable_regions
+            .get(..names.len())
+            .ok_or("missing mutable regions")?;
+        if !regions
+            .iter()
+            .map(|r| r.name.as_str())
+            .eq(names.iter().copied())
+        {
+            return Err(format!("expected BIOS prefix {names:?}"));
+        }
+        let size = fstart_core::board::mutable_prefix_size(regions, bios.offset)?;
+        if size > bios.size {
+            return Err("mutable prefix exceeds BIOS region".into());
+        }
+        let start = usize::try_from(bios.offset).map_err(|_| "BIOS offset overflow")?;
+        let end = bios
+            .offset
+            .checked_add(size)
+            .and_then(|e| usize::try_from(e).ok())
+            .ok_or("mutable prefix overflow")?;
+        Ok(start..end)
+    }
+
     pub fn bootstrap(&self) -> &[(String, BootstrapRole)] {
         match self.ffs_assembly() {
             Ok(image) => &image.bootstrap,

@@ -29,6 +29,7 @@ pub mod secure_boot;
 pub mod smm_image;
 pub mod stack_audit;
 mod summary;
+pub mod synthetic;
 mod tfa;
 pub mod x86_flash;
 pub mod x86_payload;

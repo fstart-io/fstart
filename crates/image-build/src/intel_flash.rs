@@ -6,6 +6,18 @@ use serde::Serialize;
 use std::ops::Range;
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned, little_endian::U32};
 
+/// Intel Flash Descriptor signature (offset 0x00 or 0x10).
+pub(crate) const SIGNATURE: u32 = 0x0ff0_a55a;
+
+/// `(density_bits, page_mask)` for an Intel Flash Descriptor generation.
+pub(crate) const fn version_params(version: IfdVersion) -> (u32, u32) {
+    match version {
+        IfdVersion::V1 => (3, 0xfff),
+        IfdVersion::V1_5 => (4, 0xfff),
+        IfdVersion::V2 => (4, 0x7fff),
+    }
+}
+
 /// Intel Flash Descriptor signature + FLMAP0..FLMAP2 prefix (16 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, Immutable, KnownLayout, Unaligned)]
@@ -50,7 +62,6 @@ pub fn validate(layout: &IntelIfdFlashLayout, rom: &[u8]) -> Result<Range<usize>
                 .map_err(|_| "truncated IFD word")?;
         Ok(value.get())
     };
-    const SIGNATURE: u32 = 0x0ff0_a55a;
     let map_at = |offset: usize| {
         IfdMapPrefix::ref_from_prefix(fd.get(offset..)?)
             .ok()
@@ -111,11 +122,7 @@ pub fn validate(layout: &IntelIfdFlashLayout, rom: &[u8]) -> Result<Range<usize>
         }
         IfdVersion::V1_5 | IfdVersion::V2 => available.min(Kind::REGISTERS.len()),
     };
-    let (density_bits, page_mask) = match layout.version {
-        IfdVersion::V1 => (3, 0xfff),
-        IfdVersion::V1_5 => (4, 0xfff),
-        IfdVersion::V2 => (4, 0x7fff),
-    };
+    let (density_bits, page_mask) = version_params(layout.version);
     let component = word(fcba)?;
     let mut capacity = 0usize;
     for chip in 0..=nc {

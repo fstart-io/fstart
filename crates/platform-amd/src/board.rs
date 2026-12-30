@@ -1,65 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SocId {
-    Picasso,
-    Zeppelin,
-    Naples,
-    Rome,
-    Milan,
-    Genoa,
-    Siena,
-    Turin,
-    Phoenix,
-    Matisse,
-    Vermeer,
-}
+pub use fstart_amdfw_format::Soc as SocId;
 
-impl SocId {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Picasso => "picasso",
-            Self::Zeppelin => "zeppelin",
-            Self::Naples => "naples",
-            Self::Rome => "rome",
-            Self::Milan => "milan",
-            Self::Genoa => "genoa",
-            Self::Siena => "siena",
-            Self::Turin => "turin",
-            Self::Phoenix => "phoenix",
-            Self::Matisse => "matisse",
-            Self::Vermeer => "vermeer",
-        }
-    }
-
-    pub const fn sp3(self) -> bool {
-        matches!(self, Self::Naples | Self::Rome | Self::Milan)
-    }
-
-    pub const fn am4(self) -> bool {
-        matches!(self, Self::Matisse | Self::Vermeer)
-    }
-
-    pub const fn rs(self) -> bool {
-        matches!(self, Self::Genoa | Self::Siena)
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "picasso" => Some(Self::Picasso),
-            "zeppelin" => Some(Self::Zeppelin),
-            "naples" => Some(Self::Naples),
-            "rome" => Some(Self::Rome),
-            "milan" => Some(Self::Milan),
-            "genoa" => Some(Self::Genoa),
-            "siena" => Some(Self::Siena),
-            "turin" => Some(Self::Turin),
-            "phoenix" => Some(Self::Phoenix),
-            "matisse" => Some(Self::Matisse),
-            "vermeer" => Some(Self::Vermeer),
-            _ => None,
-        }
-    }
+#[cfg(feature = "host")]
+pub(crate) const fn is_sp3(soc: SocId) -> bool {
+    matches!(soc, SocId::Naples | SocId::Rome | SocId::Milan)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
