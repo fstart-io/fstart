@@ -139,8 +139,6 @@ pub(crate) fn resolve(
         return recovery(RoRecovery {
             reason: RecoveryReason::JournalReadError,
             record: None,
-            tpm_present: false,
-            tpm_floor: 0,
             effective_floor: version,
             ro_security_version: version,
         });

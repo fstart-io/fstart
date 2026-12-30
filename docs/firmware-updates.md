@@ -24,7 +24,8 @@ ESP, set bit 2 (`0x4`, file capsule delivery) in `OsIndications`, and reboot.
 Do not overwrite pflash with the second `.rom`.
 
 Raise `--security-version` (default `0`) only when older releases must not run
-again. Once confirmed, RO refuses slots below the new floor.
+again. With a TPM rollback floor, RO refuses them once every slot has booted
+well with a newer one. In `ro-a-b` that takes a second update.
 
 Run the automated QEMU update tests (`ro-ab-update`, `ro-ab-update-xip-alias`,
 `ro-a-repair`, `ro-a-running`):
@@ -62,7 +63,8 @@ Persistent data (EFI variable store, MRC/APOB cache)
   builder keeps them erased and no digest covers them. In an image of the whole
   flash it marks the slots. Later the running firmware marks its slot: on q35 with
   the UEFI payload where it confirms a trial, else when the payload is loaded
-  and verified, just before it starts. RO does not read the marks yet.
+  and verified, just before it starts. So far RO reads the marks only for the
+  TPM rollback floor.
 - Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
   stay in RO.
 - RO is never updated in the field, so newer RW builds must remain backward-compatible
@@ -106,14 +108,39 @@ Selection, authentication, journal state, trials, and fallback live in
   Without SMM, boards must explicitly choose whether to lock the EFI variable
   store (protecting Secure Boot keys at the cost of losing runtime variable
   persistence across full power-off; warm reboot for `fwupd` still works).
-- **TPM 2.0 rollback floor** (optional, platform NV index `0x0146_5301`):
+- **TPM 2.0 rollback floor** (platform NV index `0x0146_5301`, off by default;
+  no board turns it on): the lowest security version RO starts.
   `effective_floor = max(trust.minimum_security_version, tpm_nv_floor)`.
-  RO issues `TPM2_NV_WriteLock` before running any RW code.
-  - Normal updates (`sec_version == effective_floor`) confirm `active_slot` as
-    `Stable` without touching the inactive slot or TPM NV.
-  - Security updates (`sec_version > effective_floor`) copy the confirmed slot
-    to the inactive slot (in `ro-a-b`), verify it, and append `FloorPending`;
-    on the next cold boot RO advances the TPM NV index and appends `Stable`.
+  - RO raises it to the lowest version of all slots, once each is valid and
+    marked. So it never refuses a slot that is there, and a power cut leaves the
+    old or the new floor. RO writes no flash for it and copies no slot.
+  - Until RO chooses slots by the marks, the journal is stricter than the floor:
+    it never falls back to a slot with a lower security version than the
+    confirmed one. So after the first security update in `ro-a-b`, a broken new
+    slot leads to recovery and not to the old slot, although the floor would
+    allow that one. The change that lets RO choose by the marks ends this.
+  - After the raise RO write-locks the index and turns the platform hierarchy off,
+    before a slot or a payload runs. Nothing later can write or delete the index.
+  - The floor may rise above RO's own version. RO still starts as recovery,
+    with a warning. A board with `RoBelowFloorPolicy::Halt` keeps the floor at
+    RO's version instead.
+  - `TpmFloorPolicy::IfPresent` boots without a TPM, `Required` halts. With both,
+    RO halts if it can't read, define or lock the index: also if somebody else
+    defined it with other attributes, or if the TPM is full. If it can't raise
+    the floor, the old one stays.
+  - RO can't notice that an optional TPM was removed. Who can take it out can
+    start an older signed release. RO also can't tell a replaced TPM from a new
+    one, with both settings: the floor starts over.
+  - Before a board turns it on:
+    - SeaBIOS stops measuring when it can't change the platform authorization,
+      so its measured boot ends once the hierarchy is off. fstart's own halts
+      with a TPM it can't measure into, as it can't hide it any more.
+    - S3 resume needs a path that turns the hierarchy off again: `TPM2_Startup`
+      turns it on.
+    - An SP3 part booted from the upper half goes to recovery without
+      `slot::ro::run`. Its TPM stays open there.
+    - On SP3 with UEFI, a slot is marked before CrabEFI starts. The floor never
+      goes down again.
 - **S3 resume**: RO must select the exact same slot as cold boot (pinned via
   RTC-well CMOS + `Root` digest), re-apply SPI and TPM locks, and never
   decrement trials, install capsules, or advance the floor. On mismatch, cold

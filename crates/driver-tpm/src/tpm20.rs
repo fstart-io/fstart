@@ -42,12 +42,16 @@ pub mod nv_attr {
     pub const WRITESTCLEAR: u32 = 1 << 14;
     pub const PPREAD: u32 = 1 << 16;
     pub const AUTHREAD: u32 = 1 << 18;
+    pub const NO_DA: u32 = 1 << 25;
     pub const WRITTEN: u32 = 1 << 29;
     pub const PLATFORMCREATE: u32 = 1 << 30;
 
     /// Platform-created NV space, readable/writable by platform hierarchy and
     /// lockable per-boot via `TPM2_NV_WriteLock` (`TPMA_NV_WRITESTCLEAR`).
-    pub const ROLLBACK_FLOOR: u32 = PLATFORMCREATE | PPWRITE | PPREAD | AUTHREAD | WRITESTCLEAR;
+    /// Without `NO_DA` a TPM in dictionary-attack lockout, which the OS can
+    /// cause, would refuse to read it. An index keeps its attributes for good.
+    pub const ROLLBACK_FLOOR: u32 =
+        PLATFORMCREATE | PPWRITE | PPREAD | AUTHREAD | WRITESTCLEAR | NO_DA;
 
     /// Runtime state bits set by the TPM on write/write-lock rather than at
     /// `TPM2_NV_DefineSpace` time (`TPMA_NV_WRITTEN | TPMA_NV_WRITELOCKED`).
@@ -402,12 +406,6 @@ pub struct NvPublic {
     pub data_size: u16,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FloorAdvance {
-    AlreadyAtOrAbove(u64),
-    Advanced(u64),
-}
-
 pub fn nv_read_public<T: Transport + ?Sized>(
     tpm: &mut T,
     nv_index: u32,
@@ -491,12 +489,10 @@ pub fn nv_write_lock<T: Transport + ?Sized>(
     run(tpm, &mut command)
 }
 
-/// Explicit one-time factory/provisioning step: define the 8-byte platform
-/// rollback-floor NV index and write `initial_floor`.
-///
-/// Never call this as a silent fallback on normal boots of a provisioned
-/// device—a missing NV index on a provisioned board must fail closed into
-/// recovery.
+/// Define the 8-byte platform rollback-floor NV index and write
+/// `initial_floor`. A TPM without the index is new to the board: only the
+/// platform hierarchy can delete it, and [`lock_platform_hierarchy`] takes that
+/// away from everything that runs after RO.
 pub fn provision_rollback_floor<T: Transport + ?Sized>(
     tpm: &mut T,
     nv_index: u32,
@@ -547,14 +543,17 @@ pub fn read_rollback_floor<T: Transport + ?Sized>(
     Ok(u64::from_le_bytes(buf))
 }
 
+/// Raise the floor to `new_floor`, unless it is as high already. Returns the
+/// floor. If power fails, it is the old or the new one: the TPM writes the
+/// eight bytes as a whole.
 pub fn advance_rollback_floor<T: Transport + ?Sized>(
     tpm: &mut T,
     nv_index: u32,
     new_floor: u64,
-) -> Result<FloorAdvance, Error> {
+) -> Result<u64, Error> {
     let current = read_rollback_floor(tpm, nv_index)?;
     if new_floor <= current {
-        return Ok(FloorAdvance::AlreadyAtOrAbove(current));
+        return Ok(current);
     }
     nv_write(
         tpm,
@@ -567,7 +566,7 @@ pub fn advance_rollback_floor<T: Transport + ?Sized>(
     if readback != new_floor {
         return Err(Error::Response);
     }
-    Ok(FloorAdvance::Advanced(readback))
+    Ok(readback)
 }
 
 /// Resume factory provisioning when a reset occurred between
@@ -604,8 +603,14 @@ pub fn resume_uninitialized_rollback_floor<T: Transport + ?Sized>(
     Ok(readback)
 }
 
+/// Lock the floor until the next TPM reset. A CPU-only reset finds it locked
+/// already, and the platform hierarchy off, which locking needs.
 pub fn lock_rollback_floor<T: Transport + ?Sized>(tpm: &mut T, nv_index: u32) -> Result<(), Error> {
-    nv_write_lock(tpm, hierarchy::PLATFORM, nv_index)
+    nv_write_lock(tpm, hierarchy::PLATFORM, nv_index).or_else(|error| {
+        let public = nv_read_public(tpm, nv_index)?;
+        let locked = public.attributes & nv_attr::WRITELOCKED != 0;
+        locked.then_some(()).ok_or(error)
+    })
 }
 
 /// Whether a TPM 2.0 format-one response code indicates the platform hierarchy
@@ -622,9 +627,9 @@ const fn is_hierarchy_already_locked(code: u32) -> bool {
 /// response codes (`0x85`, `0x8E`, `0xA2`) as success so CPU-only resets stay
 /// idempotent.
 ///
-/// Required whenever firmware leaves a TPM 2.0 platform hierarchy open without
-/// `fstart_tcg::handoff(Handoff::Locked)` so OS code cannot invoke
-/// `TPM2_NV_UndefineSpace` on platform-created rollback NV indices.
+/// Otherwise the OS could delete the rollback floor with
+/// `TPM2_NV_UndefineSpace`. It lasts until the next `TPM2_Startup`, S3 resume
+/// included.
 pub fn lock_platform_hierarchy<T: Transport + ?Sized>(tpm: &mut T) -> Result<(), Error> {
     match hierarchy_control(tpm, hierarchy::PLATFORM, hierarchy::PLATFORM, false) {
         Ok(()) => Ok(()),
@@ -687,13 +692,13 @@ mod tests {
     #[test]
     fn nv_read_write_lock_and_monotonic_rollback_floor() {
         // TPM2B_NV_PUBLIC: size(2)=14, index(4)=0x01465301, nameAlg(2)=SHA256(0x000B),
-        // attrs(4)=ROLLBACK_FLOOR|WRITTEN(0x60054001), authPolicy(2)=0, dataSize(2)=8.
+        // attrs(4)=ROLLBACK_FLOOR|WRITTEN(0x62054001), authPolicy(2)=0, dataSize(2)=8.
         const PUB_WRITTEN: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x60, 0x05, 0x40, 0x01, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x62, 0x05, 0x40, 0x01, 0, 0, 0, 8,
         ];
-        // After TPM2_NV_WriteLock: ROLLBACK_FLOOR|WRITTEN|WRITELOCKED(0x60054801).
+        // After TPM2_NV_WriteLock: ROLLBACK_FLOOR|WRITTEN|WRITELOCKED(0x62054801).
         const PUB_LOCKED: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x60, 0x05, 0x48, 0x01, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x62, 0x05, 0x48, 0x01, 0, 0, 0, 8,
         ];
         // parameterSize(4) = 10, TPM2B length(2) = 8, payload(8) = 5u64 LE.
         const READ_5: &[u8] = &[0, 0, 0, 10, 0, 8, 5, 0, 0, 0, 0, 0, 0, 0];
@@ -717,31 +722,50 @@ mod tests {
 
         assert_eq!(
             advance_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX, 9),
-            Ok(FloorAdvance::Advanced(9))
+            Ok(9)
         );
         assert_eq!(
             advance_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX, 7),
-            Ok(FloorAdvance::AlreadyAtOrAbove(9))
+            Ok(9)
         );
         assert_eq!(lock_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX), Ok(()));
         assert_eq!(read_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX), Ok(9));
         assert_eq!(tpm.1, 10);
+
+        // Without the platform hierarchy: fine only if it is locked.
+        const NO_HIERARCHY: (u16, u32, &[u8]) = (ST_NO_SESSIONS, 0x185, &[]);
+        let mut tpm = Script(&[NO_HIERARCHY, (ST_NO_SESSIONS, 0, PUB_LOCKED)], 0);
+        assert_eq!(lock_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX), Ok(()));
+        let mut tpm = Script(&[NO_HIERARCHY, (ST_NO_SESSIONS, 0, PUB_WRITTEN)], 0);
+        assert_eq!(
+            lock_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX),
+            Err(Error::Code(0x185))
+        );
     }
 
     #[test]
     fn read_rollback_floor_rejects_wrong_attributes() {
-        // Missing PLATFORMCREATE (attrs = 0x20054001 with WRITTEN set).
+        // Without NO_DA, as fstart defined it before.
+        const PUB_DA: &[u8] = &[
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x60, 0x05, 0x40, 0x01, 0, 0, 0, 8,
+        ];
+        let mut tpm = Script(&[(ST_NO_SESSIONS, 0, PUB_DA)], 0);
+        assert_eq!(
+            read_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX),
+            Err(Error::Response)
+        );
+        // Missing PLATFORMCREATE (attrs = 0x22054001 with WRITTEN set).
         const PUB_MISSING: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x20, 0x05, 0x40, 0x01, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x22, 0x05, 0x40, 0x01, 0, 0, 0, 8,
         ];
         let mut tpm = Script(&[(ST_NO_SESSIONS, 0, PUB_MISSING)], 0);
         assert_eq!(
             read_rollback_floor(&mut tpm, ROLLBACK_NV_INDEX),
             Err(Error::Response)
         );
-        // Superset with AUTHWRITE (bit 2 = 0x04 -> 0x60054005 with WRITTEN set) must be rejected!
+        // Superset with AUTHWRITE (bit 2 = 0x04 -> 0x62054005 with WRITTEN set) must be rejected!
         const PUB_SUPERSET: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x60, 0x05, 0x40, 0x05, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x62, 0x05, 0x40, 0x05, 0, 0, 0, 8,
         ];
         let mut tpm = Script(&[(ST_NO_SESSIONS, 0, PUB_SUPERSET)], 0);
         assert_eq!(
@@ -753,7 +777,7 @@ mod tests {
     #[test]
     fn provision_rollback_floor_defines_writes_and_verifies() {
         const PUB_WRITTEN: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x60, 0x05, 0x40, 0x01, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x62, 0x05, 0x40, 0x01, 0, 0, 0, 8,
         ];
         const READ_3: &[u8] = &[0, 0, 0, 10, 0, 8, 3, 0, 0, 0, 0, 0, 0, 0];
         let mut tpm = Script(
@@ -774,12 +798,12 @@ mod tests {
 
     #[test]
     fn resume_uninitialized_rollback_floor_validates_and_writes() {
-        // Defined with exact ROLLBACK_FLOOR (0x40054001), WRITTEN == 0.
+        // Defined with exact ROLLBACK_FLOOR (0x42054001), WRITTEN == 0.
         const PUB_UNWRITTEN: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x40, 0x05, 0x40, 0x01, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x42, 0x05, 0x40, 0x01, 0, 0, 0, 8,
         ];
         const PUB_WRITTEN: &[u8] = &[
-            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x60, 0x05, 0x40, 0x01, 0, 0, 0, 8,
+            0, 14, 0x01, 0x46, 0x53, 0x01, 0x00, 0x0B, 0x62, 0x05, 0x40, 0x01, 0, 0, 0, 8,
         ];
         const READ_2: &[u8] = &[0, 0, 0, 10, 0, 8, 2, 0, 0, 0, 0, 0, 0, 0];
         let mut tpm = Script(

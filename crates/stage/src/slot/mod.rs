@@ -94,7 +94,6 @@ pub enum SlotDecision<V = AuthenticatedRoot> {
         root_digest: [u8; 32],
         record: Option<SlotStateRecord>,
         trial_active: bool,
-        sync_pending: bool,
         /// The journal was unusable; RW starts a new one with this fallback
         /// slot ([`TrialConfirm::journal_rebuild`]).
         journal_rebuild: Option<Slot>,
@@ -132,7 +131,8 @@ pub struct ActiveSlotHandoff {
     pub active_slot: u8,
     pub slot_count: u8,
     pub trial_active: u8,
-    pub sync_pending: u8,
+    /// Zero. It was for a TPM rollback floor that no board had.
+    pub reserved_sync: u8,
     /// `JOURNAL_REBUILD_*`: RO found no usable journal and RW must start a
     /// new one. Zero (a reserved byte before) in older RO images.
     pub journal_rebuild: u8,
@@ -164,7 +164,6 @@ impl ActiveSlotHandoff {
         root_digest: [u8; 32],
         record: Option<SlotStateRecord>,
         trial_active: bool,
-        sync_pending: bool,
         journal_rebuild: Option<Slot>,
     ) -> Self {
         let (s0, s1) = layout.state_sectors();
@@ -187,7 +186,7 @@ impl ActiveSlotHandoff {
             active_slot: slot.as_slot() as u8,
             slot_count,
             trial_active: u8::from(trial_active),
-            sync_pending: u8::from(sync_pending),
+            reserved_sync: 0,
             journal_rebuild,
             reserved: [0; 2],
             state_sector_0: U32::new(s0),
@@ -207,9 +206,9 @@ impl ActiveSlotHandoff {
 
     /// Build a handoff for continuing in RO itself as a recovery boot.
     ///
-    /// Uses [`Slot::Recovery`] in `active_slot` with `trial_active = 0` and
-    /// `sync_pending = 0` so downstream stages know this is a recovery boot
-    /// and never confirm a trial or bump the TPM floor.
+    /// Uses [`Slot::Recovery`] in `active_slot` with `trial_active = 0` so
+    /// downstream stages know this is a recovery boot and never confirm a
+    /// trial.
     pub fn from_recovery(
         layout: SlotLayout,
         effective_floor: u64,
@@ -231,7 +230,7 @@ impl ActiveSlotHandoff {
             active_slot: Slot::Recovery as u8,
             slot_count,
             trial_active: 0,
-            sync_pending: 0,
+            reserved_sync: 0,
             journal_rebuild: JOURNAL_REBUILD_NONE,
             reserved: [0; 2],
             state_sector_0: U32::new(s0),
@@ -295,9 +294,8 @@ impl ActiveSlotHandoff {
         }
     }
 
-    /// The RW journal context ([`TrialConfirm`]) for the running slot, with
-    /// the platform's TPM state from RO (`tpm_present`, the floor RO read).
-    fn trial_confirm(&self, tpm_present: bool, tpm_floor: u64) -> Option<TrialConfirm> {
+    /// The RW journal context ([`TrialConfirm`]) for the running slot.
+    fn trial_confirm(&self) -> Option<TrialConfirm> {
         Some(TrialConfirm {
             layout: self.layout()?,
             running_slot: self.slot()?,
@@ -305,10 +303,7 @@ impl ActiveSlotHandoff {
             running_sec_version: self.sec_version.get(),
             running_root_digest: self.root_digest,
             effective_floor: self.effective_floor.get(),
-            has_tpm_floor: tpm_present,
-            tpm_floor,
             trial_active: self.trial_active != 0,
-            sync_pending: self.sync_pending != 0,
             journal_rebuild: self.journal_rebuild()?,
         })
     }
@@ -396,7 +391,7 @@ impl BootRegion {
         flash_base: u64,
         flash_capacity: u32,
     ) -> Option<Self> {
-        if handoff.reserved != [0; 2] || handoff.trial_active > 1 || handoff.sync_pending > 1 {
+        if handoff.reserved != [0; 2] || handoff.reserved_sync != 0 || handoff.trial_active > 1 {
             return None;
         }
         let layout = handoff.layout()?;
@@ -426,18 +421,17 @@ impl BootRegion {
     }
 
     /// The journal context for confirming this boot and installing an update.
-    /// `tpm_floor` is the rollback floor RO locked, if the platform has one.
     ///
     /// RO may replace a slot only when none is bootable. After a failed
     /// journal write the recorded fallback can be the one good slot left, so
     /// that recovery gets no updater.
-    pub fn update_context(&self, tpm_floor: Option<u64>) -> Option<TrialConfirm> {
+    pub fn update_context(&self) -> Option<TrialConfirm> {
         match &self.mode {
             BootMode::RwSlot { handoff, .. }
             | BootMode::RoRecovery {
                 handoff,
                 reason: RecoveryReason::NoValidRwSlot | RecoveryReason::RequestedRecovery,
-            } => handoff.trial_confirm(tpm_floor.is_some(), tpm_floor.unwrap_or_default()),
+            } => handoff.trial_confirm(),
             BootMode::Plain | BootMode::RoRecovery { .. } => None,
         }
     }
@@ -448,7 +442,7 @@ impl BootRegion {
     /// as RO's layout. A failure is logged; the boot goes on.
     #[cfg(feature = "ffs-signature")]
     pub fn confirm(&self, flash: &mut (impl FlashRegion + ?Sized)) {
-        let Some(boot) = self.update_context(None) else {
+        let Some(boot) = self.update_context() else {
             return;
         };
         match boot.mark(flash) {
@@ -546,7 +540,6 @@ where
             root_digest: meta.root_digest,
             record,
             trial_active: false,
-            sync_pending: false,
             journal_rebuild: None,
         };
     }
@@ -607,7 +600,6 @@ where
             root_digest: meta.root_digest,
             record: None,
             trial_active: false,
-            sync_pending: false,
             journal_rebuild: Some(fallback),
         }
     };
@@ -714,7 +706,6 @@ where
                         root_digest: meta.root_digest,
                         record: None,
                         trial_active: false,
-                        sync_pending: false,
                         journal_rebuild: None,
                     };
                 }
@@ -734,7 +725,7 @@ where
                     &mut verify,
                 )
             }
-            Phase::Stable | Phase::FloorPending | Phase::Syncing => {
+            Phase::Stable => {
                 if let Some(active) = RwSlot::from_slot(record.active_slot)
                     && let Some(extent) = layout.extent(active.as_slot())
                     && let Some((meta, root)) = verify(active, extent, min_security_version)
@@ -747,35 +738,15 @@ where
                         root_digest: meta.root_digest,
                         record: Some(record),
                         trial_active: false,
-                        sync_pending: record.phase == Phase::Syncing,
                         journal_rebuild: None,
                     };
                 }
-                if record.phase == Phase::FloorPending {
-                    return floor_pending_fallback(
-                        layout,
-                        min_security_version,
-                        record,
-                        &mut verify,
-                        &mut append,
-                    );
-                }
-                if record.phase == Phase::Stable {
-                    return stable_fallback(
-                        layout,
-                        min_security_version,
-                        record,
-                        &mut verify,
-                        &mut append,
-                    );
-                }
-                try_fallback(
+                stable_fallback(
                     layout,
-                    record.fallback_slot,
                     min_security_version,
-                    Some(record),
-                    RecoveryReason::NoValidRwSlot,
+                    record,
                     &mut verify,
+                    &mut append,
                 )
             }
             Phase::Trial => select_trial(
@@ -828,51 +799,6 @@ where
         root_digest: meta.root_digest,
         record: Some(switched),
         trial_active: false,
-        sync_pending: false,
-        journal_rebuild: None,
-    }
-}
-
-/// `FloorPending` whose active slot failed authentication: the synced peer
-/// holds the same image, so boot it and record `Syncing` from it
-/// ([`SlotStateRecord::next_load_fallback`]) to keep the floor advance
-/// pending while RW restores the broken slot.
-fn floor_pending_fallback<V, Verify, Append>(
-    layout: SlotLayout,
-    min_security_version: u64,
-    record: SlotStateRecord,
-    verify: &mut Verify,
-    append: &mut Append,
-) -> SlotDecision<V>
-where
-    Verify: FnMut(RwSlot, SlotExtent, u64) -> Option<(VerifiedSlot, V)>,
-    Append: FnMut(&SlotStateRecord) -> bool,
-{
-    let Some(fallback) = RwSlot::from_slot(record.fallback_slot) else {
-        return SlotDecision::BootRecovery(RecoveryReason::NoValidRwSlot);
-    };
-    let Some(extent) = layout.extent(fallback.as_slot()) else {
-        return SlotDecision::BootRecovery(RecoveryReason::NoValidRwSlot);
-    };
-    let Some((meta, root)) = verify(fallback, extent, min_security_version) else {
-        return SlotDecision::BootRecovery(RecoveryReason::NoValidRwSlot);
-    };
-    let Some(syncing) =
-        record.next_load_fallback(meta.fw_version, meta.security_version, &meta.root_digest)
-    else {
-        // A different image in the fallback slot: booting it would drop the
-        // pending floor advance.
-        return SlotDecision::BootRecovery(RecoveryReason::NoValidRwSlot);
-    };
-    let committed = append(&syncing);
-    SlotDecision::BootRw {
-        slot: fallback,
-        extent,
-        root,
-        root_digest: meta.root_digest,
-        record: Some(if committed { syncing } else { record }),
-        trial_active: false,
-        sync_pending: committed,
         journal_rebuild: None,
     }
 }
@@ -924,7 +850,6 @@ where
                 root_digest: fb_meta.root_digest,
                 record: Some(persisted),
                 trial_active: false,
-                sync_pending: false,
                 journal_rebuild: None,
             };
         }
@@ -964,7 +889,6 @@ where
         root_digest: meta.root_digest,
         record: Some(debited),
         trial_active: true,
-        sync_pending: false,
         journal_rebuild: None,
     }
 }
@@ -982,13 +906,11 @@ mod proofs {
     }
 
     fn any_phase() -> Phase {
-        match kani::any::<u8>() % 6 {
+        match kani::any::<u8>() % 4 {
             0 => Phase::Stable,
             1 => Phase::Installing,
             2 => Phase::Trial,
-            3 => Phase::FloorPending,
-            4 => Phase::Recovery,
-            _ => Phase::Syncing,
+            _ => Phase::Recovery,
         }
     }
 

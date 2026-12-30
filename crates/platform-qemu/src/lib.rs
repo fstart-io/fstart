@@ -750,7 +750,7 @@ mod stage {
                 && layout.state_sectors().0 == crate::QEMU_Q35_VARSTORE_SIZE
             {
                 let (store, slots) = slot_flash();
-                let mut updater = slots.updater(self.region.update_context(None));
+                let mut updater = slots.updater(self.region.update_context());
                 let mut handoff = handoff;
                 handoff.attach_uefi_options(Some(store), Some(crate::DEFERRED), None);
                 handoff.uefi.capsule_backend = Some(&mut updater);

@@ -109,7 +109,7 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
                 .size,
         };
         let target = boot.running_slot.other_rw().unwrap_or(Slot::A);
-        let settled = !boot.trial_active && !boot.sync_pending && boot.journal_rebuild.is_none();
+        let settled = !boot.trial_active && boot.journal_rebuild.is_none();
         let window = match boot.layout.extent(target) {
             Some(extent) if settled => Window::Ready {
                 slot: target,
@@ -214,7 +214,7 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
             && let Some(boot) = &mut self.boot
             && boot.running_slot != Slot::Recovery
         {
-            let done = slot_state::confirm_trial_and_sync(&mut self.flash, boot);
+            let done = slot_state::confirm_trial(&mut self.flash, boot);
             if done.and_then(|_| boot.mark(&mut self.flash)).is_err() {
                 fstart_log::log_str(
                     fstart_log::Level::Warn,
@@ -604,10 +604,7 @@ mod tests {
             running_sec_version: 0,
             running_root_digest: digest,
             effective_floor: 0,
-            has_tpm_floor: false,
-            tpm_floor: 0,
             trial_active: false,
-            sync_pending: false,
             journal_rebuild: None,
         };
         let trust = trust();
