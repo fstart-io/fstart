@@ -213,7 +213,6 @@ pub struct IntelIronlake {
     config: &'static IntelIronlakeConfig,
     options: crate::igd::options::Options,
     dram_ready: bool,
-    boot_path: crate::BootPath,
     /// Where PCI MMIO starts below 4 GiB (TOLUD), once memory is detected.
     low_dram_end: Option<u64>,
     igd_bars: Option<crate::igd::IgdBars>,
@@ -438,6 +437,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             (crate::host_bridge::forwarded(self.low_dram_end, None).into_iter()).chain(chipset),
         )
     }
+
     type Options = crate::igd::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] =
         &[crate::igd::options::uma(UMA_SIZES)];
@@ -476,7 +476,6 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             config,
             options: Self::board_options(config),
             dram_ready: false,
-            boot_path: crate::BootPath::Normal,
             low_dram_end: None,
             igd_bars: None,
             display: crate::igd::IgdDisplay::new(),
@@ -491,33 +490,24 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl IntelIronlake {
+    pub fn early_init(&mut self) {
         self.enable_ecam();
         self.early_initialization();
         // The mainstage repeats early init after the bootblock trained.
         self.dram_ready = self.raminit_completed() && self.read_memory_map().is_ok();
-        Ok(())
     }
 
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) {
         self.enable_ecam();
         self.setup_bars();
         // Preserve bootblock's DEVEN selection (e.g. Lenovo hybrid graphics).
         self.dram_ready = self.raminit_completed() && self.read_memory_map().is_ok();
-        Ok(())
     }
 
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
-    }
-
-    fn supports_s3_replay(&self) -> bool {
-        // Replays coreboot's saved training on resume; not hardware-validated.
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         let hb = self.hostbridge();
         Some(crate::generic::training::identity(
             b"ironlake-raminit-v1",
@@ -534,8 +524,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         ))
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.read_memory_map()?;
         self.dram_ready = true;
         self.igd_func0_init();
@@ -543,7 +532,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
     }
 
     /// coreboot `ironlake_init()`: hide PEG10 and the IGD per devicetree.
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn hide_unused(&mut self) {
         let hb = self.hostbridge();
         let mut deven = hb.deven.extract();
         if !self.config.peg {
@@ -555,11 +544,10 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             deven.modify(DEVEN::IGD::CLEAR);
         }
         hb.deven.set(deven.get());
-        Ok(())
     }
 
     /// coreboot `northbridge_init()`: clear DMI errors, DMI link tuning.
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn tune_dmi(&mut self) {
         const DMIUESTS: u32 = 0x1c4;
         const DMICESTS: u32 = 0x1d0;
         const DMILLTC: u32 = 0x238;
@@ -570,30 +558,24 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
         dmi.setbits32(DMILLTC, 1 << 29);
         dmi.setbits32(0x1f8, 1 << 16);
         dmi.setbits32(DMILCTL, (1 << 1) | (1 << 0));
-        Ok(())
     }
 
-    fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         self.igd_publish_and_modeset(opregion);
-        Ok(())
     }
 
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-        self.enable_ecam();
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.read_memory_map()?;
         self.dram_ready = true;
         self.igd_resume(opregion);
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 
-    fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         let _ = state;
         self.low_dram_end = self.read_memory_map().ok().map(|map| u64::from(map.tolud));
     }
@@ -610,6 +592,7 @@ impl fstart_core::services::MemoryInit for IntelIronlake {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
@@ -617,7 +600,7 @@ impl fstart_core::services::MemoryInit for IntelIronlake {
     ) -> Result<Option<usize>, ServiceError> {
         use zerocopy::IntoBytes;
         self.dram_ready = false;
-        let resume = self.boot_path == crate::BootPath::S3Resume;
+        let resume = boot_path == crate::BootPath::S3Resume;
         let config = raminit::RaminitConfig {
             mchbar: self.config.mchbar as usize,
             dmibar: self.config.dmibar as usize,

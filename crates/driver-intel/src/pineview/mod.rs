@@ -155,7 +155,6 @@ pub struct IntelPineview {
     config: &'static IntelPineviewConfig,
     options: crate::igd::options::Options,
     detected_size: u64,
-    boot_path: crate::BootPath,
     display: super::igd::IgdDisplay,
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
@@ -422,12 +421,7 @@ impl IntelPineview {
 }
 
 impl IntelPineview {
-    fn pre_console_phase(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        Ok(())
-    }
-
-    fn early_phase(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         // Each stage has its own BSS, so the global ECAM accessor must be
         // rebound whenever this phase runs. The hardware PCIEXBAR programming
         // is idempotent and matches coreboot's repeated hostbridge setup.
@@ -446,7 +440,6 @@ impl IntelPineview {
         rcba.write32(0x2010, rcba.read32(0x2010) | (1 << 10));
 
         fstart_log::info!("intel-pineview: early init complete");
-        Ok(())
     }
 }
 
@@ -534,7 +527,6 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
             config,
             options: Self::board_options(config),
             detected_size: 0,
-            boot_path: crate::BootPath::Normal,
             display: super::igd::IgdDisplay::new(),
             memory_info: None,
         })
@@ -545,32 +537,17 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
     }
 
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        self.pre_console_phase()
+        self.enable_ecam();
+        Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        self.early_phase()
-    }
-
-    fn detect_warm_reset(&self) -> bool {
-        IntelPineview::detect_warm_reset(self)
-    }
-
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
-    }
-
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+impl IntelPineview {
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
 
-    /// Raminit keeps DRAM in self-refresh on resume and replays the trained
-    /// values from the training cache, like coreboot's Pineview resume path.
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let hb = self.hostbridge_regs();
@@ -597,32 +574,24 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
         }
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn configure_vc0(&mut self) {
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
         // SAFETY: RCBA is enabled in LPC config for a 16 KiB window.
         let rcba = unsafe { Rcba::new((lpc.read32(ich7::RCBA_REG) & 0xFFFF_C000) as usize) };
         rcba.write32(0x0014, 0x8000_0001);
         rcba.write32(0x001C, 0x0312_8010);
         fstart_log::info!("pineview: VC0 configured after DRAM init");
-        Ok(())
-    }
-
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        Ok(())
     }
 
     /// Point the IGD back at the OpRegion of the cold boot; the OS restores
     /// the display.
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-        self.enable_ecam();
+    pub fn restore_opregion(&mut self, opregion: Option<u32>) {
         if let Some(address) = opregion.filter(|_| self.igd_present()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsmisci, address);
         }
-        Ok(())
     }
 
-    fn post_verify_init(
+    pub fn init_display(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -643,7 +612,7 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 }
@@ -764,6 +733,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
@@ -772,7 +742,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
         let initialized = raminit::sdram_initialize(
             &self.mchbar(),
             smbus,
-            self.boot_path,
+            boot_path,
             self.platform_type(),
             &self.config.spd_addresses,
             cached,
@@ -780,7 +750,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
         )?;
         self.detected_size = initialized.total_bytes;
         self.memory_info = Some(initialized.memory_info);
-        if self.boot_path != crate::BootPath::S3Resume {
+        if boot_path != crate::BootPath::S3Resume {
             fstart_timestamp::add(fstart_timestamp::id::RAMINIT_MEMORY_TEST);
             self.memory_test()?;
         }

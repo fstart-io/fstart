@@ -1,13 +1,13 @@
+use crate::IntelBoard;
 #[cfg(any(feature = "ehci-console", feature = "flash-console"))]
 use crate::IntelChipsetConfig;
-use crate::{IntelBoard, IntelEarlyPlatform};
 use fstart_core::services::{ConsoleDevice, ServiceError};
 #[cfg(any(feature = "ehci-console", feature = "flash-console"))]
 use fstart_driver_intel::IntelNorthbridgeDriver;
 use fstart_log::StaticConsole;
 
 #[cfg(any(feature = "ehci-console", feature = "flash-console"))]
-type Nb<B> = <<B as crate::IntelBoardFacts>::Platform as IntelEarlyPlatform>::Northbridge;
+type Nb<B> = <<<B as crate::IntelBoardFacts>::Platform as crate::IntelPlatform>::Config as IntelChipsetConfig>::Northbridge;
 
 /// Postcar keeps the bootblock's identity page tables, which live in the
 /// flash the SPI flash log programs: a page walk while the chip is busy
@@ -93,7 +93,7 @@ pub fn run<B: IntelBoard, C: ConsoleDevice + 'static>(
     };
     let stash = crate::boot::handoff(firmware_base, firmware_size).unwrap_or_else(|_| {
         fstart_log::error!("postcar: invalid handoff, boot path unknown; resetting");
-        B::Platform::reset_failed_postcar_resume()
+        crate::reset_failed_resume::<B>()
     });
     let resume = stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0;
     let entry = (|| -> Result<u64, ServiceError> {
@@ -138,7 +138,7 @@ pub fn run<B: IntelBoard, C: ConsoleDevice + 'static>(
         );
         if resume {
             fstart_log::flush();
-            B::Platform::reset_failed_postcar_resume();
+            crate::reset_failed_resume::<B>();
         }
         fstart_arch::x86::boot::halt();
     };

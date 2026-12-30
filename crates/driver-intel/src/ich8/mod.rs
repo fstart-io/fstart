@@ -509,7 +509,7 @@ impl IntelIch8 {
         ));
     }
 
-    fn setup_dmi(&self) {
+    pub fn setup_dmi(&self) {
         let rcba = self.rcba();
         rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
         rcba.regs().cir1.set(0x0010_9000);
@@ -549,7 +549,7 @@ impl IntelIch8 {
         rcba.regs().lctl.modify(LCTL_REG::ASPM_CONTROL.val(3));
     }
 
-    fn poll_vc1(&self) -> Result<(), ServiceError> {
+    pub fn poll_vc1(&self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         let mut timeout = 0x7ffff;
         while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
@@ -1047,7 +1047,7 @@ impl IntelIch8 {
         }
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         if self
             .lpc_regs()
             .gen_pmcon_3
@@ -1141,7 +1141,8 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 
     type Config = IntelIch8Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::Lint0;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -1199,7 +1200,35 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich8::SMBUS_DEV, ich8::SMBUS_FUNC),
+            register: ich8::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH8 fixed PCI resource list capacity");
+        bars
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+}
+
+impl IntelIch8 {
+    pub fn pre_console_init(&mut self) {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
@@ -1208,12 +1237,11 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         lpc.decode
             .program(&self.config.lpc_decode, ich::LpcEnable::Ich8);
         self.setup_gpios();
-        Ok(())
     }
 
     /// Raminit-era southbridge init: SMBus, PIRQ routes, function disable,
     /// early chipset settings and HPET. DMI follows DRAM initialization.
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.enable_smbus();
         self.write_pirq_routes();
         self.clear_disabled_device_commands();
@@ -1232,51 +1260,26 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
             self.sata_enable(sata);
         }
         fstart_log::info!("intel-ich8: early init complete (fd_mask={:#x})", fd.bits());
-        Ok(())
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich8::SMBUS_DEV, ich8::SMBUS_FUNC),
-            register: ich8::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH8 fixed PCI resource list capacity");
-        bars
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
     }
 
-    fn detect_s3_resume(&self) -> bool {
-        IntelIch8::detect_s3_resume(self)
-    }
-
-    fn set_resume(&mut self, resume: bool) {
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: platform calls after ECAM/early chipset initialization.
-        let header = unsafe { self.lpc().regs() };
-        Some(crate::southbridge::lpc::training_identity(header))
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
-    }
-
-    fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.setup_dmi();
-        Ok(())
-    }
-
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.poll_vc1()
-    }
-
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) {
         self.early_chipset_settings();
         self.pcie_init();
         ich::init_pci_bridge();
@@ -1297,14 +1300,12 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
         self.configure_default_intmap();
         self.configure_io_traps();
         fstart_log::info!("intel-ich8: ramstage init complete");
-        Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
         rcba.regs().map.set(rcba.regs().map.get());
-        Ok(())
     }
 }
 

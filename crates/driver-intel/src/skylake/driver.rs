@@ -197,7 +197,6 @@ enum SaPhase {
 
 pub struct IntelSkylake {
     config: &'static Config,
-    boot_path: crate::BootPath,
     sa: Option<EcamDevice>,
     sa_phase: SaPhase,
     resources: Option<ColdResources>,
@@ -220,7 +219,6 @@ impl IntelSkylake {
         Self::validate_config(config)?;
         Ok(Self {
             config,
-            boot_path: crate::BootPath::Normal,
             sa: None,
             sa_phase: SaPhase::Fresh,
             resources: None,

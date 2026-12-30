@@ -11,10 +11,7 @@ use fstart_board_google_peppy::{
 };
 use fstart_core::services::NoConsole;
 use fstart_log::StaticConsole;
-use fstart_platform_intel::{
-    IntelSouthbridgeDriver,
-    ramstage::{Path, Ramstage},
-};
+use fstart_platform_intel::ramstage::{Path, Ramstage};
 
 static CONSOLE: StaticConsole<NoConsole> = StaticConsole::new();
 fstart_platform_intel::entry!(main);
@@ -33,7 +30,7 @@ fn main() -> ! {
     // must not issue overlapping ACPI queries or host commands.
     let routing = slippy::init_ec(resume).filter(|_| has_smm);
     if routing.is_none() {
-        rs.southbridge_mut().set_s3_enabled(false);
+        rs.withhold_s3();
     }
     let serial_io = rs.southbridge().serial_io_populated();
     let rs = rs.start_cpus();

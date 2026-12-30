@@ -60,7 +60,6 @@ pub struct BaytrailNorth {
     config: &'static NorthConfig,
     spd: Option<&'static [u8]>,
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
-    boot_path: BootPath,
     /// BMBOUND and BMBOUND_HI latched before the bus scan (0 until then):
     /// the B-unit stops answering host reads during device init.
     tolm: u32,
@@ -219,11 +218,8 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
 
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
-
     fn board_options(_config: &Self::Config) -> Self::Options {}
-
     fn options(&self) -> Self::Options {}
-
     fn set_options(&mut self, _options: Self::Options) {}
 
     fn new_from_config(config: &'static Self::Config) -> Result<Self, ServiceError> {
@@ -231,7 +227,6 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
             config,
             spd: None,
             memory_info: None,
-            boot_path: BootPath::Normal,
             tolm: 0,
             high_end: 0,
         })
@@ -245,12 +240,10 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         self.setup_mmconfig();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
-    }
-
-    fn detect_warm_reset(&self) -> bool {
+impl BaytrailNorth {
+    pub fn detect_warm_reset(&self) -> bool {
         use tock_registers::interfaces::Readable;
         let iosf = self.iosf();
         let pmsts = iosf.reg(raminit::dunit::PMSTS_REG).extract();
@@ -270,15 +263,7 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         warm
     }
 
-    fn set_boot_path(&mut self, boot_path: BootPath) {
-        self.boot_path = boot_path;
-    }
-
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         use sha2::{Digest, Sha256};
         let host = fstart_pci::ecam::EcamDevice::new(0, super::dev::SOC, 0);
         let fused = raminit::mc::fused_max_freq(&self.iosf()) as u8;
@@ -303,7 +288,7 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         Some(hasher.finalize().into())
     }
 
-    fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
+    pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
         let (smm_low, _) = self.smm_range();
         if smm_low <= 0x10_0000 {
             return Err(ServiceError::HardwareError);
@@ -311,11 +296,11 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
         Ok(smm_low)
     }
 
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn read_memory_limits(&mut self) {
         let rid = super::lpc::device().read8(0x08);
         fstart_log::info!(
             "baytrail: cpuid {:#x} rid {:#04x} stepping {} bclk {} kHz",
@@ -325,38 +310,36 @@ impl crate::IntelNorthbridgeDriver for BaytrailNorth {
             fstart_arch::x86::cpu::intel::silvermont::bus_freq_khz()
         );
         (self.tolm, self.high_end) = (self.tolm(), self.bmbound_hi());
+    }
+
+    pub fn set_refresh_rate(&self) {
         if self.config.ddr_2x_refresh {
             self.iosf().modify(iosf::DUNIT_CH0, 0x08, 0x7000, 0x2000);
         }
-        Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        // Dirty lines written in SMM may be evicted outside it; without the
-        // untrusted agent in SMRWAC those writes are silently dropped.
+    /// Dirty lines written in SMM may be evicted outside it; without the
+    /// untrusted agent in SMRWAC those writes are silently dropped. Before SMM
+    /// is installed.
+    pub fn allow_smm_evictions(&self) {
         let iosf = self.iosf();
         let wac = iosf.reg(bunit::SMRWAC);
         wac.set(wac.get() | iosf::SAI_IA_UNTRUSTED);
-        gfx::init(&self.config.gfx, &iosf)
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        Ok(())
+    /// Graphics power wells, PM and panel, once the BARs are assigned.
+    pub fn init_graphics(&self) -> Result<(), ServiceError> {
+        gfx::init(&self.config.gfx, &self.iosf())
     }
 
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn restore_opregion(&mut self, opregion: Option<u32>) {
         if let Some(address) = opregion {
             gfx::restore_opregion(address);
         }
-        Ok(())
     }
 
-    fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn publish_opregion(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         gfx::publish_opregion(&self.config.gfx, opregion);
-        Ok(())
     }
 }
 
@@ -372,7 +355,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
         let mut buffer = [0u8; 256];
         let spd = self.spd_bytes(input.smbus, &mut buffer)?;
         let txe_mb = txe::uma_size_mb(self.config.txe);
-        if self.boot_path == BootPath::WarmReset
+        if input.boot_path == BootPath::WarmReset
             && iosf
                 .reg(raminit::dunit::DCO_REG)
                 .is_set(raminit::dunit::DCO::IC)
@@ -417,7 +400,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
             fstart_log::info!("baytrail: kept the initialized memory controller after CPU reset");
             return Ok(None);
         }
-        if self.boot_path == BootPath::S3Resume {
+        if input.boot_path == BootPath::S3Resume {
             let Some(cached) = input.cached else {
                 fstart_log::error!("baytrail: S3 resume without training cache");
                 return Err(ServiceError::NotInitialized);
@@ -429,7 +412,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
             return Ok(None);
         }
         let replayed = match input.cached {
-            Some(cached) if self.boot_path == BootPath::WarmReset => {
+            Some(cached) if input.boot_path == BootPath::WarmReset => {
                 raminit::sdram_resume(&iosf, spd, Self::igd_stolen(), txe_mb, cached)
                     .inspect_err(|error| {
                         fstart_log::warn!(

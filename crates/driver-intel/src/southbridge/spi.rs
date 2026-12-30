@@ -186,13 +186,34 @@ pub struct CacheSpi {
     /// Mapped SBASE for Silvermont chipsets whose BIOS control lives at SPIBAR+0xfc.
     silvermont_sbase: Option<usize>,
 }
+/// Where a southbridge has its SPI controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpiHost {
+    /// Behind a base register of the LPC bridge: RCBA, or SBASE on Bay Trail.
+    LpcBridge,
+    /// A PCI function of its own, 00:1f.5, from the 100 Series on.
+    PciFunction,
+}
+
 impl CacheSpi {
+    /// Take the controller at `host` for the flash at `extent`.
+    ///
     /// # Safety
     /// ECAM and RCBA/SBASE must be mapped as device memory. `extent` must be a
     /// linked reservation disjoint from all code, roots/directories and vendor
     /// data. The caller and all reachable code/data must execute from RAM, not
     /// flash.
-    pub unsafe fn new(extent: FlashExtent) -> Result<Self, ServiceError> {
+    pub unsafe fn new(host: SpiHost, extent: FlashExtent) -> Result<Self, ServiceError> {
+        // SAFETY: the caller's contract.
+        match host {
+            SpiHost::LpcBridge => unsafe { Self::behind_lpc(extent) },
+            SpiHost::PciFunction => unsafe { Self::pci_function(extent) },
+        }
+    }
+
+    /// # Safety
+    /// As [`Self::new`].
+    unsafe fn behind_lpc(extent: FlashExtent) -> Result<Self, ServiceError> {
         Self::check_extent(&extent)?;
         // SAFETY: new's caller guarantees live ECAM and ICH register mappings.
         let lpc = unsafe { lpc::flash_config() };
@@ -289,9 +310,9 @@ impl CacheSpi {
     ///
     /// # Safety
     /// As [`Self::new`].
-    pub unsafe fn new_pch(extent: FlashExtent) -> Result<Self, ServiceError> {
+    unsafe fn pci_function(extent: FlashExtent) -> Result<Self, ServiceError> {
         Self::check_extent(&extent)?;
-        // SAFETY: new_pch's caller guarantees live ECAM.
+        // SAFETY: the caller guarantees live ECAM.
         let lpc = unsafe { lpc::flash_config() };
         let entry = rflasher_internal::find_chipset(
             lpc.vendor_id.get(),

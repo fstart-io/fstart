@@ -56,24 +56,23 @@ impl IntelPlatform for SkylakeSunrisePoint {
     /// The native DDR4 training's call chain runs deeper than 16 KiB.
     const BOOTBLOCK_STACK: u64 = 0x1_0000;
     const FIT: bool = true;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &[
         "06-4e-03", "06-5e-03", "06-8e-09", "06-8e-0a", "06-9e-09", "06-9e-0a",
     ];
 }
 
 impl IntelPlatformConfig for SkylakeSunrisePointConfig {
-    fn describe_options(&self, _each: &mut dyn FnMut(fstart_options::Entry)) {}
+    fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
+        crate::facts::describe_chipset::<nb::IntelSkylake, sb::IntelSunrisePoint>(
+            self.northbridge,
+            self.southbridge,
+            each,
+        );
+    }
 
     fn max_cpus(&self) -> u16 {
         self.max_cpus
-    }
-
-    fn pci_subsystem_ids(&self) -> &'static [crate::facts::PciSubsystemId] {
-        self.pci_subsystem_ids
-    }
-
-    fn pci_hotplug_ports(&self) -> &'static [crate::facts::PciHotplugPort] {
-        self.pci_hotplug_ports
     }
 }
 
@@ -85,25 +84,35 @@ impl fstart_acpi::PcNamespace for SkylakeSunrisePoint {
 
 #[cfg(feature = "bundle")]
 mod stage {
+    extern crate alloc;
+
     use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    use fstart_core::services::ServiceError;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;
+    use fstart_core::services::{
+        FramebufferInfo, ServiceError,
+        memory_detect::{E820State, MemoryDetector as _},
+    };
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
 
-    impl IntelEarlyPlatform for SkylakeSunrisePoint {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    impl IntelStages for SkylakeSunrisePoint {
+        type Chipset = SkylakeChipset;
+
         const CACHE_BIOS_WINDOW: bool = true;
-        type Northbridge = nb::IntelSkylake;
-        type Southbridge = sb::IntelSunrisePoint;
-        type Cpu = fstart_arch::x86::cpu::intel::skylake::SkylakeCpuDriver;
-
-        fn training_buffers() -> Option<crate::memory_cache::TrainingBuffers<'static>> {
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
             use fstart_driver_intel::skylake::training_cache::RECORD_SIZE;
             static WORKSPACE: crate::memory_cache::TrainingWorkspace<RECORD_SIZE> =
                 crate::memory_cache::TrainingWorkspace::new();
             WORKSPACE.take()
-        }
+        });
 
-        #[cfg(feature = "bundle")]
         fn bootblock_car_log() -> Option<&'static mut [u8]> {
             static LOG: crate::store::CarLogWorkspace<0x4000> =
                 crate::store::CarLogWorkspace::new();
@@ -125,73 +134,206 @@ mod stage {
             // SAFETY: one-shot exclusive take in BSP CAR BSS.
             Some(unsafe { &mut *core::ptr::addr_of_mut!(TABLES) })
         }
+    }
+
+    pub struct SkylakeChipset {
+        config: &'static SkylakeSunrisePointConfig,
+        system_agent: nb::IntelSkylake,
+        pch: sb::IntelSunrisePoint,
+    }
+
+    impl SkylakeChipset {
+        fn bind(config: &'static SkylakeSunrisePointConfig) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                system_agent: nb::IntelSkylake::new_from_config(config.northbridge)?,
+                pch: sb::IntelSunrisePoint::new_from_config(config.southbridge)?,
+            })
+        }
+    }
+
+    impl Chipset for SkylakeChipset {
+        type Config = SkylakeSunrisePointConfig;
+        type Northbridge = nb::IntelSkylake;
+        type Southbridge = sb::IntelSunrisePoint;
+        const S3_RESUME: bool = true;
+
+        fn chips(&self) -> (&nb::IntelSkylake, &sb::IntelSunrisePoint) {
+            (&self.system_agent, &self.pch)
+        }
+
+        fn chips_mut(&mut self) -> (&mut nb::IntelSkylake, &mut sb::IntelSunrisePoint) {
+            (&mut self.system_agent, &mut self.pch)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            self.system_agent
+                .training_identity()
+                .map(TrainingIdentity::new)
+        }
+
+        fn reset(&self) -> ! {
+            if self.pch.is_resume() {
+                self.system_agent.prepare_resume_reset();
+            }
+            Self::Southbridge::reset_failed_resume()
+        }
+    }
+
+    impl BootblockChipset for SkylakeChipset {
+        fn open(config: &'static SkylakeSunrisePointConfig) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.system_agent.pre_console_init()?;
+            this.pch.bootblock_pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.early_init()?;
+            self.pch.early_init()
+        }
+
+        /// No warm reset gets here: the PCH turns it into a cold boot before the
+        /// console.
+        fn boot_path(&mut self) -> BootPath {
+            boot_path(self.pch.detect_s3_resume(), || false)
+        }
+
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
+            Ok(())
+        }
 
         /// The memory controller also needs the boot mode and HSIO state the
         /// PCH captured in its early init.
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
         ) -> Result<Option<usize>, ServiceError> {
-            use fstart_core::services::MemoryInit;
-            use fstart_driver_intel::IntelSouthbridgeDriver;
-            let pre_memory = southbridge
-                .pre_memory_context()
-                .ok_or(ServiceError::NotInitialized)?;
-            northbridge.set_pre_memory(pre_memory);
-            let smbus = southbridge
-                .smbus_mut()
-                .ok_or(ServiceError::NotInitialized)?;
-            northbridge.bring_up(fstart_driver_intel::SpdTraining {
-                smbus,
+            let pre_memory = (self.pch.pre_memory_context()).ok_or(ServiceError::NotInitialized)?;
+            self.system_agent.set_pre_memory(pre_memory);
+            crate::train_from_spds(
+                &mut self.system_agent,
+                &mut self.pch,
+                boot_path,
                 cached,
                 capture,
-            })
+            )
         }
 
-        /// The 100 Series PCH's SPI controller is its own PCI function.
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        unsafe fn cache_flash(
-            extent: fstart_driver_intel::southbridge::spi::FlashExtent,
-        ) -> Result<fstart_driver_intel::southbridge::spi::CacheSpi, ServiceError> {
-            // SAFETY: the caller's contract.
-            unsafe { fstart_driver_intel::southbridge::spi::CacheSpi::new_pch(extent) }
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.check_memory_map()
         }
 
-        fn reset_failed_postcar_resume() -> ! {
-            sb::IntelSunrisePoint::reset_failed_resume()
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.system_agent.total_ram_bytes()
         }
 
-        /// The PCH's devices need their assigned BARs, and its HDA the
-        /// system agent's display engine for the display codec.
-        fn init_devices(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
-            pci: &fstart_pci::PciEcam,
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.system_agent.memory_info().as_ref())
+        }
+    }
+
+    impl RamstageChipset for SkylakeChipset {
+        fn open(
+            config: &'static SkylakeSunrisePointConfig,
+            resume: bool,
+        ) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.pch.set_resume(resume);
+            this.system_agent.pre_console_init()?;
+            this.pch.pre_console_init()?;
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.system_agent.early_init()?;
+            self.pch.early_init()
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
         ) -> Result<(), ServiceError> {
-            use fstart_driver_intel::IntelNorthbridgeDriver;
-            if southbridge.is_resume() {
-                northbridge.set_boot_path(fstart_driver_intel::BootPath::S3Resume);
-            }
-            northbridge.post_dram_init()?;
-            northbridge.bind_scanout(pci);
-            southbridge.post_pci_init(pci)?;
-            let display_audio = northbridge.display_audio()?;
-            southbridge.initialize_devices(
+            detect_dram(SkylakeSunrisePoint::NAME, &self.system_agent, e820)?;
+            self.system_agent.observe_memory();
+            self.system_agent.hide_unused()?;
+            self.pch.prepare_devices()
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.pch.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.system_agent, &self.pch, self.config.pci_hotplug_ports)
+        }
+
+        /// The PCH's devices need their assigned BARs, and its HDA the system
+        /// agent's display engine for the display codec.
+        fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            crate::pci::set_subsystem_ids(
+                self.config.pci_subsystem_ids,
+                fstart_driver_intel::southbridge::set_subsystem,
+            );
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.system_agent.init_post_memory(self.pch.is_resume())?;
+            self.system_agent.bind_scanout(pci);
+            self.pch.post_pci_init(pci)?;
+            let display_audio = self.system_agent.display_audio()?;
+            self.pch.initialize_devices(
                 display_audio
                     .as_ref()
                     .map(|(graphics, mhz96, tmode2t)| (graphics, *mhz96, *tmode2t)),
             )
         }
 
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            use fstart_driver_intel::IntelNorthbridgeDriver;
-            Self::Cpu::new(northbridge.config().cpu, microcode)
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu =
+                SkylakeCpuDriver::new(self.config.northbridge.cpu, fstart_stage::microcode_blob());
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.pch.is_resume(),
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<SkylakeSunrisePoint, _>(&self.system_agent, &self.pch, &cpu)
+        }
+
+        /// The system agent locks its memory map before the display is set up.
+        fn init_graphics(
+            &mut self,
+            boot: Graphics<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            self.system_agent.lock()?;
+            match boot {
+                Graphics::Cold(memory) => {
+                    self.system_agent.init_display(memory)?;
+                    Ok(self.system_agent.framebuffer_info())
+                }
+                Graphics::Resume(opregion) => {
+                    self.system_agent.restore_opregion(opregion);
+                    Ok(None)
+                }
+            }
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.pch.lock()
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
+            Ok(())
         }
     }
 
@@ -201,6 +343,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static nb::Config {
             self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static sb::Config {
             self.southbridge
         }

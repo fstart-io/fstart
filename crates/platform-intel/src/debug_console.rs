@@ -24,6 +24,17 @@ pub(crate) fn install<B: crate::IntelBoard>(flash_log: bool) {
     let _ = flash_log;
 }
 
+/// The chipset's EHCI debug port, if the build has a console on it: USB
+/// initialization keeps that controller's BAR and port as they are.
+#[cfg(feature = "bundle")]
+pub(crate) fn port(
+    config: &impl crate::IntelPlatformConfig,
+) -> Option<fstart_driver_usbdebug::Config> {
+    config
+        .ehci_debug()
+        .filter(|_| cfg!(feature = "ehci-console"))
+}
+
 /// Run `allocate`, PCI enumeration and allocation, with the EHCI debug
 /// console suspended, then move the console to the BAR it assigned
 /// (coreboot `pci_ehci_set_resources`). Its output in between is lost; the
@@ -51,7 +62,6 @@ pub(crate) fn around_pci_allocation<T>(
 
 #[cfg(all(feature = "bundle", feature = "ehci-console"))]
 mod ehci {
-    use crate::IntelPlatformConfig;
     use fstart_core::services::ConsoleDevice;
     use fstart_driver_usbdebug::EhciDebug;
     use fstart_log::StaticConsole;
@@ -59,7 +69,7 @@ mod ehci {
     pub(super) static EHCI: StaticConsole<EhciDebug> = StaticConsole::new();
 
     pub(super) fn install<B: crate::IntelBoardFacts>() {
-        let Some(config) = B::CONFIG.ehci_debug() else {
+        let Some(config) = super::port(B::CONFIG) else {
             return;
         };
         let Ok(mut console) = EhciDebug::new(config) else {
@@ -105,8 +115,7 @@ mod flash {
         // SAFETY: the image builder reserves the extent as an erased `console`
         // region nothing else writes; install's `flash_log` is enabled only
         // once execution and page tables have moved to DRAM.
-        let Ok(spi) = (unsafe { <B::Platform as crate::IntelEarlyPlatform>::cache_flash(extent) })
-        else {
+        let Ok(spi) = (unsafe { crate::mutable_flash::<B>(extent) }) else {
             return;
         };
         if !spi.writable() {

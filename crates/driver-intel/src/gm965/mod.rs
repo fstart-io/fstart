@@ -467,7 +467,6 @@ pub struct IntelGm965 {
     config: &'static IntelGm965Config,
     options: crate::igd::options::Options,
     detected_size: u64,
-    boot_path: crate::BootPath,
     s3_enabled: bool,
     /// Selected before DRAM allocation; the IGD stays visible for clock setup.
     peg_display: bool,
@@ -806,7 +805,7 @@ impl IntelGm965 {
         dmi.clrbits32(0x0208, 3 << 20);
     }
 
-    fn gm965_dmi_init(&self) -> Result<(), ServiceError> {
+    pub fn negotiate_dmi(&self) -> Result<(), ServiceError> {
         self.init_egress()?;
         self.init_dmi()?;
         self.setup_rcrb();
@@ -1319,7 +1318,6 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
             config,
             options: Self::board_options(config),
             detected_size: 0,
-            boot_path: crate::BootPath::Normal,
             s3_enabled: false,
             peg_display: false,
             low_dram_end: None,
@@ -1337,8 +1335,10 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl IntelGm965 {
+    pub fn early_init(&mut self) {
         self.setup_bars_and_pam();
         self.enable_bootblock_devices();
         self.early_mch_dmi_tweaks();
@@ -1350,36 +1350,30 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
             }
         }
         fstart_log::info!("intel-gm965: early init complete");
-        Ok(())
     }
 
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) {
         self.setup_bars_and_pam();
         self.early_mch_dmi_tweaks();
         // DEVEN/GGC already describe the selection used by the memory map.
         // In particular, never re-probe PEG or re-enable a no-stolen-memory IGD.
         self.peg_display = self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0;
         self.hide_unused_igd();
-        Ok(())
     }
 
-    fn set_boot_path(&mut self, boot: crate::BootPath) {
-        self.boot_path = boot;
-    }
-    fn set_s3_enabled(&mut self, enabled: bool) {
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-    fn prepare_resume_reset(&self) {
+
+    pub fn prepare_resume_reset(&self) {
         raminit::prepare_resume_reset(&self.mchbar());
     }
 
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         {
             let hb = self.hostbridge_regs();
@@ -1406,38 +1400,29 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         }
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.gm965_dmi_init()
-    }
-
-    fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_pm_and_igd(&mut self) {
         self.gm965_pm_init();
         self.gm965_igd_init();
         // Only now hide the unused IGD: raminit and PM setup use its clocks.
         self.hide_unused_igd();
         self.write_coreboot_scratchpad_marker();
-        Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_dma_remap_and_peg(&mut self) {
         // PCI-facing DMA-remap setup stays in ramstage, not DMI/DRAM PM.
         self.init_dma_remap_bars();
         if self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0 {
             peg::init();
         }
-        Ok(())
     }
 
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-        self.enable_ecam();
+    pub fn restore_opregion(&mut self, opregion: Option<u32>) {
         if let Some(address) = opregion.filter(|_| self.igd_enabled()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsci, address);
         }
-        Ok(())
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
+    pub fn init_graphics(&mut self) {
         if self.config.igd.display.is_some() && self.igd_enabled() {
             self.igd_bars = super::igd::assigned_bars(&self.igd(), false);
             match &self.igd_bars {
@@ -1448,10 +1433,9 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
                 None => fstart_log::error!("intel-gm965: IGD windows unassigned, skipping display"),
             }
         }
-        Ok(())
     }
 
-    fn post_verify_init(
+    pub fn init_display(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -1470,11 +1454,11 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 
-    fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(e820);
     }
 }
@@ -1599,6 +1583,7 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
@@ -1606,15 +1591,9 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
     ) -> Result<Option<usize>, ServiceError> {
         let mut info = raminit::probe_dimms(&mut *smbus, &self.config.spd_addresses, cached)?;
         self.detected_size = info.total_bytes();
-        raminit::initialize(
-            &mut info,
-            &self.mchbar(),
-            self.igd_ggc(),
-            self.boot_path,
-            cached,
-        )?;
+        raminit::initialize(&mut info, &self.mchbar(), self.igd_ggc(), boot_path, cached)?;
         self.memory_info = Some(info.memory_info(&self.config.spd_addresses));
-        if self.boot_path == crate::BootPath::S3Resume {
+        if boot_path == crate::BootPath::S3Resume {
             return Ok(None);
         }
         self.memory_test()?;

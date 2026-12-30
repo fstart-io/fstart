@@ -156,7 +156,6 @@ impl Default for IntelSandybridgeConfig {
 
 pub struct IntelSandybridge {
     config: &'static IntelSandybridgeConfig,
-    boot_path: BootPath,
     /// DRAM was trained in this power cycle (SSKPD_HI marker).
     dram_ready: bool,
     options: crate::igd::options::Options,
@@ -602,7 +601,7 @@ impl IntelSandybridge {
         }
     }
 
-    fn northbridge_init(&self) {
+    pub fn northbridge_init(&self) {
         self.northbridge_dmi_init();
         let mch = self.mch();
         let bridge_type = match self.generation() {
@@ -677,10 +676,10 @@ impl IntelSandybridge {
     /// coreboot `init_dram_ddr3` with the platform's training cache.
     fn raminit(
         &mut self,
+        s3: bool,
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
     ) -> Result<Option<raminit::TrainingRecord>, ServiceError> {
-        let s3 = self.boot_path == BootPath::S3Resume;
         let cpuid = self.cpuid();
         let spds = raminit::read_spds(smbus, &self.config.spd_addresses)?;
         let crcs = raminit::spd_crcs(&spds);
@@ -857,7 +856,6 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         }
         Ok(Self {
             config,
-            boot_path: BootPath::Normal,
             dram_ready: false,
             options: Self::board_options(config),
             low_dram_end: None,
@@ -875,45 +873,12 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    /// Bootblock: check the pre-MCHBAR raminit marker (matching coreboot
-    /// `romstage.c`) and run system-agent early init.
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        // MCHBAR still decoding with the raminit marker set means a CPU-only
-        // reset after raminit. Keep the live DRAM controller and memory map
-        // when they are intact so deferred UEFI variables survive warm reset.
-        if self.raminit_done() {
-            if self.memory_map().is_ok() {
-                fstart_log::info!(
-                    "sandybridge: raminit marker set with live memory map, keeping DRAM after CPU reset"
-                );
-                self.dram_ready = true;
-                return Ok(());
-            }
-            fstart_log::info!("sandybridge: raminit marker set, resetting");
-            self.reset();
-        }
-        self.systemagent_early_init();
-        Ok(())
-    }
-
-    fn detect_warm_reset(&self) -> bool {
-        self.dram_ready
-    }
-
-    /// Ramstage: recover the DRAM decode without re-running early init.
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        self.dram_ready = self.raminit_done() && self.memory_map().is_ok();
-        Ok(())
-    }
-
-    fn set_boot_path(&mut self, boot_path: BootPath) {
-        self.boot_path = boot_path;
-    }
-
-    fn dram_link_init(&mut self) -> Result<(), ServiceError> {
+impl IntelSandybridge {
+    /// Bring up the DMI link before DRAM training, after the PCH prepared its
+    /// side (coreboot trains DMI from inside raminit, before the controller).
+    pub fn train_dmi(&mut self, boot_path: BootPath) -> Result<(), ServiceError> {
         if self.dram_ready {
             fstart_log::info!("sandybridge: keeping initialized DMI/ME links after CPU reset");
             return Ok(());
@@ -929,7 +894,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         let lpc = ecam::EcamDevice::new(0, 0x1f, 0);
         if lpc.read16(0xa2) & 0xa0 == 0x20
             && mch.sskpd.get() != 0
-            && self.boot_path != BootPath::S3Resume
+            && boot_path != BootPath::S3Resume
         {
             mch.sskpd.set(0);
             self.reset();
@@ -972,7 +937,8 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         Ok(())
     }
 
-    fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
+    /// Wait for the DMI virtual channels once the PCH set up its own.
+    pub fn finish_dmi(&mut self) -> Result<(), ServiceError> {
         let d = self.dmi();
         for vc in &d.vc {
             let done = fstart_arch::x86::wait_us(100_000, || {
@@ -985,20 +951,49 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         }
         Ok(())
     }
+}
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+impl IntelSandybridge {
+    /// Bootblock: check the pre-MCHBAR raminit marker (matching coreboot
+    /// `romstage.c`) and run system-agent early init.
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+        self.enable_ecam();
+        // MCHBAR still decoding with the raminit marker set means a CPU-only
+        // reset after raminit. Keep the live DRAM controller and memory map
+        // when they are intact so deferred UEFI variables survive warm reset.
+        if self.raminit_done() {
+            if self.memory_map().is_ok() {
+                fstart_log::info!(
+                    "sandybridge: raminit marker set with live memory map, keeping DRAM after CPU reset"
+                );
+                self.dram_ready = true;
+                return Ok(());
+            }
+            fstart_log::info!("sandybridge: raminit marker set, resetting");
+            self.reset();
+        }
+        self.systemagent_early_init();
+        Ok(())
+    }
+
+    pub fn detect_warm_reset(&self) -> bool {
+        self.dram_ready
+    }
+
+    /// Ramstage: recover the DRAM decode without re-running early init.
+    pub fn ramstage_early_init(&mut self) {
+        self.enable_ecam();
+        self.dram_ready = self.raminit_done() && self.memory_map().is_ok();
+    }
+
+    pub fn mark_memory_trained(&mut self) {
         // coreboot `northbridge_romstage_finalize`.
         self.mch()
             .sskpd_hi
             .modify(SSKPD_HI::RAMINIT_MARKER.val(RAMINIT_DONE));
-        Ok(())
     }
 
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         let hb = self.host();
         // Include ECC policy in the version tag so toggling ECC invalidates
         // cached training data.
@@ -1022,31 +1017,22 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         ))
     }
 
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.memory_map()?;
         self.dram_ready = true;
         self.igd_func0_init();
         Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.northbridge_init();
-        Ok(())
-    }
-
-    fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         self.igd_publish_and_modeset(opregion);
-        Ok(())
     }
 
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.memory_map()?;
         self.dram_ready = true;
         // coreboot runs gma_func0_init on resume, without the modeset.
@@ -1055,7 +1041,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let hb = self.host();
         hb.ggc.modify(GGC::LOCK::SET);
         // 16-bit lock write to PAVPC.
@@ -1090,14 +1076,13 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
             reg.set(reg.get());
         }
         model_206ax::finalize();
-        Ok(())
     }
 
-    fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(state);
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 }
@@ -1111,13 +1096,14 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
         }: crate::SpdTraining<'_>,
     ) -> Result<Option<usize>, ServiceError> {
         use zerocopy::IntoBytes;
-        if self.dram_ready && self.boot_path == BootPath::WarmReset {
+        if self.dram_ready && boot_path == BootPath::WarmReset {
             self.memory_map()?;
             fstart_log::info!(
                 "sandybridge: kept the initialized memory controller after CPU reset"
@@ -1125,13 +1111,14 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
             return Ok(None);
         }
         self.dram_ready = false;
-        let record = self.raminit(smbus, cached)?;
+        let resume = boot_path == BootPath::S3Resume;
+        let record = self.raminit(resume, smbus, cached)?;
         self.memory_map()?;
         self.dram_ready = true;
         let Some(record) = record else {
             return Ok(None);
         };
-        if capture.is_empty() || self.boot_path == BootPath::S3Resume {
+        if capture.is_empty() || resume {
             return Ok(None);
         }
         let bytes = record.as_bytes();

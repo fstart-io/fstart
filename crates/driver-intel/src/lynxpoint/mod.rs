@@ -359,21 +359,10 @@ impl LynxPoint {
         }
     }
 
-    /// Before `chip_init`, suppress physical ports for optional, unpopulated
+    /// Before `enable_devices`, suppress physical ports for optional, unpopulated
     /// slots. Neither board wiring nor lane ownership can be expanded here.
     pub fn disable_root_ports(&mut self, mask: u8) {
         self.requested_ports &= !mask;
-    }
-
-    /// Postcar has no stage-local ECAM binding. Clear the DRAM-init and
-    /// global reset indicators via config I/O before requesting a power cycle.
-    pub fn reset_failed_resume() -> ! {
-        use fstart_pci::cf8;
-        unsafe {
-            cf8::write8(0, 31, 0, 0xa2, cf8::read8(0, 31, 0, 0xa2) & !128);
-            cf8::write32(0, 31, 0, 0xac, cf8::read32(0, 31, 0, 0xac) & !(1 << 20));
-        }
-        fstart_arch::x86::boot::full_reset()
     }
 
     pub fn smi(&self) -> smi::IchSmi {
@@ -520,6 +509,8 @@ impl IntelSouthbridgeDriver for LynxPoint {
 
     type Config = LynxPointConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Options = Options;
     const KNOBS: &'static [fstart_options::Knob<Options>] = &[
         options::POWER_ON_AFTER_FAIL_KEEP,
@@ -596,7 +587,45 @@ impl IntelSouthbridgeDriver for LynxPoint {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    /// Postcar has no stage-local ECAM binding. Clear the DRAM-init and
+    /// global reset indicators via config I/O before requesting a power cycle.
+    fn reset_failed_resume() -> ! {
+        use fstart_pci::cf8;
+        unsafe {
+            cf8::write8(0, 31, 0, 0xa2, cf8::read8(0, 31, 0, 0xa2) & !128);
+            cf8::write32(0, 31, 0, 0xac, cf8::read32(0, 31, 0, 0xac) & !(1 << 20));
+        }
+        fstart_arch::x86::boot::full_reset()
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        *self.root_functions.get(usize::from(port))?
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.config.smbus_enabled.then_some(&mut self.bus)
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        if !self.config.smbus_enabled {
+            return bars;
+        }
+        bars.push(PciFixedBar {
+            address: EcamDevice::from_devfn(0, dev::SMBUS).address(),
+            register: 0x20,
+            kind: PciFixedBarType::Io,
+            base: 0x400,
+            size: 32,
+            prefetchable: false,
+        })
+        .expect("SMBus BAR");
+        bars
+    }
+}
+
+impl LynxPoint {
+    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         let c = self.config;
         let l = lpc::device();
         let did = l.device_id();
@@ -639,7 +668,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.pre_console_init()?;
         let r = rcba_regs();
         let c = self.config;
@@ -660,28 +689,42 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.bus = I801SmBus::enable_on_i801(dev::SMBUS, 0x400);
-        Ok(())
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         ich::detect_s3_resume(&self.pm())
     }
 
-    fn set_s3_enabled(&mut self, v: bool) {
+    pub fn set_s3_enabled(&mut self, v: bool) {
         self.s3 = v;
     }
 
-    fn set_resume(&mut self, v: bool) {
-        self.resume = v;
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
     }
 
-    fn set_ehci_debug(&mut self, devfn: u8, bar: u32) {
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
+    pub fn set_resume(&mut self, resume: bool) {
+        self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
+    }
+
+    /// A debug console runs on bus-0 `devfn` at MMIO `bar`: USB initialization
+    /// keeps the BAR, the active state and the port routing of that controller.
+    pub fn set_ehci_debug(&mut self, devfn: u8, bar: u32) {
         self.ehci_debug = Some((devfn, bar));
     }
 
-    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_pch_init(&mut self) -> Result<(), ServiceError> {
         let r_win = rcba_window();
         let r = rcba_regs();
         let c = self.config;
@@ -781,23 +824,25 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn enable_devices(&mut self) -> Result<(), ServiceError> {
         self.pch_gen = PchGen::from_lpc_did(lpc::device().device_id());
         if self.resume && (self.options.me_disable || me::is_disabled_mode()) {
             me::hide();
         }
-        self.enable_devices()
+        self.enable_functions()
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.init_devices()?;
+    pub fn init_devices(&mut self) -> Result<(), ServiceError> {
+        self.init_functions()?;
         if !self.resume {
             self.me_mbp = me::mbp(self.config.icc_clock_disable, self.pch_gen);
         }
         Ok(())
     }
 
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    /// Power management that waits for the C-state setup of every core and the
+    /// system agent's `BIOS_RESET_CPL`: PM_SYNC, clock gating, `DRAM_INIT`.
+    pub fn init_power_management(&mut self) -> Result<(), ServiceError> {
         self.power_management()?;
         lpc_regs()
             .gen_pmcon_2
@@ -806,7 +851,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) -> Result<(), ServiceError> {
         if !self.resume {
             me::finalize(self.options.me_disable, self.pch_gen, self.me_mbp);
         }
@@ -854,19 +899,15 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(())
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.config.smbus_enabled.then_some(&mut self.bus)
-    }
-
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        Some(lpc::training_identity(unsafe { lpc::device().regs() }))
-    }
-
-    fn matches_acpi_population(&self, cold: &[u8]) -> bool {
+    /// Whether the requested ports are those of the `cold` ACPI snapshot. Ask
+    /// before [`Self::enable_devices`], which can disable or renumber ports.
+    pub fn matches_acpi_population(&self, cold: &[u8]) -> bool {
         cold.first() == Some(&self.requested_ports)
     }
 
-    fn acpi_bar_snapshot(&mut self) -> Result<alloc::vec::Vec<u8>, ServiceError> {
+    /// The live allocation the ACPI tables depend on, before any PCI function is
+    /// hidden.
+    pub fn acpi_bar_snapshot(&mut self) -> Result<alloc::vec::Vec<u8>, ServiceError> {
         // The suspended OS keeps both its connector descriptions (board
         // population) and its root-port companions (physical port -> BDF).
         // Validate both, even if a fuse happens to hide the optional port.
@@ -898,41 +939,17 @@ impl IntelSouthbridgeDriver for LynxPoint {
         Ok(snapshot)
     }
 
-    fn onboard_subsystem_fallback(&self) -> bool {
-        true
-    }
-
-    fn program_subsystem_id(&self, device: EcamDevice, id: u32) -> bool {
+    /// Program a bus-0 function's subsystem ID, unlocking it where needed.
+    pub fn program_subsystem_id(&self, device: EcamDevice, id: u32) -> bool {
         // The allocator knows which functions are onboard; zero means use
         // that half of the controller's own VID/DID, as pci_device.c does.
         let id = onboard_subsystem(id, device.read32(0));
         crate::southbridge::set_subsystem(device, id)
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        if !self.config.smbus_enabled {
-            return bars;
-        }
-        bars.push(PciFixedBar {
-            address: EcamDevice::from_devfn(0, dev::SMBUS).address(),
-            register: 0x20,
-            kind: PciFixedBarType::Io,
-            base: 0x400,
-            size: 32,
-            prefetchable: false,
-        })
-        .expect("SMBus BAR");
-        bars
-    }
-
-    fn system_reset(&self, hard: bool) -> ! {
+    pub fn system_reset(&self) -> ! {
         lpc_regs().etr3.modify(ETR3::CF9GR::CLEAR);
-        if hard {
-            fstart_arch::x86::boot::full_reset()
-        } else {
-            fstart_arch::x86::boot::system_reset(false)
-        }
+        fstart_arch::x86::boot::full_reset()
     }
 }
 

@@ -746,6 +746,8 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     }
 
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Config = IntelBd82x6xConfig;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
@@ -782,63 +784,12 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        // SAFETY: the bootblock maps ECAM before southbridge init.
-        let flash = unsafe { crate::southbridge::lpc::flash_config() };
-        flash.enable_prefetching_and_caching();
-        // Cache commits precede device finalization. Establish the same write
-        // policy coreboot's spi_init() does before the first flash operation.
-        flash.prepare_firmware_writes();
-        self.early_pch_init();
-        self.rcba().gcs.modify(GCS::PCI_POST::CLEAR);
-        self.set_spi_speed();
-        self.rcba().rc.write(regs::RC::UPPER_RAM_ENABLE::SET);
-        self.early_usb_init();
-        Ok(())
-    }
-
-    fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
-        self.pre_console_init()?;
-        self.cpu_soft_reset();
-        Ok(())
-    }
-
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_gbe();
-        self.smbus = Some(I801SmBus::enable_on_i801(
-            dev::SMBUS,
-            self.config.smbus_base,
-        ));
-        Ok(())
-    }
-
-    /// coreboot `early_pch_init()`'s `setup_pch_gpios()`: bootblock only,
-    /// before DRAM training; the mainstage must not drive the pads again.
-    fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
-        self.gpio().setup(&self.config.gpio);
-        Ok(())
-    }
-
-    fn detect_s3_resume(&self) -> bool {
-        IntelBd82x6x::detect_s3_resume(self)
-    }
-
-    fn set_s3_enabled(&mut self, enabled: bool) {
-        self.s3_enabled = enabled;
-    }
-
-    fn set_resume(&mut self, resume: bool) {
-        self.resume = resume;
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
     }
 
     fn root_port_function(&self, port: u8) -> Option<u8> {
         self.pcie_ports.function(RootPort::from_index(port)?)
-    }
-
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: the LPC bridge is the fixed 00:1f.0.
-        let header = unsafe { Self::lpc().regs::<fstart_pci::PciType0Config>() };
-        Some(crate::southbridge::lpc::training_identity(header))
     }
 
     fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
@@ -861,35 +812,86 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         .expect("PCH fixed PCI resource list capacity");
         bars
     }
+}
 
-    fn prepare_dram_link_init(&mut self) -> Result<(), ServiceError> {
+impl IntelBd82x6x {
+    pub fn prepare_dmi(&mut self) {
         self.early_pch_init_native();
         self.dmi_pre();
-        Ok(())
     }
 
-    fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finish_dmi(&mut self) -> Result<(), ServiceError> {
         self.dmi_post()?;
         self.early_thermal_init();
         Ok(())
     }
+}
 
-    fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+impl IntelBd82x6x {
+    pub fn pre_console_init(&mut self) {
+        // SAFETY: the bootblock maps ECAM before southbridge init.
+        let flash = unsafe { crate::southbridge::lpc::flash_config() };
+        flash.enable_prefetching_and_caching();
+        // Cache commits precede device finalization. Establish the same write
+        // policy coreboot's spi_init() does before the first flash operation.
+        flash.prepare_firmware_writes();
+        self.early_pch_init();
+        self.rcba().gcs.modify(GCS::PCI_POST::CLEAR);
+        self.set_spi_speed();
+        self.rcba().rc.write(regs::RC::UPPER_RAM_ENABLE::SET);
+        self.early_usb_init();
+    }
+
+    pub fn bootblock_pre_console_init(&mut self) {
+        self.pre_console_init();
+        self.cpu_soft_reset();
+    }
+
+    pub fn early_init(&mut self) {
+        self.enable_gbe();
+        self.smbus = Some(I801SmBus::enable_on_i801(
+            dev::SMBUS,
+            self.config.smbus_base,
+        ));
+    }
+
+    /// coreboot `early_pch_init()`'s `setup_pch_gpios()`: bootblock only,
+    /// before DRAM training; the mainstage must not drive the pads again.
+    pub fn setup_pads(&mut self) {
+        self.gpio().setup(&self.config.gpio);
+    }
+
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
+        self.s3_enabled = enabled;
+    }
+
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
+    pub fn set_resume(&mut self, resume: bool) {
+        self.resume = resume;
+    }
+
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
+    }
+
+    pub fn init_after_memory(&mut self) {
         let pmcon3 = &self.lpc_regs().gen_pmcon_3;
         pmcon3.modify(regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
         self.configure_default_intmap();
         self.rcba()
             .fd
             .modify(regs::FD::ALWAYS0::SET + regs::FD::ALWAYS26::SET);
-        Ok(())
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_devices();
-        Ok(())
-    }
-
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) -> Result<(), ServiceError> {
         self.lpc_init();
         self.pcie_init();
         self.usb_init();
@@ -912,12 +914,11 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         self.spi().finalize_ops(&self.config.spi_ops);
         // SAFETY: fixed LPC function; ECAM is up.
         unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
         self.lockdown();
-        Ok(())
     }
 }
 

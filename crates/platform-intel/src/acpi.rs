@@ -164,7 +164,7 @@ mod host_baseline {
             use fstart_driver_intel::{i945::IntelI945, ich7::IntelIch7};
             let mut north = IntelI945::new_from_config(&config.northbridge)
                 .map_err(|e| format!("i945 config: {e:?}"))?;
-            north.memory_detected(&synthetic_memory());
+            north.bound_pci_memory(&synthetic_memory());
             let south = IntelIch7::new_from_config(&config.southbridge)
                 .map_err(|e| format!("ICH7 config: {e:?}"))?;
             assemble_chipset(&north, &south, &south.fixed_pci_bars(), 2, board, base)
@@ -181,7 +181,7 @@ mod host_baseline {
             use fstart_driver_intel::{gm965::IntelGm965, ich8::IntelIch8};
             let mut north = IntelGm965::new_from_config(&config.northbridge)
                 .map_err(|e| format!("GM965 config: {e:?}"))?;
-            north.memory_detected(&synthetic_memory());
+            north.bound_pci_memory(&synthetic_memory());
             north.set_host_igd_bars(Some(SYNTHETIC_IGD_BARS));
             north.set_s3_enabled(facts.memory_cache);
             let south = IntelIch8::new_from_config(&config.southbridge)
@@ -203,7 +203,7 @@ mod host_baseline {
             };
             let mut north = IntelGm45::new_from_config(&config.northbridge)
                 .map_err(|e| format!("GM45 config: {e:?}"))?;
-            north.memory_detected(&synthetic_memory());
+            north.bound_pci_memory(&synthetic_memory());
             let igd = (!matches!(config.northbridge.graphics, Gm45GraphicsPolicy::Discrete))
                 .then_some(SYNTHETIC_IGD_BARS);
             north.set_host_acpi_baseline(igd, true);
@@ -256,7 +256,7 @@ mod host_baseline {
             use fstart_driver_intel::{bd82x6x::IntelBd82x6x, sandybridge::IntelSandybridge};
             let mut north = IntelSandybridge::new_from_config(&config.northbridge)
                 .map_err(|e| format!("Sandy Bridge config: {e:?}"))?;
-            north.memory_detected(&synthetic_memory());
+            north.bound_pci_memory(&synthetic_memory());
             let mut south = IntelBd82x6x::new_from_config(&config.southbridge)
                 .map_err(|e| format!("BD82x6x config: {e:?}"))?;
             south.set_s3_enabled(facts.memory_cache);

@@ -102,22 +102,6 @@ impl BaytrailSouth {
         &self.acpi_devices
     }
 
-    /// Reset cleanly from postcar (before southbridge construction) when S3
-    /// resume cannot continue, clearing sticky CF9 global/resume-well bits first.
-    pub fn reset_failed_resume() -> ! {
-        use fstart_pci::ConfigRegionAccess;
-        // SAFETY: CF8/CFC PCI config read of Bay Trail LPC PBASE during early reset.
-        let pbase = unsafe { fstart_pci::cf8::Cf8.read(lpc::address(), lpc::PBASE) };
-        if pbase & lpc::BASE::ENABLE::SET.value != 0 {
-            let base = (pbase & 0xffff_fe00) as usize;
-            // SAFETY: PBASE was enabled by the bootblock and points to PMC MMIO.
-            let regs = unsafe { &*(base as *const pmc::PmcRegs) };
-            regs.etr
-                .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
-        }
-        fstart_arch::x86::boot::system_reset(true)
-    }
-
     fn sc_init(&self) {
         let ilb = lpc::ilb();
         for (pirq, irq) in ilb.pirq.iter().zip(self.config.pic_routes) {
@@ -175,14 +159,13 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
 
     type Config = SouthConfig;
     const ACPI_LPC_NAME: &'static str = "LPCB";
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::Lint0;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
 
     type Options = ();
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[];
-
     fn board_options(_config: &Self::Config) -> Self::Options {}
-
     fn options(&self) -> Self::Options {}
-
     fn set_options(&mut self, _options: Self::Options) {}
 
     fn new_from_config(config: &'static Self::Config) -> Result<Self, ServiceError> {
@@ -200,27 +183,24 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        lpc::program_bases(&GlobalEcam);
-        lpc::tco_disable();
-        if self.config.com1 {
-            lpc::enable_com1(&GlobalEcam);
+    /// Reset cleanly from postcar (before southbridge construction) when S3
+    /// resume cannot continue, clearing sticky CF9 global/resume-well bits first.
+    fn reset_failed_resume() -> ! {
+        use fstart_pci::ConfigRegionAccess;
+        // SAFETY: CF8/CFC PCI config read of Bay Trail LPC PBASE during early reset.
+        let pbase = unsafe { fstart_pci::cf8::Cf8.read(lpc::address(), lpc::PBASE) };
+        if pbase & lpc::BASE::ENABLE::SET.value != 0 {
+            let base = (pbase & 0xffff_fe00) as usize;
+            // SAFETY: PBASE was enabled by the bootblock and points to PMC MMIO.
+            let regs = unsafe { &*(base as *const pmc::PmcRegs) };
+            regs.etr
+                .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
         }
-        lpc::spi_init();
-        Ok(())
+        fstart_arch::x86::boot::system_reset(true)
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        if self.smbus.is_none() {
-            let (dev, func) = Function::Smbus.devfn();
-            self.smbus = Some(I801SmBus::enable_on_i801(
-                fstart_pci::devfn(dev, func),
-                SMBUS_BASE,
-            ));
-            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_CLK, 1);
-            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_DATA, 1);
-        }
-        Ok(())
+    fn lpc_windows(&self) -> &'static [crate::southbridge::lpc::LpcGenericIoDecode] {
+        &[]
     }
 
     fn fixed_pci_bars(&self) -> PciFixedBars {
@@ -238,14 +218,38 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         bars
     }
 
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: ECAM is live once pre_console_init has run.
-        Some(crate::southbridge::lpc::training_identity(unsafe {
-            lpc::device().regs()
-        }))
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
     }
 
-    fn detect_s3_resume(&self) -> bool {
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        self.smbus.as_mut()
+    }
+}
+
+impl BaytrailSouth {
+    pub fn pre_console_init(&mut self) {
+        lpc::program_bases(&GlobalEcam);
+        lpc::tco_disable();
+        if self.config.com1 {
+            lpc::enable_com1(&GlobalEcam);
+        }
+        lpc::spi_init();
+    }
+
+    pub fn early_init(&mut self) {
+        if self.smbus.is_none() {
+            let (dev, func) = Function::Smbus.devfn();
+            self.smbus = Some(I801SmBus::enable_on_i801(
+                fstart_pci::devfn(dev, func),
+                SMBUS_BASE,
+            ));
+            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_CLK, 1);
+            gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_DATA, 1);
+        }
+    }
+
+    fn woke_from_s3(&self) -> bool {
         let ps = PowerState::read();
         fstart_log::debug!(
             "baytrail: pm1_sts {:#06x} pm1_en {:#06x} pm1_cnt {:#010x}",
@@ -274,19 +278,28 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         false
     }
 
-    fn set_s3_enabled(&mut self, enabled: bool) {
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
 
-    fn set_resume(&mut self, resume: bool) {
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        self.smbus.as_mut()
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn enable_devices(&mut self) {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         devices::modphy::init(&iosf);
@@ -307,10 +320,9 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         }
         self.pcie = devices::pcie::enable(&pcie);
         devices::pcie::wait_for_links(&self.pcie);
-        Ok(())
     }
 
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         self.sc_init();
@@ -333,7 +345,7 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         fstart_log::debug!("baytrail: perf/power settings");
@@ -345,14 +357,14 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         regs.gen_pmcon2
             .modify(pmc::GEN_PMCON2::SLPSX_STR_POL_LOCK::SET + pmc::GEN_PMCON2::SMI_LOCK::SET);
         regs.etr.modify(pmc::ETR::CF9LOCK::SET);
-        Ok(())
     }
 
-    fn system_reset(&self, hard: bool) -> ! {
+    /// Reset the system, with the PMC decoded.
+    pub fn system_reset(&self) -> ! {
         pmc::regs()
             .etr
             .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
-        fstart_arch::x86::boot::system_reset(hard)
+        fstart_arch::x86::boot::system_reset(true)
     }
 }
 

@@ -10,7 +10,6 @@ use std::{fs, process::Command};
 fn brightness_requests_scale_mailbox_and_pwm_and_report_live_state() {
     static CONFIG: IntelGm965Config = IntelGm965Config::new();
     let mut north = IntelGm965::new_from_config(&CONFIG).unwrap();
-    assert!(north.supports_s3_replay());
     north.set_s3_enabled(true);
     let mut aml = north.dsdt_aml(&CONFIG);
     aml.extend_from_slice(&acpi_dsl! {

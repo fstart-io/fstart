@@ -91,8 +91,13 @@ pub unsafe fn flash_config() -> &'static LpcFlashConfig {
     unsafe { device().regs() }
 }
 
-/// Device/revision bytes used by platform cache policy, not mutable boot state.
-pub fn training_identity(header: &fstart_pci::overlay::PciType0Config) -> [u8; 5] {
+/// The vendor, device and revision that identify a southbridge, which a cached
+/// memory training depends on.
+#[must_use]
+pub fn training_identity() -> [u8; 5] {
+    // SAFETY: every Intel southbridge has the LPC bridge there; ECAM is up from
+    // the first driver call of each stage on.
+    let header = unsafe { device().regs::<fstart_pci::PciType0Config>() };
     let vendor = header.vendor_id.get().to_le_bytes();
     let device = header.device_id.get().to_le_bytes();
     [

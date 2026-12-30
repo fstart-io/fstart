@@ -128,7 +128,6 @@ pub struct IntelGm45 {
     low_dram_end: Option<u64>,
     bootstrap_windows: Option<[(u32, u32); 2]>,
     dram: DramState,
-    boot_path: crate::BootPath,
     igd_bars: Option<crate::igd::IgdBars>,
     panel_pwm_hz: Option<NonZeroU16>,
     display: crate::igd::IgdDisplay,
@@ -387,6 +386,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             (crate::host_bridge::forwarded(self.low_dram_end, above_4g).into_iter()).chain(chipset),
         )
     }
+
     type Options = crate::igd::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] =
         &[crate::igd::options::uma(UMA_SIZES)];
@@ -430,21 +430,25 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             low_dram_end: None,
             bootstrap_windows: None,
             dram: DramState::Unavailable,
-            boot_path: crate::BootPath::Normal,
             igd_bars: None,
             panel_pwm_hz: None,
             display: crate::igd::IgdDisplay::new(),
             memory_info: None,
         })
     }
+
     fn config(&self) -> &'static Self::Config {
         self.config
     }
+
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         Ok(())
     }
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+}
+
+impl IntelGm45 {
+    pub fn early_init(&mut self) {
         self.enable_ecam();
         self.setup_early_decode();
         let hb = self.hostbridge();
@@ -453,24 +457,23 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         hb.deven.set(
             (hb.deven.get() & !gfx_mask) | Deven::HOST::SET.value | self.graphics.deven_bits(),
         );
-        Ok(())
     }
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn ramstage_early_init(&mut self) {
         self.enable_ecam();
         self.setup_early_decode();
         // Preserve the selection that sized GGC/stolen memory and trained
         // RAM. Both PCI enumeration and the training-cache commit precede
-        // stage_local_init(), so recover it here without rewriting DEVEN.
+        // init_graphics(), so recover it here without rewriting DEVEN.
         self.graphics = Gm45GraphicsPolicy::from_deven(self.hostbridge().deven.get());
         self.dram = if self.raminit_completed() && self.memory_map().is_ok() {
             DramState::Recovered
         } else {
             DramState::Unavailable
         };
-        Ok(())
     }
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
+
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         // Mainstage is authenticated and reached only after bootblock's RAM
         // probes. Recover decode from hardware, never retrain or test live RAM.
         self.memory_map()?;
@@ -478,7 +481,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.igd_func0_init();
         Ok(())
     }
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn hide_me_functions(&mut self) {
         // Coreboot gm45_init(): hide the ME functions disabled in devicetree
         // (DEVEN bit 6 + n), then D4F0 once no ME function remains. Only the
         // mainstage runs this, after raminit sized the ME memory from 03.0.
@@ -490,34 +494,30 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             deven.modify(Deven::D4F0::CLEAR);
         }
         hb.deven.set(deven.get());
-        Ok(())
     }
-    fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+
+    pub fn init_display(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         self.igd_publish_and_modeset(opregion);
-        Ok(())
     }
-    fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-        self.enable_ecam();
+
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) {
         self.igd_func0_init();
         self.igd_restore_opregion(opregion);
-        Ok(())
     }
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
-    fn prepare_resume_reset(&self) {
+
+    pub fn prepare_resume_reset(&self) {
         self.prepare_reset_geometry();
     }
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
-    fn training_identity(&self) -> Option<[u8; 32]> {
+
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         // Straps, fuses and board policy only: the bootblock computes this
         // before raminit and the mainstage again after it.
         let hb = self.hostbridge();
@@ -535,14 +535,16 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             },
         ))
     }
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn negotiate_dmi(&mut self) -> Result<(), ServiceError> {
         let stepping = self
             .dram
             .trained_stepping()
             .ok_or(ServiceError::NotInitialized)?;
         self.post_dram_pcie(stepping)
     }
-    fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+
+    pub fn init_iommu(&mut self) -> Result<(), ServiceError> {
         let stepping = self
             .dram
             .trained_stepping()
@@ -551,19 +553,17 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.post_dram_iommu(stepping);
         Ok(())
     }
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
-    }
-    fn set_bootstrap_windows(
+
+    pub fn set_bootstrap_windows(
         &mut self,
-        postcar: (u64, u64),
-        mainstage: (u64, u64),
+        postcar: core::ops::Range<u64>,
+        mainstage: core::ops::Range<u64>,
     ) -> Result<(), ServiceError> {
         self.bootstrap_windows = None;
-        let windows = [postcar, mainstage].map(|(base, end)| -> Result<_, ServiceError> {
+        let windows = [postcar, mainstage].map(|window| -> Result<_, ServiceError> {
             Ok((
-                u32::try_from(base).map_err(|_| ServiceError::HardwareError)?,
-                u32::try_from(end).map_err(|_| ServiceError::HardwareError)?,
+                u32::try_from(window.start).map_err(|_| ServiceError::HardwareError)?,
+                u32::try_from(window.end).map_err(|_| ServiceError::HardwareError)?,
             ))
         });
         let windows = [windows[0]?, windows[1]?];
@@ -571,7 +571,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         self.bootstrap_windows = Some(windows);
         Ok(())
     }
-    fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+
+    pub fn bound_pci_memory(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(state);
     }
 }
@@ -583,11 +584,11 @@ impl IntelGm45 {
     /// replays it, cold boots always train like coreboot.
     fn raminit(
         &mut self,
+        resume: bool,
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
     ) -> Result<raminit::TrainingRecord, ServiceError> {
         self.dram = DramState::Unavailable;
-        let resume = self.boot_path == crate::BootPath::S3Resume;
         if self.bootstrap_windows.is_none() {
             return Err(ServiceError::NotInitialized);
         }
@@ -681,14 +682,16 @@ impl fstart_core::services::MemoryInit for IntelGm45 {
     fn bring_up(
         &mut self,
         crate::SpdTraining {
+            boot_path,
             smbus,
             cached,
             capture,
         }: crate::SpdTraining<'_>,
     ) -> Result<Option<usize>, ServiceError> {
         use zerocopy::IntoBytes;
-        let record = self.raminit(smbus, cached)?;
-        if self.boot_path == crate::BootPath::S3Resume || capture.is_empty() {
+        let resume = boot_path == crate::BootPath::S3Resume;
+        let record = self.raminit(resume, smbus, cached)?;
+        if resume || capture.is_empty() {
             return Ok(None);
         }
         let bytes = record.as_bytes();
@@ -996,7 +999,6 @@ mod tests {
             driver.detect_memory(&mut entries),
             Err(ServiceError::NotInitialized)
         ));
-        assert_eq!(driver.boot_path, crate::BootPath::Normal);
         struct NoBus;
         impl SmBus for NoBus {
             fn read_byte(&mut self, _: u8, _: u8) -> Result<u8, ServiceError> {
@@ -1010,6 +1012,7 @@ mod tests {
             fstart_core::services::MemoryInit::bring_up(
                 &mut driver,
                 crate::SpdTraining {
+                    boot_path: crate::BootPath::Normal,
                     smbus: &mut NoBus,
                     cached: None,
                     capture: &mut [],
@@ -1020,23 +1023,21 @@ mod tests {
         assert!(driver.bootstrap_windows.is_none());
         assert!(
             driver
-                .set_bootstrap_windows((16 << 20, 16 << 20), (64 << 20, 80 << 20))
+                .set_bootstrap_windows(16 << 20..16 << 20, 64 << 20..80 << 20)
                 .is_err()
         );
         assert!(driver.bootstrap_windows.is_none());
         assert!(
             driver
-                .set_bootstrap_windows((1u64 << 32, (1u64 << 32) + 4096), (64 << 20, 80 << 20))
+                .set_bootstrap_windows(1u64 << 32..(1u64 << 32) + 4096, 64 << 20..80 << 20)
                 .is_err()
         );
         assert!(driver.bootstrap_windows.is_none());
         assert!(
             driver
-                .set_bootstrap_windows((16 << 20, 17 << 20), (64 << 20, 80 << 20))
+                .set_bootstrap_windows(16 << 20..17 << 20, 64 << 20..80 << 20)
                 .is_ok()
         );
-        driver.set_boot_path(crate::BootPath::S3Resume);
-        assert_eq!(driver.boot_path, crate::BootPath::S3Resume);
         assert!(!driver.dram.is_ready());
         assert_eq!(driver.graphics_policy(), Gm45GraphicsPolicy::Integrated);
         driver.set_graphics_policy(Gm45GraphicsPolicy::Discrete);

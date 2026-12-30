@@ -63,7 +63,7 @@ where
     aml
 }
 
-fn check_low_memory_root<N>(label: &str, mut north: N)
+fn check_low_memory_root<N>(label: &str, mut north: N, detected: fn(&mut N, &E820State))
 where
     N: IntelNorthbridgeDriver + AcpiDevice<Config = <N as IntelNorthbridgeDriver>::Config>,
 {
@@ -80,7 +80,7 @@ where
         )
         .unwrap();
         memory.set_detected(count, u64::from(tolud)).unwrap();
-        north.memory_detected(&memory);
+        detected(&mut north, &memory);
         let described = north.pci_root().unwrap();
         let mmio = described
             .allocatable()
@@ -139,7 +139,11 @@ fn i945_root_covers_low_ram_bars_and_describes_pcie_config_space() {
         ecam_buses: 128,
         ..IntelI945Config::new()
     };
-    check_low_memory_root("i945", IntelI945::new_from_config(&CONFIG).unwrap());
+    check_low_memory_root(
+        "i945",
+        IntelI945::new_from_config(&CONFIG).unwrap(),
+        IntelI945::bound_pci_memory,
+    );
 }
 
 #[test]
@@ -149,7 +153,11 @@ fn gm965_root_covers_low_ram_bars_and_matches_ecam_topology() {
         ecam_buses: 256,
         ..IntelGm965Config::new()
     };
-    check_low_memory_root("gm965", IntelGm965::new_from_config(&CONFIG).unwrap());
+    check_low_memory_root(
+        "gm965",
+        IntelGm965::new_from_config(&CONFIG).unwrap(),
+        IntelGm965::bound_pci_memory,
+    );
 }
 
 #[test]

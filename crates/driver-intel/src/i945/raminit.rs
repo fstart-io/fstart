@@ -2401,11 +2401,10 @@ fn program_receive_enable(ctx: &Ctx<'_>, sys: &SysInfo) {
 
 pub fn sdram_initialize(
     nb: &IntelI945,
+    boot_path: crate::BootPath,
     smbus: &mut dyn SmBus,
 ) -> Result<fstart_core::memory_info::MemoryInfo, ServiceError> {
-    use crate::BootPath;
-
-    if nb.boot_path != BootPath::Normal {
+    if boot_path != crate::BootPath::Normal {
         fstart_log::info!("i945: non-cold boot path, issuing reset");
         // The SSKPD marker survives a system reset; only a power cycle
         // clears it, so anything less would land here again.

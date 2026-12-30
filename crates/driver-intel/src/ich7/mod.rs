@@ -476,7 +476,7 @@ impl IntelIch7 {
     /// power cut during S3 with dead RAM. Clears SLP_TYP so a later reset
     /// cold-boots instead of re-detecting resume.
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         let resuming = crate::southbridge::ich::detect_s3_resume(self.pm());
         if resuming {
             fstart_log::info!("intel-ich7: S3 resume detected");
@@ -485,7 +485,7 @@ impl IntelIch7 {
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    fn detect_s3_resume(&self) -> bool {
+    fn woke_from_s3(&self) -> bool {
         false
     }
 }
@@ -606,7 +606,8 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
 
     type Config = IntelIch7Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
-
+    const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
@@ -656,7 +657,40 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         self.config
     }
 
-    fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    fn reset_failed_resume() -> ! {
+        fstart_arch::x86::boot::system_reset(true)
+    }
+
+    fn fixed_pci_bars(&self) -> PciFixedBars {
+        let mut bars = PciFixedBars::new();
+        bars.push(PciFixedBar {
+            address: PciAddress::new(0, 0, ich7::SMBUS_DEV, ich7::SMBUS_FUNC),
+            register: ich7::SMB_BASE,
+            kind: PciFixedBarType::Io,
+            base: u64::from(self.config.smbus_base),
+            size: 0x20,
+            prefetchable: false,
+        })
+        .expect("ICH7 fixed PCI resource list capacity");
+        bars
+    }
+
+    fn root_port_function(&self, port: u8) -> Option<u8> {
+        Some(port)
+    }
+
+    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
+        // The host is reset on first use.
+        Some(self.smbus.get_or_insert_with(|| {
+            let smbus = I801SmBus::new(self.config.smbus_base);
+            smbus.host_reset();
+            smbus
+        }))
+    }
+}
+
+impl IntelIch7 {
+    pub fn pre_console_init(&mut self) {
         let lpc = self.lpc_regs();
 
         // Coreboot's bootblock_early_southbridge_init() order:
@@ -702,11 +736,9 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         // bootblock): board hooks sample them before the console, e.g. dock
         // presence gating the dock-side SuperIO UART.
         self.setup_gpios();
-
-        Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         let smbus = I801SmBus::enable_on_i801(ich7::SMBUS, self.config.smbus_base);
         self.smbus = Some(smbus);
 
@@ -756,55 +788,30 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         self.enable_hpet(&rcba);
 
         fstart_log::info!("intel-ich7: early init complete (fd_mask={:#x})", fd.bits());
-        Ok(())
     }
 
-    fn fixed_pci_bars(&self) -> PciFixedBars {
-        let mut bars = PciFixedBars::new();
-        bars.push(PciFixedBar {
-            address: PciAddress::new(0, 0, ich7::SMBUS_DEV, ich7::SMBUS_FUNC),
-            register: ich7::SMB_BASE,
-            kind: PciFixedBarType::Io,
-            base: u64::from(self.config.smbus_base),
-            size: 0x20,
-            prefetchable: false,
-        })
-        .expect("ICH7 fixed PCI resource list capacity");
-        bars
-    }
-
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        IntelIch7::ramstage_init(self)
-    }
-
-    fn training_identity(&self) -> Option<[u8; 5]> {
-        // SAFETY: platform calls after ECAM/early chipset initialization.
-        let header = unsafe { crate::southbridge::lpc::device().regs() };
-        Some(crate::southbridge::lpc::training_identity(header))
-    }
-
-    fn detect_s3_resume(&self) -> bool {
-        IntelIch7::detect_s3_resume(self)
-    }
-
-    fn set_s3_enabled(&mut self, enabled: bool) {
+    pub fn set_s3_enabled(&mut self, enabled: bool) {
         self.s3_enabled = enabled;
     }
 
-    fn set_resume(&mut self, resume: bool) {
+    /// Read whether this boot wakes the system from S3, and remember it.
+    pub fn detect_s3_resume(&mut self) -> bool {
+        self.resume = self.woke_from_s3();
+        self.resume
+    }
+
+    /// What [`Self::detect_s3_resume`] found in the bootblock.
+    pub fn set_resume(&mut self, resume: bool) {
         self.resume = resume;
     }
 
-    fn smbus_mut(&mut self) -> Option<&mut I801SmBus> {
-        // The host is reset on first use.
-        Some(self.smbus.get_or_insert_with(|| {
-            let smbus = I801SmBus::new(self.config.smbus_base);
-            smbus.host_reset();
-            smbus
-        }))
+    /// Whether this boot wakes the system from S3.
+    #[must_use]
+    pub fn is_resume(&self) -> bool {
+        self.resume
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn route_interrupts(&mut self) {
         let lpc = self.lpc_regs();
         let pirq_low = u32::from_le_bytes([
             self.config.pirq_routing[0],
@@ -823,33 +830,6 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
         self.setup_interrupt_routing(&rcba);
         fstart_log::info!("intel-ich7: PIRQ routing configured after DRAM init");
-        Ok(())
-    }
-
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        IntelIch7::finalize(self);
-        Ok(())
-    }
-}
-
-impl IntelIch7 {
-    /// Detect boot path: Normal, Reset (warm), or S3 Resume.
-    ///
-    /// Call this after `early_init()` but before raminit to determine
-    /// which raminit steps to skip.
-    pub fn detect_boot_path(&self) -> crate::BootPath {
-        if self.detect_s3_resume() {
-            return crate::BootPath::S3Resume;
-        }
-        // Warm-reset detection (BOOT_PATH_RESET = 1) requires reading
-        // MCHBAR PMSTS bit 8, which is a northbridge register.  The
-        // southbridge can only detect S3 resume from pmio::PM1_CNT.  The NB
-        // driver (PciHost) should call its own warm-reset check and
-        // combine the result.  For now, the raminit path uses
-        // `sdram_checkreset()` which reads PMCON2/PMCON3 directly and
-        // triggers a CF9 reset when needed, so not returning
-        // BOOT_PATH_RESET here is safe for initial bring-up.
-        crate::BootPath::Normal
     }
 }
 
@@ -890,7 +870,7 @@ impl IntelIch7 {
         );
     }
 
-    pub fn ramstage_init(&self) -> Result<(), ServiceError> {
+    pub fn init_devices(&self) {
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
 
         self.pci_bridge_init();
@@ -973,7 +953,6 @@ impl IntelIch7 {
             .modify(FD_REG::PERFORMANCE_COUNTER_DISABLE::SET);
 
         fstart_log::info!("intel-ich7: ramstage init complete");
-        Ok(())
     }
 
     fn sata_init(&self, sata: &SataConfig) {
@@ -1310,7 +1289,7 @@ impl IntelIch7 {
     ///
     /// ICH7 and NM10 have none of the PCH locks: no TCLOCKDN (RCBA 0x50 is part
     /// of the VC1 port arbitration table), FDSW, GEN_PMCON_LOCK or ETR3.
-    pub fn finalize(&self) {
+    pub fn lock(&self) {
         self.lockdown();
 
         // The acceptable L0s/L1 latencies are write-once: write them back.

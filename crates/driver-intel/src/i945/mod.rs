@@ -439,7 +439,6 @@ pub struct IntelI945 {
     config: &'static IntelI945Config,
     options: crate::igd::options::Options,
     detected_size: u64,
-    boot_path: crate::BootPath,
     low_dram_end: Option<u64>,
     display: super::igd::IgdDisplay,
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
@@ -943,7 +942,7 @@ impl IntelI945 {
         r.misc_2010.set(r.misc_2010.get() | (1 << 10));
     }
 
-    fn late_initialization(&self) {
+    pub fn late_initialization(&self) {
         // coreboot applies the GM errata right after raminit, ahead of the
         // egress/DMI/PEG link setup.
         if self.config.variant == I945Variant::Mobile {
@@ -1261,7 +1260,6 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
             config,
             options: Self::board_options(config),
             detected_size: 0,
-            boot_path: crate::BootPath::Normal,
             low_dram_end: None,
             display: super::igd::IgdDisplay::new(),
             memory_info: None,
@@ -1276,36 +1274,23 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         self.enable_ecam();
         Ok(())
     }
+}
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+impl IntelI945 {
+    pub fn early_init(&mut self) {
         self.early_initialization();
         fstart_log::info!("intel-i945: early init complete");
-        Ok(())
     }
 
-    fn detect_warm_reset(&self) -> bool {
+    pub fn detect_warm_reset(&self) -> bool {
         self.mchbar().read16(mchbar::SSKPD) == 0xcafe
     }
 
-    fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
-    }
-
-    fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
+    pub fn memory_info(&self) -> Option<fstart_core::memory_info::MemoryInfo> {
         self.memory_info
     }
 
-    fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.late_initialization();
-        Ok(())
-    }
-
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        Ok(())
-    }
-
-    fn post_verify_init(
+    pub fn init_display(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -1325,11 +1310,11 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
         self.display.framebuffer_info()
     }
 
-    fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(e820);
     }
 }
@@ -1580,7 +1565,7 @@ impl fstart_core::services::MemoryInit for IntelI945 {
     type Output = Option<usize>;
 
     fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
-        let result = raminit::sdram_initialize(self, input.smbus);
+        let result = raminit::sdram_initialize(self, input.boot_path, input.smbus);
         if let Ok(size) = self.total_ram_bytes() {
             self.detected_size = size;
         }

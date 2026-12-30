@@ -142,6 +142,7 @@ impl I945Ich7Config {
         self.0.southbridge.gpe0_en = value;
         self
     }
+
     /// Enable named ACPI events; GPIO events use physical pin numbers.
     #[must_use]
     pub const fn gpe_events<const N: usize>(mut self, events: [Ich7Gpe; N]) -> Self {
@@ -243,6 +244,8 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for I945Ich7<C> {
     const NAME: &'static str = "i945/ich7";
     const CAR_BASE: u64 = C::CAR_BASE;
     const CAR_SIZE: u64 = C::CAR_SIZE;
+    const FIT: bool = false;
+    const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = C::MICROCODE_SIGNATURES;
 }
 
@@ -253,6 +256,7 @@ impl crate::IntelPlatformConfig for I945Ich7Platform {
             fstart_driver_intel::ich7::IntelIch7,
         >(&self.northbridge, &self.southbridge, each);
     }
+
     fn max_cpus(&self) -> u16 {
         self.max_cpus
     }
@@ -260,36 +264,203 @@ impl crate::IntelPlatformConfig for I945Ich7Platform {
 
 #[cfg(feature = "bundle")]
 mod stage {
-    use super::*;
-    use crate::{IntelChipsetConfig, IntelEarlyPlatform};
-    use fstart_driver_intel::i945::IntelI945;
-    use fstart_driver_intel::ich7::IntelIch7;
+    extern crate alloc;
 
-    impl<C: crate::legacy_cpu::LegacyCpu> IntelEarlyPlatform for I945Ich7<C> {
-        const IOAPIC_VIRTUAL_WIRE: bool = true;
+    use super::*;
+    use crate::{
+        BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
+        IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
+        legacy_cpu::{CpuPowerPolicy, LegacyCpu},
+        mp::Relocation,
+    };
+    use alloc::boxed::Box;
+    use core::marker::PhantomData;
+    use fstart_core::services::{
+        FramebufferInfo, ServiceError,
+        memory_detect::{E820State, MemoryDetector as _},
+    };
+    use fstart_driver_intel::{i945::IntelI945, ich7::IntelIch7};
+    use fstart_pci::PciEcam;
+    use fstart_store::Store;
+
+    impl<C: LegacyCpu> IntelStages for I945Ich7<C> {
+        type Chipset = I945Chipset<C>;
+        const CACHE_BIOS_WINDOW: bool = false;
+
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = None;
+    }
+
+    pub struct I945Chipset<C> {
+        config: &'static I945Ich7Platform,
+        gmch: IntelI945,
+        ich: IntelIch7,
+        _cpu: PhantomData<C>,
+    }
+
+    impl<C> I945Chipset<C> {
+        fn bind(config: &'static I945Ich7Platform) -> Result<Self, ServiceError> {
+            Ok(Self {
+                config,
+                gmch: IntelI945::new_from_config(&config.northbridge)?,
+                ich: IntelIch7::new_from_config(&config.southbridge)?,
+                _cpu: PhantomData,
+            })
+        }
+    }
+
+    impl<C: LegacyCpu> Chipset for I945Chipset<C> {
+        type Config = I945Ich7Platform;
         type Northbridge = IntelI945;
         type Southbridge = IntelIch7;
+        /// Nothing keeps the training of its memory.
+        const S3_RESUME: bool = false;
+
+        fn chips(&self) -> (&IntelI945, &IntelIch7) {
+            (&self.gmch, &self.ich)
+        }
+
+        fn chips_mut(&mut self) -> (&mut IntelI945, &mut IntelIch7) {
+            (&mut self.gmch, &mut self.ich)
+        }
+
+        fn training_identity(&self) -> Option<TrainingIdentity> {
+            None
+        }
+
+        fn reset(&self) -> ! {
+            Self::Southbridge::reset_failed_resume()
+        }
+    }
+
+    impl<C: LegacyCpu> BootblockChipset for I945Chipset<C> {
+        fn open(config: &'static I945Ich7Platform) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.gmch.pre_console_init()?;
+            this.ich.pre_console_init();
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.gmch.early_init();
+            self.ich.early_init();
+            Ok(())
+        }
+
+        fn boot_path(&mut self) -> BootPath {
+            boot_path(self.ich.detect_s3_resume(), || {
+                self.gmch.detect_warm_reset()
+            })
+        }
+
+        fn prepare_memory(
+            &mut self,
+            _boot_path: BootPath,
+            _windows: BootstrapWindows,
+        ) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
         unsafe fn train_memory(
-            northbridge: &mut Self::Northbridge,
-            southbridge: &mut Self::Southbridge,
+            &mut self,
+            boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, fstart_core::services::ServiceError> {
-            crate::train_from_spds(northbridge, southbridge, cached, capture)
+        ) -> Result<Option<usize>, ServiceError> {
+            crate::train_from_spds(&mut self.gmch, &mut self.ich, boot_path, cached, capture)
         }
-        #[cfg(feature = "bundle")]
-        type Cpu = C::Driver;
-        #[cfg(feature = "bundle")]
-        fn cpu_driver(
-            microcode: Option<&'static [u8]>,
-            _northbridge: &Self::Northbridge,
-            _southbridge: &Self::Southbridge,
-        ) -> Self::Cpu {
-            C::cpu_driver(
+
+        fn post_dram(&mut self) -> Result<(), ServiceError> {
+            self.gmch.late_initialization();
+            self.ich.route_interrupts();
+            Ok(())
+        }
+
+        fn ram_end(&self) -> Result<u64, ServiceError> {
+            self.gmch.total_ram_bytes()
+        }
+
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.gmch.memory_info().as_ref())
+        }
+    }
+
+    impl<C: LegacyCpu> RamstageChipset for I945Chipset<C> {
+        fn open(config: &'static I945Ich7Platform, resume: bool) -> Result<Self, ServiceError> {
+            let mut this = Self::bind(config)?;
+            this.ich.set_resume(resume);
+            this.gmch.pre_console_init()?;
+            this.ich.pre_console_init();
+            Ok(this)
+        }
+
+        fn early_init(&mut self) -> Result<(), ServiceError> {
+            self.gmch.early_init();
+            self.ich.early_init();
+            Ok(())
+        }
+
+        unsafe fn detect_memory(
+            &mut self,
+            e820: &mut E820State,
+            _store: &mut Store,
+        ) -> Result<(), ServiceError> {
+            detect_dram(I945Ich7::<C>::NAME, &self.gmch, e820)?;
+            self.gmch.bound_pci_memory(e820);
+            Ok(())
+        }
+
+        fn set_s3(&mut self, enabled: bool) {
+            self.ich.set_s3_enabled(enabled);
+        }
+
+        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+            crate::pci::scan(&self.gmch, &self.ich, &[])
+        }
+
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
+            self.ich.init_devices();
+            Ok(())
+        }
+
+        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
+            let cpu = C::cpu_driver(
                 ICH7_PMBASE,
-                microcode,
-                crate::legacy_cpu::CpuPowerPolicy::default(),
-            )
+                fstart_stage::microcode_blob(),
+                CpuPowerPolicy::default(),
+            );
+            crate::mp::Start {
+                max_cpus: self.config.max_cpus,
+                resume: self.ich.is_resume(),
+                smm_image,
+                relocation: Relocation::AfterSetup,
+            }
+            .run::<I945Ich7<C>, _>(&self.gmch, &self.ich, &cpu)
+        }
+
+        fn init_graphics(
+            &mut self,
+            boot: Graphics<'_>,
+        ) -> Result<Option<FramebufferInfo>, ServiceError> {
+            let Graphics::Cold(memory) = boot else {
+                return Ok(None);
+            };
+            self.gmch.init_display(memory)?;
+            Ok(self.gmch.framebuffer_info())
+        }
+
+        fn lock_memory(&mut self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+
+        fn lock(&mut self) -> Result<(), ServiceError> {
+            self.ich.lock();
+            Ok(())
+        }
+
+        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
+            Ok(())
         }
     }
 
@@ -299,6 +470,7 @@ mod stage {
         fn northbridge(&'static self) -> &'static IntelI945Config {
             &self.northbridge
         }
+
         fn southbridge(&'static self) -> &'static IntelIch7Config {
             &self.southbridge
         }

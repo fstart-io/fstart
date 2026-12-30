@@ -163,13 +163,22 @@ impl HaswellConfig {
     }
 }
 
+/// What [`Haswell::prepare_training`] reads before the PCH starts its PHY setup.
+#[derive(Clone, Copy)]
+struct Sampled {
+    /// Memory the ME asks for, in MiB.
+    me_uma: u32,
+    /// `GEN_PMCON_2`, which tells whether DRAM kept its power.
+    pmcon: u16,
+    cpu_replaced: bool,
+}
+
 pub struct Haswell {
     config: &'static HaswellConfig,
-    path: BootPath,
-    training: Option<(BootState, u32)>,
+    training: Option<Sampled>,
     info: Option<MemoryInfo>,
     map: Option<Map>,
-    windows: [(u64, u64); 2],
+    windows: [core::ops::Range<u64>; 2],
     igd_bars: Option<igd::IgdBars>,
     display: igd::IgdDisplay,
 }
@@ -242,7 +251,8 @@ impl Map {
         (self.usable.into(), (self.gtt - self.usable).into())
     }
 
-    fn contains_bootstrap(self, (lo, hi): (u64, u64)) -> bool {
+    fn contains_bootstrap(self, window: &core::ops::Range<u64>) -> bool {
+        let (lo, hi) = (window.start, window.end);
         lo < hi && hi <= u64::from(self.usable)
     }
 
@@ -452,7 +462,6 @@ impl IntelNorthbridgeDriver for Haswell {
     const ACPI_PCI_ROOT_NAME: &'static str = "PCI0";
     const ACPI_IGD_NAME: &'static str = "GFX0";
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
-
     fn board_options(_: &Self::Config) {}
     fn options(&self) {}
     fn set_options(&mut self, _: ()) {}
@@ -482,11 +491,10 @@ impl IntelNorthbridgeDriver for Haswell {
         }
         Ok(Self {
             config,
-            path: BootPath::Normal,
             training: None,
             info: None,
             map: None,
-            windows: [(0, 0); 2],
+            windows: [0..0, 0..0],
             igd_bars: None,
             display: igd::IgdDisplay::new(),
         })
@@ -502,7 +510,13 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    fn pci_root(&self) -> Result<PciRoot, PciEcamError> {
+        self.pci_root_for(self.vtd_capable())
+    }
+}
+
+impl Haswell {
+    pub fn early_init(&mut self) -> Result<(), ServiceError> {
         let cpu = fstart_arch::x86::cpuid(1).0;
         if !is_supported_cpu(cpu, self.config.memory.ult) {
             return Err(ServiceError::NotSupported);
@@ -516,12 +530,12 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
         ecam::init(ECAM as usize);
         self.recover_map()
     }
 
-    fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.ramstage_early_init()?;
         if self.config.igd_enabled && gfx().is_present() {
             let igd = gfx();
@@ -546,7 +560,7 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn hide_unused(&mut self) {
         if !self.config.memory.ult {
             super::peg::setup(&self.config.peg);
         }
@@ -556,55 +570,46 @@ impl IntelNorthbridgeDriver for Haswell {
                 | (u32::from(!self.config.device7) << 14)
                 | (u32::from(!self.config.minihd) << 5)),
         );
-        Ok(())
     }
 
-    fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
+    pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
         Ok(u64::from(
             self.map.ok_or(ServiceError::NotInitialized)?.usable,
         ))
     }
 
-    fn set_bootstrap_windows(&mut self, a: (u64, u64), b: (u64, u64)) -> Result<(), ServiceError> {
+    pub fn set_bootstrap_windows(&mut self, a: core::ops::Range<u64>, b: core::ops::Range<u64>) {
         self.windows = [a, b];
-        Ok(())
     }
 
-    fn set_boot_path(&mut self, path: BootPath) {
-        self.path = path;
-    }
-
-    fn detect_warm_reset(&self) -> bool {
+    pub fn detect_warm_reset(&self) -> bool {
         lpc::device().read8(0xa2) & 0xa0 == 0xa0
     }
 
-    fn prepare_training(&mut self) -> Result<(), ServiceError> {
+    /// Sample in the bootblock whether the CPU was replaced and DRAM kept its
+    /// power, before the PCH starts its PHY setup.
+    pub fn prepare_training(&mut self, path: BootPath) -> Result<(), ServiceError> {
         let pm = lpc::device().read16(0xa2);
-        let resume = self.path == BootPath::S3Resume;
-        let size = (self.config.pch.me_uma)()?;
-        let boot = BootState::from_pmcon(
-            pm,
-            resume,
-            !resume && pm & 0xa0 != 0xa0 && (self.config.pch.me_replaced)(),
-        );
-        self.training = Some((boot, size));
+        let resume = path == BootPath::S3Resume;
+        self.training = Some(Sampled {
+            me_uma: (self.config.pch.me_uma)()?,
+            pmcon: pm,
+            cpu_replaced: !resume && pm & 0xa0 != 0xa0 && (self.config.pch.me_replaced)(),
+        });
         Ok(())
     }
 
-    fn prepare_resume_reset(&self) {
+    /// Give up retained DRAM before a clean reset.
+    pub fn prepare_resume_reset(&self) {
         lpc::device().and8(0xa2, !0x80);
     }
 
-    fn supports_s3_replay(&self) -> bool {
-        true
-    }
-
-    fn training_identity(&self) -> Option<[u8; 32]> {
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
         Some(
             self.board(
                 self.config.slots,
                 match self.training {
-                    Some((_, size)) => size,
+                    Some(sampled) => sampled.me_uma,
                     None => (self.config.pch.me_uma)().ok()?,
                 },
             )
@@ -612,15 +617,11 @@ impl IntelNorthbridgeDriver for Haswell {
         )
     }
 
-    fn memory_info(&self) -> Option<MemoryInfo> {
+    pub fn memory_info(&self) -> Option<MemoryInfo> {
         self.info
     }
 
-    fn pci_root(&self) -> Result<PciRoot, PciEcamError> {
-        self.pci_root_for(self.vtd_capable())
-    }
-
-    fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_cpus(&mut self) -> Result<(), ServiceError> {
         let rcba_base = self.config.pch.resources.rcba_base;
         // Coreboot `pre_mp_init`: VR configuration, ULT C9/C10 voltage, 24 MHz
         // BCLK calibration, and PCH power sharing must run before MP init,
@@ -636,7 +637,9 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    /// What waits for the C-state setup of every core: topology, clock gating,
+    /// `BIOS_RESET_CPL` and the power limits after it.
+    pub fn complete_reset(&mut self) -> Result<(), ServiceError> {
         // Coreboot `northbridge_init`: runs strictly after `mp_init_cpus` has
         // programmed per-core C-state MSRs/IRTLs and SMM, and strictly before
         // PCH PM_SYNC / dynamic clock gating and IGD GT PM.
@@ -660,7 +663,7 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let h = host();
         // SAFETY: Haswell memory-configuration lock MSR exists.
         unsafe { fstart_arch::x86::cpu::intel::haswell::lock_memory_config() };
@@ -687,10 +690,9 @@ impl IntelNorthbridgeDriver for Haswell {
         ] {
             m.setbits32(off, set);
         }
-        Ok(())
     }
 
-    fn post_verify_init(&mut self, mem: igd::OpRegionMemory<'_>) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, mem: igd::OpRegionMemory<'_>) -> Result<(), ServiceError> {
         if !self.config.igd_enabled || !gfx().is_present() {
             return Ok(());
         }
@@ -748,8 +750,8 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn resume_init(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
-        self.stage_local_init()?;
+    pub fn resume_graphics(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
+        self.init_graphics()?;
         if self.config.minihd && self.igd_bars.is_some() {
             super::igd::minihd();
         }
@@ -759,7 +761,7 @@ impl IntelNorthbridgeDriver for Haswell {
         Ok(())
     }
 
-    fn framebuffer_info(&self) -> Option<FramebufferInfo> {
+    pub fn framebuffer_info(&self) -> Option<FramebufferInfo> {
         self.display.framebuffer_info()
     }
 }
@@ -769,8 +771,10 @@ impl MemoryInit for Haswell {
     type Output = Option<usize>;
 
     fn bring_up(&mut self, input: SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
-        let resume = self.path == BootPath::S3Resume;
-        let (boot, me) = self.training.ok_or(ServiceError::NotInitialized)?;
+        let resume = input.boot_path == BootPath::S3Resume;
+        let sampled = self.training.ok_or(ServiceError::NotInitialized)?;
+        let boot = BootState::from_pmcon(sampled.pmcon, resume, sampled.cpu_replaced);
+        let me = sampled.me_uma;
         if !resume && !boot.self_refresh {
             self.prepare_resume_reset();
         }
@@ -838,7 +842,7 @@ impl MemoryInit for Haswell {
             || !self
                 .windows
                 .iter()
-                .all(|&window| map.contains_bootstrap(window))
+                .all(|window| map.contains_bootstrap(window))
         {
             return Err(ServiceError::HardwareError);
         }
@@ -955,8 +959,8 @@ mod tests {
             .pci_base(),
             map.tom
         );
-        assert!(map.contains_bootstrap((2035 << 20, 2036 << 20)));
-        assert!(!map.contains_bootstrap((2035 << 20, (2036 << 20) + 1)));
+        assert!(map.contains_bootstrap(&(2035 << 20..2036 << 20)));
+        assert!(!map.contains_bootstrap(&(2035 << 20..(2036 << 20) + 1)));
         static CONFIG: HaswellConfig = HaswellConfig::new(true);
         let mut north = Haswell::new_from_config(&CONFIG).unwrap();
         north.map = Some(map);
