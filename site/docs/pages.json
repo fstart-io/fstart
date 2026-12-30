@@ -1,0 +1,108 @@
+{
+  "sections": [
+    {
+      "title": "Get started",
+      "items": [
+        { "slug": "index", "title": "Quick start", "file": "quick-start.html" },
+        {
+          "slug": "beginner-guide",
+          "title": "Beginner guide",
+          "source": "docs/get-started/beginner-guide.md",
+          "covers": "What firmware does between power-on and your operating system, and where fstart fits. No firmware background needed.",
+          "untilLabel": "The architecture book",
+          "untilHref": "architecture/"
+        },
+        {
+          "slug": "flash-a-board",
+          "title": "Flash your first board",
+          "source": "docs/get-started/flash-a-board.md",
+          "covers": "Back up the flash chip, write an fstart image with a programmer, and check the first boot on a serial console.",
+          "untilLabel": "Firmware storage and updates",
+          "untilHref": "architecture/flash.html"
+        },
+        {
+          "slug": "recover",
+          "title": "Recover from a bad flash",
+          "source": "docs/get-started/recover.md",
+          "covers": "Read the serial log, restore your backup, and boot the recovery image.",
+          "untilLabel": "What if the update fails?",
+          "untilHref": "architecture/flash.html"
+        }
+      ]
+    },
+    {
+      "title": "Guides",
+      "items": [
+        {
+          "slug": "web-assembler",
+          "title": "Use the web assembler",
+          "source": "docs/guides/web-assembler.md",
+          "covers": "Pick a board, supply a vendor BIOS or kernel, choose settings, and check the assembly report.",
+          "untilLabel": "Building and distributing firmware",
+          "untilHref": "architecture/build.html"
+        },
+        {
+          "slug": "sign",
+          "title": "Sign with your own key",
+          "source": "docs/guides/sign.md",
+          "covers": "Create a P-384 key, keep it safe, and sign images and later updates with it.",
+          "untilLabel": "Security",
+          "untilHref": "architecture/security.html"
+        },
+        {
+          "slug": "update",
+          "title": "Update installed firmware",
+          "source": "docs/guides/update.md",
+          "covers": "Install a slot image from Linux or a UEFI capsule from the EFI System Partition.",
+          "untilLabel": "Firmware storage and updates",
+          "untilHref": "architecture/flash.html"
+        },
+        {
+          "slug": "add-a-mainboard",
+          "title": "Add a mainboard",
+          "source": "docs/guides/add-a-mainboard.md",
+          "covers": "Start from a similar board, describe the wiring, and get to the first serial output.",
+          "untilLabel": "Describing hardware",
+          "untilHref": "architecture/hardware.html"
+        },
+        {
+          "slug": "write-a-driver",
+          "title": "Write a driver",
+          "source": "docs/guides/write-a-driver.md",
+          "covers": "Define registers, put the programming sequence in the right crate, and test it on the host.",
+          "untilLabel": "Talking to hardware",
+          "untilHref": "architecture/hardware-access.html"
+        }
+      ]
+    },
+    {
+      "title": "Reference",
+      "items": [
+        {
+          "slug": "fbuild",
+          "title": "fbuild commands",
+          "source": "docs/reference/fbuild.md",
+          "covers": "Every subcommand and flag of the build tool.",
+          "untilLabel": "README",
+          "untilHref": "https://github.com/fstart-io/fstart#readme"
+        },
+        {
+          "slug": "options",
+          "title": "Firmware options",
+          "source": "docs/reference/options.md",
+          "covers": "Every setting, its default, and the boards that have it.",
+          "untilLabel": "Firmware options",
+          "untilHref": "architecture/options.html"
+        },
+        {
+          "slug": "boards",
+          "title": "Supported boards",
+          "source": "docs/reference/boards.md",
+          "covers": "Status, payloads and known problems of each board.",
+          "untilLabel": "Boards in the web assembler",
+          "untilHref": "../build/"
+        }
+      ]
+    }
+  ]
+}
