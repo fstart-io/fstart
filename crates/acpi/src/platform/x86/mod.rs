@@ -11,6 +11,41 @@ pub use super::ResetReg;
 
 pub mod wake;
 
+/// BIOS Data Area pointer to the EBDA segment (physical `0x040E`).
+pub const BDA_EBDA_SEG_PTR: u64 = 0x040e;
+/// Conventional x86 EBDA base address (636 KiB).
+pub const EBDA_BASE: usize = 0x0009_f000;
+/// Conventional x86 EBDA size (4 KiB).
+pub const EBDA_SIZE: usize = 0x1000;
+
+/// Standard x86 Local APIC MMIO base address.
+pub const PC_LAPIC_BASE: u64 = fstart_arch::x86::lapic::DEFAULT_BASE as u64;
+/// Standard x86 I/O APIC MMIO base address.
+const PC_IOAPIC_BASE: u64 = 0xFEC0_0000;
+/// Standard x86 HPET MMIO base address.
+pub const PC_HPET_BASE: u64 = 0xFED0_0000;
+/// Standard PC ACPI System Control Interrupt (ISA IRQ 9).
+pub const PC_SCI_IRQ: u8 = 9;
+
+/// Valid MADT MPS INTI polarity and trigger flag combinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsoFlags(u16);
+
+impl IsoFlags {
+    /// Conforms to bus specifications.
+    pub const CONFORMING: Self = Self(0x0000);
+    /// Edge-triggered, active-high.
+    pub const EDGE_HIGH: Self = Self(0x0005);
+    /// Level-triggered, active-high.
+    pub const LEVEL_HIGH: Self = Self(0x000D);
+    /// Level-triggered, active-low.
+    pub const LEVEL_LOW: Self = Self(0x000F);
+
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+}
+
 /// x86 platform configuration for ACPI table generation.
 ///
 /// Describes the APIC interrupt controllers, optional HPET, the legacy ACPI
@@ -122,6 +157,17 @@ pub struct IoApicConfig {
     pub gsi_base: u32,
 }
 
+impl IoApicConfig {
+    /// Standard single PC I/O APIC at [`PC_IOAPIC_BASE`] serving GSI 0+.
+    pub const fn pc(id: u8) -> Self {
+        Self {
+            id,
+            base: PC_IOAPIC_BASE,
+            gsi_base: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct IsoConfig {
     /// Bus source (0 = ISA).
@@ -130,6 +176,27 @@ pub struct IsoConfig {
     pub gsi: u32,
     /// MADT MPS INTI flags.
     pub flags: u16,
+}
+
+/// Standard PC MADT interrupt source overrides: ISA IRQ 0 -> GSI 2 and, when
+/// `sci_irq < 16`, the ISA SCI override.
+pub fn pc_isos(sci_irq: u8, timer_flags: IsoFlags, sci_flags: IsoFlags) -> Vec<IsoConfig> {
+    let mut isos = Vec::with_capacity(2);
+    isos.push(IsoConfig {
+        bus: 0,
+        source: 0,
+        gsi: 2,
+        flags: timer_flags.raw(),
+    });
+    if sci_irq < 16 {
+        isos.push(IsoConfig {
+            bus: 0,
+            source: sci_irq,
+            gsi: u32::from(sci_irq),
+            flags: sci_flags.raw(),
+        });
+    }
+    isos
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -330,26 +397,22 @@ mod tests {
     fn test_config() -> X86Config {
         X86Config {
             apic_ids: alloc::vec![0, 1],
-            lapic_base: 0xFEE0_0000,
+            lapic_base: PC_LAPIC_BASE,
             lapic_nmi_lint: None,
-            ioapics: alloc::vec![IoApicConfig {
-                id: 0,
-                base: 0xFEC0_0000,
-                gsi_base: 0,
-            }],
+            ioapics: alloc::vec![IoApicConfig::pc(0)],
             isos: alloc::vec![IsoConfig {
                 bus: 0,
                 source: 0,
                 gsi: 2,
-                flags: 0,
+                flags: IsoFlags::CONFORMING.raw(),
             }],
             hpet: Some(HpetConfig {
-                base: 0xFED0_0000,
+                base: PC_HPET_BASE,
                 timer_block_id: 0x8086_A201,
                 min_tick: 0,
             }),
             legacy_devices: true,
-            sci_irq: 9,
+            sci_irq: PC_SCI_IRQ,
             pmbase: 0x0500,
             gpe0_offset: 0x28,
             gpe0_length: 8,

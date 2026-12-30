@@ -100,7 +100,7 @@ pub fn build(
     let count = e820(regions, limits, reservations, map.entries_mut())?;
     let ram: u64 = map.entries_mut()[..count]
         .iter()
-        .filter(|e| e.kind == E820Kind::Ram as u32)
+        .filter(|e| e.is_ram())
         .map(|e| e.size)
         .sum();
     map.set_detected(count, ram)

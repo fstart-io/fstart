@@ -7,11 +7,11 @@ use crate::{
     IntelSouthbridgeDriver,
     namespace::SouthbridgeAcpi,
     southbridge::{
-        acpi::{LegacyLdrc, legacy_devices, pci_irq_links, reserved_ports},
+        acpi::{LegacyLdrc, intel_pc_isos, legacy_devices, pci_irq_links, reserved_ports},
         pirq::{GSI_BASE, PciPin},
         smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE},
     },
-    sunrise_point::{irq, tco},
+    sunrise_point::tco,
     xeon_sp::PCH_IO_APIC_ID,
 };
 use alloc::vec::Vec;
@@ -21,7 +21,7 @@ use fstart_acpi::{
     fadt::{Flags, PmProfile},
     pirq::prt_modes_aml,
     platform::x86::{
-        HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, IsoConfig, ResetReg, X86Config, X86Fadt,
+        HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, PC_HPET_BASE, ResetReg, X86Config, X86Fadt,
         X86PlatformProvider,
     },
 };
@@ -124,7 +124,7 @@ impl Lewisburg {
         if self.host_baseline {
             return Hardware {
                 apic_ids: (0..online_cpus).collect(),
-                lapic_base: 0xfee0_0000,
+                lapic_base: fstart_acpi::platform::x86::PC_LAPIC_BASE,
                 timer_block_id: 0x8086_a701,
             };
         }
@@ -145,25 +145,15 @@ impl X86PlatformProvider for Lewisburg {
             timer_block_id,
         } = self.hardware(online_cpus);
         let sci = INTERRUPTS.sci_irq;
-        let iso = |source, gsi, flags| IsoConfig {
-            bus: 0,
-            source,
-            gsi,
-            flags,
-        };
         X86Config {
             apic_ids,
             lapic_base,
             lapic_nmi_lint: Some(1),
-            ioapics: alloc::vec![IoApicConfig {
-                id: PCH_IO_APIC_ID,
-                base: irq::IOAPIC_BASE as u64,
-                gsi_base: 0,
-            }],
+            ioapics: alloc::vec![IoApicConfig::pc(PCH_IO_APIC_ID)],
             // The timer is on pin 2; the SCI is active high and level.
-            isos: alloc::vec![iso(0, 2, 5), iso(sci, sci.into(), 0xd)],
+            isos: intel_pc_isos(sci),
             hpet: Some(HpetConfig {
-                base: HPET_BASE as u64,
+                base: PC_HPET_BASE,
                 timer_block_id,
                 min_tick: 0,
             }),

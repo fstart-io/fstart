@@ -20,11 +20,10 @@ use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use crate::x86::cpu::amd::msr::{HWCR, Hwcr, SMM_ADDR, SMM_BASE, SMM_MASK, SmmMask};
 use crate::x86::cpu::msr::{MsrAccess, NativeMsr};
 #[cfg(any(feature = "alloc", test))]
+use crate::x86::cpu::smm::smoke_test_permanent_entry;
+#[cfg(any(feature = "alloc", test))]
 use crate::x86::mp::MpHandle;
 
-/// Save-state bytes reserved at the top of every SMBASE window. The AMD64
-/// layout uses the top 0x200; the installer staggers windows by this much.
-const SAVE_STATE_SIZE: u32 = 0x400;
 /// Smallest TSEG the SMM_MASK granularity allows.
 const MIN_TSEG: u32 = 128 << 10;
 
@@ -129,15 +128,6 @@ unsafe fn program_cpu(base: u64, mask: u64, smbase: u64) -> [u64; 4] {
     ]
 }
 
-const ZERO_CPU_LAYOUT: fstart_smm::CpuSmmLayout = fstart_smm::CpuSmmLayout {
-    smbase: 0,
-    entry_addr: 0,
-    save_state_base: 0,
-    save_state_top: 0,
-    stack_bottom: 0,
-    stack_top: 0,
-};
-
 /// One SMM installation on AMD64 CPUs with the southbridge's SMI control.
 pub struct AmdSmm<'a, S: SmiControl> {
     name: &'static str,
@@ -185,7 +175,10 @@ impl<'a, S: SmiControl> AmdSmm<'a, S> {
         // installer validates every placement before writing.
         unsafe { core::ptr::write_bytes(base as *mut u8, 0, size as usize) };
         let handler_config = self.smi.smm_handler_config();
-        let mut layouts = alloc::vec![ZERO_CPU_LAYOUT; usize::from(num_cpus)];
+        let mut layouts = alloc::vec![fstart_smm::CpuSmmLayout::ZERO; usize::from(num_cpus)];
+        // SAFETY: TSEG is open, reserved DRAM exclusively owned by the BSP
+        // here; `SMM_MASK.TValid` and `HWCR.SmmLock` are set only after every
+        // CPU has its SMBASE programmed below.
         let installed = unsafe {
             fstart_smm::install_pic_image(
                 image,
@@ -193,7 +186,7 @@ impl<'a, S: SmiControl> AmdSmm<'a, S> {
                     smram_base: base,
                     smram_size: u64::from(size),
                     num_cpus,
-                    save_state_size: SAVE_STATE_SIZE,
+                    save_state_size: fstart_smm::X86_SAVE_STATE_SIZE,
                     handler_config: &handler_config,
                 },
                 &mut layouts,
@@ -248,21 +241,7 @@ impl<'a, S: SmiControl> AmdSmm<'a, S> {
         );
 
         self.smi.enable_smi();
-        // Exercise every CPU's permanent entry once: a broken stub or handler
-        // stops the boot here instead of at the first OS SMI.
-        mp.scope(|scope| {
-            scope.scatter(&|_| {
-                let lapic = crate::x86::lapic::Lapic::from_msr();
-                lapic.send_smi_self();
-                lapic.wait_ready();
-            })
-        });
-        fstart_log::info!(
-            "{} {} {} CPUs",
-            self.name,
-            crate::messages::SMI_RETURNED,
-            num_cpus
-        );
+        smoke_test_permanent_entry(self.name, mp);
         Ok(InstalledTseg {
             base,
             mask,
@@ -300,7 +279,7 @@ mod tests {
         let cpu = |smbase, stack_top| fstart_smm::CpuSmmLayout {
             smbase,
             stack_top,
-            ..ZERO_CPU_LAYOUT
+            ..fstart_smm::CpuSmmLayout::ZERO
         };
         let cpus = [cpu(0x7fef_0000, 0x7f80_0800), cpu(0x7fee_fc00, 0x7f80_1000)];
         assert_eq!(free_range(&cpus), 0x7f80_1000..0x7fee_f000);
@@ -362,12 +341,12 @@ mod proofs {
             fstart_smm::CpuSmmLayout {
                 smbase: smbase0,
                 stack_top: stack0,
-                ..ZERO_CPU_LAYOUT
+                ..fstart_smm::CpuSmmLayout::ZERO
             },
             fstart_smm::CpuSmmLayout {
                 smbase: smbase1,
                 stack_top: stack1,
-                ..ZERO_CPU_LAYOUT
+                ..fstart_smm::CpuSmmLayout::ZERO
             },
         ];
         let range = free_range(&cpus);

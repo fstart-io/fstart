@@ -10,23 +10,12 @@ use crate::southbridge::smi::{APM_CNT, APM_CNT_ACPI_DISABLE, APM_CNT_ACPI_ENABLE
 use alloc::vec::Vec;
 use fstart_acpi::AcpiPath;
 use fstart_acpi::fadt::{Flags, PmProfile};
-use fstart_acpi::platform::{
-    HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt, X86PlatformProvider,
-};
+use fstart_acpi::platform::x86::{PC_HPET_BASE, PC_LAPIC_BASE, PC_SCI_IRQ};
+use fstart_acpi::platform::{HpetConfig, IoApicConfig, X86Config, X86Fadt, X86PlatformProvider};
 use fstart_acpi_macros::acpi_dsl;
 
-const LAPIC_BASE: u64 = 0xFEE0_0000;
-const IOAPIC_BASE: u64 = 0xFEC0_0000;
-const HPET_BASE: u64 = 0xFED0_0000;
 const HPET_ID: u32 = 0x8086_A201;
-const SCI_IRQ: u8 = 9;
 const PMBASE: u16 = 0x0500;
-
-static IOAPICS: [IoApicConfig; 1] = [IoApicConfig {
-    id: 0,
-    base: IOAPIC_BASE,
-    gsi_base: 0,
-}];
 
 /// Root-port downstream INTx swizzling follows the configured D28IR,
 /// not a fixed A-D to GSI16-19 assumption.
@@ -76,40 +65,21 @@ fn root_port_aml(
     fstart_acpi::aml_linker::device_vec(name, &body).expect("ICH9 PCIe root port emission")
 }
 
-static ISOS: [IsoConfig; 2] = [
-    // coreboot acpi_create_madt_ioapic_gsi0_default(): ISA IRQ0 -> GSI2,
-    // edge-triggered, active-high.
-    IsoConfig {
-        bus: 0,
-        source: 0,
-        gsi: 2,
-        flags: 0x0005,
-    },
-    // coreboot southbridge/intel/common/pmbase.c ioapic_get_sci_pin():
-    // SCI IRQ9/GSI9, level-triggered, active-high.
-    IsoConfig {
-        bus: 0,
-        source: SCI_IRQ,
-        gsi: SCI_IRQ as u32,
-        flags: 0x000D,
-    },
-];
-
 impl X86PlatformProvider for IntelIch9 {
     fn x86_platform_config(&self, online_cpus: u32) -> X86Config {
         X86Config {
             apic_ids: (0..online_cpus).collect(),
-            lapic_base: LAPIC_BASE,
+            lapic_base: PC_LAPIC_BASE,
             lapic_nmi_lint: None,
-            ioapics: IOAPICS.to_vec(),
-            isos: ISOS.to_vec(),
+            ioapics: alloc::vec![IoApicConfig::pc(0)],
+            isos: acpi_fragments::intel_pc_isos(PC_SCI_IRQ),
             hpet: Some(HpetConfig {
-                base: HPET_BASE,
+                base: PC_HPET_BASE,
                 timer_block_id: HPET_ID,
                 min_tick: 0,
             }),
             legacy_devices: true,
-            sci_irq: SCI_IRQ,
+            sci_irq: PC_SCI_IRQ,
             pmbase: PMBASE,
             gpe0_offset: GPE0_STS_ICH9,
             gpe0_length: 16,

@@ -686,15 +686,7 @@ mod tests {
         smram: &mut [core::mem::MaybeUninit<u8>],
     ) -> Result<(), InstallError> {
         let header = SmmImageHeader::parse(image)?;
-        let zero = CpuSmmLayout {
-            smbase: 0,
-            entry_addr: 0,
-            save_state_base: 0,
-            save_state_top: 0,
-            stack_bottom: 0,
-            stack_top: 0,
-        };
-        let mut cpus = vec![zero; header.entry_count as usize];
+        let mut cpus = vec![CpuSmmLayout::ZERO; header.entry_count as usize];
         install_pic_image_in_slice(
             image,
             InstallConfig {
@@ -725,14 +717,7 @@ mod tests {
         let smram_size = 0x8_0000usize;
         let mut smram = TestSmram::new(smram_size, 0x5a);
         let smram_base = smram.base;
-        let mut cpus = [CpuSmmLayout {
-            smbase: 0,
-            entry_addr: 0,
-            save_state_base: 0,
-            save_state_top: 0,
-            stack_bottom: 0,
-            stack_top: 0,
-        }];
+        let mut cpus = [CpuSmmLayout::ZERO];
         let installed = install_pic_image_in_slice(
             &image,
             InstallConfig {

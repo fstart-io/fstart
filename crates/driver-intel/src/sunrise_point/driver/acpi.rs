@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use fstart_acpi::{
     AcpiPath,
     platform::x86::{
-        HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, IsoConfig, ResetReg, X86Config, X86Fadt,
+        HpetConfig, IAPC_LEGACY_DEVICES, IoApicConfig, PC_HPET_BASE, ResetReg, X86Config, X86Fadt,
         X86PlatformProvider,
     },
 };
@@ -213,33 +213,16 @@ impl X86PlatformProvider for IntelSunrisePoint {
         // whether or not the 8254 is clock gated. With the 8254 gated, the
         // OS drives IRQ0 from the HPET in legacy replacement mode, which uses
         // the same pin; leaving the override out makes Linux probe pin 0.
-        let mut isos = alloc::vec![IsoConfig {
-            bus: 0,
-            source: 0,
-            gsi: 2,
-            flags: 5,
-        }];
-        if sci < 16 {
-            isos.push(IsoConfig {
-                bus: 0,
-                source: sci,
-                gsi: u32::from(sci),
-                flags: 0xd,
-            });
-        }
+        let isos = crate::southbridge::acpi::intel_pc_isos(sci);
         use fstart_acpi::fadt::{Flags, PmProfile};
         X86Config {
             apic_ids,
             lapic_base,
             lapic_nmi_lint: Some(1),
-            ioapics: alloc::vec![IoApicConfig {
-                id: ioapic_id,
-                base: irq::IOAPIC_BASE as u64,
-                gsi_base: 0
-            }],
+            ioapics: alloc::vec![IoApicConfig::pc(ioapic_id)],
             isos,
             hpet: Some(HpetConfig {
-                base: 0xfed00000,
+                base: PC_HPET_BASE,
                 timer_block_id: hpet_id,
                 min_tick: 0,
             }),

@@ -4,6 +4,8 @@
 pub const SMM_ENTRY_OFFSET: u64 = 0x8000;
 /// Architectural default/per-CPU SMM window size.
 pub const SMM_CODE_SEGMENT_SIZE: u64 = 0x1_0000;
+/// Save-state bytes reserved at the top of every SMBASE window on x86.
+pub const X86_SAVE_STATE_SIZE: u32 = 0x400;
 /// Load alignment for the VMA-zero handler, matching coreboot rmodules.
 /// The image builder rejects sections requiring a greater alignment.
 pub const SMM_HANDLER_ALIGNMENT: u64 = 4096;
@@ -38,6 +40,17 @@ pub struct CpuSmmLayout {
     pub save_state_top: u64,
     pub stack_bottom: u64,
     pub stack_top: u64,
+}
+
+impl CpuSmmLayout {
+    pub const ZERO: Self = Self {
+        smbase: 0,
+        entry_addr: 0,
+        save_state_base: 0,
+        save_state_top: 0,
+        stack_bottom: 0,
+        stack_top: 0,
+    };
 }
 
 const fn align_up_4k(value: u64) -> Option<u64> {
@@ -263,15 +276,6 @@ mod tests {
     extern crate std;
     use super::*;
 
-    const ZERO_CPU: CpuSmmLayout = CpuSmmLayout {
-        smbase: 0,
-        entry_addr: 0,
-        save_state_base: 0,
-        save_state_top: 0,
-        stack_bottom: 0,
-        stack_top: 0,
-    };
-
     fn overlaps(a: (u64, u64), b: (u64, u64)) -> bool {
         a.0 < b.1 && b.0 < a.1
     }
@@ -340,7 +344,7 @@ mod tests {
             handler_mem_size: 0x4000,
             page_table_size: SMM_IDENTITY_TABLE_SIZE,
         };
-        let mut cpus = [ZERO_CPU; 4];
+        let mut cpus = [CpuSmmLayout::ZERO; 4];
         let out = compute_cpu_layout(&layout, &mut cpus).unwrap();
         assert_complete_layout(&layout, out);
     }
@@ -357,7 +361,7 @@ mod tests {
             handler_mem_size: 432,
             page_table_size: SMM_IDENTITY_TABLE_SIZE,
         };
-        let mut cpus = [ZERO_CPU; 4];
+        let mut cpus = [CpuSmmLayout::ZERO; 4];
         let out = compute_cpu_layout(&layout, &mut cpus).unwrap();
         assert_complete_layout(&layout, out);
         assert_eq!((compute_common_base(&layout).unwrap() + 0x40) % 64, 0);
@@ -375,7 +379,7 @@ mod tests {
             handler_mem_size: 0x8000,
             page_table_size: SMM_IDENTITY_TABLE_SIZE,
         };
-        let mut cpus = std::vec![ZERO_CPU; layout.entry_count as usize];
+        let mut cpus = std::vec![CpuSmmLayout::ZERO; layout.entry_count as usize];
         let out = compute_cpu_layout(&layout, &mut cpus).unwrap();
         assert_complete_layout(&layout, out);
         assert!(out.iter().any(|cpu| cpu.smbase < out[0].smbase - 0x8000));
@@ -393,7 +397,7 @@ mod tests {
             handler_mem_size: 0x4000,
             page_table_size: SMM_IDENTITY_TABLE_SIZE,
         };
-        let mut cpus = [ZERO_CPU; 4];
+        let mut cpus = [CpuSmmLayout::ZERO; 4];
         assert_eq!(
             compute_cpu_layout(&layout, &mut cpus),
             Err(LayoutError::SmramTooSmall)
@@ -425,14 +429,7 @@ mod tests {
             handler_mem_size: 0,
             page_table_size: 0,
         };
-        let mut cpus = [CpuSmmLayout {
-            smbase: 0,
-            entry_addr: 0,
-            save_state_base: 0,
-            save_state_top: 0,
-            stack_bottom: 0,
-            stack_top: 0,
-        }; 1];
+        let mut cpus = [CpuSmmLayout::ZERO; 1];
         assert_eq!(
             compute_cpu_layout(&layout, &mut cpus).unwrap_err(),
             LayoutError::StubDoesNotFit
@@ -443,15 +440,6 @@ mod tests {
 #[cfg(kani)]
 mod proofs {
     use super::*;
-
-    const ZERO_CPU: CpuSmmLayout = CpuSmmLayout {
-        smbase: 0,
-        entry_addr: 0,
-        save_state_base: 0,
-        save_state_top: 0,
-        stack_bottom: 0,
-        stack_top: 0,
-    };
 
     fn overlaps_u128(a: (u128, u128), b: (u128, u128)) -> bool {
         a.0 < a.1 && b.0 < b.1 && a.0 < b.1 && b.0 < a.1
@@ -522,7 +510,7 @@ mod proofs {
             page_table_size: kani::any(),
         };
 
-        let mut cpus = [ZERO_CPU; 3];
+        let mut cpus = [CpuSmmLayout::ZERO; 3];
         let Ok(out) = compute_cpu_layout(&layout, &mut cpus) else {
             return;
         };

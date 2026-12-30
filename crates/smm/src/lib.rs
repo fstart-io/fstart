@@ -22,9 +22,9 @@ pub use installer::{
     install_default_relocation_callback_stub, install_pic_image,
 };
 pub use layout::{
-    CpuSmmLayout, LayoutError, SMM_IDENTITY_TABLE_SIZE, SmramLayout, build_identity_tables,
-    build_relocation_identity_tables, compute_common_base, compute_cpu_layout,
-    compute_page_table_base,
+    CpuSmmLayout, LayoutError, SMM_IDENTITY_TABLE_SIZE, SmramLayout, X86_SAVE_STATE_SIZE,
+    build_identity_tables, build_relocation_identity_tables, compute_common_base,
+    compute_cpu_layout, compute_page_table_base,
 };
 pub use runtime::{
     CorebootModuleArgs, HANDLER_CONFIG_ALIGNMENT, HANDLER_CONFIG_CAPACITY, SmmEntryParams,
