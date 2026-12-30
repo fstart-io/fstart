@@ -26,7 +26,6 @@ pub struct Enumerated<B: IntelBoard>(Hardware, StartedCpus<B>);
 pub struct Chipset<B: IntelBoard>(Hardware, StartedCpus<B>);
 /// All CPUs are set up and SMM is installed.
 pub struct Cpus(Hardware, MpHandle);
-pub struct Verified(Hardware, MpHandle);
 pub struct Displayed(Shown, MpHandle);
 pub struct Cold(Shown, MpHandle);
 pub struct Resume(MpHandle);
@@ -641,31 +640,16 @@ impl<B: IntelBoard> Machine<B> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Cpus> {
-    pub fn verify_boot_media(self) -> Ramstage<B, Verified> {
-        let Self {
-            mut machine,
-            phase: Cpus(hardware, mp),
-        } = self;
-        machine.step(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |_| {
-            fstart_arch::x86::boot::enable_boot_media_rom_cache();
-            Ok(())
-        });
-        Ramstage {
-            machine,
-            phase: Verified(hardware, mp),
-        }
-    }
-}
-
-impl<B: IntelBoard> Ramstage<B, Verified> {
     /// Set up the graphics device. The OpRegion and the modeset read the VBT out
     /// of the verified boot media. An S3 resume leaves the screen to the OS.
     pub fn init_display(self) -> Ramstage<B, Displayed> {
         let Self {
             mut machine,
-            phase: Verified(hardware, mp),
+            phase: Cpus(hardware, mp),
         } = self;
         let framebuffer = machine.step(fstart_timestamp::id::DISPLAY_INIT, |machine| {
+            // Later assets come from the flash too.
+            fstart_arch::x86::boot::enable_boot_media_rom_cache();
             // The OpRegion lives in the store, which survives S3 (coreboot
             // keeps it in CBMEM).
             let store = &mut machine.store;

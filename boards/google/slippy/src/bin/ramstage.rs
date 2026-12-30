@@ -37,7 +37,7 @@ fn main() -> ! {
     if has_smm {
         slippy::handoff_ec(routing);
     }
-    let rs = rs.verify_boot_media().init_display();
+    let rs = rs.init_display();
     match rs.boot_path() {
         Path::Cold(rs) => {
             let onboard = fstart_board_google_peppy::acpi::smbios_onboard(devices.ambient_light);

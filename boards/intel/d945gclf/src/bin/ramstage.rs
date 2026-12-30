@@ -25,7 +25,6 @@ fn main() -> ! {
         .scan_bus()
         .init_chipset()
         .finish_cpus()
-        .verify_boot_media()
         .init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::D945GCLF_SMBIOS_IDENTITY, &mainboard::Acpi),

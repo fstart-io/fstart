@@ -25,11 +25,7 @@ fn main() -> ! {
     if mainboard::setup_environment().is_err() {
         rs.fail("SuperIO environment");
     }
-    let rs = rs
-        .init_chipset()
-        .finish_cpus()
-        .verify_boot_media()
-        .init_display();
+    let rs = rs.init_chipset().finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::GA945GCM_SMBIOS_IDENTITY, &mainboard::Acpi),
         Path::Resume(rs) => rs.keep_tables(),

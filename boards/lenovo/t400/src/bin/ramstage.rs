@@ -30,7 +30,7 @@ fn main() -> ! {
     let graphics = rs.northbridge().graphics_policy();
     let (identity, acpi) =
         mainboard::init_devices(&mut pins, &mut rs.smbus(), &ec, graphics, resume);
-    let rs = rs.finish_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&identity.smbios(), &acpi),
         Path::Resume(rs) => rs.keep_tables(),

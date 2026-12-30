@@ -28,7 +28,7 @@ fn main() -> ! {
     let _ = rs.resolve_set(&mainboard::HYBRID_GRAPHICS, |_| Ok(()));
     let (identity, acpi) =
         mainboard::init_devices(&mut pins, &mut rs.smbus(), &ec, tpm.family, resume);
-    let rs = rs.finish_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => {
             mainboard::legacy_ec_events();

@@ -25,7 +25,6 @@ fn main() -> ! {
     let identity = mainboard::init_devices(&mut pins.bluetooth_card, &mut rs.smbus(), &ec, resume);
     let rs = rs
         .finish_cpus()
-        .verify_boot_media()
         .init_display()
         .init_pci_display(0x10de, fstart_board_lenovo_t61::acpi::DGPU);
     let rs = match rs.boot_path() {

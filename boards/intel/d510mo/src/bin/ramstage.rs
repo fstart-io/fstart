@@ -27,7 +27,7 @@ fn main() -> ! {
     if mainboard::init_clock(&mut rs.smbus(), resume).is_err() {
         rs.fail("clock initialization");
     }
-    let rs = rs.finish_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::D510MO_SMBIOS_IDENTITY, &mainboard::Acpi),
         Path::Resume(rs) => rs.keep_tables(),

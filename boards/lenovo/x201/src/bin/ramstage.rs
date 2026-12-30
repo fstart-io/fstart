@@ -34,7 +34,7 @@ fn main() -> ! {
         }
         rs.fail("TPM resume")
     });
-    let rs = rs.finish_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => {
             mainboard::legacy_ec_events();

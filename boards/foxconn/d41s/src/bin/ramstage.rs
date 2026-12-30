@@ -24,7 +24,7 @@ fn main() -> ! {
         .scan_bus()
         .init_chipset();
     mainboard::setup_clock(&mut rs.smbus());
-    let rs = rs.finish_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::D41S_SMBIOS_IDENTITY, &mainboard::Acpi),
         Path::Resume(rs) => rs.keep_tables(),
