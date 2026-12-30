@@ -429,7 +429,7 @@ impl Engine<'_> {
     fn begin_read_centering(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         work: &mut ReadCenteringWorkspace,
     ) -> Result<[u8; 2], Error> {
@@ -522,7 +522,7 @@ impl Engine<'_> {
     fn centering_measure(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank: usize,
         parameter: MarginParameter,
@@ -553,7 +553,7 @@ impl Engine<'_> {
     fn dt_dq_time_center_eh(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank: usize,
         w: &mut ReadCenteringWorkspace,
@@ -737,7 +737,7 @@ impl Engine<'_> {
     fn final_read_measurement(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank: usize,
         parameter: MarginParameter,
@@ -846,7 +846,7 @@ impl Engine<'_> {
     fn read_timing_2d_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         input: u8,
         cfg: ReadTiming2d,
         w: &mut ReadCenteringWorkspace,
@@ -1063,7 +1063,7 @@ impl Engine<'_> {
     fn read_voltage_2d_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         input: u8,
         cfg: ReadVoltage2d,
         w: &mut ReadCenteringWorkspace,
@@ -1244,7 +1244,7 @@ impl Engine<'_> {
     pub fn dt_centering_2d_rdt(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         cfg: ReadTiming2d,
         work: &mut ReadCenteringWorkspace,
@@ -1260,7 +1260,7 @@ impl Engine<'_> {
     pub fn meminit_read_voltage_centering_2d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         cfg: ReadVoltage2d,
         work: &mut ReadCenteringWorkspace,
@@ -1276,7 +1276,7 @@ impl Engine<'_> {
     fn dt_perbit_deskew(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         clock: Clock,
         mode: TrainingMode,
@@ -1372,7 +1372,7 @@ impl Engine<'_> {
     pub fn meminit_read_timing_centering_2d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         mode: TrainingMode,
         work: &mut ReadCenteringWorkspace,
@@ -1422,7 +1422,7 @@ impl Engine<'_> {
     pub fn meminit_centering_2d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         work: &mut ReadCenteringWorkspace,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {

@@ -8,8 +8,7 @@ mod smm;
 use super::{
     auxiliary, early, finalize, gpio, hda, hsio, interconnect, irq, lan, lpc, me, pcie,
     pcr::{self, Pcr},
-    pmc::{self, PmcRegisters},
-    pmio, power, sata, smbus as native_smbus, smi, spi, tco, thermal, usb,
+    pmc, pmio, power, sata, smbus as native_smbus, smi, spi, tco, thermal, usb,
 };
 use crate::{
     IntelSouthbridgeDriver,
@@ -527,7 +526,7 @@ impl IntelSunrisePoint {
         let result = (|| {
             let kind = hsio::Silicon::read(&self.lpc)?.kind();
             unsafe {
-                let pmc_regs = PmcRegisters::at(pmc::PWRM_BASE);
+                let pmc_regs = pmc::at(pmc::PWRM_BASE);
                 self.thermal_outcome = Some(thermal::initialize(
                     self.config.thermal,
                     &self.pcr,
@@ -638,7 +637,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
     }
     fn training_identity(&self) -> Option<[u8; 5]> {
         // SAFETY: fixed LPC/eSPI function; the overlay is its type-0 header.
-        let header = unsafe { self.lpc.regs::<fstart_pci::overlay::PciType0Config>() };
+        let header = unsafe { self.lpc.reg_map() };
         Some(crate::southbridge::lpc::training_identity(header))
     }
     const ACPI_LPC_NAME: &'static str = "LPCB";
@@ -663,7 +662,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             fstart_log::debug!("PCH pre-console: PMC decodes");
             pmc::enable_decodes(&self.pmc, &self.pcr, kind)?;
             fstart_log::debug!("PCH pre-console: capture wake/reset state");
-            let pmc = unsafe { PmcRegisters::at(pmc::PWRM_BASE) };
+            let pmc = unsafe { pmc::at(pmc::PWRM_BASE) };
             let saved = early::capture_power_state(pmc)?;
             self.saved_power = Some(saved);
             if saved.mode() == pmc::MemoryBootMode::Warm {
@@ -755,7 +754,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             let observed = unsafe {
                 early::pre_memory(
                     &self.pcr,
-                    PmcRegisters::at(pmc::PWRM_BASE),
+                    pmc::at(pmc::PWRM_BASE),
                     &mut cse,
                     self.config.dci_enabled,
                     &mut Udelay,
@@ -804,7 +803,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
                 pcie::prepare(
                     self.config.pcie,
                     &self.pcr,
-                    PmcRegisters::at(pmc::PWRM_BASE),
+                    pmc::at(pmc::PWRM_BASE),
                     self.config.ecam.buses,
                 )
             }?;
@@ -828,7 +827,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
                 }
             }
             unsafe {
-                let pmc_regs = PmcRegisters::at(pmc::PWRM_BASE);
+                let pmc_regs = pmc::at(pmc::PWRM_BASE);
                 hda::prepare(&self.pcr, pmc_regs, self.config.hda)?;
                 self.sata_early = Some(sata::prepare(
                     &self.pcr,
@@ -871,14 +870,14 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
                 self.pcie_ports = Some(pcie::initialize(
                     discovered,
                     &mut fabric,
-                    PmcRegisters::at(pmc::PWRM_BASE),
+                    pmc::at(pmc::PWRM_BASE),
                     &mut Udelay,
                 )?);
                 self.lan_early = Some(lan::prepare(
                     self.config.lan,
                     self.config.pcie.lan_clkreq,
                     &self.pcr,
-                    PmcRegisters::at(pmc::PWRM_BASE),
+                    pmc::at(pmc::PWRM_BASE),
                     &self.spi,
                 )?);
                 self.interconnect_prepared = Some(interconnect::after_root_ports(
@@ -958,12 +957,7 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
             }
             self.me.finish(&self.pcr, &mut Udelay)?;
             unsafe {
-                finalize::lock_native(
-                    &self.pmc,
-                    &self.p2sb,
-                    PmcRegisters::at(pmc::PWRM_BASE),
-                    true,
-                )?;
+                finalize::lock_native(&self.pmc, &self.p2sb, pmc::at(pmc::PWRM_BASE), true)?;
             }
             if !self.resume {
                 // Native pm1_enable_pwrbtn_smi (skylake/pmc.c), last thing before

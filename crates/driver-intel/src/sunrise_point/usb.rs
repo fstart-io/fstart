@@ -16,14 +16,16 @@ use crate::{
     southbridge::xhci::{CHANGE_MASK, PORTSC, portsc_value},
 };
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::MmioRegister;
+use fstart_core::mmio::{MmioBus, MmioRegister, RegisterArrayExt as _};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
+use port_registers::Interface as _;
 use registers::*;
 use tock_registers::{
-    LocalRegisterCopy, RegisterLongName,
+    LocalRegisterCopy, Read, RegisterLongName, Span, Write,
     fields::FieldValue,
     interfaces::{ReadWriteable, Readable, Writeable},
 };
+use xhci_registers::Interface as _;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Usb2Port {
@@ -492,11 +494,11 @@ fn old_stepping(kind: dmi::Kind, id: u16, step: u8) -> bool {
 fn debug_port(
     base: usize,
     size: u64,
-    r: &Registers,
+    r: xhci_registers::Real,
     ss_offset: u8,
     count: u8,
 ) -> Result<Option<u8>, Error> {
-    let mut offset = u64::from(r.hcc.read(Hcc::XECP)) * 4;
+    let mut offset = u64::from(r.hcc().read(Hcc::XECP)) * 4;
     for _ in 0..64 {
         if offset == 0 {
             return Ok(None);
@@ -532,7 +534,7 @@ fn debug_port(
     Err(Error::Capabilities)
 }
 fn pdo(
-    r: &Registers,
+    r: xhci_registers::Real,
     kind: dmi::Kind,
     maps: Maps,
     count: u8,
@@ -544,8 +546,8 @@ fn pdo(
         dmi::Kind::H => (0x7fffu32, 0x3ffu32, 10usize),
         dmi::Kind::Lp => (0x3ffu32, 0x3fu32, 6usize),
     };
-    let disabled2 = (r.usb2_pdo.get() | maps.usb2_disable) & usb2_mask;
-    let mut disabled3 = r.usb3_pdo.get() & usb3_mask;
+    let disabled2 = (r.usb2_pdo().get() | maps.usb2_disable) & usb2_mask;
+    let mut disabled3 = r.usb3_pdo().get() & usb3_mask;
     if debug.is_some_and(|port| maps.usb3_disable & (1 << port) != 0) {
         return Err(Error::DebugPortConflict);
     }
@@ -557,7 +559,7 @@ fn pdo(
         // disable. Do not demand a PLS transition from a PCIe/SATA/fused
         // lane's inactive PORTSC. PDO still covers the full port mask.
         if port < usize::from(count) && owned & (1 << port) != 0 {
-            let status = &r.ss_port(kind, port).status;
+            let status = r.ports().at(ss_port_index(kind, port)).status();
             status.set(portsc_value(status.get(), PORTSC::PED::SET));
             let mut disabled = false;
             for sample in 0..=100 {
@@ -579,9 +581,9 @@ fn pdo(
         }
         disabled3 |= 1 << port;
     }
-    r.usb2_pdo.set(disabled2);
-    r.usb3_pdo.set(disabled3);
-    if r.usb2_pdo.get() & usb2_mask != disabled2 || r.usb3_pdo.get() & usb3_mask != disabled3 {
+    r.usb2_pdo().set(disabled2);
+    r.usb3_pdo().set(disabled3);
+    if r.usb2_pdo().get() & usb2_mask != disabled2 || r.usb3_pdo().get() & usb3_mask != disabled3 {
         return Err(Error::PdoLockedResetRequired);
     }
     Ok((disabled2 as u16, disabled3 as u16))
@@ -596,9 +598,12 @@ fn pci_clock(device: &EcamDevice, clock: u32) {
     control.set(control.get() | 0x000f_c688);
     device.write32(0x50, clock);
 }
+fn rmw_u32(register: impl Read<DataType = u32> + Write, clear: u32, set: u32) {
+    register.set((register.get() & !clear) | set);
+}
 fn program_host(
     device: &EcamDevice,
-    r: &Registers,
+    r: xhci_registers::Real,
     kind: dmi::Kind,
     old: bool,
     ss_offset: u8,
@@ -607,7 +612,7 @@ fn program_host(
 ) -> Result<(), Error> {
     pci_clock(device, 0x0fce6e5f);
     if kind == dmi::Kind::Lp {
-        r.aux_ctrl.set(r.aux_ctrl.get() & !(1 << 10));
+        r.aux_ctrl().set(r.aux_ctrl().get() & !(1 << 10));
     }
     unsafe { device.register::<u16, Power::Register>(0x74) }
         .modify(Power::STATE.val(3) + Power::PME_STATUS::CLEAR);
@@ -627,78 +632,66 @@ fn program_host(
         let register = unsafe { device.register::<u32, ()>(offset) };
         register.set((register.get() & !clear) | set);
     }
-    r.hcs1
+    r.hcs1()
         .modify(Hcs1::PORTS.val(u32::from(ss_offset - 1) + u32::from(count)));
-    r.hcs3.set((r.hcs3.get() & !0xffff00ff) | 0x0200000a);
-    r.usb2_protocol.set(r.usb2_protocol.get() & !(1 << 19));
+    r.hcs3().set((r.hcs3().get() & !0xffff00ff) | 0x0200000a);
+    r.usb2_protocol().set(r.usb2_protocol().get() & !(1 << 19));
     // Literal native clock/event recipes, not measured power/analog values.
-    for (register, clear, set) in [
-        (&r.pmctrl, 1 << 16, 0x4980009c),
-        (&r.pgcbctrl, 0, 1 << 24),
-        (&r.aux1, (1 << 22) | (1 << 9), 1 << 6),
-        (&r.link4, 0, 1 << 25),
-        (&r.link1, 1 << 20, 0),
-        (&r.aux2, 1 << 21, 1 << 13),
-        (&r.aux_clock, 0x3f00, 0x000e401c),
-    ] {
-        register.set((register.get() & !clear) | set);
-    }
-    r.if_power0.set(if old { 0xff08003c } else { 0xff00f03c });
-    for (register, clear, set) in [
-        (&r.usb2pm, 12, (1 << 11) | (1 << 8) | 3),
-        (&r.scheduler, 0, (1 << 23) | (1 << 22) | (1 << 6)),
-        (&r.idma, 1 << 31, 0),
-        (
-            &r.misc,
-            (1 << 24) | (1 << 18) | (1 << 17) | (1 << 16),
-            1 << 23,
-        ),
-    ] {
-        register.set((register.get() & !clear) | set);
-    }
+    rmw_u32(r.pmctrl(), 1 << 16, 0x4980009c);
+    rmw_u32(r.pgcbctrl(), 0, 1 << 24);
+    rmw_u32(r.aux1(), (1 << 22) | (1 << 9), 1 << 6);
+    rmw_u32(r.link4(), 0, 1 << 25);
+    rmw_u32(r.link1(), 1 << 20, 0);
+    rmw_u32(r.aux2(), 1 << 21, 1 << 13);
+    rmw_u32(r.aux_clock(), 0x3f00, 0x000e401c);
+    r.if_power0().set(if old { 0xff08003c } else { 0xff00f03c });
+    rmw_u32(r.usb2pm(), 12, (1 << 11) | (1 << 8) | 3);
+    rmw_u32(r.scheduler(), 0, (1 << 23) | (1 << 22) | (1 << 6));
+    rmw_u32(r.idma(), 1 << 31, 0);
+    rmw_u32(
+        r.misc(),
+        (1 << 24) | (1 << 18) | (1 << 17) | (1 << 16),
+        1 << 23,
+    );
     if old {
-        r.misc2.set(r.misc2.get() | (1 << 5) | (1 << 2));
+        r.misc2().set(r.misc2().get() | (1 << 5) | (1 << 2));
     }
     let usb3_mask = if kind == dmi::Kind::H { 0x3ff } else { 0x3f };
-    r.ss_enable.set(
-        (r.ss_enable.get() & !usb3_mask)
+    r.ss_enable().set(
+        (r.ss_enable().get() & !usb3_mask)
             | SsEnable::BIT30::SET.value
-            | (!r.usb3_pdo.get() & usb3_mask),
+            | (!r.usb3_pdo().get() & usb3_mask),
     );
-    for (register, clear, set) in [
-        (&r.bw_hs, 0x00ffffff, 0xa000),
-        (&r.port_link, 0, (1 << 19) | (1 << 17)),
-        (&r.trm2, 1 << 2, (1 << 20) | (1 << 11)),
-        (&r.bw_max, 0x00fff000, 0x00753000),
-        (&r.if_power1, 0, 1 << 8),
-        (&r.usb2_phy, 0, 0xfc),
-        (&r.latency_control, 0xfff, 0x01000c0a),
-        (&r.latency_high, 0, 0x033200a3),
-        (&r.latency_medium, 0, 0x00cb0028),
-        (&r.latency_low, 0, 0x0064001e),
-        (&r.command1, 1 << 8, 1 << 16),
-        (&r.command3, 0, 1 << 25),
-        (
-            &r.throttle,
-            (1 << 11) | (1 << 10) | (1 << 7) | (1 << 1),
-            0x0011737d,
-        ),
-        (&r.throttle2, 0x3ff, 0),
-        (&r.d0i2, 0, 1 << 31),
-        (&r.debug, 0, 1),
-    ] {
-        register.set((register.get() & !clear) | set);
-    }
+    rmw_u32(r.bw_hs(), 0x00ffffff, 0xa000);
+    rmw_u32(r.port_link(), 0, (1 << 19) | (1 << 17));
+    rmw_u32(r.trm2(), 1 << 2, (1 << 20) | (1 << 11));
+    rmw_u32(r.bw_max(), 0x00fff000, 0x00753000);
+    rmw_u32(r.if_power1(), 0, 1 << 8);
+    rmw_u32(r.usb2_phy(), 0, 0xfc);
+    rmw_u32(r.latency_control(), 0xfff, 0x01000c0a);
+    rmw_u32(r.latency_high(), 0, 0x033200a3);
+    rmw_u32(r.latency_medium(), 0, 0x00cb0028);
+    rmw_u32(r.latency_low(), 0, 0x0064001e);
+    rmw_u32(r.command1(), 1 << 8, 1 << 16);
+    rmw_u32(r.command3(), 0, 1 << 25);
+    rmw_u32(
+        r.throttle(),
+        (1 << 11) | (1 << 10) | (1 << 7) | (1 << 1),
+        0x0011737d,
+    );
+    rmw_u32(r.throttle2(), 0x3ff, 0);
+    rmw_u32(r.d0i2(), 0, 1 << 31);
+    rmw_u32(r.debug(), 0, 1);
     if kind == dmi::Kind::Lp {
         // Mark both LP SSIC ports unused + programming done.
         const SSIC_DISABLED: u32 = (1 << 31) | (1 << 30);
-        r.ssic_p1_cfg2.set(r.ssic_p1_cfg2.get() | SSIC_DISABLED);
-        r.ssic_p2_cfg2.set(r.ssic_p2_cfg2.get() | SSIC_DISABLED);
+        r.ssic_p1_cfg2().set(r.ssic_p1_cfg2().get() | SSIC_DISABLED);
+        r.ssic_p2_cfg2().set(r.ssic_p2_cfg2().get() | SSIC_DISABLED);
     }
     Ok(())
 }
 fn reset_ports(
-    r: &Registers,
+    r: xhci_registers::Real,
     kind: dmi::Kind,
     count: u8,
     debug: Option<u8>,
@@ -710,18 +703,24 @@ fn reset_ports(
             if Some(port) == debug {
                 continue;
             }
-            let status = &r.ss_port(kind, usize::from(port)).status;
+            let status = r
+                .ports()
+                .at(ss_port_index(kind, usize::from(port)))
+                .status();
             status.set(portsc_value(status.get(), PORTSC::WPR::SET));
         }
     }
-    r.aux1.set(r.aux1.get() & !(1 << 16));
+    r.aux1().set(r.aux1().get() & !(1 << 16));
     for sample in 0..=12000 {
         let mut pending = false;
         for port in 0..count {
             if Some(port) == debug {
                 continue;
             }
-            let status = &r.ss_port(kind, usize::from(port)).status;
+            let status = r
+                .ports()
+                .at(ss_port_index(kind, usize::from(port)))
+                .status();
             // Unlike a PR-only check, do not report completion while the
             // requested USB3 warm reset itself is still asserted.
             pending |= status.is_set(PORTSC::PR) || status.is_set(PORTSC::WPR);
@@ -731,7 +730,10 @@ fn reset_ports(
                 if Some(port) == debug {
                     continue;
                 }
-                let status = &r.ss_port(kind, usize::from(port)).status;
+                let status = r
+                    .ports()
+                    .at(ss_port_index(kind, usize::from(port)))
+                    .status();
                 let observed = status.get();
                 status.set(portsc_value(
                     observed,
@@ -807,7 +809,7 @@ pub(crate) unsafe fn initialize(
         || fstart_pci::PCI_MEMORY_BAR::PREFETCHABLE.is_set(device.read32(0x10))
         || base == 0
         || base & 0xffff != 0
-        || window.size < size_of::<Registers>() as u64
+        || window.size < <xhci_registers::Real as Span>::SIZE as u64
         || window.base.checked_add(window.size).is_none()
         || usize::try_from(window.base + window.size - 1).is_err()
         || device.memory_bar(0x10) != Some(window.base)
@@ -826,12 +828,13 @@ pub(crate) unsafe fn initialize(
     let mut sbi = unsafe { Sbi::new(p2sb) }?;
     let mut phase = HostPhase::enter(device, *pcr, kind)?;
     let result = (|| {
-        let r = unsafe { &*(base as *const Registers) };
-        if r.caplength.get() != 0x80
-            || r.command.is_set(Command::RUN)
-            || r.command.is_set(Command::RESET)
-            || !r.status.is_set(Status::HALTED)
-            || r.status.is_set(Status::NOT_READY)
+        // SAFETY: `base` is the validated assigned xHCI BAR0 UC MMIO window.
+        let r = unsafe { xhci_registers::Real::new(MmioBus::from_addr(base)) };
+        if r.caplength().get() != 0x80
+            || r.command().is_set(Command::RUN)
+            || r.command().is_set(Command::RESET)
+            || !r.status().is_set(Status::HALTED)
+            || r.status().is_set(Status::NOT_READY)
         {
             return Err(Error::ActiveHost);
         }
@@ -839,10 +842,10 @@ pub(crate) unsafe fn initialize(
             dmi::Kind::H => (17u8, 10u8),
             dmi::Kind::Lp => (13u8, 6u8),
         };
-        let count = r.usb3_protocol.read(SsPorts::COUNT) as u8;
+        let count = r.usb3_protocol().read(SsPorts::COUNT) as u8;
         if count == 0
             || count > max_usb3
-            || r.usb3_protocol.read(SsPorts::OFFSET) != u32::from(ss_offset)
+            || r.usb3_protocol().read(SsPorts::OFFSET) != u32::from(ss_offset)
         {
             return Err(Error::Protocol);
         }

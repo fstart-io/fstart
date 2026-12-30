@@ -4,7 +4,7 @@
 use super::{
     hsio, lpc,
     pcr::{self, Pcr, Port},
-    pmc::{self, MemoryBootMode, PmcRegisters},
+    pmc::{self, MemoryBootMode, pmc_registers},
 };
 use crate::{
     skylake::cse::MmioCse,
@@ -13,15 +13,16 @@ use crate::{
 use embedded_hal::delay::DelayNs;
 use fstart_core::{
     indexed::Indexed,
-    mmio::{MmioReadOnly as RO, MmioReadWrite as RW, MmioRegister},
+    mmio::{MmioBus, MmioRegister},
     pio::PioRegister,
 };
 use fstart_driver_rtc::{self as rtc, RtcControl, RtcFrequency};
 use fstart_pci::EcamDevice;
+use pmc_registers::Interface as _;
 use tock_registers::{
-    LocalRegisterCopy,
+    LocalRegisterCopy, Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    register_bitfields, register_map,
 };
 
 pub const SPI_BASE: usize = 0xfe01_0000;
@@ -64,15 +65,16 @@ register_bitfields![u32,
         LOCK OFFSET(31) NUMBITS(1) []
     ]
 ];
-register_structs! {
-    TraceRegisters {
-        (0 => _reserved0),
-        (0xe0 => scratch: RO<u32, TraceScratch::Register>),
-        (0xe4 => _reserved1),
-        (0x2000 => tsu: RW<u32, TraceTsu::Register>),
-        (0x2004 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    trace_registers {
+        0x00 => _,
+        0xe0 => scratch: TraceScratch::Register { Read },
+        0xe4 => _,
+        0x2000 => tsu: TraceTsu::Register { Read, Write },
     }
 }
+use trace_registers::Interface as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -124,13 +126,13 @@ impl PowerState {
 
 /// Capture before any PM1 or reset-status acknowledgement, including before
 /// SPI write-enable setup. This creates observations, not a memory-ready flag.
-pub fn capture_power_state(pmc: &PmcRegisters) -> Result<PowerState, Error> {
+pub fn capture_power_state(pmc: pmc_registers::Real) -> Result<PowerState, Error> {
     let device = EcamDevice::new(0, 0x1f, 2);
     pmc::require_decodes(&device).map_err(Error::Pmc)?;
     Ok(PowerState {
         pm1_status: PioRegister::<u16, PM_STATUS::Register>::new(pmc::ACPI_BASE).get(),
         pm1_control: PioRegister::<u32, PM_CONTROL::Register>::new(pmc::ACPI_BASE + 4).get(),
-        reset: pmc.capture_reset_state(&device).map_err(Error::Pmc)?,
+        reset: pmc::capture_reset_state(pmc, &device).map_err(Error::Pmc)?,
     })
 }
 
@@ -169,7 +171,7 @@ impl PreMemory {
 /// Any error after the first write is fatal partial setup, never a retry token.
 pub unsafe fn pre_memory(
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     cse: &mut MmioCse,
     dci_enabled: bool,
     delay: &mut impl DelayNs,
@@ -242,7 +244,7 @@ pub unsafe fn pre_memory(
         frequency.modify(RtcFrequency::DIVIDER.val(2));
         rtc_control.modify(RtcControl::SET::CLEAR);
     }
-    pmc.power_reset_status.set(1 << 4); // W1C: never echo unrelated PRSTS.
+    pmc.power_reset_status().set(1 << 4); // W1C: never echo unrelated PRSTS.
     unsafe { pmc_dev.register::<u32, ResetControl::Register>(0xac) }
         .modify(ResetControl::GLOBAL_CF9::CLEAR);
     unsafe { smbus.register::<u32, ()>(0x64) }.set(0x0a0a0000);
@@ -270,7 +272,7 @@ pub unsafe fn pre_memory(
         return Err(Error::Readback);
     }
     if dci_enabled || detected {
-        pmc.hsw_power_gate.set(1 << 31);
+        pmc.hsw_power_gate().set(1 << 31);
     }
     // SAFETY: fixed mapped MTB and its configuration were preflighted above.
     let trace = unsafe { disable_trace_hub(pcr, pmc, &trace_device) }?;
@@ -298,11 +300,15 @@ pub unsafe fn pre_memory(
 
 unsafe fn disable_trace_hub(
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     device: &EcamDevice,
 ) -> Result<TraceMode, Error> {
-    let power_byte =
-        unsafe { MmioRegister::<u8>::new(core::ptr::addr_of!(pmc.hsw_power_gate) as usize) };
+    // Only the low byte is accessed.
+    let power_byte = unsafe {
+        MmioRegister::<u8>::new(
+            pmc::PWRM_BASE + <MmioBus as pmc_registers::Bus>::hsw_power_gate_offset,
+        )
+    };
     power_byte.set(0);
     let _ = power_byte.get();
     if device.vendor_id() == 0xffff {
@@ -312,20 +318,21 @@ unsafe fn disable_trace_hub(
         return Err(Error::Decode);
     }
     let command = unsafe { device.register::<u8, CommandByte::Register>(0x04) };
-    let registers = unsafe { &*(TRACE_BASE as *const TraceRegisters) };
+    // SAFETY: TRACE_BASE is the mapped UC MTB aperture preflighted above.
+    let registers = unsafe { trace_registers::Real::new(MmioBus::from_addr(TRACE_BASE)) };
     if !command.is_set(CommandByte::MEMORY) {
         device.write32(0x10, TRACE_BASE as u32);
         device.write32(0x14, 0);
         command.modify(CommandByte::MEMORY::SET);
-        if !registers.scratch.is_set(TraceScratch::STT_CONNECTED) {
+        if !registers.scratch().is_set(TraceScratch::STT_CONNECTED) {
             command.set(0);
             device.write32(0x10, 0);
         }
     }
     if command.is_set(CommandByte::MEMORY) {
-        registers.tsu.modify(TraceTsu::CTC_RESYNC::SET);
-        if pmc.hsw_power_gate.get() & (1 << 31) == 0 {
-            pmc.hsw_power_gate.set(1 << 31);
+        registers.tsu().modify(TraceTsu::CTC_RESYNC::SET);
+        if pmc.hsw_power_gate().get() & (1 << 31) == 0 {
+            pmc.hsw_power_gate().set(1 << 31);
         }
         return Ok(TraceMode::ExistingDebugger);
     }
@@ -333,16 +340,16 @@ unsafe fn disable_trace_hub(
     device.write32(0x10, TRACE_BASE as u32);
     device.write32(0x14, 0);
     command.modify(CommandByte::MEMORY::SET);
-    registers.tsu.modify(TraceTsu::CTC_RESYNC::SET);
+    registers.tsu().modify(TraceTsu::CTC_RESYNC::SET);
     command.set(0);
     device.write32(0x10, 0);
     pcr.register::<PsfHide::Register>(Port::Psf3, 0x338)?
         .modify(PsfHide::HIDE::SET);
     pcr.register::<PsfFunction::Register>(Port::Psf3, 0x31c)?
         .modify(PsfFunction::DISABLE::SET);
-    if pmc.hsw_power_gate.get() & (1 << 31) == 0 {
-        pmc.hsw_power_gate
-            .set(pmc.hsw_power_gate.get() | (1 << 31) | 1);
+    if pmc.hsw_power_gate().get() & (1 << 31) == 0 {
+        pmc.hsw_power_gate()
+            .set(pmc.hsw_power_gate().get() | (1 << 31) | 1);
     }
     Ok(TraceMode::Disabled)
 }

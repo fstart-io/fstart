@@ -376,10 +376,9 @@ impl IntelSkylake {
         let cpu = Cpu::from_signature(signature).map_err(Error::Cpu)?;
         let msrs = unsafe { NativeMsr::new() };
         let mut delay = Udelay;
-        let pmc = unsafe { pmc::PmcRegisters::at(pmc::PWRM_BASE) };
-        let reset = pmc
-            .capture_reset_state(&EcamDevice::new(0, 0x1f, 2))
-            .map_err(Error::Pmc)?;
+        let pmc = unsafe { pmc::at(pmc::PWRM_BASE) };
+        let reset =
+            pmc::capture_reset_state(pmc, &EcamDevice::new(0, 0x1f, 2)).map_err(Error::Pmc)?;
         fstart_log::debug!(
             "DRAM: GEN_PMCON_A={} GEN_PMCON_B={}",
             Hex(reset.gen_pmcon_a.into()),

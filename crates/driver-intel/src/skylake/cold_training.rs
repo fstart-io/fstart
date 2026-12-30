@@ -30,7 +30,7 @@ use super::{
     turnaround_training::LatencyWorkspace,
     write_centering::WriteCenteringWorkspace,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::sunrise_point::pmc::{MemoryBootMode, pmc_registers};
 use embedded_hal::delay::DelayNs;
 
 /// Native romstage_native.c default masks. RMT is BIT26, not relative BER.
@@ -394,7 +394,7 @@ macro_rules! phase {
 /// This routine performs no physical platform reset, mapping or allocation.
 pub unsafe fn train_cold(
     registers: mch_registers::Real,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     policy: &ColdPolicy<'_>,
     state: &mut CalibrationState,
     work: &mut ColdWorkspace,
@@ -802,7 +802,7 @@ pub unsafe fn train_cold(
 pub unsafe fn restore_fast(
     registers: mch_registers::Real,
     mch_base: usize,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     policy: &ColdPolicy<'_>,
     mode: MemoryBootMode,
     state: &mut CalibrationState,

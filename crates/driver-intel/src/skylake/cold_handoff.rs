@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     heci::{Csr, Fifo},
-    sunrise_point::pmc::PmcRegisters,
+    sunrise_point::pmc::pmc_registers,
 };
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;
@@ -392,7 +392,7 @@ where
 pub unsafe fn train_and_handoff_cold<'a, H, M, W, R>(
     registers: mch_registers::Real,
     mch_base: usize,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     sa: &'a EcamDevice,
     map: &'a ProgrammedMap,
     cpu: &impl MsrAccess,

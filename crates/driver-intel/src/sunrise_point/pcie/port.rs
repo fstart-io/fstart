@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Native visible root-port programming and scoped endpoint bus ownership.
 use super::{registers::*, *};
+use fstart_core::mmio::RegisterArrayExt as _;
 use tock_registers::{
+    Read, Write,
     fields::FieldValue,
-    interfaces::{ReadWriteable, Readable, Writeable},
+    interfaces::{ReadWriteable, Readable},
 };
 struct TemporaryBus {
     root: Option<EcamDevice>,
@@ -46,13 +48,13 @@ impl Drop for TemporaryBus {
 }
 impl HardwarePort {
     pub(super) fn speed(&self) -> u8 {
-        self.r.lsta.read(LinkSta::SPEED) as u8
+        self.r.lsta().read(LinkSta::SPEED) as u8
     }
     pub(super) fn width(&self) -> u8 {
-        self.r.lsta.read(LinkSta::WIDTH) as u8
+        self.r.lsta().read(LinkSta::WIDTH) as u8
     }
     pub(super) fn present(&self) -> bool {
-        self.r.slotsta.is_set(SlotSta::PRESENT)
+        self.r.slotsta().is_set(SlotSta::PRESENT)
     }
     pub(super) fn train(
         &self,
@@ -60,12 +62,12 @@ impl HardwarePort {
         polls: usize,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
-        self.r.link2.modify(Link2::SPEED.val(u16::from(speed)));
+        self.r.link2().modify(Link2::SPEED.val(u16::from(speed)));
         if !self.present() {
             return Err(Error::LinkTimeout);
         }
         for n in 0..=polls {
-            if self.r.state.read(LinkState::LTSSM) == 0x33 {
+            if self.r.state().read(LinkState::LTSSM) == 0x33 {
                 break;
             }
             if n == polls {
@@ -74,19 +76,19 @@ impl HardwarePort {
             delay.delay_us(10);
         }
         if speed > 2 {
-            self.r.lctl3.set(self.r.lctl3.get() | 1);
+            self.r.lctl3().set(self.r.lctl3().get() | 1);
         }
-        self.r.lctl.modify(LinkCtl::RETRAIN::SET);
-        self.r.clear_recovery.set(15 << 12);
+        self.r.lctl().modify(LinkCtl::RETRAIN::SET);
+        self.r.clear_recovery().set(15 << 12);
         for n in 0..=polls {
-            if !self.r.lctl.is_set(LinkCtl::RETRAIN)
-                && !self.r.lsta.is_set(LinkSta::TRAINING)
-                && self.r.lsta.is_set(LinkSta::ACTIVE)
-                && self.r.state.read(LinkState::LTSSM) == 0x33
+            if !self.r.lctl().is_set(LinkCtl::RETRAIN)
+                && !self.r.lsta().is_set(LinkSta::TRAINING)
+                && self.r.lsta().is_set(LinkSta::ACTIVE)
+                && self.r.state().read(LinkState::LTSSM) == 0x33
                 && self.speed() == speed
                 && self.width() > 0
                 && self.width() <= self.max_width
-                && (speed < 3 || self.r.linksta2.is_set(LinkSta2::EQ_COMPLETE))
+                && (speed < 3 || self.r.linksta2().is_set(LinkSta2::EQ_COMPLETE))
             {
                 return Ok(());
             }
@@ -102,12 +104,12 @@ impl HardwarePort {
             Err(Error::LinkTimeout) => {}
             Err(e) => return Err(e),
         }
-        self.r.alc.modify(Alc::BLOCK::SET);
-        self.r.lctl.modify(LinkCtl::DISABLE::SET);
+        self.r.alc().modify(Alc::BLOCK::SET);
+        self.r.lctl().modify(LinkCtl::DISABLE::SET);
         let result = (|| {
             let mut done = false;
             for n in 0..=25000 {
-                if matches!(self.r.state.read(LinkState::LTSSM), 0x5e | 0x60) {
+                if matches!(self.r.state().read(LinkState::LTSSM), 0x5e | 0x60) {
                     done = true;
                     break;
                 }
@@ -118,19 +120,19 @@ impl HardwarePort {
             if !done {
                 return Err(Error::DisableTimeout);
             }
-            self.r.link2.modify(Link2::SPEED.val(1));
+            self.r.link2().modify(Link2::SPEED.val(1));
             Ok(())
         })();
-        self.r.lctl.modify(LinkCtl::DISABLE::CLEAR);
-        self.r.alc.modify(Alc::BLOCK::CLEAR);
+        self.r.lctl().modify(LinkCtl::DISABLE::CLEAR);
+        self.r.alc().modify(Alc::BLOCK::CLEAR);
         result?;
         for n in 0..=5000 {
-            if self.r.lsta.is_set(LinkSta::ACTIVE)
+            if self.r.lsta().is_set(LinkSta::ACTIVE)
                 && self.speed() == 1
                 && self.width() > 0
                 && self.width() <= self.max_width
-                && self.r.state.read(LinkState::LTSSM) == 0x33
-                && !self.r.lsta.is_set(LinkSta::TRAINING)
+                && self.r.state().read(LinkState::LTSSM) == 0x33
+                && !self.r.lsta().is_set(LinkSta::TRAINING)
             {
                 return Ok(());
             }
@@ -141,7 +143,7 @@ impl HardwarePort {
         Err(Error::LinkTimeout)
     }
     pub(super) fn common_clock(&self) -> Result<(), Error> {
-        if !self.r.lsta.is_set(LinkSta::SLOT_CLOCK) {
+        if !self.r.lsta().is_set(LinkSta::SLOT_CLOCK) {
             return Ok(());
         }
         let bus = TemporaryBus::open(self.device)?;
@@ -162,14 +164,14 @@ impl HardwarePort {
                 }
                 let status = unsafe { ep.register::<u16, LinkSta::Register>(cap + 0x12) };
                 if status.is_set(LinkSta::SLOT_CLOCK) {
-                    self.r.lctl.modify(LinkCtl::COMMON::SET);
+                    self.r.lctl().modify(LinkCtl::COMMON::SET);
                     unsafe { ep.register::<u16, LinkCtl::Register>(cap + 0x10) }
                         .modify(LinkCtl::COMMON::SET);
                     any = true;
                 }
             }
             if any {
-                self.r.lctl.modify(LinkCtl::RETRAIN::SET);
+                self.r.lctl().modify(LinkCtl::RETRAIN::SET);
             }
             Ok(())
         })();
@@ -179,7 +181,7 @@ impl HardwarePort {
         Ok(())
     }
     fn endpoint_speed(&self) -> Result<Option<u8>, Error> {
-        if !self.present() || !self.r.lsta.is_set(LinkSta::ACTIVE) {
+        if !self.present() || !self.r.lsta().is_set(LinkSta::ACTIVE) {
             return Ok(None);
         }
         let bus = TemporaryBus::open(self.device)?;
@@ -211,36 +213,32 @@ impl HardwarePort {
         delay: &mut impl DelayNs,
     ) -> Result<Link, Error> {
         let p = config.ports[usize::from(self.physical)];
-        let previous = self.r.link2.read(Link2::SPEED);
-        self.r.link2.modify(Link2::SPEED.val(1));
-        if previous > 2 && self.present() && self.r.lsta.is_set(LinkSta::ACTIVE) {
+        let previous = self.r.link2().read(Link2::SPEED);
+        self.r.link2().modify(Link2::SPEED.val(1));
+        if previous > 2 && self.present() && self.r.lsta().is_set(LinkSta::ACTIVE) {
             self.force_gen1(delay)?;
         }
         let endpoint = self.endpoint_speed()?;
         let gen3 = endpoint.is_some_and(|speed| speed >= 3);
         if !p.payload256 {
-            self.r.dcap.modify(Dcap::PAYLOAD.val(0));
+            self.r.dcap().modify(Dcap::PAYLOAD.val(0));
             self.r
-                .ccfg
+                .ccfg()
                 .modify(Ccfg::UNSD::CLEAR + Ccfg::UNRS.val(0) + Ccfg::UNRD.val(1));
         } else {
-            self.r.ccfg.modify(Ccfg::UNRD.val(1));
-            self.r.dctl.modify(Dctl::PAYLOAD.val(1));
+            self.r.ccfg().modify(Ccfg::UNRD.val(1));
+            self.r.dctl().modify(Dctl::PAYLOAD.val(1));
         }
         self.r
-            .ltrcap
+            .ltrcap()
             .modify(LtrCap::OBFF.val(0) + LtrCap::ENABLE.val(u32::from(p.ltr)));
         self.r
-            .dev2
+            .dev2()
             .modify(Dev2::OBFF.val(0) + Dev2::LTR.val(u16::from(p.ltr)));
-        for (r, clear, set) in [
-            (&self.r.rtp1, 0xffffff, 0xb75fa7),
-            (&self.r.rtp2, 0xfff, 0xc97),
-            (&self.r.l0sc, 0xffff0000, 0x14140000),
-        ] {
-            r.set((r.get() & !clear) | set);
-        }
-        self.r.pwr.modify(Pwr::RETRAIN::SET + Pwr::L1SQ::SET);
+        rmw_u32(self.r.rtp1(), 0xffffff, 0xb75fa7);
+        rmw_u32(self.r.rtp2(), 0xfff, 0xc97);
+        rmw_u32(self.r.l0sc(), 0xffff0000, 0x14140000);
+        self.r.pwr().modify(Pwr::RETRAIN::SET + Pwr::L1SQ::SET);
         let sa = EcamDevice::new(0, 0, 0);
         if sa.vendor_id() != 0x8086 || sa.read32(0xe4) == u32::MAX {
             return Err(Error::Device);
@@ -249,45 +247,45 @@ impl HardwarePort {
             && !unsafe { sa.register::<u32, crate::skylake::capabilities::CapidA::Register>(0xe4) }
                 .is_set(crate::skylake::capabilities::CapidA::VTD_DISABLED);
         self.r
-            .mpc_high
+            .mpc_high()
             .modify(MpcHigh::IRRCE.val(u8::from(!vtd)) + MpcHigh::MMBNCE::SET);
-        self.r.mpc_low.modify(MpcLow::MCTP::SET);
-        self.r.cfg2.set(
-            (self.r.cfg2.get() & !(3 << 20))
+        self.r.mpc_low().modify(MpcLow::MCTP::SET);
+        self.r.cfg2().set(
+            (self.r.cfg2().get() & !(3 << 20))
                 | (1 << 30)
                 | (1 << 27)
                 | (1 << 24)
                 | (1 << 23)
                 | (1 << 20),
         );
-        self.r.debug.modify(
+        self.r.debug().modify(
             Debug::EXIT.val(0)
                 + Debug::SQOL0.val(u32::from(gen3))
                 + Debug::CTONFAE::SET
                 + Debug::SPCE::SET,
         );
-        self.r.pme2.modify(Pme2::L23SC::SET + Pme2::L1SC::SET);
-        self.r.nfts.set(0x7e703f38);
+        self.r.pme2().modify(Pme2::L23SC::SET + Pme2::L1SC::SET);
+        self.r.nfts().set(0x7e703f38);
         self.r
-            .g3l0
-            .set((self.r.g3l0.get() & !0xff00ffff) | 0x28003d2c);
-        self.r.mpc_mid.modify(
-            MpcMid::SPEED.val(if matches!(p.speed, Speed::Gen1 | Speed::Gen2) {
+            .g3l0()
+            .set((self.r.g3l0().get() & !0xff00ffff) | 0x28003d2c);
+        self.r.mpc_mid().modify(MpcMid::SPEED.val(
+            if matches!(p.speed, Speed::Gen1 | Speed::Gen2) {
                 p.speed as u8
             } else {
                 0
-            }),
-        );
-        self.r.phy2.modify(Phy2::WAIT.val(0));
-        self.r.rppgen.modify(Rppgen::PTOTOP::SET);
-        for r in &self.r.presets {
-            r.modify(
+            },
+        ));
+        self.r.phy2().modify(Phy2::WAIT.val(0));
+        self.r.rppgen().modify(Rppgen::PTOTOP::SET);
+        for i in 0..4 {
+            self.r.presets().at(i).modify(
                 FieldValue::<u16, ()>::new(15, 0, u16::from(p.downstream_preset))
                     + FieldValue::<u16, ()>::new(15, 8, u16::from(p.upstream_preset)),
             );
         }
-        self.r.eq1.modify(Eq1::TS2::SET);
-        let mut lcap = self.r.lcap.extract();
+        self.r.eq1().modify(Eq1::TS2::SET);
+        let mut lcap = self.r.lcap().extract();
         lcap.modify(Lcap::EL1.val(4));
         match p.aspm {
             Aspm::Disabled => lcap.modify(Lcap::ASPM.val(0)),
@@ -299,9 +297,9 @@ impl HardwarePort {
         if gen3 {
             lcap.modify(Lcap::L0S::CLEAR);
         }
-        self.r.lcap.set(lcap.get());
+        self.r.lcap().set(lcap.get());
         let power = if self.max_width == 1 { 100 } else { 250 };
-        self.r.slotcap.modify(
+        self.r.slotcap().modify(
             SlotCap::HPS.val(u32::from(p.hotplug))
                 + SlotCap::HPC.val(u32::from(p.hotplug))
                 + SlotCap::POWER.val(power)
@@ -311,13 +309,15 @@ impl HardwarePort {
         let maximum = self.max_speed(p.speed);
         let sec = maximum >= 3;
         let l1 = p.clkreq.is_some() && p.l1ss != L1Substates::Disabled;
-        self.r.secondary.set(if sec { header(0x19, 0) } else { 0 });
-        self.r.l1.set(if l1 {
+        self.r
+            .secondary()
+            .set(if sec { header(0x19, 0) } else { 0 });
+        self.r.l1().set(if l1 {
             header(0x1e, if sec { 0x220 } else { 0 })
         } else {
             0
         });
-        let mut l1cap = self.r.l1cap.extract();
+        let mut l1cap = self.r.l1cap().extract();
         l1cap.modify(L1Cap::SCALE.val(0) + L1Cap::VALUE.val(22));
         if !l1 {
             l1cap.modify(
@@ -332,8 +332,8 @@ impl HardwarePort {
         } else if p.l1ss == L1Substates::L12 {
             l1cap.modify(L1Cap::ASPM11::CLEAR + L1Cap::PCIPM11::CLEAR);
         }
-        self.r.l1cap.set(l1cap.get());
-        self.r.acs.set(header(
+        self.r.l1cap().set(l1cap.get());
+        self.r.acs().set(header(
             0xd,
             if l1 {
                 0x200
@@ -343,11 +343,11 @@ impl HardwarePort {
                 0
             },
         ));
-        self.r.acscap.set(self.r.acscap.get());
+        self.r.acscap().set(self.r.acscap().get());
         self.r
-            .aer
+            .aer()
             .set(if p.aer { header(1, 0x140) } else { 0x140 << 20 });
-        self.r.uem.set(self.r.uem.get() | (1 << 16));
+        self.r.uem().set(self.r.uem().get() | (1 << 16));
         let mut fallback = false;
         if maximum >= 3 {
             match self.equalize(fabric, config, gen3, delay) {
@@ -359,19 +359,19 @@ impl HardwarePort {
                 Err(e) => return Err(e),
             }
         }
-        self.r.mpc2.modify(
+        self.r.mpc2().modify(
             Mpc2::PTNFAE::SET
                 + Mpc2::EOI_DISABLE.val(u32::from(endpoint.is_none()))
                 + Mpc2::LSTP::SET,
         );
         if p.hotplug {
-            self.r.slotsta.write(SlotSta::CHANGE::SET);
+            self.r.slotsta().write(SlotSta::CHANGE::SET);
             self.r
-                .slotctl
+                .slotctl()
                 .modify(SlotCtl::HPE::CLEAR + SlotCtl::PDE::SET);
-            self.r.mpc_low.modify(MpcLow::HPME::CLEAR);
-            self.r.mpc_high.modify(MpcHigh::HOTPLUG::SET);
-            self.r.uem.set(self.r.uem.get() | (1 << 14));
+            self.r.mpc_low().modify(MpcLow::HPME::CLEAR);
+            self.r.mpc_high().modify(MpcHigh::HOTPLUG::SET);
+            self.r.uem().set(self.r.uem().get() | (1 << 14));
         }
         if let Some(endpoint_speed) = endpoint {
             let target = maximum.min(endpoint_speed);
@@ -391,12 +391,12 @@ impl HardwarePort {
                 gen1_fallback: fallback,
             })
         } else {
-            self.r.link2.modify(Link2::SPEED.val(u16::from(maximum)));
+            self.r.link2().modify(Link2::SPEED.val(u16::from(maximum)));
             Ok(Link::Empty)
         }
     }
     fn max_speed(&self, speed: Speed) -> u8 {
-        let max = self.r.lcap.read(Lcap::SPEED) as u8;
+        let max = self.r.lcap().read(Lcap::SPEED) as u8;
         if speed == Speed::Auto {
             max
         } else {
@@ -424,9 +424,9 @@ impl HardwarePort {
             let value = dev.read16(pm + 4);
             dev.write16(pm + 4, value & !((1 << 3) | (1 << 15)));
         }
-        self.r.dcap.set(self.r.dcap.get());
-        self.r.lcap.set(self.r.lcap.get());
-        self.r.slotcap.set(self.r.slotcap.get());
+        self.r.dcap().set(self.r.dcap().get());
+        self.r.lcap().set(self.r.lcap().get());
+        self.r.slotcap().set(self.r.slotcap().get());
         let mpc = unsafe { dev.register::<u32, Mpc::Register>(0xd8) };
         mpc.modify(Mpc::UCEL.val(7) + Mpc::CCEL.val(4) + Mpc::LOCK::SET);
         if !mpc.is_set(Mpc::LOCK) {
@@ -434,6 +434,9 @@ impl HardwarePort {
         }
         Ok(())
     }
+}
+fn rmw_u32(register: impl Read<DataType = u32> + Write, clear: u32, set: u32) {
+    register.set((register.get() & !clear) | set);
 }
 const fn header(id: u16, next: u16) -> u32 {
     id as u32 | (1 << 16) | ((next as u32) << 20)

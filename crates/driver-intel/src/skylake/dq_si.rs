@@ -111,7 +111,7 @@ impl Engine<'_> {
     fn begin_dq_si(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         w: &mut DqSiWorkspace,
     ) -> Result<[u8; 2], Error> {
@@ -214,7 +214,7 @@ impl Engine<'_> {
     fn dq_opt(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         params: &[OptParameter],
         tests: &[MarginParameter],
@@ -260,7 +260,7 @@ impl Engine<'_> {
     pub fn meminit_set_default_rx_vref_ddr4(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         phy: &PhyPolicy,
         delay: &mut impl DelayNs,
@@ -277,7 +277,7 @@ impl Engine<'_> {
     fn set_default_rx_vref_ddr4_channels(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         phy: &PhyPolicy,
         mask: u8,
@@ -322,7 +322,7 @@ impl Engine<'_> {
     fn dq_time_centering_1d_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         mask: u8,
         param: MarginParameter,
@@ -502,7 +502,7 @@ impl Engine<'_> {
     pub fn dq_time_centering_1d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         mask: u8,
         param: MarginParameter,
@@ -528,7 +528,7 @@ impl Engine<'_> {
     fn dq_remeasure(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank_mask: u8,
         tests: &[MarginParameter],
@@ -601,7 +601,7 @@ impl Engine<'_> {
     pub fn meminit_write_eq_ds_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,
@@ -633,7 +633,7 @@ impl Engine<'_> {
     pub fn meminit_write_slew_rate(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,
@@ -665,7 +665,7 @@ impl Engine<'_> {
     pub fn meminit_write_ds_up_down_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,
@@ -707,7 +707,7 @@ impl Engine<'_> {
     pub fn meminit_read_eq_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,
@@ -748,7 +748,7 @@ impl Engine<'_> {
     pub fn meminit_read_odt_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,
@@ -817,7 +817,7 @@ impl Engine<'_> {
     pub fn meminit_read_amplifier_power(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,

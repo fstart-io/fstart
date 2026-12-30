@@ -10,14 +10,15 @@ mod registers;
 use super::{
     hsio,
     pcr::{self, Pcr},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
 };
 use embedded_hal::delay::DelayNs;
 pub(crate) use fabric::Fabric;
 use fstart_pci::EcamDevice;
+use pcie_registers::Interface as _;
 pub use policy::{Aspm, Config, Equalization, L1Substates, PortPolicy, Speed};
 use registers::*;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write, interfaces::Readable};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Policy,
@@ -131,7 +132,7 @@ impl Ports {
 }
 struct HardwarePort {
     device: EcamDevice,
-    r: &'static Registers,
+    r: pcie_registers::Real,
     physical: u8,
     max_width: u8,
 }
@@ -144,7 +145,7 @@ struct HardwarePort {
 pub(crate) unsafe fn prepare(
     config: &'static Config,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     buses: u16,
 ) -> Result<Prepared, Error> {
     if buses < 3 {
@@ -220,7 +221,7 @@ pub(crate) unsafe fn discover(
         if unsafe { dev.register::<u32, Mpc::Register>(0xd8) }.is_set(Mpc::LOCK) {
             return Err(Error::Locked);
         }
-        let r = unsafe { dev.regs::<Registers>() };
+        let r = unsafe { dev.reg_map::<pcie_registers::Real>() };
         let port = HardwarePort {
             device: dev,
             r,
@@ -244,7 +245,7 @@ pub(crate) unsafe fn discover(
 pub(crate) unsafe fn initialize(
     discovered: Discovered,
     fabric: &mut Fabric<'_>,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     delay: &mut impl DelayNs,
 ) -> Result<Ports, Error> {
     if discovered.silicon != fabric.silicon {
@@ -260,7 +261,7 @@ pub(crate) unsafe fn initialize(
     let mut pg = 0u32;
     for rp in 0..count {
         if let Some(port) = ports[usize::from(rp)].as_ref() {
-            port.r.flags.modify(Flags::SLOT::SET);
+            port.r.flags().modify(Flags::SLOT::SET);
             if !config.ports[usize::from(rp)].hotplug && !port.present() {
                 empty |= 1 << rp;
                 ports[usize::from(rp)] = None;
@@ -283,7 +284,7 @@ pub(crate) unsafe fn initialize(
         active = ports
             .iter()
             .flatten()
-            .all(|p| !p.present() || p.r.lsta.is_set(LinkSta::ACTIVE));
+            .all(|p| !p.present() || p.r.lsta().is_set(LinkSta::ACTIVE));
         if active {
             break;
         }
@@ -293,7 +294,7 @@ pub(crate) unsafe fn initialize(
     }
     if !active {
         for port in ports.iter().flatten() {
-            if port.present() && !port.r.lsta.is_set(LinkSta::ACTIVE) {
+            if port.present() && !port.r.lsta().is_set(LinkSta::ACTIVE) {
                 fstart_log::warn!(
                     "PCH PCIe: RP{} link did not become active within 1s; continuing",
                     port.physical + 1
@@ -303,7 +304,7 @@ pub(crate) unsafe fn initialize(
     }
     let mut links = [Link::Disabled; 24];
     for port in ports.iter().flatten() {
-        port.r.cfg2.set(port.r.cfg2.get() | (1 << 22)); // CRS replay before endpoint access
+        port.r.cfg2().set(port.r.cfg2().get() | (1 << 22)); // CRS replay before endpoint access
         links[usize::from(port.physical)] = port.initialize(config, fabric, delay)?;
     }
     let mut pins = [0u8; 24];

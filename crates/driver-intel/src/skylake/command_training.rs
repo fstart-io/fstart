@@ -20,7 +20,7 @@ use super::{
     training::{PassingWindow, channels, cold_ranks},
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::sunrise_point::pmc::{MemoryBootMode, pmc_registers};
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::poll_tries;
@@ -57,8 +57,8 @@ pub struct CommandPolicy {
 /// host shadows and preceding read/write training must be complete. The native
 /// command-rate update must precede late training; this module neither invokes
 /// that prerequisite nor establishes a complete training/activation certificate.
-pub struct CommandContext<'a> {
-    pub pmc: &'a PmcRegisters,
+pub struct CommandContext {
+    pub pmc: pmc_registers::Real,
     pub mode: MemoryBootMode,
     pub policy: CommandPolicy,
 }
@@ -203,7 +203,7 @@ impl PiSnapshot {
 }
 
 impl Engine<'_> {
-    pub(crate) fn command_ranks(&self, ctx: &CommandContext<'_>) -> Result<[u8; 2], Error> {
+    pub(crate) fn command_ranks(&self, ctx: &CommandContext) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
         if !(8..=9).contains(&ctx.policy.sdram_lanes) {
             return Err(Error::InvalidPolicy);
@@ -253,7 +253,7 @@ impl Engine<'_> {
     pub(crate) fn command_reset(
         &self,
         state: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.reinitialize_cold(state, ctx.pmc, ctx.mode, ctx.policy.sdram_lanes, delay)
@@ -332,7 +332,7 @@ impl Engine<'_> {
     }
     fn command_vref_offset(
         &self,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         base: [i16; 2],
         offset: i16,
         delay: &mut impl DelayNs,
@@ -345,7 +345,7 @@ impl Engine<'_> {
     }
     pub(crate) fn restore_ca_vref(
         &self,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         saved: u32,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
@@ -460,7 +460,7 @@ impl Engine<'_> {
         ranks: u8,
         iteration: CommandIteration,
         value: i16,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
     ) -> Result<(), Error> {
         let present = self.command_ranks(ctx)?;
         if ch > 1 || ranks == 0 || ranks & !present[ch] != 0 || !(-127..=127).contains(&value) {
@@ -517,7 +517,7 @@ impl Engine<'_> {
     pub fn cmd_clock_scan(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         selected: u8,
         ranks: u8,
         low: [i16; 2],
@@ -708,7 +708,7 @@ impl Engine<'_> {
     fn cmd_binary_find_edge(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         base: &PiSnapshot,
         ch: usize,
         ranks: u8,
@@ -757,7 +757,7 @@ impl Engine<'_> {
     pub(crate) fn cmd_timing_center_channel(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ch: usize,
         ranks: u8,
         iteration: CommandIteration,
@@ -844,7 +844,7 @@ impl Engine<'_> {
     pub fn cmd_timing_centering(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         setup_cadb: Option<u8>,
         host_midpoints: Option<[[u8; 2]; 2]>,
         delay: &mut impl DelayNs,
@@ -899,7 +899,7 @@ impl Engine<'_> {
     pub fn cmd_ctl_centering(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let ranks = self.command_ranks(ctx)?;
@@ -940,7 +940,7 @@ impl Engine<'_> {
     fn ctl_clock_center_channel(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ch: usize,
         ranks: u8,
         delay: &mut impl DelayNs,
@@ -1074,7 +1074,7 @@ impl Engine<'_> {
     pub fn cmd_training(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let ranks = self.command_ranks(ctx)?;
@@ -1119,7 +1119,7 @@ impl Engine<'_> {
     pub fn cmd_t_margin(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         selected: u8,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
@@ -1142,7 +1142,7 @@ impl Engine<'_> {
     pub fn cmd_normalization(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let ranks = self.command_ranks(ctx)?;
@@ -1243,7 +1243,7 @@ impl Engine<'_> {
     pub fn cmd_voltage_centering(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         t: &Timings,
         wrv_upm_limit: u16,
         delay: &mut impl DelayNs,

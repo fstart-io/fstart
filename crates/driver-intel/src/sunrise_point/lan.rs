@@ -7,14 +7,16 @@
 use super::{
     hsio,
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
     spi,
 };
-use fstart_core::mmio::MmioReadWrite as RW;
+use fstart_core::mmio::MmioBus;
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
+use pmc_registers::Interface as _;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable},
-    register_bitfields, register_structs,
+    register_bitfields, register_map,
 };
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -137,14 +139,19 @@ register_bitfields![u32,
         ENABLE OFFSET(16) NUMBITS(1) []
     ]
 ];
-register_structs! {
-    Registers {
-        (0 => control:RW<u32,Control::Register>), (4 => _r0),
-        (0x2c => extension:RW<u32,Extension::Register>), (0x30 => _r1),
-        (0xf18 => k1:RW<u32,K1::Register>), (0xf1c => _r2),
-        (0x100c => ecc:RW<u32,Ecc::Register>), (0x1010 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    lan_registers {
+        0x00 => control: Control::Register { Read, Write },
+        0x04 => _,
+        0x2c => extension: Extension::Register { Read, Write },
+        0x30 => _,
+        0xf18 => k1: K1::Register { Read, Write },
+        0xf1c => _,
+        0x100c => ecc: Ecc::Register { Read, Write },
     }
 }
+use lan_registers::Interface as _;
 fn port_number(kind: super::dmi::Kind, strap: u32) -> Option<u8> {
     let value = tock_registers::LocalRegisterCopy::<u32, Strap::Register>::new(strap);
     if !value.is_set(Strap::ENABLE) {
@@ -165,15 +172,15 @@ pub(crate) unsafe fn prepare(
     config: Config,
     clkreq: Option<u8>,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     spi_device: &EcamDevice,
 ) -> Result<Prepared, Error> {
     config.validate(clkreq)?;
     let kind = hsio::Silicon::read(&EcamDevice::new(0, 0x1f, 0))?.kind();
-    if pmc.subsystem_fuse.get() == u32::MAX || pmc.function_disable.get() == u32::MAX {
+    if pmc.subsystem_fuse().get() == u32::MAX || pmc.function_disable().get() == u32::MAX {
         return Err(Error::Device);
     }
-    let fused = pmc.subsystem_fuse.is_set(pmc::SubsystemFuse::GBE);
+    let fused = pmc.subsystem_fuse().is_set(pmc::SubsystemFuse::GBE);
     let strap = pcr.register::<Strap::Register>(Port::Fia, 0x200)?.get();
     if strap == u32::MAX {
         return Err(Error::Device);
@@ -198,15 +205,15 @@ pub(crate) unsafe fn prepare(
     let action = gate(
         reason.is_none(),
         fused,
-        pmc.function_disable.is_set(pmc::FunctionDisable::GBE),
-        pmc.function_disable.is_set(pmc::FunctionDisable::LOCK),
+        pmc.function_disable().is_set(pmc::FunctionDisable::GBE),
+        pmc.function_disable().is_set(pmc::FunctionDisable::LOCK),
     )?;
     let device = EcamDevice::new(0, 0x1f, 6);
     let state = match action {
         Gate::Change { disable } => {
-            pmc.function_disable
+            pmc.function_disable()
                 .modify(pmc::FunctionDisable::GBE.val(u32::from(disable)));
-            if pmc.function_disable.is_set(pmc::FunctionDisable::GBE) != disable {
+            if pmc.function_disable().is_set(pmc::FunctionDisable::GBE) != disable {
                 return Err(Error::Readback);
             }
             // Do not attempt PCI enable/disable against an unlatched static
@@ -276,8 +283,9 @@ pub(crate) unsafe fn finish(
     if device.read16(4) & 2 == 0 {
         return Err(Error::Readback);
     }
-    let r = unsafe { &*(base as *const Registers) };
-    if r.control.is_set(Control::RESET) {
+    // SAFETY: `base` is the validated BAR0 UC MMIO window of at least 0x20000 bytes.
+    let r = unsafe { lan_registers::Real::new(MmioBus::from_addr(base)) };
+    if r.control().is_set(Control::RESET) {
         return Err(Error::Device);
     }
     unsafe { device.register::<u32, Cpce::Register>(0x80) }.modify(Cpce::HAE::SET);
@@ -287,29 +295,29 @@ pub(crate) unsafe fn finish(
     if prepared.config.ltr {
         device.write32(0xa8, 0x10031003);
     }
-    r.extension
+    r.extension()
         .modify(Extension::WOL.val(u32::from(wol)) + Extension::VALID::SET);
     if prepared.config.k1_off {
-        r.k1.modify(K1::ENABLE::SET);
+        r.k1().modify(K1::ENABLE::SET);
     }
     // Native DWORD RMW, also used by Linux e1000e (286003048aae). Low
     // halves are ECC counters, not generic W1C command/acknowledgement bits.
-    r.ecc.modify(Ecc::ENABLE::SET);
-    r.control.modify(Control::MEMORY_ERROR_HANDLING::SET);
+    r.ecc().modify(Ecc::ENABLE::SET);
+    r.control().modify(Control::MEMORY_ERROR_HANDLING::SET);
     if !lock.is_set(LandisLock::LOCK)
         || device.read8(0x94) != 0x1f
         || !r
-            .extension
+            .extension()
             .matches_all(Extension::WOL.val(u32::from(wol)) + Extension::VALID::SET)
-        || !r.ecc.is_set(Ecc::ENABLE)
-        || !r.control.is_set(Control::MEMORY_ERROR_HANDLING)
-        || prepared.config.k1_off && !r.k1.is_set(K1::ENABLE)
+        || !r.ecc().is_set(Ecc::ENABLE)
+        || !r.control().is_set(Control::MEMORY_ERROR_HANDLING)
+        || prepared.config.k1_off && !r.k1().is_set(K1::ENABLE)
     {
         return Err(Error::Readback);
     }
     Ok(Outcome::Configured {
         pcie_port: port,
-        k1_off: r.k1.is_set(K1::ENABLE),
+        k1_off: r.k1().is_set(K1::ENABLE),
     })
 }
 #[cfg(test)]

@@ -3,10 +3,12 @@
 //! last sideband owner, AFTER actual device/SMM/CSE/SPI initialization.
 use super::{
     hsio, pcr,
-    pmc::{self, FinalLock, FunctionDisable, GenPmconA, PmcRegisters, PowerConfig},
+    pmc::{self, FinalLock, FunctionDisable, GenPmconA, PowerConfig, pmc_registers},
 };
 use fstart_pci::EcamDevice;
+use pmc_registers::Interface as _;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
 };
@@ -37,7 +39,7 @@ pub enum Error {
 pub(crate) unsafe fn lock_native(
     pmc: &EcamDevice,
     p2sb: &EcamDevice,
-    registers: &PmcRegisters,
+    registers: pmc_registers::Real,
     xhci_enabled: bool,
 ) -> Result<(), Error> {
     let lpc = EcamDevice::new(0, 0x1f, 0);
@@ -76,14 +78,14 @@ pub(crate) unsafe fn lock_native(
             return Err(Error::Readback);
         }
     }
-    registers.pmsync.modify(FinalLock::LOCK::SET);
+    registers.pmsync().modify(FinalLock::LOCK::SET);
     registers
-        .function_disable
+        .function_disable()
         .modify(FunctionDisable::LOCK::SET);
-    registers.power_config.modify(PowerConfig::PMC_LOCK::SET);
-    if !registers.pmsync.is_set(FinalLock::LOCK)
-        || !registers.function_disable.is_set(FunctionDisable::LOCK)
-        || !registers.power_config.is_set(PowerConfig::PMC_LOCK)
+    registers.power_config().modify(PowerConfig::PMC_LOCK::SET);
+    if !registers.pmsync().is_set(FinalLock::LOCK)
+        || !registers.function_disable().is_set(FunctionDisable::LOCK)
+        || !registers.power_config().is_set(PowerConfig::PMC_LOCK)
     {
         return Err(Error::Readback);
     }

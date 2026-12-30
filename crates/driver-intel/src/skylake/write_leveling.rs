@@ -533,7 +533,7 @@ impl Engine<'_> {
     pub fn write_leveling_cleanup(
         &self,
         state: &mut CalibrationState,
-        pmc: &crate::sunrise_point::pmc::PmcRegisters,
+        pmc: crate::sunrise_point::pmc::pmc_registers::Real,
         mode: MemoryBootMode,
         t: &Timings,
         standard_profile: bool,

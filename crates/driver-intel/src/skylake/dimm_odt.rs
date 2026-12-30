@@ -244,7 +244,7 @@ impl Engine<'_> {
     fn train_dimm_odt_setting(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         mask: u8,
         ranks: u8,
@@ -333,7 +333,7 @@ impl Engine<'_> {
     fn dimm_odt_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         mask: u8,
         ranks: u8,
@@ -593,7 +593,7 @@ impl Engine<'_> {
     pub fn dimm_odt_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         mask: u8,
         ranks: u8,
@@ -627,7 +627,7 @@ impl Engine<'_> {
     pub fn meminit_dimm_odt_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: DqSiPolicy,
         opt: &mut OptWorkspace,
         w: &mut DqSiWorkspace,

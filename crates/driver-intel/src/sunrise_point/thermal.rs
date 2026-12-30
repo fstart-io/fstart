@@ -9,13 +9,15 @@ use super::{
     gpio::{Group, PadDw0},
     hsio,
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
 };
-use fstart_core::mmio::MmioReadWrite as RW;
+use fstart_core::mmio::MmioBus;
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
+use pmc_registers::Interface as _;
 use tock_registers::{
-    interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    Read, Write,
+    interfaces::{ReadWriteable, Readable},
+    register_bitfields, register_map,
 };
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
@@ -113,21 +115,52 @@ register_bitfields![u32,
         BIT11 OFFSET(11) NUMBITS(1) []
     ]
 ];
-register_structs! {
-    Registers {
-        (0 => _r0), (4 => control:RW<u8,SensorControl::Register>), (5 => _r1),
-        (6 => status:RW<u8>), (7 => _r2), (8 => enable:RW<u8,SensorEnable::Register>), (9 => _r3),
-        (0xa => report_lock:RW<u8>), (0xb => _r4), (0xc => smi:RW<u8,SmiControl::Register>), (0xd => _r5),
-        (0x10 => catastrophic:RW<u16>), (0x12 => _r6), (0x1c => power:RW<u16,SensorPower::Register>), (0x1e => _r7),
-        (0x40 => levels:RW<u32,Levels::Register>), (0x44 => _r8), (0x50 => levels2:RW<u16,Levels2::Register>), (0x52 => _r9),
-        (0x60 => hot:RW<u16,HotLevel::Register>), (0x62 => hot_control:RW<u8,HotControl::Register>), (0x63 => _r10),
-        (0x80 => auxiliary_status:RW<u8>), (0x81 => _r11), (0xa4 => misc_a4:RW<u16,MiscA4::Register>), (0xa6 => _r12),
-        (0xc0 => misc0:RW<u8,Misc0::Register>), (0xc1 => _r13), (0xc4 => misc4:RW<u32>), (0xc8 => misc8:RW<u32>),
-        (0xcc => calibration: fstart_core::mmio::MmioReadOnly<u16>), (0xce => _r14), (0xd0 => misc_d0:RW<u32>), (0xd4 => _r15),
-        (0xe0 => misc_e0:RW<u32>), (0xe4 => misc_e4:RW<u32>), (0xe8 => misc_e8:RW<u32>), (0xec => _r16),
-        (0xf0 => disabled: fstart_core::mmio::MmioReadOnly<u8,DeviceDisable::Register>), (0xf1 => _r17), (0x1000 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    thermal_registers {
+        0x00 => _,
+        0x04 => control: SensorControl::Register { Read, Write },
+        0x05 => _,
+        0x06 => status: u8 { Read, Write },
+        0x07 => _,
+        0x08 => enable: SensorEnable::Register { Read, Write },
+        0x09 => _,
+        0x0a => report_lock: u8 { Read, Write },
+        0x0b => _,
+        0x0c => smi: SmiControl::Register { Read, Write },
+        0x0d => _,
+        0x10 => catastrophic: u16 { Read, Write },
+        0x12 => _,
+        0x1c => power: SensorPower::Register { Read, Write },
+        0x1e => _,
+        0x40 => levels: Levels::Register { Read, Write },
+        0x44 => _,
+        0x50 => levels2: Levels2::Register { Read, Write },
+        0x52 => _,
+        0x60 => hot: HotLevel::Register { Read, Write },
+        0x62 => hot_control: HotControl::Register { Read, Write },
+        0x63 => _,
+        0x80 => auxiliary_status: u8 { Read, Write },
+        0x81 => _,
+        0xa4 => misc_a4: MiscA4::Register { Read, Write },
+        0xa6 => _,
+        0xc0 => misc0: Misc0::Register { Read, Write },
+        0xc1 => _,
+        0xc4 => misc4: u32 { Read, Write },
+        0xc8 => misc8: u32 { Read, Write },
+        0xcc => calibration: u16 { Read },
+        0xce => _,
+        0xd0 => misc_d0: u32 { Read, Write },
+        0xd4 => _,
+        0xe0 => misc_e0: u32 { Read, Write },
+        0xe4 => misc_e4: u32 { Read, Write },
+        0xe8 => misc_e8: u32 { Read, Write },
+        0xec => _,
+        0xf0 => disabled: DeviceDisable::Register { Read },
+        0xf1 => _: 0xf0f,
     }
 }
+use thermal_registers::Interface as _;
 fn lp_cross_throttle_levels() -> (u32, u32, u32) {
     const MSR_TEMPERATURE_TARGET: u32 = 0x1a2;
     let lo = unsafe { fstart_arch::x86::msr::rdmsr(MSR_TEMPERATURE_TARGET) } as u32;
@@ -147,7 +180,7 @@ fn lp_cross_throttle_levels() -> (u32, u32, u32) {
 pub(crate) unsafe fn initialize(
     config: Config,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     window: PciWindow,
 ) -> Result<Outcome, Error> {
     let trip = config.encoded()?;
@@ -173,15 +206,16 @@ pub(crate) unsafe fn initialize(
     if device.read16(4) & 2 == 0 {
         return Err(Error::Readback);
     }
-    let r = unsafe { &*(base as *const Registers) };
-    if r.disabled.is_set(DeviceDisable::DISABLE)
-        || r.control.is_set(SensorControl::LOCK)
-        || r.enable.is_set(SensorEnable::LOCK)
-        || r.smi.is_set(SmiControl::LOCK)
-        || r.hot_control.is_set(HotControl::LOCK)
-        || r.power.is_set(SensorPower::LOCK)
-        || r.levels.is_set(Levels::LOCK)
-        || r.levels2.is_set(Levels2::LOCK)
+    // SAFETY: `base` is the validated BAR0 UC MMIO window of at least 0x1000 bytes.
+    let r = unsafe { thermal_registers::Real::new(MmioBus::from_addr(base)) };
+    if r.disabled().is_set(DeviceDisable::DISABLE)
+        || r.control().is_set(SensorControl::LOCK)
+        || r.enable().is_set(SensorEnable::LOCK)
+        || r.smi().is_set(SmiControl::LOCK)
+        || r.hot_control().is_set(HotControl::LOCK)
+        || r.power().is_set(SensorPower::LOCK)
+        || r.levels().is_set(Levels::LOCK)
+        || r.levels2().is_set(Levels2::LOCK)
     {
         return Err(Error::Locked);
     }
@@ -190,53 +224,54 @@ pub(crate) unsafe fn initialize(
         .register::<PadDw0::Register>(pad.info_for(kind)?.port, pad.config_offset_for(kind)?)?
         .read(PadDw0::MODE)
         == 2;
-    r.catastrophic.set(0x14a);
+    r.catastrophic().set(0x14a);
     // Explicit boot thermal-status acknowledgement: only observed RW1C bits,
     // not a blanket FF write that also consumes newly arriving events.
-    r.status.set(r.status.get());
-    r.auxiliary_status.set(r.auxiliary_status.get());
-    r.report_lock.set(1);
+    r.status().set(r.status().get());
+    r.auxiliary_status().set(r.auxiliary_status().get());
+    r.report_lock().set(1);
     if pchhot {
-        r.hot.write(HotLevel::ENABLE::SET);
+        r.hot().write(HotLevel::ENABLE::SET);
     }
     let (t0, t1, t2) = match kind {
         dmi::Kind::H => (0x13c, 0x142, 0x148),
         dmi::Kind::Lp => lp_cross_throttle_levels(),
     };
-    r.levels
+    r.levels()
         .write(Levels::T0.val(t0) + Levels::T1.val(t1) + Levels::T2.val(t2));
-    r.levels.modify(Levels::LOCK::SET + Levels::ENABLE::SET);
+    r.levels().modify(Levels::LOCK::SET + Levels::ENABLE::SET);
     if kind == dmi::Kind::Lp {
-        r.levels2.modify(Levels2::PMC_ENABLE::SET);
-        pmc.pmsync
+        r.levels2().modify(Levels2::PMC_ENABLE::SET);
+        pmc.pmsync()
             .modify(pmc::FinalLock::TT_STATE.val(1) + pmc::FinalLock::TT_EN::SET);
-        pmc.pmsync.modify(pmc::FinalLock::LOCK::SET);
+        pmc.pmsync().modify(pmc::FinalLock::LOCK::SET);
     }
-    r.power
+    r.power()
         .write(SensorPower::NATIVE_CONFIG.val(0x25) + SensorPower::TRIP.val(trip));
-    r.misc0.modify(Misc0::ENABLE::SET);
-    r.misc4
-        .set((r.misc4.get() & !((1 << 12) | (1 << 11))) | 0x7c0);
+    r.misc0().modify(Misc0::ENABLE::SET);
+    r.misc4()
+        .set((r.misc4().get() & !((1 << 12) | (1 << 11))) | 0x7c0);
     match kind {
         dmi::Kind::H => {
-            r.misc8.set((r.misc8.get() & 0xffff) | 0x00100000);
-            r.misc_d0.set(
-                (r.misc_d0.get() & !((1 << 25) | (1 << 23) | (1 << 22) | (1 << 21))) | (1 << 24),
+            r.misc8().set((r.misc8().get() & 0xffff) | 0x00100000);
+            r.misc_d0().set(
+                (r.misc_d0().get() & !((1 << 25) | (1 << 23) | (1 << 22) | (1 << 21))) | (1 << 24),
             );
         }
         dmi::Kind::Lp => {
-            r.misc_d0.set(
-                (r.misc_d0.get() & !((1 << 25) | (1 << 24) | (1 << 22))) | (1 << 23) | (1 << 21),
+            r.misc_d0().set(
+                (r.misc_d0().get() & !((1 << 25) | (1 << 24) | (1 << 22))) | (1 << 23) | (1 << 21),
             );
         }
     }
-    r.misc_e4.set((r.misc_e4.get() & !0x0600070e) | 0x19000810);
-    r.misc_e8.set((r.misc_e8.get() & !0xff00) | 0x8000);
-    if r.calibration.get() == 0 {
-        r.misc_e0.set(0x800002be);
+    r.misc_e4()
+        .set((r.misc_e4().get() & !0x0600070e) | 0x19000810);
+    r.misc_e8().set((r.misc_e8().get() & !0xff00) | 0x8000);
+    if r.calibration().get() == 0 {
+        r.misc_e0().set(0x800002be);
     }
-    r.misc_a4.modify(MiscA4::ENABLE.val(7));
-    r.enable.modify(SensorEnable::ENABLE::SET);
+    r.misc_a4().modify(MiscA4::ENABLE.val(7));
+    r.enable().modify(SensorEnable::ENABLE::SET);
     if kind == dmi::Kind::H {
         pcr.register::<DmiThermal::Register>(Port::Dmi, 0x2238)?
             .modify(
@@ -247,35 +282,35 @@ pub(crate) unsafe fn initialize(
                     + DmiThermal::BIT0::SET,
             );
     }
-    r.control
+    r.control()
         .modify(SensorControl::LOCK::SET + SensorControl::CATASTROPHIC::SET);
-    r.smi.modify(SmiControl::LOCK::SET);
-    r.hot_control.modify(HotControl::LOCK::SET);
-    r.levels2.modify(Levels2::LOCK::SET);
-    r.enable.modify(SensorEnable::LOCK::SET);
-    r.power.modify(SensorPower::LOCK::SET);
+    r.smi().modify(SmiControl::LOCK::SET);
+    r.hot_control().modify(HotControl::LOCK::SET);
+    r.levels2().modify(Levels2::LOCK::SET);
+    r.enable().modify(SensorEnable::LOCK::SET);
+    r.power().modify(SensorPower::LOCK::SET);
     if !r
-        .control
+        .control()
         .matches_all(SensorControl::LOCK::SET + SensorControl::CATASTROPHIC::SET)
         || !r
-            .enable
+            .enable()
             .matches_all(SensorEnable::LOCK::SET + SensorEnable::ENABLE::SET)
-        || !r.levels.matches_all(
+        || !r.levels().matches_all(
             Levels::LOCK::SET
                 + Levels::ENABLE::SET
                 + Levels::T0.val(t0)
                 + Levels::T1.val(t1)
                 + Levels::T2.val(t2),
         )
-        || !r.power.matches_all(
+        || !r.power().matches_all(
             SensorPower::LOCK::SET
                 + SensorPower::TRIP.val(trip)
                 + SensorPower::NATIVE_CONFIG.val(0x25),
         )
-        || !r.smi.is_set(SmiControl::LOCK)
-        || !r.hot_control.is_set(HotControl::LOCK)
-        || !r.levels2.is_set(Levels2::LOCK)
-        || pchhot && !r.hot.is_set(HotLevel::ENABLE)
+        || !r.smi().is_set(SmiControl::LOCK)
+        || !r.hot_control().is_set(HotControl::LOCK)
+        || !r.levels2().is_set(Levels2::LOCK)
+        || pchhot && !r.hot().is_set(HotLevel::ENABLE)
     {
         return Err(Error::Readback);
     }

@@ -6,8 +6,8 @@
 
 use super::*;
 use core::ops::Range;
-use fstart_core::{indexed::Indexed, services::FirmwareImage};
-use tock_registers::LocalRegisterCopy;
+use fstart_core::services::FirmwareImage;
+use tock_registers::{DataType, LocalRegisterCopy};
 
 register_bitfields![u32,
     pub(super) DescriptorSelect [
@@ -24,12 +24,18 @@ const SELECT_MASK: u32 = 0x7ffc;
 
 // Only the selector is written. This is not the hardware/software sequencer,
 // descriptor programming, a flash transfer, or an ownership/drain handshake.
-struct Selection<I: Readable<T = u32> + Writeable<T = u32>> {
+struct Selection<I: Read + Write>
+where
+    I::DataType: DataType<Value = u32>,
+{
     index: I,
     saved: u32,
     closed: bool,
 }
-impl<I: Readable<T = u32> + Writeable<T = u32>> Drop for Selection<I> {
+impl<I: Read + Write> Drop for Selection<I>
+where
+    I::DataType: DataType<Value = u32>,
+{
     fn drop(&mut self) {
         if !self.closed {
             self.index.set(self.saved);
@@ -38,8 +44,9 @@ impl<I: Readable<T = u32> + Writeable<T = u32>> Drop for Selection<I> {
 }
 fn descriptor_words<I, D>(index: I, data: D) -> Result<[u32; 3], Error>
 where
-    I: Readable<T = u32> + Writeable<T = u32> + Copy,
-    D: Readable<T = u32> + Copy,
+    I: Read + Write,
+    I::DataType: DataType<Value = u32>,
+    D: Read<DataType = u32>,
 {
     let saved = index.get();
     if saved & !SELECT_MASK != 0
@@ -63,7 +70,8 @@ where
         DescriptorSelect::SECTION.val(1).value,
     ];
     for (at, word) in selections.into_iter().zip(&mut words) {
-        *word = Indexed::<_, _, ()>::new(index, data, at).get();
+        index.set(at);
+        *word = data.get();
         if index.get() != at {
             return Err(Error::Readback);
         }
@@ -94,26 +102,18 @@ impl Observation {
         if bios == u32::MAX || bios & BiosControl::EXT_ENABLE::SET.value != 0 {
             return Err(Error::Decode);
         }
-        let r = unsafe { &*(SPI_BASE as *const Registers) };
-        require_idle_descriptor(r.sequencing.get())?;
-        // Bind the canonical indexed transport to the existing typed layout;
-        // no duplicate offset/data helper or flash-command implementation.
-        let index = unsafe {
-            MmioRegister::<u32, DescriptorSelect::Register>::new(core::ptr::addr_of!(
-                r.descriptor_control
-            ) as usize)
-        };
-        let data =
-            unsafe { MmioRegister::<u32>::new(core::ptr::addr_of!(r.descriptor_data) as usize) };
-        let [signature, map, component] = descriptor_words(index, data)?;
-        let primary = r.primary_region.get();
-        let regions = core::array::from_fn(|i| r.regions[i].get());
-        require_idle_descriptor(r.sequencing.get())?;
-        if r.primary_region.get() != primary
-            || r.regions
-                .iter()
+        // SAFETY: SPI_BASE is the mapped UC FastSPI BAR verified above.
+        let r = unsafe { spi_registers::Real::new(MmioBus::from_addr(SPI_BASE)) };
+        require_idle_descriptor(r.sequencing().get())?;
+        let [signature, map, component] =
+            descriptor_words(r.descriptor_control(), r.descriptor_data())?;
+        let primary = r.primary_region().get();
+        let regions = core::array::from_fn(|i| r.regions().at(i).get());
+        require_idle_descriptor(r.sequencing().get())?;
+        if r.primary_region().get() != primary
+            || (0..6)
                 .zip(regions)
-                .any(|(r, word)| r.get() != word)
+                .any(|(i, word)| r.regions().at(i).get() != word)
             || device.memory_bar(0x10) != Some(SPI_BASE as u64)
             || device.try_read16(4).ok_or(Error::Device)? & 2 == 0
             || device.try_read32(BIOS_CONTROL).ok_or(Error::Device)?

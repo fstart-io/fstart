@@ -378,7 +378,7 @@ impl Engine<'_> {
     fn opt_measure(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         selected: [u8; 2],
         p: MarginParameter,
         max: u8,
@@ -544,7 +544,7 @@ impl Engine<'_> {
     pub fn train_ddr_opt_param(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         package: Package,
         phy: &PhyPolicy,
@@ -1024,7 +1024,7 @@ impl Engine<'_> {
     pub fn meminit_dimm_ron_training(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         package: Package,
         phy: &PhyPolicy,

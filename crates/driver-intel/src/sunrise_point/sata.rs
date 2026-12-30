@@ -10,7 +10,7 @@ mod tests;
 use super::{
     hsio,
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
 };
 use crate::southbridge::ahci::{
     CAP, CAP2, GHC, PXCMD, PXDEVSLP, ahci_host::Interface as _, ahci_port::Interface as _,
@@ -22,6 +22,7 @@ use fstart_core::{
     mmio::{MmioBus, MmioRegister, RegisterArrayExt as _},
 };
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
+use pmc_registers::Interface as _;
 use registers::*;
 use tock_registers::{
     Read, RegisterLongName, Span, Write,
@@ -430,7 +431,7 @@ impl Controller {
             self.sir::<()>(base + stride * pair).set(low | high);
         }
     }
-    fn disable(&self, hba: ahci_regs_8::Real) -> Result<(), Error> {
+    fn disable(&self, hba: impl ahci_regs_8::Interface) -> Result<(), Error> {
         let host = hba.host();
         match self.kind {
             super::dmi::Kind::H => {
@@ -484,7 +485,7 @@ impl Controller {
         Ok(())
     }
 }
-fn quiescent(hba: ahci_regs_8::Real) -> Result<(), Error> {
+fn quiescent(hba: impl ahci_regs_8::Interface) -> Result<(), Error> {
     let host = hba.host();
     if host.ghc().is_set(GHC::HR) {
         return Err(Error::Busy);
@@ -548,7 +549,7 @@ fn any_lane(silicon: hsio::Silicon, pcr: &Pcr) -> Result<bool, Error> {
 /// Initial CAP/PI programming precedes COMRESET; presence is NOT sampled here.
 fn early_ahci(
     controller: &Controller,
-    hba: ahci_regs_8::Real,
+    hba: impl ahci_regs_8::Interface + Copy,
     policy: AhciPolicy,
     base: usize,
 ) -> Result<AhciPolicy, Error> {
@@ -627,7 +628,7 @@ fn early_ahci(
 /// competitor exists. Partial errors are fatal; no repeated early attempt.
 pub(crate) unsafe fn prepare(
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     policy: Policy,
     delay: &mut impl DelayNs,
 ) -> Result<Early, Error> {
@@ -641,7 +642,7 @@ pub(crate) unsafe fn prepare(
     {
         return Err(Error::Policy);
     }
-    if pmc.function_disable.is_set(pmc::FunctionDisable::LOCK) {
+    if pmc.function_disable().is_set(pmc::FunctionDisable::LOCK) {
         return Err(Error::Locked);
     }
     let device = EcamDevice::new(0, 0x17, 0);
@@ -653,7 +654,7 @@ pub(crate) unsafe fn prepare(
         };
     }
     require(&device)?;
-    if pmc.non_static_disable.is_set(pmc::NonStaticDisable::SATA) {
+    if pmc.non_static_disable().is_set(pmc::NonStaticDisable::SATA) {
         return Err(Error::Locked);
     }
     temporary::preflight(&device)?;
@@ -672,8 +673,7 @@ pub(crate) unsafe fn prepare(
     let capabilities = controller.discover_cycles()?;
     let lease = unsafe { temporary::Temporary::bind(device, 0x24, TEMP_BASE, TEMP_BYTES) }?;
     let result = (|| {
-        // SAFETY: `lease` keeps TEMP_BASE decoded and exclusively owned here.
-        let hba = unsafe { ahci_regs_8::Real::new(MmioBus::from_addr(TEMP_BASE)) };
+        let hba = lease.registers();
         if let Some(reason) = disable {
             quiescent(hba)?;
             controller.disable(hba)?;
@@ -704,10 +704,10 @@ pub(crate) unsafe fn prepare(
         };
         let shadow = pcr.register::<Shadow::Register>(Port::Psf1, shadow_offset)?;
         shadow.modify(Shadow::DISABLE::SET);
-        pmc.non_static_disable
+        pmc.non_static_disable()
             .modify(pmc::NonStaticDisable::SATA::SET);
         if !shadow.is_set(Shadow::DISABLE)
-            || !pmc.non_static_disable.is_set(pmc::NonStaticDisable::SATA)
+            || !pmc.non_static_disable().is_set(pmc::NonStaticDisable::SATA)
         {
             return Err(Error::Readback);
         }

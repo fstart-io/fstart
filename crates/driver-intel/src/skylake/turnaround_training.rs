@@ -179,7 +179,7 @@ impl Engine<'_> {
     pub(crate) fn latency_preflight(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
     ) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
         self.validate_write_centering(s, ctx, channels(ranks))?;
@@ -232,7 +232,7 @@ impl Engine<'_> {
     pub(crate) fn latency_finish(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         w: &LatencyWorkspace,
         measured: Result<(), Error>,
@@ -529,7 +529,7 @@ impl Engine<'_> {
     pub(crate) fn latency_unshift(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         w: &LatencyWorkspace,
         delay: &mut impl DelayNs,
@@ -555,7 +555,7 @@ impl Engine<'_> {
     pub(crate) fn latency_shift_channel(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         masks: [u8; 2],
         w: &LatencyWorkspace,
         requested: i16,
@@ -625,7 +625,7 @@ impl Engine<'_> {
     fn cliff_clock_phase(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         masks: [u8; 2],
         selected: u8,
         dd: usize,
@@ -796,7 +796,7 @@ impl Engine<'_> {
     fn cliff_measure(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         masks: [u8; 2],
         selected: u8,
         param: MarginParameter,
@@ -888,7 +888,7 @@ impl Engine<'_> {
     fn cliff_value(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         cfg: &CliffSearch<'_>,
         masks: [u8; 2],
         drdd: [u8; 2],
@@ -991,7 +991,7 @@ impl Engine<'_> {
     fn cliff_inner(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         cfg: &CliffSearch<'_>,
         w: &mut LatencyWorkspace,
@@ -1014,7 +1014,7 @@ impl Engine<'_> {
     fn cliff_search_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         cfg: &CliffSearch<'_>,
         w: &mut LatencyWorkspace,
@@ -1103,7 +1103,7 @@ impl Engine<'_> {
     pub fn meminit_ta_opt_param_cliff(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         cfg: CliffSearch<'_>,
         w: &mut LatencyWorkspace,
         delay: &mut impl DelayNs,
@@ -1135,7 +1135,7 @@ impl Engine<'_> {
     pub fn meminit_turnaround_timing(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         qclk_ps: u32,
         w: &mut LatencyWorkspace,
         delay: &mut impl DelayNs,

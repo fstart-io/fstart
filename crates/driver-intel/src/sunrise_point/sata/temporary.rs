@@ -5,8 +5,7 @@ use super::{Error, registers::*};
 use crate::{generic::temporary_bar, southbridge::ahci::ahci_regs_8};
 use fstart_pci::EcamDevice;
 use tock_registers::interfaces::Readable;
-pub(super) type Temporary =
-    temporary_bar::TemporaryBar<[u32; <ahci_regs_8::Real as tock_registers::Span>::SIZE / 4]>;
+pub(super) type Temporary = temporary_bar::TemporaryBar<ahci_regs_8::Real>;
 impl From<temporary_bar::Error> for Error {
     fn from(error: temporary_bar::Error) -> Self {
         match error {

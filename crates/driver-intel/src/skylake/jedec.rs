@@ -17,7 +17,7 @@ use super::{
     timings::Timings,
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::sunrise_point::pmc::{self, MemoryBootMode, pmc_registers};
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::poll_tries;
@@ -394,7 +394,7 @@ fn wait_compensation(
 // Shared by first initialization and destructive training reinitialization.
 fn reset_cold(
     registers: mch_registers::Real,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     masks: [u8; 2],
     delay: &mut impl DelayNs,
 ) -> Result<(), Error> {
@@ -403,13 +403,13 @@ fn reset_cold(
     registers
         .odt_multicast()
         .write(OdtControl::OVERRIDE.val(15));
-    pmc.assert_dram_reset(false);
+    pmc::assert_dram_reset(pmc, false);
     registers
         .cke_multicast()
         .write(CkeControl::OVERRIDE.val(15));
-    pmc.assert_dram_reset(true);
+    pmc::assert_dram_reset(pmc, true);
     delay.delay_ms(1);
-    pmc.assert_dram_reset(false);
+    pmc::assert_dram_reset(pmc, false);
     delay.delay_ms(1);
     registers.init_state().modify(InitState::DCLK_ENABLE::SET);
     delay.delay_us(1);
@@ -432,7 +432,7 @@ impl super::reut::Engine<'_> {
     pub fn reinitialize_cold(
         &self,
         state: &super::training_state::CalibrationState,
-        pmc: &PmcRegisters,
+        pmc: pmc_registers::Real,
         mode: MemoryBootMode,
         sdram_lanes: usize,
         delay: &mut impl DelayNs,
@@ -552,7 +552,7 @@ impl super::reut::Engine<'_> {
 )]
 pub fn initialize_cold(
     registers: mch_registers::Real,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     dimms: &Dimms<'_>,
     t: &Timings,
     cpu: Cpu,

@@ -8,17 +8,19 @@ use super::{
     gpio::{self, Gpio, Pad, PadConfig, PadDw0, PadDw1},
     hsio,
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
 };
 use crate::generic::temporary_bar::{self, TemporaryBar};
-use fstart_core::mmio::MmioReadWrite as RW;
+use fstart_core::mmio::MmioBus;
 use fstart_pci::{
     EcamDevice, PciAddress, PciEcam, PciExcludedFunctions, PciFixedBar, PciFixedBarType,
     PciFixedBars,
 };
+use pmc_registers::Interface as _;
 use tock_registers::{
-    interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    Read, Write,
+    interfaces::{ReadWriteable, Readable},
+    register_bitfields, register_map,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,13 +325,21 @@ register_bitfields![u16,PowerState [
     STATE OFFSET(0) NUMBITS(2) [],
     PME_STATUS OFFSET(15) NUMBITS(1) []
 ]];
-register_structs! {
-    Registers {
-        (0 => _r0), (4 => spi:RW<u32,SpiConfig::Register>), (8 => _r1),
-        (0x7c => sda_hold:RW<u32,SdaHold::Register>), (0x80 => _r2), (0x200 => clock:RW<u32,Clock::Register>),
-        (0x204 => resets:RW<u32,Resets::Register>), (0x208 => _r3), (0x224 => cs:RW<u32,ChipSelect::Register>), (0x228 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    serialio_registers {
+        0x00 => _,
+        0x04 => spi: SpiConfig::Register { Read, Write },
+        0x08 => _,
+        0x7c => sda_hold: SdaHold::Register { Read, Write },
+        0x80 => _,
+        0x200 => clock: Clock::Register { Read, Write },
+        0x204 => resets: Resets::Register { Read, Write },
+        0x208 => _,
+        0x224 => cs: ChipSelect::Register { Read, Write },
     }
 }
+use serialio_registers::Interface as _;
 fn pad_configs(
     kind: dmi::Kind,
     index: usize,
@@ -445,17 +455,17 @@ fn preserve(
 pub(crate) unsafe fn prepare(
     config: Config,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
 ) -> Result<Prepared, Error> {
     let kind = hsio::Silicon::read(&EcamDevice::new(0, 0x1f, 0))?.kind();
     config.validate_for(kind)?;
     let mask = kind_mask(kind);
-    let old = pmc.serial_disable.get();
+    let old = pmc.serial_disable().get();
     if old == u32::MAX {
         return Err(Error::Device);
     }
     let next = desired_mask(kind, old, &config);
-    if (old ^ next) & mask != 0 && pmc.function_disable.is_set(pmc::FunctionDisable::LOCK) {
+    if (old ^ next) & mask != 0 && pmc.function_disable().is_set(pmc::FunctionDisable::LOCK) {
         return Err(Error::Locked);
     }
     let mut result = Prepared {
@@ -476,8 +486,8 @@ pub(crate) unsafe fn prepare(
     // all-ones. Handle an already-gated block before reading Port::SerialIo.
     if old & mask == mask {
         if old & !next & mask != 0 {
-            pmc.serial_disable.set(next);
-            if (pmc.serial_disable.get() ^ next) & mask != 0 {
+            pmc.serial_disable().set(next);
+            if (pmc.serial_disable().get() ^ next) & mask != 0 {
                 return Err(Error::Readback);
             }
             return Err(Error::GlobalResetRequired);
@@ -559,8 +569,8 @@ pub(crate) unsafe fn prepare(
         return Err(Error::Resource);
     }
     if old & !next & mask != 0 {
-        pmc.serial_disable.set(next);
-        if (pmc.serial_disable.get() ^ next) & mask != 0 {
+        pmc.serial_disable().set(next);
+        if (pmc.serial_disable().get() ^ next) & mask != 0 {
             return Err(Error::Readback);
         }
         return Err(Error::GlobalResetRequired);
@@ -641,14 +651,19 @@ pub(crate) unsafe fn prepare(
                 return Err(Error::Readback);
             }
             let lease = unsafe {
-                TemporaryBar::<Registers>::bind(device, 0x10, 0xfe020000 + i * 0x2000, 0x1000)
+                TemporaryBar::<serialio_registers::Real>::bind(
+                    device,
+                    0x10,
+                    0xfe020000 + i * 0x2000,
+                    0x1000,
+                )
             }?;
             let programmed = (|| {
                 let r = lease.registers();
-                r.resets
+                r.resets()
                     .modify(Resets::FUNCTION::SET + Resets::APB::SET + Resets::IDMA::SET);
                 if i >= 8 {
-                    r.clock.write(
+                    r.clock().write(
                         Clock::UPDATE::SET
                             + Clock::N.val(0xc35)
                             + Clock::M.val(0x30)
@@ -668,28 +683,28 @@ pub(crate) unsafe fn prepare(
                     }
                     // Divider readback, not a clock-stable/baud-ready ACK.
                     if !r
-                        .clock
+                        .clock()
                         .matches_all(Clock::N.val(0xc35) + Clock::M.val(0x30) + Clock::ENABLE::SET)
                     {
                         return Err(Error::Readback);
                     }
                 } else if i < 6 {
                     // Native OR, not an invented exact hold-time calibration.
-                    let fields = SdaHold::TX.val(r.sda_hold.read(SdaHold::TX) | 0x2c)
-                        + SdaHold::RX.val(r.sda_hold.read(SdaHold::RX) | 0x2c);
-                    r.sda_hold.modify(fields);
-                    if !r.sda_hold.matches_all(fields) {
+                    let fields = SdaHold::TX.val(r.sda_hold().read(SdaHold::TX) | 0x2c)
+                        + SdaHold::RX.val(r.sda_hold().read(SdaHold::RX) | 0x2c);
+                    r.sda_hold().modify(fields);
+                    if !r.sda_hold().matches_all(fields) {
                         return Err(Error::Readback);
                     }
                 } else {
-                    r.spi
+                    r.spi()
                         .modify(SpiConfig::INVERT.val(u32::from(p.spi_active_high)));
                     let fields = ChipSelect::MODE::SET
                         + ChipSelect::STATE.val(u32::from(!p.spi_active_high));
-                    r.cs.modify(fields);
-                    if !r.cs.matches_all(fields)
+                    r.cs().modify(fields);
+                    if !r.cs().matches_all(fields)
                         || !r
-                            .spi
+                            .spi()
                             .matches_all(SpiConfig::INVERT.val(u32::from(p.spi_active_high)))
                     {
                         return Err(Error::Readback);
@@ -703,7 +718,7 @@ pub(crate) unsafe fn prepare(
                 }
                 .configure_pads(pads.as_slice())?;
                 if !r
-                    .resets
+                    .resets()
                     .matches_all(Resets::FUNCTION::SET + Resets::APB::SET + Resets::IDMA::SET)
                 {
                     return Err(Error::Readback);
@@ -715,8 +730,8 @@ pub(crate) unsafe fn prepare(
             result.outcome.pci |= 1 << i;
         }
     }
-    pmc.serial_disable.set(next);
-    if (pmc.serial_disable.get() ^ next) & mask != 0 {
+    pmc.serial_disable().set(next);
+    if (pmc.serial_disable().get() ^ next) & mask != 0 {
         return Err(Error::Readback);
     }
     Ok(result)

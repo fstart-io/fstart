@@ -247,7 +247,7 @@ impl Engine<'_> {
     fn cmd_si_measure(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         voltage: bool,
         max_vref: u8,
@@ -325,7 +325,7 @@ impl Engine<'_> {
     pub fn meminit_cmd_ds_tx_eq(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         t: &Timings,
         package: Package,
         phy: &PhyPolicy,
@@ -352,7 +352,7 @@ impl Engine<'_> {
     pub fn meminit_cmd_slew_rate(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         t: &Timings,
         package: Package,
         phy: &PhyPolicy,
@@ -380,7 +380,7 @@ impl Engine<'_> {
     fn cmd_si_train(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         t: &Timings,
         package: Package,
         phy: &PhyPolicy,

@@ -8,9 +8,11 @@ use super::{
     pmc::*,
 };
 use crate::southbridge::pmio_ich::PM_CONTROL;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_pci::EcamDevice;
+use pmc_registers::Interface as _;
 use tock_registers::{
-    LocalRegisterCopy,
+    LocalRegisterCopy, Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
 };
 
@@ -162,7 +164,7 @@ impl Policy {
 /// early APM command to a not-yet-installed handler. ACPI timer remains live.
 /// Any error after writes is fatal partial setup, not a rollback/retry token.
 pub unsafe fn configure_native(
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     device: &EcamDevice,
     lpc: &EcamDevice,
     pcr: &Pcr,
@@ -200,7 +202,7 @@ pub unsafe fn configure_native(
             .val(u32::from(policy.after_power_loss == AfterPowerLoss::Off)),
     );
     low.set(after.get() as u8);
-    pmc.configure_gpe_routes(pcr, kind, policy.gpe)?;
+    configure_gpe_routes(pmc, pcr, kind, policy.gpe)?;
     let (s4, s4_enable) = match policy.s4_assert {
         S4Assert::Pch => (0, 0),
         S4Assert::Seconds1 => (3, 1),
@@ -217,7 +219,7 @@ pub unsafe fn configure_native(
             + GenPmconB::HOST_RESET::CLEAR
             + GenPmconB::SUSPEND_POWER_FAIL::CLEAR,
     );
-    pmc.power_config.modify(
+    pmc.power_config().modify(
         PowerConfig::SLP_SUS_ASSERT.val(policy.sus_assert as u32)
             + PowerConfig::SLP_A_ASSERT.val(policy.a_assert as u32)
             + PowerConfig::POWER_CYCLE.val(policy.power_cycle as u32),
@@ -226,9 +228,9 @@ pub unsafe fn configure_native(
         && (b.read(GenPmconB::S4_ASSERT_WIDTH) != s4
             || b.read(GenPmconB::S4_ASSERT_ENABLE) != s4_enable
             || b.read(GenPmconB::S3_ASSERT_WIDTH) != policy.s3_assert as u32
-            || pmc.power_config.read(PowerConfig::SLP_SUS_ASSERT) != policy.sus_assert as u32
-            || pmc.power_config.read(PowerConfig::SLP_A_ASSERT) != policy.a_assert as u32
-            || pmc.power_config.read(PowerConfig::POWER_CYCLE) != policy.power_cycle as u32)
+            || pmc.power_config().read(PowerConfig::SLP_SUS_ASSERT) != policy.sus_assert as u32
+            || pmc.power_config().read(PowerConfig::SLP_A_ASSERT) != policy.a_assert as u32
+            || pmc.power_config().read(PowerConfig::POWER_CYCLE) != policy.power_cycle as u32)
     {
         // Locked by an earlier boot with a different policy.
         return Err(Error::Locked);
@@ -247,63 +249,61 @@ pub unsafe fn configure_native(
     );
     // The following opaque clock/event recipe words are literal native PMC
     // values, not measured energy/thermal results or a board fan policy.
-    pmc.power_management
-        .set(pmc.power_management.get() | 0x0105_2fff);
-    pmc.config2.modify(
+    pmc.power_management()
+        .set(pmc.power_management().get() | 0x0105_2fff);
+    pmc.config2().modify(
         Config2::BUTTON_BEHAVIOR.val(3)
             + Config2::BUTTON_DISABLE::CLEAR
             + Config2::BUTTON_OVERRIDE.val(u32::from(policy.button_override)),
     );
-    for (r, v) in pmc
-        .non_snoop
-        .iter()
-        .zip([0x1e2dd701, 1, 0x1e2dd701, 1, 0x1c000])
+    for (i, v) in [0x1e2dd701, 1, 0x1e2dd701, 1, 0x1c000]
+        .into_iter()
+        .enumerate()
     {
-        r.set(v);
+        pmc.non_snoop().at(i).set(v);
     }
-    pmc.non_snoop_sa.set(0x04043400);
-    for (r, v) in pmc
-        .clock_wake
-        .iter()
-        .zip([0xbf8ff701, 0x0201c7e1, 0x3f8ff701, 0x0201c7e1])
+    pmc.non_snoop_sa().set(0x04043400);
+    for (i, v) in [0xbf8ff701, 0x0201c7e1, 0x3f8ff701, 0x0201c7e1]
+        .into_iter()
+        .enumerate()
     {
-        r.set(v);
+        pmc.clock_wake().at(i).set(v);
     }
-    pmc.clock_wake_cf.set(0x1c000);
-    for (r, v) in pmc
-        .power_ack
-        .iter()
-        .zip([0x00181300, 0x02006001, 0x00181300, 0x02006001])
+    pmc.clock_wake_cf().set(0x1c000);
+    for (i, v) in [0x00181300, 0x02006001, 0x00181300, 0x02006001]
+        .into_iter()
+        .enumerate()
     {
-        r.set(v);
+        pmc.power_ack().at(i).set(v);
     }
-    pmc.misc_event.set(0x00060a00);
-    pmc.sync_state_hysteresis.set(0x00200840);
-    pmc.sync_mode.set(0x7000f4e6);
-    pmc.power_config3
+    pmc.misc_event().set(0x00060a00);
+    pmc.sync_state_hysteresis().set(0x00200840);
+    pmc.sync_mode().set(0x7000f4e6);
+    pmc.power_config3()
         .set(if espi { 0x01040009 } else { 0x01040001 });
-    pmc.down_ppb.set(0x16bf0003);
-    pmc.power_config4
+    pmc.down_ppb().set(0x16bf0003);
+    pmc.power_config4()
         .modify(PowerConfig4::RAMP_DURATION.val(0x18) + PowerConfig4::USB2_PHY_GATE::SET);
-    pmc.sync_c0.set(0x7000f4c0);
-    pmc.power_config.modify(PowerConfig::ENERGY_REPORT::SET);
-    pmc.power_config.modify(PowerConfig::ENERGY_REPORT2::SET); // two native publications
-    let modphy_base = pmc.modphy_config[0].get()
+    pmc.sync_c0().set(0x7000f4c0);
+    pmc.power_config().modify(PowerConfig::ENERGY_REPORT::SET);
+    pmc.power_config().modify(PowerConfig::ENERGY_REPORT2::SET); // two native publications
+    let modphy_base = pmc.modphy_config().at(0).get()
         | if kind == super::dmi::Kind::Lp {
             0xffff_0000
         } else {
             0
         };
-    pmc.modphy_config[0].set(modphy_base & !usb3);
-    pmc.modphy_config[1].set(pmc.modphy_config[1].get() & !0x3f00_0000);
-    for (r, h) in [
-        (&pmc.clock_gate1, 6),
-        (&pmc.clock_gate2, 8),
-        (&pmc.clock_gate3, 0x29),
-    ] {
+    pmc.modphy_config().at(0).set(modphy_base & !usb3);
+    pmc.modphy_config()
+        .at(1)
+        .set(pmc.modphy_config().at(1).get() & !0x3f00_0000);
+    fn set_gate(r: impl Read<DataType = GatingPolicy::Register> + Write, h: u32) {
         r.modify(GatingPolicy::HYSTERESIS.val(h) + GatingPolicy::ENABLE::SET);
     }
-    pmc.obff.set(0x1e0a4616);
+    set_gate(pmc.clock_gate1(), 6);
+    set_gate(pmc.clock_gate2(), 8);
+    set_gate(pmc.clock_gate3(), 0x29);
+    pmc.obff().set(0x1e0a4616);
     let mut cppm = (1 << 29) | (1 << 27) | (1 << 25) | (1 << 24) | (1 << 23) | 3;
     if kind == super::dmi::Kind::H {
         cppm |= (1 << 22) | (1 << 14);
@@ -314,26 +314,34 @@ pub unsafe fn configure_native(
             cppm |= if policy.slp_s0_vm { 1 << 13 } else { 1 << 22 };
         }
     }
-    pmc.cppm_control
-        .set((pmc.cppm_control.get() & !((1 << 22) | (1 << 15) | (1 << 13) | 0x1ff)) | cppm);
-    pmc.cppm_misc.set(0x0005db01);
+    pmc.cppm_control()
+        .set((pmc.cppm_control().get() & !((1 << 22) | (1 << 15) | (1 << 13) | 0x1ff)) | cppm);
+    pmc.cppm_misc().set(0x0005db01);
     let gate_bit = if kind == super::dmi::Kind::H {
         1 << 21
     } else {
         1 << 19
     };
-    pmc.gate_misc
-        .set(pmc.gate_misc.get() | (1 << 31) | (1 << 30) | gate_bit);
-    pmc.vr_misc.set(pmc.vr_misc.get() | (1 << 3));
-    pmc.clock_shutdown[0].set((pmc.clock_shutdown[0].get() & !0x0070_0007) | 0x0020_0001);
+    pmc.gate_misc()
+        .set(pmc.gate_misc().get() | (1 << 31) | (1 << 30) | gate_bit);
+    pmc.vr_misc().set(pmc.vr_misc().get() | (1 << 3));
+    pmc.clock_shutdown()
+        .at(0)
+        .set((pmc.clock_shutdown().at(0).get() & !0x0070_0007) | 0x0020_0001);
     if !silicon.is_kbl_h() {
-        pmc.clock_shutdown[1].set(pmc.clock_shutdown[1].get() | (1 << 25) | (1 << 17));
+        pmc.clock_shutdown()
+            .at(1)
+            .set(pmc.clock_shutdown().at(1).get() | (1 << 25) | (1 << 17));
     }
-    pmc.serial_clock[0].set((pmc.serial_clock[0].get() & !(0x1f << 6)) | 0xe000_0080);
-    pmc.serial_clock[1].set((pmc.serial_clock[1].get() & !(0x1f << 6)) | 0x80);
-    pmc.mphy_policy
-        .set((pmc.mphy_policy.get() & !0x003f_0c00) | 0x800a_0000);
-    pmc.multipower_gate.modify(
+    pmc.serial_clock()
+        .at(0)
+        .set((pmc.serial_clock().at(0).get() & !(0x1f << 6)) | 0xe000_0080);
+    pmc.serial_clock()
+        .at(1)
+        .set((pmc.serial_clock().at(1).get() & !(0x1f << 6)) | 0x80);
+    pmc.mphy_policy()
+        .set((pmc.mphy_policy().get() & !0x003f_0c00) | 0x800a_0000);
+    pmc.multipower_gate().modify(
         GatingPolicy::HYSTERESIS.val(0x69) + GatingPolicy::MPG::SET + GatingPolicy::ENABLE::SET,
     );
     a.modify(
@@ -351,18 +359,19 @@ pub unsafe fn configure_native(
             + GenPmconB::PME_S5_DISABLE::CLEAR
             + GenPmconB::WOL_OVERRIDE.val(u32::from(policy.wol_override)),
     );
-    pmc.power_config.modify(PowerConfig::OSC_SHUTDOWN::SET);
+    pmc.power_config().modify(PowerConfig::OSC_SHUTDOWN::SET);
     if kind == super::dmi::Kind::H {
         // Own the native cio2.c H-only branch here, exactly once. LP CIO2 is
         // managed separately in auxiliary.rs.
-        pmc.cppm_control.modify(CppmControl::CIO2_DISABLE::SET);
-        if pmc.cppm_control.get() == u32::MAX || !pmc.cppm_control.is_set(CppmControl::CIO2_DISABLE)
+        pmc.cppm_control().modify(CppmControl::CIO2_DISABLE::SET);
+        if pmc.cppm_control().get() == u32::MAX
+            || !pmc.cppm_control().is_set(CppmControl::CIO2_DISABLE)
         {
             return Err(Error::Readback);
         }
     }
     if policy.wowlan {
-        pmc.power_config3.modify(
+        pmc.power_config3().modify(
             PowerConfig3::WLAN_HOST::SET
                 + PowerConfig3::WLAN_DEEP.val(u32::from(policy.wowlan_deep)),
         );
@@ -372,23 +381,23 @@ pub unsafe fn configure_native(
         .modify(PM_CONTROL::SLEEP_TYPE.val(0) + PM_CONTROL::SCI_EN::SET);
     let (s3, s4, s5) = policy.deep_masks();
     if matches!(policy.deep_sleep, DeepSleep::Legacy { .. }) {
-        pmc.deep_s3
+        pmc.deep_s3()
             .modify(DeepS34::AC.val(s3 & 1) + DeepS34::DC.val((s3 >> 1) & 1));
-        pmc.deep_s4
+        pmc.deep_s4()
             .modify(DeepS34::AC.val(s4 & 1) + DeepS34::DC.val((s4 >> 1) & 1));
-        pmc.deep_s5
+        pmc.deep_s5()
             .modify(DeepS5::AC.val((s5 >> 14) & 1) + DeepS5::DC.val((s5 >> 15) & 1));
     } else {
-        pmc.deep_s3.set(s3);
-        pmc.deep_s4.set(s4);
-        pmc.deep_s5.set(s5);
+        pmc.deep_s3().set(s3);
+        pmc.deep_s4().set(s4);
+        pmc.deep_s5().set(s5);
     }
-    pmc.deep_config.modify(
+    pmc.deep_config().modify(
         DeepConfig::LAN_WAKE.val(u32::from(policy.lan_wake))
             + DeepConfig::DISABLE_AC_PULLDOWN.val(u32::from(policy.disable_ac_present_pulldown))
             + DeepConfig::WAKE_PIN.val(u32::from(policy.wake_pin)),
     );
-    pmc.power_reset_status.set(0x31);
+    pmc.power_reset_status().set(0x31);
     b.modify(
         GenPmconB::POWER_FAIL::SET
             + GenPmconB::HOST_RESET::SET
@@ -399,7 +408,8 @@ pub unsafe fn configure_native(
         low.get()
             & !((GenPmconB::RTC_BATTERY_DEAD::SET.value | GenPmconB::POWER_FAIL::SET.value) as u8),
     );
-    for cause in &pmc.global_reset_cause {
+    for i in 0..2 {
+        let cause = pmc.global_reset_cause().at(i);
         cause.set(cause.get());
     }
     b.modify(
@@ -417,10 +427,10 @@ pub unsafe fn configure_native(
                 + GenPmconB::SUSPEND_POWER_FAIL::CLEAR,
         );
     }
-    pmc.power_config3.modify(PowerConfig3::LOCK::SET);
+    pmc.power_config3().modify(PowerConfig3::LOCK::SET);
     reset.modify(ExtendedReset::GLOBAL_RESET_LOCK::SET);
     if !b.matches_all(GenPmconB::ACPI_BASE_LOCK::SET + GenPmconB::STRETCH_LOCK::SET)
-        || !pmc.power_config3.is_set(PowerConfig3::LOCK)
+        || !pmc.power_config3().is_set(PowerConfig3::LOCK)
         || !reset.is_set(ExtendedReset::GLOBAL_RESET_LOCK)
     {
         return Err(Error::Readback);

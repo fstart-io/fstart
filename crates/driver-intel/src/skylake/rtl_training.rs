@@ -96,7 +96,7 @@ impl Engine<'_> {
     fn rtl_measure_phase(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         masks: [u8; 2],
         w: &mut LatencyWorkspace,
         delay: &mut impl DelayNs,
@@ -145,7 +145,7 @@ impl Engine<'_> {
     fn rtl_cliff_search(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         rank: usize,
         start: i16,
@@ -243,7 +243,7 @@ impl Engine<'_> {
     pub fn meminit_round_trip_latency(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         w: &mut LatencyWorkspace,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {

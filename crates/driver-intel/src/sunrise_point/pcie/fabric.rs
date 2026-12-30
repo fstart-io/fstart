@@ -4,6 +4,7 @@
 use super::{registers::*, *};
 use crate::p2sb::{Message, Opcode, Sbi};
 use crate::sunrise_point::gpio::{Gpio, Group};
+use pmc_registers::Interface as _;
 use tock_registers::{
     LocalRegisterCopy, RegisterLongName,
     fields::FieldValue,
@@ -386,7 +387,7 @@ impl<'a> Fabric<'a> {
         &mut self,
         enabled: u32,
         pins: &[u8; 24],
-        pmc: &PmcRegisters,
+        pmc: pmc_registers::Real,
         delay: &mut impl DelayNs,
     ) -> Result<[u8; 24], Error> {
         let count = self.controllers * 4;
@@ -427,10 +428,11 @@ impl<'a> Fabric<'a> {
             // KBL SPF ports are disabled through PCD/PSF and PHY PM above;
             // do not copy native's overlapping (2+rp) PMC write for RP21+.
             if rp < 20 {
-                let disabled = pmc.non_static_disable.read(pmc::NonStaticDisable::PCIE) | (1 << rp);
-                pmc.non_static_disable
+                let disabled =
+                    pmc.non_static_disable().read(pmc::NonStaticDisable::PCIE) | (1 << rp);
+                pmc.non_static_disable()
                     .modify(pmc::NonStaticDisable::PCIE.val(disabled));
-                if pmc.non_static_disable.read(pmc::NonStaticDisable::PCIE) & (1 << rp) == 0 {
+                if pmc.non_static_disable().read(pmc::NonStaticDisable::PCIE) & (1 << rp) == 0 {
                     return Err(Error::Readback);
                 }
             }
@@ -458,7 +460,11 @@ impl<'a> Fabric<'a> {
         }
         Ok(functions)
     }
-    pub fn fix_lanes(&self, pmc: &PmcRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
+    pub fn fix_lanes(
+        &self,
+        pmc: pmc_registers::Real,
+        delay: &mut impl DelayNs,
+    ) -> Result<(), Error> {
         let mut mask = 0u32;
         for ctrl in 0..self.controllers {
             let mut owned = [false; 4];
@@ -492,7 +498,7 @@ impl<'a> Fabric<'a> {
                 // FULL proves FIFO availability, not analog power-gating
                 // completion or a per-lane acknowledgement.
                 wait_pmc(pmc, delay)?;
-                pmc.pcie_message.write(
+                pmc.pcie_message().write(
                     pmc::PcieMessage::LANES.val(lanes) + pmc::PcieMessage::OPCODE.val(command),
                 );
                 wait_pmc(pmc, delay)?;
@@ -501,9 +507,12 @@ impl<'a> Fabric<'a> {
         Ok(())
     }
 }
-fn wait_pmc(pmc: &PmcRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
+fn wait_pmc(pmc: pmc_registers::Real, delay: &mut impl DelayNs) -> Result<(), Error> {
     for sample in 0..=10000 {
-        if !pmc.pcie_message_status.is_set(pmc::PcieMessageStatus::FULL) {
+        if !pmc
+            .pcie_message_status()
+            .is_set(pmc::PcieMessageStatus::FULL)
+        {
             return Ok(());
         }
         if sample != 10000 {
@@ -515,7 +524,7 @@ fn wait_pmc(pmc: &PmcRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
 pub(super) fn restore_defaults(
     config: &Config,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
 ) -> Result<hsio::Silicon, Error> {
     config.validate()?;
     let silicon = hsio::Silicon::read(&EcamDevice::new(0, 0x1f, 0))?;
@@ -537,8 +546,8 @@ pub(super) fn restore_defaults(
     if pcr
         .register::<Fia::Register>(pcr::Port::Fia, 0)?
         .is_set(Fia::LOCK)
-        || pmc.function_disable.is_set(pmc::FunctionDisable::LOCK)
-        || pmc.power_config3.is_set(pmc::PowerConfig3::LOCK)
+        || pmc.function_disable().is_set(pmc::FunctionDisable::LOCK)
+        || pmc.power_config3().is_set(pmc::PowerConfig3::LOCK)
     {
         return Err(Error::Locked);
     }
@@ -561,7 +570,7 @@ pub(super) fn restore_defaults(
                 && (reg.read(Pcd::DISABLE) & (1 << i) != 0
                     || shadow.is_set(Shadow::DISABLE)
                     || rp < 20
-                        && pmc.non_static_disable.read(pmc::NonStaticDisable::PCIE) & (1 << rp)
+                        && pmc.non_static_disable().read(pmc::NonStaticDisable::PCIE) & (1 << rp)
                             != 0)
             {
                 return Err(Error::Locked);

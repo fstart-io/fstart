@@ -15,7 +15,7 @@ use crate::{
         irq,
         lpc::{self, DecodeConfig},
         pcr::{self, Pcr},
-        pmc::{self, AfterPowerLoss, PmcRegisters},
+        pmc::{self, AfterPowerLoss},
         smi, tco,
     },
     xeon_sp::{PCH_IO_APIC_ID, PCH_IO_APIC_PINS},
@@ -25,7 +25,9 @@ use fstart_fsp::Reset;
 use fstart_pci::{
     PCI_COMMAND_BITS, PciEcam, PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice,
 };
+use pmc::pmc_registers::Interface as _;
 use tock_registers::{
+    Write,
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
 };
@@ -212,7 +214,7 @@ impl Lewisburg {
                 device.register::<u16, PCI_COMMAND_BITS::Register>(4),
                 device.register::<u32, AudioPower::Register>(0x54),
                 device.register::<u8, AudioFunction::Register>(0x530),
-                PmcRegisters::at(pmc::PWRM_BASE),
+                pmc::at(pmc::PWRM_BASE),
             )
         };
         command.modify(
@@ -226,7 +228,7 @@ impl Lewisburg {
                 + AudioFunction::DSP_OFF::SET
                 + AudioFunction::LOCK::SET,
         );
-        pmc.non_static_disable
+        pmc.non_static_disable()
             .modify(pmc::NonStaticDisable::ADSP::SET);
         self.pcr
             .register::<Shadow::Register>(pcr::Port::Psf3, AUDIO_SHADOW)?

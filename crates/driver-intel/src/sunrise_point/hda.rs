@@ -5,7 +5,7 @@
 //! NB's scoped real Graphics binding, never another BAR owner.
 use super::{
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
 };
 use crate::{
     skylake::sa_graphics_pm::{self, Graphics},
@@ -16,7 +16,9 @@ use crate::{
 use embedded_hal::delay::DelayNs;
 use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS, PciWindow, PciWindowKind};
+use pmc_registers::Interface as _;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
 };
@@ -169,16 +171,21 @@ fn require(device: &EcamDevice) -> Result<(), Error> {
 /// # Safety
 /// Own actual mapped PCH-H PCI/PCR/PWRM in the authenticated cold successor,
 /// before ST/NST function-disable lockdown, with no other device/SMI owner.
-pub(crate) unsafe fn prepare(pcr: &Pcr, pmc: &PmcRegisters, policy: Policy) -> Result<(), Error> {
+pub(crate) unsafe fn prepare(
+    pcr: &Pcr,
+    pmc: pmc_registers::Real,
+    policy: Policy,
+) -> Result<(), Error> {
     let device = EcamDevice::new(0, 0x1f, 3);
     let function = pcr.register::<Function::Register>(Port::Dsp, 0x530)?;
-    if function.is_set(Function::BCLD) || pmc.function_disable.is_set(pmc::FunctionDisable::LOCK) {
+    if function.is_set(Function::BCLD) || pmc.function_disable().is_set(pmc::FunctionDisable::LOCK)
+    {
         return Err(Error::Locked);
     }
     if policy.enabled() {
         require(&device)?;
         if function.is_set(Function::HDASD)
-            || pmc.non_static_disable.is_set(pmc::NonStaticDisable::ADSP)
+            || pmc.non_static_disable().is_set(pmc::NonStaticDisable::ADSP)
         {
             return Err(Error::Locked);
         }
@@ -189,7 +196,7 @@ pub(crate) unsafe fn prepare(pcr: &Pcr, pmc: &PmcRegisters, policy: Policy) -> R
         unsafe { device.register::<u16, PowerState::Register>(0x54) }
             .modify(PowerState::STATE.val(3) + PowerState::PME_STATUS::CLEAR);
     }
-    pmc.non_static_disable
+    pmc.non_static_disable()
         .modify(pmc::NonStaticDisable::ADSP::SET);
     function.modify(Function::CGD::CLEAR);
     function.modify(
@@ -197,7 +204,7 @@ pub(crate) unsafe fn prepare(pcr: &Pcr, pmc: &PmcRegisters, policy: Policy) -> R
     );
     let shadow = pcr.register::<Shadow::Register>(Port::Psf3, 0x191c)?;
     shadow.modify(Shadow::DISABLE::SET);
-    if !pmc.non_static_disable.is_set(pmc::NonStaticDisable::ADSP)
+    if !pmc.non_static_disable().is_set(pmc::NonStaticDisable::ADSP)
         || !function.matches_all(
             Function::CGD::CLEAR
                 + Function::PGD::CLEAR

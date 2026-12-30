@@ -7,10 +7,12 @@ use super::{
     gpio::{self, Gpio, Pad},
     hsio,
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
 };
 use fstart_pci::{EcamDevice, PciAddress, PciEcam};
+use pmc_registers::Interface as _;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable},
     register_bitfields,
 };
@@ -160,15 +162,15 @@ register_bitfields![u32,
 pub(crate) unsafe fn prepare(
     policy: Policy,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
 ) -> Result<Outcome, Error> {
     let kind = hsio::Silicon::read(&EcamDevice::new(0, 0x1f, 0))?.kind();
-    if pmc.subsystem_fuse.get() == u32::MAX || pmc.function_disable.get() == u32::MAX {
+    if pmc.subsystem_fuse().get() == u32::MAX || pmc.function_disable().get() == u32::MAX {
         return Err(Error::Device);
     }
-    let fused = pmc.subsystem_fuse.is_set(pmc::SubsystemFuse::ISH);
-    let disabled = pmc.function_disable.is_set(pmc::FunctionDisable::ISH);
-    let locked = pmc.function_disable.is_set(pmc::FunctionDisable::LOCK);
+    let fused = pmc.subsystem_fuse().is_set(pmc::SubsystemFuse::ISH);
+    let disabled = pmc.function_disable().is_set(pmc::FunctionDisable::ISH);
+    let locked = pmc.function_disable().is_set(pmc::FunctionDisable::LOCK);
     let shadow = pcr.register::<Shadow::Register>(Port::Psf3, 0x81c)?;
     if shadow.get() == u32::MAX {
         return Err(Error::Device);
@@ -189,9 +191,9 @@ pub(crate) unsafe fn prepare(
         if locked {
             return Err(Error::Locked);
         }
-        pmc.function_disable
+        pmc.function_disable()
             .modify(pmc::FunctionDisable::ISH::CLEAR);
-        if pmc.function_disable.is_set(pmc::FunctionDisable::ISH) {
+        if pmc.function_disable().is_set(pmc::FunctionDisable::ISH) {
             return Err(Error::Readback);
         }
         return Err(Error::GlobalResetRequired);
@@ -202,7 +204,8 @@ pub(crate) unsafe fn prepare(
         // need not latch a redundant disable request.
         shadow.modify(Shadow::DISABLE::SET);
         if !fused && !locked && !disabled {
-            pmc.function_disable.modify(pmc::FunctionDisable::ISH::SET);
+            pmc.function_disable()
+                .modify(pmc::FunctionDisable::ISH::SET);
         }
         // Never pass a still-visible disabled function to the PCI allocator.
         // finish() checks that it also stayed absent during enumeration.

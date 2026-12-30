@@ -90,14 +90,14 @@ impl Engine<'_> {
     fn services_preflight(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
     ) -> Result<[u8; 2], Error> {
         self.services_preflight_encoding(s, ctx, GlobalMr6Encoding::ChannelRange)
     }
     fn services_preflight_encoding(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         global_encoding: GlobalMr6Encoding,
     ) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
@@ -134,7 +134,7 @@ impl Engine<'_> {
     pub fn meminit_retrain_margin_check(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         mode: TrainingMode,
         w: &mut PostServicesWorkspace,
@@ -169,7 +169,7 @@ impl Engine<'_> {
     fn measure_post_margins(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         ranks: [u8; 2],
         all_types: bool,
         w: &mut PostServicesWorkspace,
@@ -301,7 +301,7 @@ impl Engine<'_> {
     pub fn bounded_read_margin(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         w: &mut PostServicesWorkspace,
         delay: &mut impl DelayNs,
@@ -322,7 +322,7 @@ impl Engine<'_> {
     pub fn rank_margin_tool(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         w: &mut PostServicesWorkspace,
         delay: &mut impl DelayNs,
@@ -413,7 +413,7 @@ impl Engine<'_> {
     pub fn meminit_post_services(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         policy: PostServicesPolicy,
         w: &mut PostServicesWorkspace,
@@ -438,7 +438,7 @@ impl Engine<'_> {
     pub fn meminit_fill_mr_scratch(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
     ) -> Result<(), Error> {
         // Native final TX-range reconciliation preserves saved global MR6 as
         // a SOURCE coordinate, not the newly encoded live hardware image.

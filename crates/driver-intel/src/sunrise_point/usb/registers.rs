@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::southbridge::xhci::PORTSC;
-use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 register_bitfields![u32,
     pub(super) Global [
         VBUS OFFSET(22) NUMBITS(1) [],
@@ -78,57 +78,99 @@ register_bitfields![u8,
     ],
     pub(super) PowerByte [ STATE OFFSET(0) NUMBITS(2) [] ]
 ];
-register_structs! {
-    pub(super) PortRegisters { (0 => pub status:RW<u32,PORTSC::Register>), (4 => _reserved), (0x10 => @END), },
-    pub(super) Registers {
-        (0 => pub caplength:RO<u8>), (1 => _reserved0),
-        (4 => pub hcs1:RW<u32,Hcs1::Register>), (8 => _reserved1),
-        (0xc => pub hcs3:RW<u32>), (0x10 => pub hcc:RO<u32,Hcc::Register>), (0x14 => _reserved2),
-        (0x80 => pub command:RW<u32,Command::Register>), (0x84 => pub status:RO<u32,Status::Register>), (0x88 => _reserved3),
-        (0x480 => pub ports:[PortRegisters;26]), (0x620 => _reserved4),
-        (0x8008 => pub usb2_protocol:RW<u32>), (0x800c => _reserved5),
-        (0x8028 => pub usb3_protocol:RO<u32,SsPorts::Register>), (0x802c => _reserved6),
-        (0x8094 => pub scheduler:RW<u32>), (0x8098 => _reserved7),
-        (0x809c => pub idma:RW<u32>), (0x80a0 => _reserved8),
-        (0x80a4 => pub pmctrl:RW<u32>), (0x80a8 => pub pgcbctrl:RW<u32>), (0x80ac => _reserved9),
-        (0x80b0 => pub misc:RW<u32>), (0x80b4 => pub misc2:RW<u32>), (0x80b8 => pub ss_enable:RW<u32,SsEnable::Register>), (0x80bc => _reserved10),
-        (0x80c0 => pub aux_ctrl:RW<u32>), (0x80c4 => _reserved10b),
-        (0x80c8 => pub bw_hs:RW<u32>), (0x80cc => _reserved11),
-        (0x80e0 => pub aux1:RW<u32>), (0x80e4 => _reserved12),
-        (0x80ec => pub port_link:RW<u32>), (0x80f0 => pub link1:RW<u32>), (0x80f4 => _reserved13),
-        (0x80fc => pub link4:RW<u32>), (0x8100 => _reserved14),
-        (0x8110 => pub trm2:RW<u32>), (0x8114 => _reserved15),
-        (0x8128 => pub bw_max:RW<u32>), (0x812c => _reserved16),
-        (0x8140 => pub if_power0:RW<u32>), (0x8144 => pub if_power1:RW<u32>), (0x8148 => _reserved17),
-        (0x8154 => pub aux2:RW<u32>), (0x8158 => _reserved18),
-        (0x8164 => pub usb2_phy:RW<u32>), (0x8168 => _reserved19),
-        (0x816c => pub aux_clock:RW<u32>), (0x8170 => _reserved20),
-        (0x8174 => pub latency_control:RW<u32>), (0x8178 => _reserved21),
-        (0x817c => pub latency_high:RW<u32>), (0x8180 => pub latency_medium:RW<u32>), (0x8184 => pub latency_low:RW<u32>), (0x8188 => _reserved22),
-        (0x818c => pub command1:RW<u32>), (0x8190 => _reserved23),
-        (0x8194 => pub command3:RW<u32>), (0x8198 => _reserved24),
-        (0x819c => pub throttle:RW<u32>), (0x81a0 => _reserved25),
-        (0x81b4 => pub throttle2:RW<u32>), (0x81b8 => _reserved26),
-        (0x81bc => pub d0i2:RW<u32>), (0x81c0 => _reserved27),
-        (0x81c4 => pub usb2pm:RW<u32>), (0x81c8 => _reserved28),
-        (0x8420 => pub strap2:RO<u32>), (0x8424 => _reserved28b),
-        (0x84f8 => pub usb2_pdo:RW<u32,Pdo::Register>), (0x84fc => pub usb3_pdo:RW<u32,Pdo::Register>), (0x8500 => _reserved29),
-        (0x8760 => pub debug:RW<u32>), (0x8764 => _reserved30),
-        (0x880c => pub ssic_p1_cfg2:RW<u32>), (0x8810 => _reserved31),
-        (0x883c => pub ssic_p2_cfg2:RW<u32>), (0x8840 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    pub(super) port_registers {
+        0x00 => status: PORTSC::Register { Read, Write },
+        0x04 => _: 0x0c,
+    },
+    pub(super) xhci_registers {
+        0x00 => caplength: u8 { Read },
+        0x01 => _,
+        0x04 => hcs1: Hcs1::Register { Read, Write },
+        0x08 => _,
+        0x0c => hcs3: u32 { Read, Write },
+        0x10 => hcc: Hcc::Register { Read },
+        0x14 => _,
+        0x80 => command: Command::Register { Read, Write },
+        0x84 => status: Status::Register { Read },
+        0x88 => _,
+        0x480 => ports: [port_registers; 26],
+        0x620 => _,
+        0x8008 => usb2_protocol: u32 { Read, Write },
+        0x800c => _,
+        0x8028 => usb3_protocol: SsPorts::Register { Read },
+        0x802c => _,
+        0x8094 => scheduler: u32 { Read, Write },
+        0x8098 => _,
+        0x809c => idma: u32 { Read, Write },
+        0x80a0 => _,
+        0x80a4 => pmctrl: u32 { Read, Write },
+        0x80a8 => pgcbctrl: u32 { Read, Write },
+        0x80ac => _,
+        0x80b0 => misc: u32 { Read, Write },
+        0x80b4 => misc2: u32 { Read, Write },
+        0x80b8 => ss_enable: SsEnable::Register { Read, Write },
+        0x80bc => _,
+        0x80c0 => aux_ctrl: u32 { Read, Write },
+        0x80c4 => _,
+        0x80c8 => bw_hs: u32 { Read, Write },
+        0x80cc => _,
+        0x80e0 => aux1: u32 { Read, Write },
+        0x80e4 => _,
+        0x80ec => port_link: u32 { Read, Write },
+        0x80f0 => link1: u32 { Read, Write },
+        0x80f4 => _,
+        0x80fc => link4: u32 { Read, Write },
+        0x8100 => _,
+        0x8110 => trm2: u32 { Read, Write },
+        0x8114 => _,
+        0x8128 => bw_max: u32 { Read, Write },
+        0x812c => _,
+        0x8140 => if_power0: u32 { Read, Write },
+        0x8144 => if_power1: u32 { Read, Write },
+        0x8148 => _,
+        0x8154 => aux2: u32 { Read, Write },
+        0x8158 => _,
+        0x8164 => usb2_phy: u32 { Read, Write },
+        0x8168 => _,
+        0x816c => aux_clock: u32 { Read, Write },
+        0x8170 => _,
+        0x8174 => latency_control: u32 { Read, Write },
+        0x8178 => _,
+        0x817c => latency_high: u32 { Read, Write },
+        0x8180 => latency_medium: u32 { Read, Write },
+        0x8184 => latency_low: u32 { Read, Write },
+        0x8188 => _,
+        0x818c => command1: u32 { Read, Write },
+        0x8190 => _,
+        0x8194 => command3: u32 { Read, Write },
+        0x8198 => _,
+        0x819c => throttle: u32 { Read, Write },
+        0x81a0 => _,
+        0x81b4 => throttle2: u32 { Read, Write },
+        0x81b8 => _,
+        0x81bc => d0i2: u32 { Read, Write },
+        0x81c0 => _,
+        0x81c4 => usb2pm: u32 { Read, Write },
+        0x81c8 => _,
+        0x8420 => strap2: u32 { Read },
+        0x8424 => _,
+        0x84f8 => usb2_pdo: Pdo::Register { Read, Write },
+        0x84fc => usb3_pdo: Pdo::Register { Read, Write },
+        0x8500 => _,
+        0x8760 => debug: u32 { Read, Write },
+        0x8764 => _,
+        0x880c => ssic_p1_cfg2: u32 { Read, Write },
+        0x8810 => _,
+        0x883c => ssic_p2_cfg2: u32 { Read, Write },
     }
 }
-impl Registers {
-    pub(super) fn ss_port(
-        &self,
-        kind: crate::sunrise_point::dmi::Kind,
-        port: usize,
-    ) -> &PortRegisters {
-        let base = if kind == crate::sunrise_point::dmi::Kind::H {
-            16
-        } else {
-            12
-        };
-        &self.ports[base + port]
-    }
+pub(super) fn ss_port_index(kind: crate::sunrise_point::dmi::Kind, port: usize) -> usize {
+    let base = if kind == crate::sunrise_point::dmi::Kind::H {
+        16
+    } else {
+        12
+    };
+    base + port
 }

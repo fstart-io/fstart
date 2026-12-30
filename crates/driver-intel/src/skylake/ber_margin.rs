@@ -257,7 +257,7 @@ pub struct BerBaseline {
 }
 
 impl Engine<'_> {
-    pub fn ber_baseline(&self, ctx: &CommandContext<'_>) -> Result<BerBaseline, Error> {
+    pub fn ber_baseline(&self, ctx: &CommandContext) -> Result<BerBaseline, Error> {
         let ranks = cold_ranks(self, ctx.mode)?;
         if !(8..=9).contains(&ctx.policy.sdram_lanes) {
             return Err(Error::InvalidPolicy);
@@ -376,7 +376,7 @@ impl Engine<'_> {
         sign: usize,
         max_margin: u8,
         pda: bool,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
     ) -> Result<u8, Error> {
         self.channel(ch)?;
         if byte >= base.lanes || sign > 1 {
@@ -477,7 +477,7 @@ impl Engine<'_> {
         &self,
         state: &CalibrationState,
         base: &BerBaseline,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         param: MarginParameter,
         value: i16,
         channel: usize,
@@ -794,7 +794,7 @@ impl Engine<'_> {
     fn ber_limit(
         &self,
         state: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         base: &BerBaseline,
         cfg: &BerSweep,
         ch: usize,
@@ -849,7 +849,7 @@ impl Engine<'_> {
     fn ber_apply_point(
         &self,
         state: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         base: &BerBaseline,
         cfg: &BerSweep,
         points: &[[u8; 9]; 2],
@@ -924,7 +924,7 @@ impl Engine<'_> {
     pub fn restore_ber_margin(
         &self,
         state: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         base: &BerBaseline,
         cfg: &BerSweep,
         delay: &mut impl DelayNs,
@@ -1050,7 +1050,7 @@ impl Engine<'_> {
     pub fn get_ber_margin_byte(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         cfg: BerSweep,
         stats: &mut BerStats,
         delay: &mut impl DelayNs,
@@ -1062,7 +1062,7 @@ impl Engine<'_> {
     pub fn get_ber_margin_ch(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         cfg: BerSweep,
         stats: &mut BerStats,
         delay: &mut impl DelayNs,
@@ -1077,7 +1077,7 @@ impl Engine<'_> {
     pub(crate) fn get_ber_margin_byte_physical(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         cfg: BerSweep,
         stats: &mut BerStats,
         delay: &mut impl DelayNs,
@@ -1087,7 +1087,7 @@ impl Engine<'_> {
     fn ber_sweep(
         &self,
         state: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         cfg: BerSweep,
         channel_walk: bool,
         physical_download: bool,

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Exclusive temporary endpoint BAR ownership, shared by native SATA/xDCI.
 //! No sizing probe, resource allocator, ECAM transport or hardware rollback.
+use fstart_core::mmio::MmioBus;
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS};
+use tock_registers::{BorrowedBus, Span};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Invalid,
@@ -15,17 +17,17 @@ struct Saved {
     high: Option<u32>,
     command: u16,
 }
-pub(crate) struct TemporaryBar<T> {
+pub(crate) struct TemporaryBar<S: Span<Address = MmioBus>> {
     saved: Option<Saved>,
     base: usize,
-    _view: core::marker::PhantomData<(T, *mut ())>,
+    _view: core::marker::PhantomData<(S, *mut ())>,
 }
-impl<T> TemporaryBar<T> {
+impl<S: Span<Address = MmioBus>> TemporaryBar<S> {
     /// # Safety
     /// Exclusive ownership of the actual quiescent type-0 endpoint and this
     /// whole real BAR. `size` is its known decode aperture, NOT a fabricated
     /// sizing result. The complete reserved non-DRAM window is mapped UC and
-    /// valid for T's MMIO register layout throughout this lease. No AP, SMI,
+    /// valid for S's MMIO register layout throughout this lease. No AP, SMI,
     /// DMA or other agent may use/reassign the BAR/command/window. Temporary
     /// decode is not permission to start DMA or leave an active engine behind.
     pub(crate) unsafe fn bind(
@@ -40,8 +42,7 @@ impl<T> TemporaryBar<T> {
             || base == 0
             || !size.is_power_of_two()
             || base & (size - 1) != 0
-            || size < size_of::<T>()
-            || !base.is_multiple_of(align_of::<T>())
+            || size < S::SIZE
             || base.checked_add(size).is_none()
         {
             return Err(Error::Invalid);
@@ -83,10 +84,10 @@ impl<T> TemporaryBar<T> {
         }
         Ok(result)
     }
-    pub(crate) fn registers(&self) -> &T {
+    pub(crate) fn registers(&self) -> S::Borrowed<'_> {
         // SAFETY: bind's actual mapped, complete typed layout; this borrow
         // cannot outlive/close the owning resource lease.
-        unsafe { &*(self.base as *const T) }
+        unsafe { S::Borrowed::with_addr(BorrowedBus::new(MmioBus::from_addr(self.base))) }
     }
     fn restore(saved: Saved) -> Result<(), Error> {
         saved.device.write16(4, saved.command & !7);
@@ -109,7 +110,7 @@ impl<T> TemporaryBar<T> {
         Self::restore(self.saved.take().ok_or(Error::Owned)?)
     }
 }
-impl<T> Drop for TemporaryBar<T> {
+impl<S: Span<Address = MmioBus>> Drop for TemporaryBar<S> {
     fn drop(&mut self) {
         if let Some(saved) = self.saved.take() {
             let _ = Self::restore(saved);

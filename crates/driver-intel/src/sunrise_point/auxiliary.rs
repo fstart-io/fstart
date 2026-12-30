@@ -8,12 +8,14 @@
 use super::{
     dmi, hsio, ish,
     pcr::{self, Pcr, Port},
-    pmc::{self, PmcRegisters},
+    pmc::{self, pmc_registers},
     serialio,
 };
 use fstart_pci::{EcamDevice, PciEcam, PciExcludedFunctions, PciFixedBar};
+use pmc_registers::Interface as _;
 use tock_registers::{
-    interfaces::{ReadWriteable, Readable, Writeable},
+    Read, Write,
+    interfaces::{ReadWriteable, Writeable},
     register_bitfields,
 };
 #[derive(Debug, Clone, Copy)]
@@ -134,7 +136,7 @@ impl Prepared {
 }
 /// Disable LP-only Storage and Communications Subsystem (SDIO/eMMC/SDCard)
 /// per coreboot `skylake/scs.c`.
-fn disable_scs_lp(lpc_rev: u8, pcr: &Pcr, pmc: &PmcRegisters) -> Result<(), Error> {
+fn disable_scs_lp(lpc_rev: u8, pcr: &Pcr, pmc: pmc_registers::Real) -> Result<(), Error> {
     const SCS_CLOCK_GATING: u32 = 0x800d_e7e7;
     const SCS_HIGH_SPEED_TRUNK_REQ: u32 = 1 << 3;
     pcr.register::<ScsPmCtl::Register>(Port::Scs, 0x1d0)?
@@ -176,15 +178,16 @@ fn disable_scs_lp(lpc_rev: u8, pcr: &Pcr, pmc: &PmcRegisters) -> Result<(), Erro
     // so it does not remain visible to config-space scans without an INTx route.
     pcr.register::<Shadow::Register>(Port::Psf2, 0x200 + 0x1c)?
         .modify(Shadow::DISABLE::SET);
-    pmc.cppm_control.modify(pmc::CppmControl::SCS_DISABLE::SET);
-    pmc.non_static_disable
+    pmc.cppm_control()
+        .modify(pmc::CppmControl::SCS_DISABLE::SET);
+    pmc.non_static_disable()
         .modify(pmc::NonStaticDisable::SCC::SET);
     Ok(())
 }
 /// Disable LP-only CIO2 camera controller (0:14:3) per coreboot `skylake/cio2.c`.
-fn disable_cio2_lp(pcr: &Pcr, pmc: &PmcRegisters) -> Result<(), Error> {
+fn disable_cio2_lp(pcr: &Pcr, pmc: pmc_registers::Real) -> Result<(), Error> {
     let shadow = pcr.register::<Shadow::Register>(Port::Psf1, 0x31c)?;
-    let fused = pmc.subsystem_fuse.is_set(pmc::SubsystemFuse::CAM);
+    let fused = pmc.subsystem_fuse().is_set(pmc::SubsystemFuse::CAM);
     if !fused {
         let dev = EcamDevice::new(0, 0x14, 3);
         if dev.is_present() {
@@ -193,10 +196,11 @@ fn disable_cio2_lp(pcr: &Pcr, pmc: &PmcRegisters) -> Result<(), Error> {
     }
     shadow.modify(Shadow::DISABLE::SET);
     if !fused
-        && !pmc.function_disable.is_set(pmc::FunctionDisable::LOCK)
-        && !pmc.function_disable.is_set(pmc::FunctionDisable::CAM)
+        && !pmc.function_disable().is_set(pmc::FunctionDisable::LOCK)
+        && !pmc.function_disable().is_set(pmc::FunctionDisable::CAM)
     {
-        pmc.function_disable.modify(pmc::FunctionDisable::CAM::SET);
+        pmc.function_disable()
+            .modify(pmc::FunctionDisable::CAM::SET);
     }
     pcr.register::<CamChcFncfg::Register>(Port::CamChc, 0x0c)?
         .modify(CamChcFncfg::BCLD::SET);
@@ -212,7 +216,7 @@ fn disable_cio2_lp(pcr: &Pcr, pmc: &PmcRegisters) -> Result<(), Error> {
 pub(crate) unsafe fn prepare(
     config: &Config,
     pcr: &Pcr,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
 ) -> Result<Prepared, Error> {
     let lpc = EcamDevice::new(0, 0x1f, 0);
     let kind = hsio::Silicon::read(&lpc)?.kind();

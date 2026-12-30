@@ -154,7 +154,7 @@ impl Engine<'_> {
     fn begin_write_centering(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         w: &mut WriteCenteringWorkspace,
     ) -> Result<[u8; 2], Error> {
@@ -165,7 +165,7 @@ impl Engine<'_> {
     pub(crate) fn validate_write_centering(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
     ) -> Result<[u8; 2], Error> {
         self.validate_write_centering_encoding(s, ctx, mask, GlobalMr6Encoding::ChannelRange)
@@ -173,7 +173,7 @@ impl Engine<'_> {
     pub(crate) fn validate_write_centering_encoding(
         &self,
         s: &CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         global_encoding: GlobalMr6Encoding,
     ) -> Result<[u8; 2], Error> {
@@ -403,7 +403,7 @@ impl Engine<'_> {
     fn write_centering_measure(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank: usize,
         parameter: MarginParameter,
@@ -431,7 +431,7 @@ impl Engine<'_> {
     fn write_centering_height(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank: usize,
         w: &mut ReadCenteringWorkspace,
@@ -506,7 +506,7 @@ impl Engine<'_> {
     fn final_write_measurement(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         rank: usize,
         parameter: MarginParameter,
@@ -542,7 +542,7 @@ impl Engine<'_> {
     fn write_timing_2d_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         input: u8,
         cfg: WriteTiming2d,
         w: &mut ReadCenteringWorkspace,
@@ -683,7 +683,7 @@ impl Engine<'_> {
     pub fn dt_centering_2d_wrt(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         cfg: WriteTiming2d,
         w: &mut WriteCenteringWorkspace,
@@ -706,7 +706,7 @@ impl Engine<'_> {
     pub fn meminit_write_timing_centering_2d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         w: &mut WriteCenteringWorkspace,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
@@ -748,7 +748,7 @@ impl Engine<'_> {
     fn write_voltage_2d_body(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         input: u8,
         clock: Clock,
         w: &mut ReadCenteringWorkspace,
@@ -840,7 +840,7 @@ impl Engine<'_> {
     pub fn meminit_write_voltage_centering_2d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         w: &mut WriteCenteringWorkspace,
         delay: &mut impl DelayNs,
@@ -858,7 +858,7 @@ impl Engine<'_> {
     pub(crate) fn write_voltage_centering_2d_channels(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         mask: u8,
         w: &mut WriteCenteringWorkspace,
@@ -879,7 +879,7 @@ impl Engine<'_> {
     pub fn dt_perbit_deskew_wrt(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         clock: Clock,
         mode: TrainingMode,
         w: &mut WriteCenteringWorkspace,
@@ -993,7 +993,7 @@ impl Engine<'_> {
     pub fn meminit_data_time_centering_2d(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         mask: u8,
         parameter: MarginParameter,
         cfg: ReadTiming2d,

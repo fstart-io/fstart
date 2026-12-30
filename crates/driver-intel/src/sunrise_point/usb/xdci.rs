@@ -2,18 +2,22 @@
 //! Native skylake/xdci.c host-only shutdown, before canonical PCI probing.
 use super::{
     DeviceMode, Error, Prepared,
-    registers::{Command, Registers, Status},
+    registers::{Command, Status, xhci_registers, xhci_registers::Interface as _},
 };
 use crate::{
     generic::temporary_bar::{self, TemporaryBar},
-    sunrise_point::pcr::{Pcr, Port},
+    sunrise_point::{
+        pcr::{Pcr, Port},
+        pmc::{pmc_registers, pmc_registers::Interface as _},
+    },
 };
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
+use fstart_core::mmio::MmioBus;
 use fstart_pci::EcamDevice;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable},
-    register_bitfields, register_structs,
+    register_bitfields, register_map,
 };
 /// This reserved UC aperture is borrowed sequentially, never concurrently
 /// with the SATA temporary subwindow FC900000..FC902000.
@@ -42,19 +46,29 @@ register_bitfields![u16,
         PME_STATUS OFFSET(15) NUMBITS(1) []
     ]
 ];
-register_structs! {
-    DeviceRegisters {
-        (0 => _reserved0), (0xc110 => control:RW<u32,Hibernation::Register>), (0xc114 => _reserved1),
-        (0xc200 => usb2:RW<u32,Suspend::Register>), (0xc204 => _reserved2),
-        (0xc2c0 => usb3:RW<u32,Pipe::Register>), (0xc2c4 => _reserved3),
-        (0x10f810 => status:RO<u16,D3Status::Register>), (0x10f812 => _reserved4),
-        (0x10f818 => request:RW<u16,D3Request::Register>), (0x10f81a => _reserved5), (0x10f81c => @END),
+register_map! {
+    #![bus(MmioBus)]
+    device_registers {
+        0x00 => _,
+        0xc110 => control: Hibernation::Register { Read, Write },
+        0xc114 => _,
+        0xc200 => usb2: Suspend::Register { Read, Write },
+        0xc204 => _,
+        0xc2c0 => usb3: Pipe::Register { Read, Write },
+        0xc2c4 => _,
+        0x10f810 => status: D3Status::Register { Read },
+        0x10f812 => _,
+        0x10f818 => request: D3Request::Register { Read, Write },
+        0x10f81a => _: 0x2,
     },
-    RoleRegisters {
-        (0 => _reserved0), (0x80d8 => control:RW<u32,Role::Register>),
-        (0x80dc => status:RO<u32,Host::Register>), (0x80e0 => @END),
-    }
+    role_registers {
+        0x00 => _,
+        0x80d8 => control: Role::Register { Read, Write },
+        0x80dc => status: Host::Register { Read },
+    },
 }
+use device_registers::Interface as _;
+use role_registers::Interface as _;
 impl From<temporary_bar::Error> for Error {
     fn from(error: temporary_bar::Error) -> Self {
         match error {
@@ -64,23 +78,24 @@ impl From<temporary_bar::Error> for Error {
     }
 }
 fn force_host(device: EcamDevice, delay: &mut impl DelayNs) -> Result<(), Error> {
-    let lease = unsafe { TemporaryBar::<Registers>::bind(device, 0x10, TEMP_BASE, 0x10000) }?;
+    let lease =
+        unsafe { TemporaryBar::<xhci_registers::Real>::bind(device, 0x10, TEMP_BASE, 0x10000) }?;
     let result = (|| {
         let controller = lease.registers();
-        if controller.caplength.get() != 0x80
-            || controller.command.is_set(Command::RUN)
-            || controller.command.is_set(Command::RESET)
-            || !controller.status.is_set(Status::HALTED)
-            || controller.status.is_set(Status::NOT_READY)
+        if controller.caplength().get() != 0x80
+            || controller.command().is_set(Command::RUN)
+            || controller.command().is_set(Command::RESET)
+            || !controller.status().is_set(Status::HALTED)
+            || controller.status().is_set(Status::NOT_READY)
         {
             return Err(Error::ActiveHost);
         }
         // Both blocks inhabit the same known 64-KiB lease. Keep this borrow
         // scoped until explicit resource cleanup; it cannot escape this call.
-        let role = unsafe { &*(TEMP_BASE as *const RoleRegisters) };
-        role.control.modify(Role::SOFTWARE::SET + Role::ID::CLEAR);
+        let role = unsafe { role_registers::Real::new(MmioBus::from_addr(TEMP_BASE)) };
+        role.control().modify(Role::SOFTWARE::SET + Role::ID::CLEAR);
         for sample in 0..=1000 {
-            if role.status.is_set(Host::ACTIVE) {
+            if role.status().is_set(Host::ACTIVE) {
                 return Ok(());
             }
             if sample != 1000 {
@@ -98,7 +113,7 @@ fn force_host(device: EcamDevice, delay: &mut impl DelayNs) -> Result<(), Error>
 /// deliberately supports host-only policy, never pretends to enable xDCI.
 pub(crate) unsafe fn prepare(
     pcr: &Pcr,
-    pmc: &crate::sunrise_point::pmc::PmcRegisters,
+    pmc: pmc_registers::Real,
     delay: &mut impl DelayNs,
 ) -> Result<Prepared, Error> {
     let lpc = EcamDevice::new(0, 0x1f, 0);
@@ -130,15 +145,15 @@ pub(crate) unsafe fn prepare(
         .modify(Clock::TRUNK::SET);
     force_host(host, delay)?;
     let lease =
-        unsafe { TemporaryBar::<DeviceRegisters>::bind(device, 0x10, TEMP_BASE, 0x200000) }?;
+        unsafe { TemporaryBar::<device_registers::Real>::bind(device, 0x10, TEMP_BASE, 0x200000) }?;
     let result = (|| {
         let registers = lease.registers();
-        registers.control.modify(Hibernation::ENABLE::SET);
-        registers.usb2.modify(Suspend::ENABLE::SET);
-        registers.usb3.modify(Pipe::UX_IN_PX::SET);
-        registers.request.modify(D3Request::VALUE.val(3));
+        registers.control().modify(Hibernation::ENABLE::SET);
+        registers.usb2().modify(Suspend::ENABLE::SET);
+        registers.usb3().modify(Pipe::UX_IN_PX::SET);
+        registers.request().modify(D3Request::VALUE.val(3));
         for sample in 0..=10000 {
-            if registers.status.read(D3Status::VALUE) == 15 {
+            if registers.status().read(D3Status::VALUE) == 15 {
                 return Ok(());
             }
             if sample != 10000 {
@@ -169,10 +184,10 @@ pub(crate) unsafe fn prepare(
     }
     // PMC NST_PG_FDIS1[24] is LP B0+ ONLY, never PCH-H.
     if kind == crate::sunrise_point::dmi::Kind::Lp && lpc.read8(8) >= 0x10 {
-        pmc.non_static_disable
+        pmc.non_static_disable()
             .modify(crate::sunrise_point::pmc::NonStaticDisable::XDCI::SET);
         if !pmc
-            .non_static_disable
+            .non_static_disable()
             .is_set(crate::sunrise_point::pmc::NonStaticDisable::XDCI)
         {
             return Err(Error::Readback);

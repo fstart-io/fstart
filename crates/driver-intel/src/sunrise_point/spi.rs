@@ -6,11 +6,12 @@ use super::{
     pcr::{self, Pcr, Port},
     pmc::MemoryBootMode,
 };
-use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW, MmioRegister};
+use fstart_core::mmio::{MmioBus, MmioRegister, RegisterArrayExt as _};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS};
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    register_bitfields, register_map,
 };
 
 mod media;
@@ -90,29 +91,30 @@ register_bitfields![u16,
         S7 OFFSET(14) NUMBITS(2) []
     ]
 ];
-register_structs! {
-    Registers {
-        (0x00 => primary_region: RO<u32, FlashRegion::Register>),
-        (0x04 => sequencing: RW<u32, HardwareSequence::Register>),
-        (0x08 => _reserved1),
-        (0x0c => discrete_lock: RW<u32, DiscreteLock::Register>),
-        (0x10 => _reserved2),
+register_map! {
+    #![bus(MmioBus)]
+    spi_registers {
+        0x00 => primary_region: FlashRegion::Register { Read },
+        0x04 => sequencing: HardwareSequence::Register { Read, Write },
+        0x08 => _,
+        0x0c => discrete_lock: DiscreteLock::Register { Read, Write },
+        0x10 => _,
         // Intel 332691-002 sections 7.2.22..27: the six documented FREGs.
-        (0x54 => regions: [RO<u32, FlashRegion::Register>; 6]),
-        (0x6c => _reserved_regions),
-        (0xa4 => prefix: RW<u16, Prefix::Register>),
-        (0xa6 => opcode_type: RW<u16, OpcodeType::Register>),
-        (0xa8 => menu_low: RW<u32, OpcodeMenu::Register>),
-        (0xac => menu_high: RW<u32, OpcodeMenu::Register>),
-        (0xb0 => _reserved3),
-        (0xb4 => descriptor_control: RW<u32, media::DescriptorSelect::Register>),
-        (0xb8 => descriptor_data: RO<u32>),
-        (0xbc => _reserved_observer),
-        (0xc4 => vendor_capability: RW<u32, VendorCapability::Register>),
-        (0xc8 => _reserved4),
-        (0x1000 => @END),
+        0x54 => regions: [FlashRegion::Register; 6] { Read },
+        0x6c => _,
+        0xa4 => prefix: Prefix::Register { Read, Write },
+        0xa6 => opcode_type: OpcodeType::Register { Read, Write },
+        0xa8 => menu_low: OpcodeMenu::Register { Read, Write },
+        0xac => menu_high: OpcodeMenu::Register { Read, Write },
+        0xb0 => _,
+        0xb4 => descriptor_control: media::DescriptorSelect::Register { Read, Write },
+        0xb8 => descriptor_data: u32 { Read },
+        0xbc => _,
+        0xc4 => vendor_capability: VendorCapability::Register { Read, Write },
+        0xc8 => _: 0xf38,
     }
 }
+use spi_registers::Interface as _;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Device,
@@ -139,11 +141,12 @@ pub(crate) unsafe fn configure_power(device: &EcamDevice, pcr: &Pcr) -> Result<(
     if device.memory_bar(0x10) != Some(SPI_BASE as u64) || device.read16(4) & 2 == 0 {
         return Err(Error::Decode);
     }
-    let r = unsafe { &*(SPI_BASE as *const Registers) };
-    if r.sequencing.get() == u32::MAX {
+    // SAFETY: SPI_BASE is the mapped UC FastSPI BAR verified above.
+    let r = unsafe { spi_registers::Real::new(MmioBus::from_addr(SPI_BASE)) };
+    if r.sequencing().get() == u32::MAX {
         return Err(Error::Decode);
     }
-    if r.sequencing.is_set(HardwareSequence::IN_PROGRESS) {
+    if r.sequencing().is_set(HardwareSequence::IN_PROGRESS) {
         return Err(Error::Busy);
     }
     let clocks = pcr.register::<NativeClock::Register>(Port::EspiSpi, 0xc004)?;
@@ -193,9 +196,10 @@ pub(crate) fn gbe_region(
     if device.memory_bar(0x10) != Some(SPI_BASE as u64) || device.read16(4) & 2 == 0 {
         return Err(Error::Decode);
     }
-    let r = unsafe { &*(SPI_BASE as *const Registers) };
-    media::require_idle_descriptor(r.sequencing.get())?;
-    let region = decode_region(r.regions[3].get(), flash_bytes)?;
+    // SAFETY: SPI_BASE is the mapped UC FastSPI BAR verified above.
+    let r = unsafe { spi_registers::Real::new(MmioBus::from_addr(SPI_BASE)) };
+    media::require_idle_descriptor(r.sequencing().get())?;
+    let region = decode_region(r.regions().at(3).get(), flash_bytes)?;
     if region.as_ref().is_some_and(|region| region.start == 0) {
         return Err(Error::Descriptor);
     }
@@ -370,17 +374,18 @@ pub(crate) unsafe fn lockdown(
     if base & 0xfff != 0 {
         return Err(Error::Decode);
     }
-    let registers = unsafe { &*(base as *const Registers) };
-    if registers.sequencing.is_set(HardwareSequence::IN_PROGRESS)
-        || registers.sequencing.is_set(HardwareSequence::GO)
+    // SAFETY: `base` is the validated BAR0 UC MMIO window of the SPI controller.
+    let registers = unsafe { spi_registers::Real::new(MmioBus::from_addr(base)) };
+    if registers.sequencing().is_set(HardwareSequence::IN_PROGRESS)
+        || registers.sequencing().is_set(HardwareSequence::GO)
     {
         return Err(Error::Busy);
     }
-    if !registers.sequencing.is_set(HardwareSequence::LOCK) {
+    if !registers.sequencing().is_set(HardwareSequence::LOCK) {
         registers
-            .prefix
+            .prefix()
             .write(Prefix::WREN.val(0x06) + Prefix::EWSR.val(0x50));
-        registers.opcode_type.write(
+        registers.opcode_type().write(
             OpcodeType::S0.val(1)
                 + OpcodeType::S1.val(3)
                 + OpcodeType::S2.val(2)
@@ -390,36 +395,36 @@ pub(crate) unsafe fn lockdown(
                 + OpcodeType::S6.val(3)
                 + OpcodeType::S7.val(2),
         );
-        registers.menu_low.write(
+        registers.menu_low().write(
             OpcodeMenu::S0.val(0x01)
                 + OpcodeMenu::S1.val(0x02)
                 + OpcodeMenu::S2.val(0x03)
                 + OpcodeMenu::S3.val(0x05),
         );
-        registers.menu_high.write(
+        registers.menu_high().write(
             OpcodeMenu::S0.val(0x20)
                 + OpcodeMenu::S1.val(0x9f)
                 + OpcodeMenu::S2.val(0xd8)
                 + OpcodeMenu::S3.val(0x0b),
         );
     }
-    if registers.prefix.get() != 0x5006
-        || registers.opcode_type.get() != 0xb32d
-        || registers.menu_low.get() != 0x0503_0201
-        || registers.menu_high.get() != 0x0bd8_9f20
+    if registers.prefix().get() != 0x5006
+        || registers.opcode_type().get() != 0xb32d
+        || registers.menu_low().get() != 0x0503_0201
+        || registers.menu_high().get() != 0x0bd8_9f20
     {
         return Err(Error::Readback);
     }
     registers
-        .discrete_lock
+        .discrete_lock()
         .modify(DiscreteLock::RANGES.val(0x1f));
-    if registers.sequencing.is_set(HardwareSequence::IN_PROGRESS)
-        || registers.sequencing.is_set(HardwareSequence::GO)
+    if registers.sequencing().is_set(HardwareSequence::IN_PROGRESS)
+        || registers.sequencing().is_set(HardwareSequence::GO)
     {
         return Err(Error::Busy);
     }
     registers
-        .sequencing
+        .sequencing()
         .write(HardwareSequence::STATUS_W1C.val(0x1ff));
     // Native 16-bit literal write: no RMW of W1C status, no access to upper
     // cycle controls, and PRR3/4 plus optional WRSDIS lock in the SAME cycle.
@@ -432,17 +437,17 @@ pub(crate) unsafe fn lockdown(
         };
     unsafe { MmioRegister::<u16>::new(base + 4) }.set(flags as u16);
     registers
-        .vendor_capability
+        .vendor_capability()
         .modify(VendorCapability::LOCK::SET);
     if !registers
-        .sequencing
+        .sequencing()
         .matches_all(HardwareSequence::LOCK::SET + HardwareSequence::RANGE34_LOCK::SET)
         || disable_write_status
             && !registers
-                .sequencing
+                .sequencing()
                 .is_set(HardwareSequence::WRITE_STATUS_DISABLE)
-        || registers.discrete_lock.read(DiscreteLock::RANGES) != 0x1f
-        || !registers.vendor_capability.is_set(VendorCapability::LOCK)
+        || registers.discrete_lock().read(DiscreteLock::RANGES) != 0x1f
+        || !registers.vendor_capability().is_set(VendorCapability::LOCK)
     {
         return Err(Error::Readback);
     }

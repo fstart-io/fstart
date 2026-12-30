@@ -264,7 +264,7 @@ impl Engine<'_> {
     pub fn optimize_comp_offset(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         p: OptParameter,
         update_host: bool,
         delay: &mut impl DelayNs,
@@ -275,7 +275,7 @@ impl Engine<'_> {
     pub fn meminit_optimize_comp(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         delay: &mut impl DelayNs,
     ) -> Result<[u8; 3], Error> {
         self.comp_transaction(
@@ -293,7 +293,7 @@ impl Engine<'_> {
     fn comp_transaction(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         params: &[OptParameter],
         update_host: bool,
         delay: &mut impl DelayNs,

@@ -16,7 +16,7 @@ use super::{
     training_cache::Record,
     training_state::CalibrationState,
 };
-use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
+use crate::sunrise_point::pmc::{MemoryBootMode, pmc_registers};
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::{self, cpu::msr::MsrAccess};
 use fstart_pci::EcamDevice;
@@ -156,7 +156,7 @@ fn preflight(
 pub unsafe fn train_and_finalize_cold<'a>(
     registers: mch_registers::Real,
     mch_base: usize,
-    pmc: &PmcRegisters,
+    pmc: pmc_registers::Real,
     sa: &'a EcamDevice,
     map: &'a ProgrammedMap,
     cpu: &impl MsrAccess,

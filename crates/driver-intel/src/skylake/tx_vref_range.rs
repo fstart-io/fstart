@@ -88,7 +88,7 @@ impl Engine<'_> {
     pub fn meminit_tx_vref_range(
         &self,
         s: &mut CalibrationState,
-        ctx: &CommandContext<'_>,
+        ctx: &CommandContext,
         standard_profile: bool,
         sa_gv: bool,
         delay: &mut impl DelayNs,

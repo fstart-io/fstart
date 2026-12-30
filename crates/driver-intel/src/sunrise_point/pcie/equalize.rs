@@ -2,7 +2,9 @@
 //! Native PCIe Gen3 equalization, real HSIO jitter/error measurements.
 //! No calibration callback, synthetic margin or default 'measured' winner.
 use super::{registers::*, *};
+use fstart_core::mmio::RegisterArrayExt as _;
 use tock_registers::{
+    Read, Write,
     fields::FieldValue,
     interfaces::{ReadWriteable, Readable, Writeable},
 };
@@ -114,12 +116,12 @@ impl Eq<'_> {
             let mut changed = false;
             for _ in 0..50 {
                 delay.delay_us(10);
-                if self.port.r.state.read(LinkState::LTSSM) != 0x33 {
+                if self.port.r.state().read(LinkState::LTSSM) != 0x33 {
                     issues += 1;
                 }
                 if self.port.speed() != 3
                     || self.port.width() != self.width as u8
-                    || self.port.r.eq1.read(Eq1::RECOVERY) > 40
+                    || self.port.r.eq1().read(Eq1::RECOVERY) > 40
                     || issues > 20
                 {
                     changed = true;
@@ -135,8 +137,8 @@ impl Eq<'_> {
             let mut errors = [0u32; 4];
             for lane in 0..self.width {
                 if mask & (1 << lane) != 0 {
-                    self.port.r.counter.write(Counter::LANE.val(lane as u32));
-                    errors[lane] = self.port.r.counter.read(Counter::ERRORS);
+                    self.port.r.counter().write(Counter::LANE.val(lane as u32));
+                    errors[lane] = self.port.r.counter().read(Counter::ERRORS);
                 }
             }
             guard.close()?;
@@ -178,29 +180,41 @@ impl Eq<'_> {
         const CM: [(usize, usize); 4] = [(0, 0), (0, 12), (0, 24), (1, 6)];
         const CP: [(usize, usize); 4] = [(0, 6), (0, 18), (1, 0), (1, 12)];
         let (reg, shift) = CM[lane];
-        self.port.r.coeff[reg].modify(FieldValue::<u32, Coeff::Register>::new(
-            63,
-            shift,
-            u32::from(pre),
-        ));
+        self.port
+            .r
+            .coeff()
+            .at(reg)
+            .modify(FieldValue::<u32, Coeff::Register>::new(
+                63,
+                shift,
+                u32::from(pre),
+            ));
         let (reg, shift) = CP[lane];
-        self.port.r.coeff[reg].modify(FieldValue::<u32, Coeff::Register>::new(
-            63,
-            shift,
-            u32::from(post),
-        ));
-        self.port.r.coeff[0].modify(Coeff::PCM::SET);
-        self.port.r.eq1.modify(Eq1::COEFF_OVERRIDE::SET);
+        self.port
+            .r
+            .coeff()
+            .at(reg)
+            .modify(FieldValue::<u32, Coeff::Register>::new(
+                63,
+                shift,
+                u32::from(post),
+            ));
+        self.port.r.coeff().at(0).modify(Coeff::PCM::SET);
+        self.port.r.eq1().modify(Eq1::COEFF_OVERRIDE::SET);
     }
     fn preset(&self, lane: usize, value: u8, upstream: bool) {
         if upstream {
-            self.port.r.presets[lane].modify(FieldValue::<u16, ()>::new(15, 8, u16::from(value)));
+            self.port
+                .r
+                .presets()
+                .at(lane)
+                .modify(FieldValue::<u16, ()>::new(15, 8, u16::from(value)));
         } else {
-            self.port.r.coeff[0].modify(
+            self.port.r.coeff().at(0).modify(
                 Coeff::PCM::CLEAR
                     + FieldValue::<u32, Coeff::Register>::new(63, lane * 6, u32::from(value)),
             );
-            self.port.r.eq1.modify(Eq1::COEFF_OVERRIDE::SET);
+            self.port.r.eq1().modify(Eq1::COEFF_OVERRIDE::SET);
         }
     }
     fn software(
@@ -209,7 +223,7 @@ impl Eq<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         self.sw_setup()?;
-        self.port.r.eq1.modify(Eq1::REMOTE_BYPASS::SET);
+        self.port.r.eq1().modify(Eq1::REMOTE_BYPASS::SET);
         for (index, [pre, post]) in coefficients.iter().copied().enumerate() {
             match self.port.train(1, 5000, delay) {
                 Ok(()) => {}
@@ -250,7 +264,7 @@ impl Eq<'_> {
         self.sw_setup()?;
         self.port
             .r
-            .eq1
+            .eq1()
             .modify(Eq1::REMOTE_BYPASS::SET + Eq1::PHASE23_BYPASS::SET + Eq1::PHASE3_BYPASS::SET);
         let result = (|| {
             for (index, value) in PRESETS.iter().copied().enumerate() {
@@ -286,7 +300,7 @@ impl Eq<'_> {
         })();
         self.port
             .r
-            .eq1
+            .eq1()
             .modify(Eq1::PHASE23_BYPASS::CLEAR + Eq1::PHASE3_BYPASS::CLEAR);
         result?;
         for lane in 0..self.width {
@@ -331,8 +345,8 @@ impl Drop for MarginGuard<'_, '_> {
 }
 impl HardwarePort {
     fn reset_errors(&self) {
-        self.r.eq1.modify(Eq1::RESET_COUNTER::CLEAR);
-        self.r.eq1.modify(Eq1::RESET_COUNTER::SET);
+        self.r.eq1().modify(Eq1::RESET_COUNTER::CLEAR);
+        self.r.eq1().modify(Eq1::RESET_COUNTER::SET);
     }
     pub(super) fn equalize(
         &self,
@@ -361,23 +375,25 @@ impl HardwarePort {
             Equalization::Software => Ok(()),
             Equalization::Hardware => {
                 self.r
-                    .eq1
+                    .eq1()
                     .modify(Eq1::COEFF_OVERRIDE::CLEAR + Eq1::TUPP::CLEAR);
                 for (entry, values) in config.coefficients.iter().enumerate() {
                     for (n, value) in values.iter().enumerate() {
                         let field = 2 * entry + n;
-                        self.r.coeff[field / 5].modify(FieldValue::<u32, Coeff::Register>::new(
-                            63,
-                            6 * (field % 5),
-                            u32::from(*value),
-                        ));
+                        self.r.coeff().at(field / 5).modify(
+                            FieldValue::<u32, Coeff::Register>::new(
+                                63,
+                                6 * (field % 5),
+                                u32::from(*value),
+                            ),
+                        );
                     }
                 }
-                self.r.coeff[0].modify(Coeff::PCM::SET);
+                self.r.coeff().at(0).modify(Coeff::PCM::SET);
                 self.r
-                    .eq2
+                    .eq2()
                     .modify(Eq2::SEARCH.val(4) + Eq2::EVAL.val(4) + Eq2::ERRORS.val(2));
-                self.r.haeq.modify(Haeq::COUNT.val(4) + Haeq::MAC::CLEAR);
+                self.r.haeq().modify(Haeq::COUNT.val(4) + Haeq::MAC::CLEAR);
                 if gen3_device {
                     self.train(3, 5000, delay)
                 } else {
@@ -385,7 +401,7 @@ impl HardwarePort {
                 }
             }
             Equalization::Static => {
-                self.r.eq1.modify(Eq1::REMOTE_BYPASS::SET);
+                self.r.eq1().modify(Eq1::REMOTE_BYPASS::SET);
                 for lane in 0..eq.max {
                     let index = usize::from(fabric.lane_index(self.physical, lane as u8)?);
                     eq.coefficients(
@@ -402,9 +418,9 @@ impl HardwarePort {
             }
         };
         // Only explicitly selected status is acknowledged, never an RW1C echo.
-        self.r.correctable.set((1 << 7) | (1 << 6) | 1);
-        self.r.dsta.write(Dsta::CORRECTABLE::SET);
-        self.r.lane_error.set(u32::MAX);
+        self.r.correctable().set((1 << 7) | (1 << 6) | 1);
+        self.r.dsta().write(Dsta::CORRECTABLE::SET);
+        self.r.lane_error().set(u32::MAX);
         self.reset_errors();
         result
     }

@@ -9,10 +9,10 @@ use super::{
     gpio::{self, Group, MiscConfig},
     pcr::{self, Pcr, Port},
 };
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
+use tock_registers::{LocalRegisterCopy, Read, Write, register_bitfields, register_map};
 
 pub const PWRM_BASE: usize = 0xfe00_0000;
 pub const ACPI_BASE: u16 = 0x1800;
@@ -161,152 +161,155 @@ register_bitfields![u32,
         DW2 OFFSET(8) NUMBITS(4) []
     ]
 ];
-register_structs! {
-    pub PmcRegisters {
-        (0x00 => _reserved0),
-        (0x10 => pub power_reset_status: fstart_core::mmio::MmioWriteOnly<u32>),
-        (0x14 => pub(crate) power_management: MmioReadWrite<u32>),
-        (0x18 => pub(crate) power_config: MmioReadWrite<u32, PowerConfig::Register>),
-        (0x1c => pub(crate) pcie_message_status: fstart_core::mmio::MmioReadOnly<u32, PcieMessageStatus::Register>),
-        (0x20 => pub(crate) pcie_message: MmioReadWrite<u32, PcieMessage::Register>),
-        (0x24 => _power_reserved),
-        (0x28 => pub(crate) deep_s3: MmioReadWrite<u32, DeepS34::Register>),
-        (0x2c => pub(crate) deep_s4: MmioReadWrite<u32, DeepS34::Register>),
-        (0x30 => pub(crate) deep_s5: MmioReadWrite<u32, DeepS5::Register>),
-        (0x34 => pub(crate) deep_config: MmioReadWrite<u32, DeepConfig::Register>),
-        (0x38 => _reserved_policy),
-        (0x3c => pub config2:MmioReadWrite<u32,Config2::Register>),
-        (0x40 => _reserved_ring),
-        (0x48 => pub(crate) non_snoop: [MmioReadWrite<u32>; 5]),
-        (0x5c => _reserved_non_snoop),
-        (0x68 => pub(crate) non_snoop_sa: MmioReadWrite<u32>),
-        (0x6c => _reserved_clock),
-        (0x80 => pub(crate) clock_wake: [MmioReadWrite<u32>; 4]),
-        (0x90 => _reserved_clock_cf),
-        (0x98 => pub(crate) clock_wake_cf: MmioReadWrite<u32>),
-        (0x9c => _reserved_power_ack),
-        (0xa8 => pub(crate) power_ack: [MmioReadWrite<u32>; 4]),
-        (0xb8 => _reserved_misc),
-        (0xc0 => pub(crate) misc_event: MmioReadWrite<u32>),
-        (0xc4 => pub(crate) pmsync: MmioReadWrite<u32, FinalLock::Register>),
-        (0xc8 => _reserved_sync),
-        (0xd0 => pub(crate) sync_state_hysteresis: MmioReadWrite<u32>),
-        (0xd4 => pub(crate) sync_mode: MmioReadWrite<u32>),
-        (0xd8 => _reserved_config3),
-        (0xe0 => pub(crate) power_config3: MmioReadWrite<u32, PowerConfig3::Register>),
-        (0xe4 => pub(crate) down_ppb: MmioReadWrite<u32>),
-        (0xe8 => pub(crate) power_config4: MmioReadWrite<u32, PowerConfig4::Register>),
-        (0xec => _reserved_sync_c0),
-        (0xf4 => pub(crate) sync_c0: MmioReadWrite<u32>),
-        (0xf8 => _reserved_vr),
-        (0x100 => pub(crate) vr_misc: MmioReadWrite<u32>),
-        (0x104 => _reserved1),
-        (0x120 => pub gpio_gpe_config:MmioReadWrite<u32,GpeConfig::Register>),
-        (0x124 => pub global_reset_cause: [MmioReadWrite<u32>; 2]),
-        (0x12c => _reserved_modphy),
-        (0x200 => pub(crate) modphy_config: [MmioReadWrite<u32>; 2]),
-        (0x208 => _reserved_obff),
-        (0x314 => pub(crate) obff: MmioReadWrite<u32>),
-        (0x318 => _reserved_cppm),
-        (0x31c => pub(crate) cppm_control: MmioReadWrite<u32, CppmControl::Register>),
-        (0x320 => pub(crate) cppm_misc: MmioReadWrite<u32>),
-        (0x324 => pub(crate) clock_gate1: MmioReadWrite<u32, GatingPolicy::Register>),
-        (0x328 => _reserved_gate2),
-        (0x340 => pub(crate) clock_gate2: MmioReadWrite<u32, GatingPolicy::Register>),
-        (0x344 => _reserved_gate_misc),
-        (0x34c => pub(crate) gate_misc: MmioReadWrite<u32>),
-        (0x350 => _reserved_gate3),
-        (0x3a8 => pub(crate) clock_gate3: MmioReadWrite<u32, GatingPolicy::Register>),
-        (0x3ac => _reserved_mphy),
-        (0x3d0 => pub(crate) mphy_policy: MmioReadWrite<u32>),
-        (0x3d4 => _reserved_mpg),
-        (0x3e0 => pub(crate) multipower_gate: MmioReadWrite<u32, GatingPolicy::Register>),
-        (0x3e4 => _reserved_cs),
-        (0x3e8 => pub(crate) clock_shutdown: [MmioReadWrite<u32>; 2]),
-        (0x3f0 => _reserved2),
-        (0x5d0 => pub hsw_power_gate: MmioReadWrite<u32>),
-        (0x5d4 => _hsw_power_gate_reserved),
-        (0x600 => pub(crate) serial_clock: [MmioReadWrite<u32>; 2]),
-        (0x608 => _reserved_function_disable),
-        (0x620 => pub(crate) function_disable: MmioReadWrite<u32, FunctionDisable::Register>),
-        (0x624 => pub(crate) serial_disable: MmioReadWrite<u32, SerialDisable::Register>),
-        (0x628 => pub(crate) non_static_disable: MmioReadWrite<u32, NonStaticDisable::Register>),
-        (0x62c => _reserved_fuses),
-        (0x644 => pub(crate) subsystem_fuse: fstart_core::mmio::MmioReadOnly<u32, SubsystemFuse::Register>),
-        (0x648 => _reserved_end),
-        (0x10000 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    pub pmc_registers {
+        0x00 => _,
+        0x10 => power_reset_status: u32 { Write },
+        0x14 => power_management: u32 { Read, Write },
+        0x18 => power_config: PowerConfig::Register { Read, Write },
+        0x1c => pcie_message_status: PcieMessageStatus::Register { Read },
+        0x20 => pcie_message: PcieMessage::Register { Read, Write },
+        0x24 => _,
+        0x28 => deep_s3: DeepS34::Register { Read, Write },
+        0x2c => deep_s4: DeepS34::Register { Read, Write },
+        0x30 => deep_s5: DeepS5::Register { Read, Write },
+        0x34 => deep_config: DeepConfig::Register { Read, Write },
+        0x38 => _,
+        0x3c => config2: Config2::Register { Read, Write },
+        0x40 => _,
+        0x48 => non_snoop: [u32; 5] { Read, Write },
+        0x5c => _,
+        0x68 => non_snoop_sa: u32 { Read, Write },
+        0x6c => _,
+        0x80 => clock_wake: [u32; 4] { Read, Write },
+        0x90 => _,
+        0x98 => clock_wake_cf: u32 { Read, Write },
+        0x9c => _,
+        0xa8 => power_ack: [u32; 4] { Read, Write },
+        0xb8 => _,
+        0xc0 => misc_event: u32 { Read, Write },
+        0xc4 => pmsync: FinalLock::Register { Read, Write },
+        0xc8 => _,
+        0xd0 => sync_state_hysteresis: u32 { Read, Write },
+        0xd4 => sync_mode: u32 { Read, Write },
+        0xd8 => _,
+        0xe0 => power_config3: PowerConfig3::Register { Read, Write },
+        0xe4 => down_ppb: u32 { Read, Write },
+        0xe8 => power_config4: PowerConfig4::Register { Read, Write },
+        0xec => _,
+        0xf4 => sync_c0: u32 { Read, Write },
+        0xf8 => _,
+        0x100 => vr_misc: u32 { Read, Write },
+        0x104 => _,
+        0x120 => gpio_gpe_config: GpeConfig::Register { Read, Write },
+        0x124 => global_reset_cause: [u32; 2] { Read, Write },
+        0x12c => _,
+        0x200 => modphy_config: [u32; 2] { Read, Write },
+        0x208 => _,
+        0x314 => obff: u32 { Read, Write },
+        0x318 => _,
+        0x31c => cppm_control: CppmControl::Register { Read, Write },
+        0x320 => cppm_misc: u32 { Read, Write },
+        0x324 => clock_gate1: GatingPolicy::Register { Read, Write },
+        0x328 => _,
+        0x340 => clock_gate2: GatingPolicy::Register { Read, Write },
+        0x344 => _,
+        0x34c => gate_misc: u32 { Read, Write },
+        0x350 => _,
+        0x3a8 => clock_gate3: GatingPolicy::Register { Read, Write },
+        0x3ac => _,
+        0x3d0 => mphy_policy: u32 { Read, Write },
+        0x3d4 => _,
+        0x3e0 => multipower_gate: GatingPolicy::Register { Read, Write },
+        0x3e4 => _,
+        0x3e8 => clock_shutdown: [u32; 2] { Read, Write },
+        0x3f0 => _,
+        0x5d0 => hsw_power_gate: u32 { Read, Write },
+        0x5d4 => _,
+        0x600 => serial_clock: [u32; 2] { Read, Write },
+        0x608 => _,
+        0x620 => function_disable: FunctionDisable::Register { Read, Write },
+        0x624 => serial_disable: SerialDisable::Register { Read, Write },
+        0x628 => non_static_disable: NonStaticDisable::Register { Read, Write },
+        0x62c => _,
+        0x644 => subsystem_fuse: SubsystemFuse::Register { Read },
+        0x648 => _: 0xf9b8,
     }
 }
-impl PmcRegisters {
-    /// # Safety
-    /// `base` is a mapped and enabled 64 KiB PWRM window, exclusively owned
-    /// for `'a`. This constructor does not enable the BAR/decode.
-    pub unsafe fn at<'a>(base: usize) -> &'a Self {
-        assert_eq!(base & 0xffff, 0);
-        unsafe { &*(base as *const Self) }
-    }
-    /// Route the three GPIO GPE dwords consistently in PMC and all four
-    /// PCH-H communities (native pmc_gpe_init/gpio_route_gpe). Caller owns a
-    /// quiescent pre-OS event-routing phase; this neither acknowledges wake
-    /// status nor enables ACPI GPE delivery. Board/ASL policy selects groups.
-    ///
-    /// Duplicate groups reject before writes, instead of the source's silent
-    /// fallback to reset selectors. All PCR endpoints are validated first.
-    pub fn configure_gpe_routes(
-        &self,
-        pcr: &Pcr,
-        kind: dmi::Kind,
-        groups: [Group; 3],
-    ) -> Result<(), gpio::Error> {
-        if groups[0] == groups[1] || groups[1] == groups[2] || groups[0] == groups[2] {
-            return Err(gpio::Error::DuplicateGpeGroup);
-        }
-        let selectors = [
-            u32::from(
-                groups[0]
-                    .info_for(kind)
-                    .ok_or(gpio::Error::InvalidPad)?
-                    .pmc_selector,
-            ),
-            u32::from(
-                groups[1]
-                    .info_for(kind)
-                    .ok_or(gpio::Error::InvalidPad)?
-                    .pmc_selector,
-            ),
-            u32::from(
-                groups[2]
-                    .info_for(kind)
-                    .ok_or(gpio::Error::InvalidPad)?
-                    .pmc_selector,
-            ),
-        ];
-        let registers = [
-            pcr.register::<MiscConfig::Register>(Port::Gpio0, 0x10)?,
-            pcr.register::<MiscConfig::Register>(Port::Gpio1, 0x10)?,
-            pcr.register::<MiscConfig::Register>(Port::Gpio2, 0x10)?,
-            pcr.register::<MiscConfig::Register>(Port::Gpio3, 0x10)?,
-        ];
-        self.gpio_gpe_config.modify(
-            GpeConfig::DW0.val(selectors[0])
-                + GpeConfig::DW1.val(selectors[1])
-                + GpeConfig::DW2.val(selectors[2]),
-        );
-        for register in registers {
-            register.modify(
-                MiscConfig::GPE0_DW0.val(selectors[0])
-                    + MiscConfig::GPE0_DW1.val(selectors[1])
-                    + MiscConfig::GPE0_DW2.val(selectors[2]),
-            );
-        }
-        Ok(())
-    }
+use pmc_registers::Interface as _;
 
-    /// Bare RESET# toggle. CKE overrides, waits and MRS belong to raminit.
-    pub fn assert_dram_reset(&self, assert: bool) {
-        self.config2
-            .modify(Config2::DRAM_RESET_DEASSERT.val(!assert as u32));
+/// # Safety
+/// `base` is a mapped and enabled 64 KiB PWRM window, exclusively owned
+/// for the lifetime of the returned handle. This constructor does not enable
+/// the BAR/decode.
+pub unsafe fn at(base: usize) -> pmc_registers::Real {
+    assert_eq!(base & 0xffff, 0);
+    // SAFETY: caller guarantees the mapped 64 KiB PWRM window at `base`.
+    unsafe { pmc_registers::Real::new(MmioBus::from_addr(base)) }
+}
+
+/// Route the three GPIO GPE dwords consistently in PMC and all four
+/// PCH-H communities (native pmc_gpe_init/gpio_route_gpe). Caller owns a
+/// quiescent pre-OS event-routing phase; this neither acknowledges wake
+/// status nor enables ACPI GPE delivery. Board/ASL policy selects groups.
+///
+/// Duplicate groups reject before writes, instead of the source's silent
+/// fallback to reset selectors. All PCR endpoints are validated first.
+pub fn configure_gpe_routes(
+    pmc: pmc_registers::Real,
+    pcr: &Pcr,
+    kind: dmi::Kind,
+    groups: [Group; 3],
+) -> Result<(), gpio::Error> {
+    if groups[0] == groups[1] || groups[1] == groups[2] || groups[0] == groups[2] {
+        return Err(gpio::Error::DuplicateGpeGroup);
     }
+    let selectors = [
+        u32::from(
+            groups[0]
+                .info_for(kind)
+                .ok_or(gpio::Error::InvalidPad)?
+                .pmc_selector,
+        ),
+        u32::from(
+            groups[1]
+                .info_for(kind)
+                .ok_or(gpio::Error::InvalidPad)?
+                .pmc_selector,
+        ),
+        u32::from(
+            groups[2]
+                .info_for(kind)
+                .ok_or(gpio::Error::InvalidPad)?
+                .pmc_selector,
+        ),
+    ];
+    let registers = [
+        pcr.register::<MiscConfig::Register>(Port::Gpio0, 0x10)?,
+        pcr.register::<MiscConfig::Register>(Port::Gpio1, 0x10)?,
+        pcr.register::<MiscConfig::Register>(Port::Gpio2, 0x10)?,
+        pcr.register::<MiscConfig::Register>(Port::Gpio3, 0x10)?,
+    ];
+    pmc.gpio_gpe_config().modify(
+        GpeConfig::DW0.val(selectors[0])
+            + GpeConfig::DW1.val(selectors[1])
+            + GpeConfig::DW2.val(selectors[2]),
+    );
+    for register in registers {
+        register.modify(
+            MiscConfig::GPE0_DW0.val(selectors[0])
+                + MiscConfig::GPE0_DW1.val(selectors[1])
+                + MiscConfig::GPE0_DW2.val(selectors[2]),
+        );
+    }
+    Ok(())
+}
+
+/// Bare RESET# toggle. CKE overrides, waits and MRS belong to raminit.
+pub fn assert_dram_reset(pmc: pmc_registers::Real, assert: bool) {
+    pmc.config2()
+        .modify(Config2::DRAM_RESET_DEASSERT.val(!assert as u32));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,18 +451,19 @@ pub struct ResetState {
     pub gen_pmcon_b: u32,
     pub global_reset_cause: [u32; 2],
 }
-impl PmcRegisters {
-    pub fn capture_reset_state(&self, device: &EcamDevice) -> Result<ResetState, DecodeError> {
-        require_device(device)?;
-        Ok(ResetState {
-            gen_pmcon_a: unsafe { device.register::<u32, GenPmconA::Register>(0xa0) }.get(),
-            gen_pmcon_b: unsafe { device.register::<u32, GenPmconB::Register>(0xa4) }.get(),
-            global_reset_cause: [
-                self.global_reset_cause[0].get(),
-                self.global_reset_cause[1].get(),
-            ],
-        })
-    }
+pub fn capture_reset_state(
+    pmc: pmc_registers::Real,
+    device: &EcamDevice,
+) -> Result<ResetState, DecodeError> {
+    require_device(device)?;
+    Ok(ResetState {
+        gen_pmcon_a: unsafe { device.register::<u32, GenPmconA::Register>(0xa0) }.get(),
+        gen_pmcon_b: unsafe { device.register::<u32, GenPmconB::Register>(0xa4) }.get(),
+        global_reset_cause: [
+            pmc.global_reset_cause().at(0).get(),
+            pmc.global_reset_cause().at(1).get(),
+        ],
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
