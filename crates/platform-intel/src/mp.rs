@@ -5,7 +5,9 @@ extern crate alloc;
 use crate::{IntelPlatform, IntelSouthbridgeDriver};
 use alloc::vec::Vec;
 use fstart_arch::x86::{
-    cpu::intel::smm::{IntelSmm, IntelSmmError, SmiControl, SmmCpu, SmramControl},
+    cpu::intel::smm::{
+        IntelSmm, IntelSmmError, PendingSmm, RelocatedSmm, SmiControl, SmmCpu, SmramControl,
+    },
     mp::{CpuDriver, Launched, MpConfig, MpError, MpHandle, launch},
 };
 use fstart_core::services::ServiceError;
@@ -36,6 +38,11 @@ impl<C> AsRef<MpHandle> for Cpus<C> {
 
 fn mp_failed<P: IntelPlatform>(error: MpError) -> ServiceError {
     fstart_log::error!("{} MP init failed: {}", P::NAME, error.name());
+    ServiceError::HardwareError
+}
+
+fn smm_failed<P: IntelPlatform>(error: IntelSmmError) -> ServiceError {
+    fstart_log::error!("{} SMM installation failed: {}", P::NAME, error.name());
     ServiceError::HardwareError
 }
 
@@ -78,6 +85,18 @@ impl<C: CpuDriver + SmmCpu> Cpus<C> {
         northbridge: &impl SmramControl,
         southbridge: &impl SmiControl,
     ) -> Result<MpHandle, ServiceError> {
+        self.relocate::<P, _>(relocation, resume, northbridge, southbridge)?
+            .activate::<P>(southbridge)
+    }
+
+    /// [`Self::finish`] up to where the handler gets its SMIs.
+    pub(crate) fn relocate<P: IntelPlatform, S: SmiControl>(
+        self,
+        relocation: Relocation,
+        resume: bool,
+        northbridge: &impl SmramControl,
+        southbridge: &S,
+    ) -> Result<Relocated<S>, ServiceError> {
         let Self {
             launched,
             driver,
@@ -86,10 +105,6 @@ impl<C: CpuDriver + SmmCpu> Cpus<C> {
         let drivers: [&dyn CpuDriver; 1] = [&driver];
         let smm = IntelSmm::new(P::NAME, northbridge, southbridge, &driver, resume);
         let mut relocated = None;
-        let report = |e: IntelSmmError| {
-            fstart_log::error!("{} SMM installation failed: {}", P::NAME, e.name());
-            ServiceError::HardwareError
-        };
         let mut relocate = |mp: &MpHandle| {
             relocated = match smm_image
                 .as_deref()
@@ -106,7 +121,7 @@ impl<C: CpuDriver + SmmCpu> Cpus<C> {
                     );
                     None
                 }
-                Err(e) => return Err(report(e)),
+                Err(e) => return Err(smm_failed::<P>(e)),
             };
             Ok(())
         };
@@ -122,9 +137,37 @@ impl<C: CpuDriver + SmmCpu> Cpus<C> {
                 mp
             }
         };
-        if let Some(handler) = relocated {
-            handler.activate(&mp).map_err(report)?;
+        Ok(Relocated {
+            mp,
+            smm: relocated.map(RelocatedSmm::wait),
+        })
+    }
+}
+
+/// Processors that are set up, with the handler in its place and no SMI
+/// enabled yet.
+pub struct Relocated<S: SmiControl> {
+    mp: MpHandle,
+    smm: Option<PendingSmm<S>>,
+}
+
+impl<S: SmiControl> AsRef<MpHandle> for Relocated<S> {
+    fn as_ref(&self) -> &MpHandle {
+        &self.mp
+    }
+}
+
+impl<S: SmiControl> Relocated<S> {
+    /// Give the handler the SMIs of `southbridge`, and lock them.
+    pub(crate) fn activate<P: IntelPlatform>(
+        self,
+        southbridge: &S,
+    ) -> Result<MpHandle, ServiceError> {
+        if let Some(handler) = self.smm {
+            handler
+                .activate(southbridge, &self.mp)
+                .map_err(smm_failed::<P>)?;
         }
-        Ok(mp)
+        Ok(self.mp)
     }
 }

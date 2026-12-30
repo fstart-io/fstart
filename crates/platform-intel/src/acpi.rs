@@ -379,6 +379,28 @@ mod host_baseline {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    impl<V: crate::alderlake_p::Variant> HostAcpiChipset for crate::alderlake_p::AlderLakePlatform<V> {
+        fn assemble_baseline(
+            config: &'static Self::Config,
+            _facts: BoardFacts,
+            board: &impl AcpiDevice<Config = ()>,
+            base: u64,
+        ) -> Result<AcpiBaseline, String> {
+            use fstart_driver_intel::{
+                IntelNorthbridgeDriver, IntelSouthbridgeDriver, alderlake::AlderLake,
+                alderlake_pch::AlderLakePch,
+            };
+            let mut north = AlderLake::<V::FspRev>::new_from_config(config.northbridge)
+                .map_err(|e| format!("AlderLake config: {e:?}"))?;
+            north.set_host_acpi_baseline();
+            let mut south = AlderLakePch::<V::Pch>::new_from_config(config.southbridge)
+                .map_err(|e| format!("AlderLakePch config: {e:?}"))?;
+            south.set_host_acpi_baseline();
+            assemble_chipset(&north, &south, &PciFixedBars::new(), 1, board, base)
+        }
+    }
+
     pub fn baseline<B: BoardAcpi>(base: u64) -> Result<AcpiBaseline, String>
     where
         B::Platform: HostAcpiChipset,

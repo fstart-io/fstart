@@ -305,14 +305,27 @@ pub struct SmbiosRuntime<'a> {
     pub ports: &'a [Option<&'static fstart_core::smbios::Attached<'static>>],
     /// Additional non-PCI / board-defined Type 41 onboard device entries.
     pub extra_onboard: &'a [ExtraOnboardDevice<'a>],
+    /// Optional `(cores, threads)` override from the CPU's topology MSR
+    /// (needed for hybrid Intel parts where CPUID leaf 0xB assumes uniform SMT).
+    pub processor_counts: Option<(u16, u16)>,
 }
 
-/// Resolve SMBIOS Type 4 counts from runtime CPU and MP state.
-fn runtime_processor_counts() -> (u16, u16, u16) {
-    let (cores, threads) = fstart_arch::x86::boot::cpuid::cpu_core_thread_counts();
-    let online = fstart_arch::x86::mp::online_cpus();
-    let enabled = cores.min(online.max(1));
-    (cores.max(1), enabled.max(1), threads.max(enabled))
+/// Resolve SMBIOS Type 4 counts `(cores, enabled_cores, threads)` from runtime
+/// CPU and MP state. When every hardware thread is online, `enabled_cores == cores`
+/// (exact even on hybrid P+E CPUs). When fewer threads are online, clamps
+/// `enabled_cores` to `online.max(1)` without assuming uniform SMT.
+fn runtime_processor_counts(override_counts: Option<(u16, u16)>) -> (u16, u16, u16) {
+    let (cores, threads) =
+        override_counts.unwrap_or_else(fstart_arch::x86::boot::cpuid::cpu_core_thread_counts);
+    let cores = cores.max(1);
+    let threads = threads.max(cores);
+    let online = fstart_arch::x86::mp::online_cpus().max(1);
+    let enabled = if online >= threads {
+        cores
+    } else {
+        cores.min(online)
+    };
+    (cores, enabled.max(1), threads.max(enabled))
 }
 
 /// SMBIOS processor family from the CPUID brand string; 0x02 is "Unknown".
@@ -341,8 +354,9 @@ fn processor_family(brand: &str) -> u16 {
 fn package<'a>(
     cpu: &'a fstart_arch::x86::boot::cpuid::ProcessorSnapshot,
     apic_ids: &'a [u32],
+    processor_counts: Option<(u16, u16)>,
 ) -> fstart_acpi::smbios::Package<'a> {
-    let (cores, enabled_cores, threads) = runtime_processor_counts();
+    let (cores, enabled_cores, threads) = runtime_processor_counts(processor_counts);
     let clock = fstart_arch::x86::bus_clock();
     let max_speed_mhz = clock.map_or(0, |clock| clock.max_core_mhz() as u16);
     fstart_acpi::smbios::Package {
@@ -453,7 +467,7 @@ pub fn prepare_smbios(
     for (socket, apic_ids) in (0u8..).zip(&sockets) {
         // An empty socket of several has no processor to describe.
         if sockets.len() == 1 || !apic_ids.is_empty() {
-            tables.package(socket, package(&cpu, apic_ids));
+            tables.package(socket, package(&cpu, apic_ids, runtime.processor_counts));
         }
     }
     match runtime.memory {

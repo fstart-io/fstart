@@ -896,6 +896,7 @@ impl<B: IntelBoard> Machine<B> {
             pci: Some(pci),
             ports: &ports,
             extra_onboard,
+            processor_counts: northbridge.processor_counts(),
         };
         crate::tables::prepare_smbios(store, &self.e820, identity, &runtime)
     }
