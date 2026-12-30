@@ -27,6 +27,7 @@ misa77 = { workspace = true, optional = true, features = ["compress"] }
 [dev-dependencies]
 p384 = { workspace = true, features = ["ecdsa"] }
 lz4_flex = { workspace = true, features = ["alloc"] }
+object = { workspace = true }
 
 [[test]]
 name = "round_trip"

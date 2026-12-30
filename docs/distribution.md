@@ -18,7 +18,7 @@ master CI ── fbuild bundle ──> GitHub Release nightly-YYYY-MM-DD-<commit
 
 ## Building and assembling bundles
 
-A bundle (format version 5) is a ZIP containing `manifest.json` (board,
+A bundle (format version 8) is a ZIP containing `manifest.json` (board,
 payload, build plan, required local inputs, SHA-256 of every member), compiled
 stage binaries, redistributable assets (microcode, public Intel FSPs, VBTs,
 DTBs), and a prebuilt image when no local inputs are needed.

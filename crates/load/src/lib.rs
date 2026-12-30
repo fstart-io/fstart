@@ -39,11 +39,14 @@ impl Digest for Sha256 {
 pub trait Codec: Sync {
     fn supports(&self, compression: Compression) -> bool;
 
+    /// `scratch` has the size that [`root::workspace`](fstart_ffs::root::workspace)
+    /// adds to input and output.
     fn decompress(
         &self,
         compression: Compression,
         input: &[u8],
         output: &mut [u8],
+        scratch: &mut [u8],
     ) -> Result<(), LoadError>;
 }
 
@@ -54,7 +57,13 @@ impl Codec for Stored {
         false
     }
 
-    fn decompress(&self, _: Compression, _: &[u8], _: &mut [u8]) -> Result<(), LoadError> {
+    fn decompress(
+        &self,
+        _: Compression,
+        _: &[u8],
+        _: &mut [u8],
+        _: &mut [u8],
+    ) -> Result<(), LoadError> {
         Err(LoadError::Unsupported)
     }
 }
@@ -71,6 +80,7 @@ impl Codec for Lz4 {
         compression: Compression,
         input: &[u8],
         output: &mut [u8],
+        _: &mut [u8],
     ) -> Result<(), LoadError> {
         if compression != Compression::Lz4 {
             return Err(LoadError::Unsupported);
@@ -98,6 +108,7 @@ impl Codec for Lzma {
         compression: Compression,
         input: &[u8],
         output: &mut [u8],
+        _: &mut [u8],
     ) -> Result<(), LoadError> {
         use lzma_rust2::{LzmaReader, Read};
         use zerocopy::little_endian::{U32, U64};
@@ -142,6 +153,7 @@ impl Codec for Misa77 {
         compression: Compression,
         input: &[u8],
         output: &mut [u8],
+        _: &mut [u8],
     ) -> Result<(), LoadError> {
         if !self.supports(compression) {
             return Err(LoadError::Unsupported);
@@ -156,6 +168,30 @@ impl Codec for Misa77 {
     }
 }
 
+/// LZMA behind the x86 operand split, or alone: the builder stores what is
+/// smaller. The calling stage must provision a heap as for [`Lzma`].
+pub struct SplitLzma;
+
+impl Codec for SplitLzma {
+    fn supports(&self, compression: Compression) -> bool {
+        compression == Compression::SplitLzma || Lzma.supports(compression)
+    }
+
+    fn decompress(
+        &self,
+        compression: Compression,
+        input: &[u8],
+        output: &mut [u8],
+        scratch: &mut [u8],
+    ) -> Result<(), LoadError> {
+        if compression != Compression::SplitLzma {
+            return Lzma.decompress(compression, input, output, scratch);
+        }
+        Lzma.decompress(Compression::Lzma, input, scratch, &mut [])?;
+        fstart_ffs::x86_split::join(scratch, output).map_err(|_| LoadError::Decompression)
+    }
+}
+
 /// The codec for images stored as `compression`. Evaluate it in a const
 /// (`const { codec(..) }`): the stage then names, and links, only that
 /// decoder.
@@ -166,6 +202,7 @@ pub const fn codec(compression: Compression) -> &'static dyn Codec {
         Compression::Lz4 => &Lz4,
         Compression::Lzma => &Lzma,
         Compression::Misa77 => &Misa77,
+        Compression::SplitLzma => &SplitLzma,
     }
 }
 
@@ -234,8 +271,9 @@ impl<'a> Measured<'a> {
         codec: &dyn Codec,
         compression: Compression,
         output: &'o mut [u8],
+        scratch: &mut [u8],
     ) -> Result<Unverified<'o>, LoadError> {
-        codec.decompress(compression, self.0, output)?;
+        codec.decompress(compression, self.0, output, scratch)?;
         Ok(Unverified(output))
     }
 }
@@ -379,10 +417,10 @@ pub fn bootstrap_footprint(descriptor: &BootstrapDescriptor) -> Result<u64, Load
             }
             descriptor.loaded_size
         }
-        _ => descriptor
-            .loaded_size
-            .checked_add(descriptor.stored_size)
-            .ok_or(LoadError::Bounds)?,
+        compression => {
+            fstart_ffs::root::workspace(compression, descriptor.loaded_size, descriptor.stored_size)
+                .ok_or(LoadError::Bounds)?
+        }
     };
     // Descriptor validation bounds only the output; the compressed input
     // window behind it must not wrap the address space either.
@@ -436,7 +474,7 @@ pub fn load_bootstrap_into(
         return Err(LoadError::Unsupported);
     }
     let loaded = usize::try_from(descriptor.loaded_size).map_err(|_| LoadError::Bounds)?;
-    let (output, scratch) = workspace[..required].split_at_mut(loaded);
+    let (output, rest) = workspace[..required].split_at_mut(loaded);
     match descriptor.compression {
         // The footprint check made the stored and loaded digests one.
         Compression::None => drop(
@@ -446,13 +484,17 @@ pub fn load_bootstrap_into(
         ),
         // Authenticate and measure precisely the stable bytes passed to the
         // decoder.
-        compression => drop(
-            read(media, descriptor.offset, scratch)?
-                .verify::<Sha256>(&descriptor.stored_digest, LoadError::StoredDigest)?
-                .measure(measurement)
-                .decompress(codec, compression, output)?
-                .verify::<Sha256>(&descriptor.loaded_digest, LoadError::LoadedDigest)?,
-        ),
+        compression => {
+            let stored = usize::try_from(descriptor.stored_size).map_err(|_| LoadError::Bounds)?;
+            let (input, scratch) = rest.split_at_mut(stored);
+            drop(
+                read(media, descriptor.offset, input)?
+                    .verify::<Sha256>(&descriptor.stored_digest, LoadError::StoredDigest)?
+                    .measure(measurement)
+                    .decompress(codec, compression, output, scratch)?
+                    .verify::<Sha256>(&descriptor.loaded_digest, LoadError::LoadedDigest)?,
+            )
+        }
     }
     Ok(())
 }
@@ -584,11 +626,12 @@ mod proofs {
             } else {
                 fstart_ffs::root::BootstrapRole::Mainstage
             },
-            compression: match kani::any::<u8>() % 4 {
+            compression: match kani::any::<u8>() % 5 {
                 0 => Compression::None,
                 1 => Compression::Lz4,
                 2 => Compression::Lzma,
-                _ => Compression::Misa77,
+                3 => Compression::Misa77,
+                _ => Compression::SplitLzma,
             },
             offset: kani::any(),
             stored_size: kani::any(),
@@ -624,11 +667,17 @@ mod proofs {
             assert!(in_start == base && in_end == out_end);
         } else {
             kani::cover!(true, "compressed footprint");
-            assert_eq!(
-                u128::from(footprint),
-                u128::from(d.loaded_size) + u128::from(d.stored_size)
-            );
             assert!(in_start >= out_end);
+            // What is left behind the input is the codec's scratch.
+            let scratch = limit - in_end;
+            if d.compression == Compression::SplitLzma {
+                kani::cover!(true, "split footprint");
+                let split = fstart_ffs::x86_split::split_size(d.loaded_size);
+                assert_eq!(Some(scratch), split.map(u128::from));
+                assert!(scratch > u128::from(d.loaded_size));
+            } else {
+                assert_eq!(scratch, 0);
+            }
         }
     }
 }

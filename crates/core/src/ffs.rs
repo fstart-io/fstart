@@ -195,6 +195,8 @@ pub enum Compression {
     Lz4,
     Lzma,
     Misa77,
+    /// LZMA behind the x86 operand split (`fstart_ffs::x86_split`).
+    SplitLzma,
 }
 
 impl Compression {
@@ -204,6 +206,7 @@ impl Compression {
             Self::Lz4 => "LZ4",
             Self::Lzma => "LZMA",
             Self::Misa77 => "misa77",
+            Self::SplitLzma => "split+LZMA",
         }
     }
 }

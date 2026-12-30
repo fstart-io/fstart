@@ -19,7 +19,7 @@ fstart-boot = { path = "../crates/boot", features = ["fit"] }
 fstart-core = { path = "../crates/core" }
 fstart-driver-amd = { path = "../crates/driver-amd", features = ["smbios"] }
 fstart-fdt = { path = "../crates/fdt" }
-fstart-ffs = { path = "../crates/ffs" }
+fstart-ffs = { path = "../crates/ffs", features = ["std"] }
 fstart-fsp = { path = "../crates/fsp" }
 fstart-image-build = { path = "../crates/image-build" }
 fstart-pci = { path = "../crates/pci" }
@@ -126,6 +126,13 @@ bench = false
 [[bin]]
 name = "slot_state"
 path = "fuzz_targets/slot_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x86_split"
+path = "fuzz_targets/x86_split.rs"
 test = false
 doc = false
 bench = false

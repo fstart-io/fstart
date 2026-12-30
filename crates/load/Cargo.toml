@@ -14,7 +14,10 @@ fstart-ffs = { workspace = true }
 zerocopy = { workspace = true }
 
 [dev-dependencies]
+fstart-ffs = { workspace = true, features = ["std"] }
 misa77 = { workspace = true, features = ["compress"] }
+object = { workspace = true }
+p384 = { workspace = true, features = ["ecdsa"] }
 
 [lints]
 workspace = true

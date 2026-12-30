@@ -555,6 +555,44 @@ fn compress_misa77(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(compressed)
 }
 
+/// `data` as LZMA behind the operand split, or as LZMA alone if that is not
+/// larger. A decoder for [`Compression::SplitLzma`] takes both.
+fn compress_split_lzma(data: &[u8]) -> Result<(Vec<u8>, Compression), String> {
+    let split = compress_lzma(&split_code(data))?;
+    let alone = compress_lzma(data)?;
+    Ok(if split.len() < alone.len() {
+        (split, Compression::SplitLzma)
+    } else {
+        (alone, Compression::Lzma)
+    })
+}
+
+/// Split an x86-64 image that begins with its code. Where the code ends is
+/// found by trying: images from a bundle have no sections, and only the size
+/// counts. Fast LZ4 stands in for LZMA.
+fn split_code(data: &[u8]) -> Vec<u8> {
+    use crate::x86_split::split;
+
+    const FINEST: usize = 1 << 10;
+    let price = |end| lz4_flex::block::compress(&split(data, 0..end)).len();
+    let mut step = data.len().div_ceil(16).max(1);
+    let (mut best, mut end) = (0..=16)
+        .map(|i| (i * step).min(data.len()))
+        .map(|end| (price(end), end))
+        .min()
+        .unwrap_or_default();
+    while step >= 2 * FINEST {
+        step /= 2;
+        for near in [end.saturating_sub(step), (end + step).min(data.len())] {
+            let size = price(near);
+            if size < best {
+                (best, end) = (size, near);
+            }
+        }
+    }
+    split(data, 0..end)
+}
+
 /// Lay out a file's segments in the image, returning a `RegionEntry`.
 fn lay_out_file(
     image: &mut Vec<u8>,
@@ -598,24 +636,23 @@ fn lay_out_file(
                     }
                 }
             }
-            Compression::Lzma => {
-                let compressed = compress_lzma(&seg.data)?;
+            compression @ (Compression::Lzma | Compression::Misa77 | Compression::SplitLzma) => {
+                let (compressed, compression) = match compression {
+                    Compression::SplitLzma => compress_split_lzma(&seg.data)?,
+                    Compression::Misa77 => (compress_misa77(&seg.data)?, compression),
+                    _ => (compress_lzma(&seg.data)?, compression),
+                };
                 if compressed.len() >= seg.data.len() {
                     (seg.data.clone(), 0, Compression::None)
                 } else {
-                    let workspace = u32::try_from(seg.data.len() + compressed.len())
-                        .map_err(|_| "LZMA workspace exceeds u32")?;
-                    (compressed, workspace, Compression::Lzma)
-                }
-            }
-            Compression::Misa77 => {
-                let compressed = compress_misa77(&seg.data)?;
-                if compressed.len() >= seg.data.len() {
-                    (seg.data.clone(), 0, Compression::None)
-                } else {
-                    let workspace = u32::try_from(seg.data.len() + compressed.len())
-                        .map_err(|_| "misa77 workspace exceeds u32")?;
-                    (compressed, workspace, Compression::Misa77)
+                    let workspace = crate::root::workspace(
+                        compression,
+                        seg.data.len() as u64,
+                        compressed.len() as u64,
+                    )
+                    .and_then(|size| u32::try_from(size).ok())
+                    .ok_or_else(|| format!("{} workspace exceeds u32", compression.name()))?;
+                    (compressed, workspace, compression)
                 }
             }
         };
@@ -1062,7 +1099,12 @@ where
             entry_offset: 0,
             // Stable compressed buffer + distinct decoder destination; no overlap.
             scratch_size: if seg.compression != Compression::None {
-                u64::from(seg.stored_size) + u64::from(seg.initialized_size)
+                crate::root::workspace(
+                    seg.compression,
+                    u64::from(seg.initialized_size),
+                    u64::from(seg.stored_size),
+                )
+                .ok_or("bootstrap workspace exceeds u64")?
             } else {
                 0
             },

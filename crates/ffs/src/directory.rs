@@ -15,7 +15,8 @@
 //! firmware=7, FIT=8, microcode=9, initramfs=10.
 //! Segment (100 bytes): five u32 (name, entry-relative offset, stored length,
 //! memory length, disjoint workspace size), u64 load address; u8 kind
-//! (code=1/ro=2/rw=3/BSS=4), compression (none=0/LZ4-block=1/LZMA-Alone=2/misa77=3), flags
+//! (code=1/ro=2/rw=3/BSS=4), compression (none=0/LZ4-block=1/LZMA-Alone=2/misa77=3/LZMA-Alone
+//! behind the x86 operand split=4), flags
 //! (execute=1/write=2/read=4), reserved zero; u32 initialized length;
 //! stored SHA256[32], initialized SHA256[32]. Digests are mandatory fixed fields
 //! for stored segments. Pure BSS has zero stored/initialized lengths and hashes.
@@ -360,11 +361,13 @@ impl<'a> DirectoryView<'a> {
                 return Err(ReaderError::DeserializeError);
             }
             if compression != Compression::None
-                && segment.in_place_size()
-                    < segment
-                        .initialized_size()
-                        .checked_add(segment.stored_size())
-                        .ok_or(ReaderError::OutOfBounds)?
+                && u64::from(segment.in_place_size())
+                    < crate::root::workspace(
+                        compression,
+                        u64::from(segment.initialized_size()),
+                        u64::from(segment.stored_size()),
+                    )
+                    .ok_or(ReaderError::OutOfBounds)?
             {
                 return Err(ReaderError::DeserializeError);
             }
@@ -901,6 +904,7 @@ fn encode_compression(compression: Compression) -> u8 {
         Compression::Lz4 => 1,
         Compression::Lzma => 2,
         Compression::Misa77 => 3,
+        Compression::SplitLzma => 4,
     }
 }
 
@@ -923,6 +927,7 @@ fn decode_compression(value: u8) -> Result<Compression, ReaderError> {
         1 => Ok(Compression::Lz4),
         2 => Ok(Compression::Lzma),
         3 => Ok(Compression::Misa77),
+        4 => Ok(Compression::SplitLzma),
         _ => Err(ReaderError::DeserializeError),
     }
 }
@@ -1452,6 +1457,13 @@ mod proofs {
                         u64::from(s.in_place_size())
                             >= u64::from(s.initialized_size()) + u64::from(s.stored_size())
                     );
+                    if compression == Compression::SplitLzma {
+                        kani::cover!(true, "split segment");
+                        assert!(
+                            u64::from(s.in_place_size())
+                                > 2 * u64::from(s.initialized_size()) + u64::from(s.stored_size())
+                        );
+                    }
                 }
             }
         });

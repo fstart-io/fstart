@@ -16,7 +16,7 @@ use std::{
 #[path = "bundle_tests.rs"]
 mod tests;
 
-/// 5: payload inputs are tagged by boot protocol in the assembly plan.
+/// 8: a stage's compression may be split LZMA.
 pub const VERSION: u32 = include!("../bundle-version");
 /// Where a bundle's assembly finds the blobs it extracts from the donor,
 /// and the blob directory its AMD plan names.
