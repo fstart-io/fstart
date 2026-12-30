@@ -185,7 +185,7 @@ pub struct BoardFacts {
     /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
     pub uefi_usb_on_demand: bool,
     /// Optional ramstage compression override; when `None`, 64-bit boards
-    /// with a BIOS region at most `0x18_0000` bytes use LZMA and all other
+    /// with a BIOS region at most `0x18_0000` bytes use split LZMA and all other
     /// boards use [`IntelPlatform::RAMSTAGE_COMPRESSION`].
     pub ramstage_compression: Option<Compression>,
 }
@@ -298,14 +298,14 @@ impl BoardFacts {
 
     /// Resolve the ramstage compression for a board on `P`: board override,
     /// then the small-BIOS rule (64-bit boards with a BIOS region of at most
-    /// `0x18_0000` bytes use LZMA), then `P::RAMSTAGE_COMPRESSION`.
+    /// `0x18_0000` bytes use split LZMA), then `P::RAMSTAGE_COMPRESSION`.
     #[must_use]
     pub const fn ramstage_compression<P: IntelPlatform>(&self) -> Compression {
         if let Some(compression) = self.ramstage_compression {
             return compression;
         }
         if !self.protected_mode && self.bios_size() <= 0x18_0000 {
-            return Compression::Lzma;
+            return Compression::SplitLzma;
         }
         P::RAMSTAGE_COMPRESSION
     }
