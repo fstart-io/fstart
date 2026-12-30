@@ -1570,6 +1570,7 @@ dependencies = [
  "fstart-driver-uart",
  "fstart-driver-vrm",
  "fstart-log",
+ "fstart-options",
  "fstart-platform-amd",
  "ufmt",
  "zerocopy",

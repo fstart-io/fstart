@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The NCT6797D Super I/O: COM1, the PS/2 port, the board's pins and power
-//! settings, and its fans. Values and their order are the vendor firmware's
-//! (E7B90AMS.1G0) at its Setup defaults.
+//! settings, and its fans. Values and their order are those of the board's
+//! own firmware (E7B90AMT.1HD) at its Setup defaults. That turns COM1 and
+//! the parallel port off; here they stay on.
 use fstart_core::services::{device::DeviceError, timer::Timer};
 use fstart_driver_amd::fch::{
     FchHw,
@@ -85,13 +86,14 @@ const AFTER_MONITOR: &[PinUpdate] = &[
     pin(Erp, 0x30, 0x80, 0x80),
     pin(Erp, 0xe4, 0x22, 0x22),
 ];
-/// PowerLossPei and AutoClearCmosPei: stay off after AC loss.
-const POWER_LOSS: &[PinUpdate] = &[
-    pin(Acpi, 0xe4, 0x9f, 0x00),
-    pin(Acpi, 0xe7, 0xef, 0x00),
-    global(0x2d, 0xf7, 0x00),
-    pin(Hwmon, 0xeb, 0x3f, 0x00),
-];
+/// PowerLossPei: what the board does when AC power returns.
+const POWER_OFF: &[PinUpdate] = &[pin(Acpi, 0xe4, 0x9f, 0x00), pin(Acpi, 0xe7, 0xef, 0x00)];
+const POWER_ON: &[PinUpdate] = &[pin(Acpi, 0xe4, 0x9f, 0x20), pin(Acpi, 0xe7, 0xef, 0x10)];
+/// AutoClearCmosPei.
+const CMOS_CLEAR: &[PinUpdate] = &[global(0x2d, 0xf7, 0x00), pin(Hwmon, 0xeb, 0x3f, 0x00)];
+/// ProjectConfig_PEI: the output of bit 7, high until here, goes low.
+/// 7B90v1G leaves it high.
+const PROJECT_PINS: &[PinUpdate] = &[pin(Gpio12345, 0xe1, 0x7f, 0x10)];
 /// ProjectConfig_PEI, around its monitor settings.
 const FAN_PINS: &[PinUpdate] = &[pin(Hwmon, 0xe8, 0x0d, 0x70), pin(Hwmon, 0xe8, 0xfe, 0x00)];
 const SENSOR_PINS: &[PinUpdate] = &[global(0x24, 0xfb, 0x00), global(0x2a, 0xfb, 0x00)];
@@ -166,17 +168,14 @@ const FANS: [FanChannel; 3] = [FanChannel::Bank2, FanChannel::Bank3, FanChannel:
 const MANUAL_DUTY: u8 = 0x7f;
 const MODE: u8 = 2;
 
-/// The curve of `channel` as the vendor leaves it for the OS.
-fn curve(channel: FanChannel) -> FanCurve {
-    let (temperature_points, duty_points) = match channel {
-        FanChannel::Bank2 => (Some([0x00, 0x14, 0x41, 0x46]), [0x33, 0x33, 0xbf, 0xff]),
-        _ => (None, [0x93; 4]),
-    };
+/// The curve of `channel` as the vendor leaves it for the OS: 20 % duty at
+/// 0 degrees C, 30 % at 40, 50 % at 70 and 100 % at 90.
+const fn curve(channel: FanChannel) -> FanCurve {
     FanCurve {
         channel,
         temperature_source: 0x08,
-        temperature_points,
-        duty_points,
+        temperature_points: Some([0, 40, 70, 90]),
+        duty_points: [0x33, 0x4c, 0x7f, 0xff],
         critical_pwm_override: None,
         critical_temperature: 0x65,
         extension: [0x11, 0x00],
@@ -233,7 +232,7 @@ pub struct Sensors(());
 
 /// With the console: the power settings, the monitor, and the fans at a
 /// fixed duty until [`fans`].
-pub fn monitor(timer: &dyn Timer) -> Result<Sensors, DeviceError> {
+pub fn monitor(timer: &dyn Timer, power_on_after_fail: bool) -> Result<Sensors, DeviceError> {
     let chip = chip()?;
     let mut hwm = chip.enable_hwmon(HwmonConfig {
         base: HWM,
@@ -243,10 +242,16 @@ pub fn monitor(timer: &dyn Timer) -> Result<Sensors, DeviceError> {
     chip.configure_pins(AFTER_MONITOR)?;
     chip.calibrate_erp(timer, ERP_SETTLE_US)?;
     chip.configure_erp(false)?;
-    chip.configure_pins(POWER_LOSS)?;
+    chip.configure_pins(if power_on_after_fail {
+        POWER_ON
+    } else {
+        POWER_OFF
+    })?;
+    chip.configure_pins(CMOS_CLEAR)?;
     for fan in FANS {
         hwm.set_manual_fan(fan, MODE, MANUAL_DUTY);
     }
+    chip.configure_pins(PROJECT_PINS)?;
     chip.configure_pins(FAN_PINS)?;
     hwm.configure(SENSORS)?;
     chip.configure_pins(SENSOR_PINS)?;

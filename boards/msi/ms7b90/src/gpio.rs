@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The FCH pads the vendor firmware (E7B90AMS.1G0) programs, by the point
-//! of the boot it does. A pad that occurs twice is set twice, in order.
+//! of the boot it does. A pad that occurs twice is set twice, in order. The
+//! fan headers' pads are as in the board's own firmware, E7B90AMT.1HD.
 use fstart_driver_amd::{
     fch::{
         FchHw,
@@ -73,16 +74,17 @@ const CHIPSET: &[Pad] = &[
     control(137, OUT, OUT),
 ];
 
-/// SioProtocol, before the OS.
+/// SioProtocol, before the OS. GPIOs 6, 8 and 90 select how the CPU fan's
+/// and the two system fans' headers control speed: high for PWM, low for DC.
 const LATE: &[Pad] = &[
     Pad::mux(Pin(6), 0),
     Pad::mux(Pin(96), 1),
     control(96, DIR, 0),
     Pad::mux(Pin(8), 0),
     Pad::mux(Pin(90), 2),
-    control(6, DIR | OUT, 0),
-    control(8, DIR | OUT, DIR),
-    control(90, DIR | OUT, DIR),
+    control(6, DIR | OUT, DIR | OUT),
+    control(8, DIR | OUT, DIR | OUT),
+    control(90, DIR | OUT, DIR | OUT),
 ];
 
 /// CPM's GEVENT 8: an SCI on GPE 8, no SMI.

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The SMU's power configuration as the vendor firmware (E7B90AMS.1G0) has
-//! it at its Setup defaults.
+//! The SMU's power configuration as the board's own firmware (E7B90AMT.1HD)
+//! has it at its Setup defaults: the CPU's fused limits apply. 7B90v1G raises
+//! them to 1000 W, 114 A TDC and 168 A EDC.
 use fstart_driver_amd::{
     cpu::Revision,
     smu::v11::{
         desktop::{CcxDonePolicy, Interface},
         desktop_pptable::{Common, FanCurve, FanSku, Telemetry},
-        pptable::{Limits, PlatformLimits},
     },
 };
 use fstart_platform_amd::am4::Power;
@@ -68,19 +68,10 @@ static VERMEER_FANS: [FanSku; 4] = [
     ),
 ];
 
-/// 1000 W, more than any part of the socket: the fused limit applies.
-const TDP: u32 = 1000;
-
-/// What both CPUs' tables have: the board's regulator limits (PPT in W,
-/// TDC and EDC in A) and the full scale of its current telemetry.
+/// What both CPUs' tables have: the full scale of the board's current
+/// telemetry.
 fn common() -> Common {
     Common {
-        platform: PlatformLimits {
-            tdp: 0.into(),
-            ppt: 1000.into(),
-            tdc: 114.into(),
-            edc: 168.into(),
-        },
         telemetry: Telemetry {
             cpu_full_scale_current: 220.into(),
             soc_full_scale_current: 96.into(),
@@ -93,10 +84,6 @@ fn common() -> Common {
 pub fn matisse() -> Power {
     Power {
         table: Common {
-            limits: Limits {
-                tdp: TDP.into(),
-                ..Default::default()
-            },
             temp_curve_filter_enable: 1,
             ..common()
         },
@@ -115,15 +102,8 @@ pub fn matisse() -> Power {
 const PACKAGE_OVERRIDE: u8 = 3;
 
 pub fn vermeer() -> Power {
-    let table = common();
     Power {
-        table: Common {
-            platform: PlatformLimits {
-                tdp: TDP.into(),
-                ..table.platform
-            },
-            ..table
-        },
+        table: common(),
         fans: &VERMEER_FANS,
         ccx_done: |revision| CcxDonePolicy {
             feature_mask: Interface::Vmr.feature_mask(),
@@ -162,17 +142,11 @@ mod tests {
         };
         assert_eq!(
             MtsPpTable::new(table(matisse(), 0x0041_005f), &ids).as_bytes(),
-            include_bytes!("../../../../crates/driver-amd/src/smu/v11/desktop/vmts.pptable")
+            include_bytes!("power/matisse.pptable")
         );
         for (limits, vendor) in [
-            (
-                0x0041_005f,
-                include_bytes!("../../../../crates/driver-amd/src/smu/v11/desktop/vvmr.pptable"),
-            ),
-            (
-                0x0069_005a,
-                include_bytes!("../../../../crates/driver-amd/src/smu/v11/desktop/v5950.pptable"),
-            ),
+            (0x0041_005f, include_bytes!("power/vermeer.pptable")),
+            (0x0069_005a, include_bytes!("power/5950x.pptable")),
         ] {
             assert_eq!(
                 VmrPpTable::new(table(vermeer(), limits), &ids).as_bytes(),
