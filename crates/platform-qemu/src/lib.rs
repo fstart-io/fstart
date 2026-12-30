@@ -747,11 +747,10 @@ mod stage {
                 // keeps the variables. Leave their flash alone.
                 && layout.state_sectors().0 == crate::QEMU_Q35_VARSTORE_SIZE
             {
-                let (mut store, slots) = slot_flash();
+                let (store, slots) = slot_flash();
                 let mut updater = slots.updater(self.region.update_context(None));
                 let mut handoff = handoff;
-                handoff.uefi.variable_storage = Some(&mut store);
-                handoff.uefi.deferred_buffer = Some(crate::DEFERRED);
+                handoff.attach_uefi_options(Some(store), Some(crate::DEFERRED), None);
                 handoff.uefi.capsule_backend = Some(&mut updater);
                 fstart_payload::boot(handoff)
             }

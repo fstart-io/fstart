@@ -34,6 +34,12 @@ impl Region {
     }
 }
 
+impl From<Region> for fstart_core::description::Range {
+    fn from(region: Region) -> Self {
+        Self::new(region.base, region.size)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub early: Region,

@@ -1054,40 +1054,22 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             if B::FACTS.uefi_usb_on_demand {
                 handoff.uefi.boot_policy.usb_init = fstart_payload::crabefi::UsbInit::OnDemand;
             }
-            handoff.uefi.settings = Some(fstart_payload::crabefi::settings::FirmwareSettings {
-                cfr: fstart_options::cfr::encode(&self.options),
-                cmos: Some(crate::options::store()),
-            });
-            if let Some(relative_offset) = B::FACTS.varstore_offset() {
-                if let Some(storage) = open_variable_storage::<B>(relative_offset) {
-                    use spin::mutex::{SpinMutex, SpinMutexGuard};
-                    // Taken for good: CrabEFI takes exclusive ownership of the
-                    // bounded variable store extent.
-                    static STORAGE: SpinMutex<
-                        Option<
-                            fstart_payload::crabefi::settings::FlashStorage<
-                                fstart_driver_intel::southbridge::spi::CacheSpi,
-                            >,
-                        >,
-                    > = SpinMutex::new(None);
-                    let slot = SpinMutexGuard::leak(STORAGE.lock());
-                    *slot = Some(storage);
-                    handoff.uefi.variable_storage = slot
-                        .as_mut()
-                        .map(|s| s as &mut dyn fstart_payload::crabefi::StorageBackend);
-                    if let Some(deferred) = self.deferred_buffer {
-                        handoff.uefi.deferred_buffer =
-                            Some(Range::new(deferred.base, deferred.size));
-                        if B::Platform::RETAINING_WARM_RESET {
-                            use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
-                            handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
-                                mechanism: reset_mechanism::X86_CF9_INIT,
-                                reserved: 0,
-                                io_or_mmio_base: 0xcf9,
-                            });
-                        }
-                    }
-                }
+            let storage = B::FACTS
+                .varstore_offset()
+                .and_then(open_variable_storage::<B>);
+            let deferred = self.deferred_buffer.map(|d| Range::new(d.base, d.size));
+            handoff.attach_uefi_options(
+                storage,
+                deferred,
+                Some((&self.options, Some(crate::options::store()))),
+            );
+            if handoff.uefi.deferred_buffer.is_some() && B::Platform::RETAINING_WARM_RESET {
+                use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
+                handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
+                    mechanism: reset_mechanism::X86_CF9_INIT,
+                    reserved: 0,
+                    io_or_mmio_base: 0xcf9,
+                });
             }
         }
         fstart_payload::boot(handoff)

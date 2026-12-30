@@ -50,6 +50,36 @@ impl<'a> Handoff<'a> {
             uefi: Default::default(),
         }
     }
+
+    /// Attach persistent UEFI variable storage, an optional warm-reset
+    /// deferred-write journal, and optional CFR settings (with an optional
+    /// CMOS backing store) to the handoff.
+    #[cfg(feature = "crabefi-basic")]
+    pub fn attach_uefi_options<S>(
+        &mut self,
+        storage: Option<S>,
+        deferred_buffer: Option<Range>,
+        options: Option<(
+            &fstart_options::Report,
+            Option<fstart_options::cmos::Cmos<&'static (dyn fstart_options::cmos::Ram + Sync)>>,
+        )>,
+    ) where
+        S: crate::crabefi::StorageBackend + 'static,
+    {
+        if let Some((report, cmos)) = options {
+            self.uefi.settings = Some(crate::crabefi::settings::FirmwareSettings {
+                cfr: fstart_options::cfr::encode(report),
+                cmos,
+            });
+        }
+        if let Some(storage) = storage {
+            self.uefi.variable_storage =
+                Some(heap::boxed::Box::leak(heap::boxed::Box::new(storage)));
+            if let Some(deferred) = deferred_buffer {
+                self.uefi.deferred_buffer = Some(deferred);
+            }
+        }
+    }
 }
 
 pub struct HaltPayload;
@@ -66,10 +96,29 @@ impl HaltPayload {
 #[cfg(feature = "linux")]
 pub struct LinuxPayload;
 
+/// Verified Linux kernel, optional firmware, and prepared FDT ready to jump.
+#[cfg(feature = "linux")]
+pub struct LoadedLinux {
+    params: fstart_core::services::BootLinuxParams<'static>,
+}
+
+#[cfg(feature = "linux")]
+impl LoadedLinux {
+    #[inline]
+    pub fn boot(self) -> ! {
+        launch_linux(&self.params)
+    }
+}
+
 #[cfg(feature = "linux")]
 impl LinuxPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
+        Self::load(handoff).boot()
+    }
+
+    #[inline]
+    pub fn load(handoff: Handoff<'_>) -> LoadedLinux {
         use fstart_stage::fixed_helpers::PayloadBoot;
 
         let (description, placement) = (handoff.description, handoff.placement);
@@ -104,7 +153,7 @@ impl LinuxPayload {
             fstart_log::error!("Linux payload: configured entry was not verified");
             halt_linux();
         };
-        launch_linux(&params)
+        LoadedLinux { params }
     }
 }
 
@@ -140,56 +189,146 @@ fn launch_linux(params: &fstart_core::services::BootLinuxParams<'_>) -> ! {
 #[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
 pub struct Aarch64UefiPayload;
 
+/// Verified BL31 image, FDT, and pre-collected static regions ready for BL31.
 #[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
-impl Aarch64UefiPayload {
-    #[inline]
-    pub fn boot(handoff: Handoff<'_>) -> ! {
-        use crate::crabefi::UefiLaunchConfig;
-        use fstart_stage::fixed_helpers::PayloadBoot;
+pub struct LoadedAarch64Uefi<'a> {
+    boot: fstart_stage::fixed_helpers::PayloadBoot,
+    entry: u64,
+    description: Description<'a>,
+    services: crate::crabefi::UefiServices<'a>,
+    static_entries: heap::vec::Vec<crate::crabefi::MemoryRegion>,
+}
 
-        let (description, placement) = (handoff.description, handoff.placement);
-        let Some(ram) = description.ram() else {
-            fstart_log::error!("AArch64 UEFI payload: no RAM described");
-            fstart_arch::aarch64::halt();
-        };
-        let mut boot = PayloadBoot::new(description.device_tree.unwrap_or(0));
-        if boot.load_firmware().is_err() {
-            fstart_log::error!("AArch64 UEFI payload: BL31 load failed");
-            fstart_arch::aarch64::halt();
+/// Post-BL31 EL2 state ready for optional platform device setup and CrabEFI.
+#[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
+pub struct El2Aarch64Uefi<'a> {
+    boot: fstart_stage::fixed_helpers::PayloadBoot,
+    description: Description<'a>,
+    services: crate::crabefi::UefiServices<'a>,
+    static_entries: heap::vec::Vec<crate::crabefi::MemoryRegion>,
+}
+
+#[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
+impl<'a> LoadedAarch64Uefi<'a> {
+    /// Run BL31 and return at EL2. Does not allocate or log so platforms that
+    /// disable their EL3 MMU before calling this can install their EL2 map
+    /// immediately on return.
+    #[inline(always)]
+    pub fn enter_el2(self) -> El2Aarch64Uefi<'a> {
+        fstart_arch::aarch64::boot_bl31_and_resume(self.entry, self.boot.fdt_addr());
+        El2Aarch64Uefi {
+            boot: self.boot,
+            description: self.description,
+            services: self.services,
+            static_entries: self.static_entries,
         }
+    }
+}
 
-        // SAFETY: QEMU supplied this FDT and it remains valid through CrabEFI.
-        let fdt = unsafe { boot.fdt_bytes() };
-        // SAFETY: QEMU supplied the FDT header at the same stable address.
-        let fdt_reservation = unsafe { boot.fdt_reservation() };
-        let Ok(entry) = boot.checked_firmware_entry(placement.firmware.base) else {
-            fstart_log::error!("AArch64 UEFI payload: configured BL31 entry was not verified");
-            fstart_arch::aarch64::halt();
-        };
-        fstart_arch::aarch64::boot_bl31_and_resume(entry, boot.fdt_addr());
+#[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
+impl<'a> El2Aarch64Uefi<'a> {
+    #[must_use]
+    pub const fn fdt_addr(&self) -> u64 {
+        self.boot.fdt_addr()
+    }
+
+    pub fn description_mut(&mut self) -> &mut Description<'a> {
+        &mut self.description
+    }
+
+    pub fn services_mut(&mut self) -> &mut crate::crabefi::UefiServices<'a> {
+        &mut self.services
+    }
+
+    pub fn push_region(&mut self, region: crate::crabefi::MemoryRegion) {
+        self.static_entries.push(region);
+    }
+
+    #[inline]
+    pub fn launch(mut self) -> ! {
+        use crate::crabefi::{MemoryType, UefiLaunchConfig};
+
         fstart_log::info!("aarch64 uefi: BL31 returned, launching CrabEFI");
 
-        let ecam = machine::ecam_regions(&description);
-        let static_entries = static_regions(&description);
-        crate::crabefi::launch_flat_uefi(
+        // SAFETY: QEMU or FFS supplied this FDT and any EL2 patches are
+        // complete; it remains valid through CrabEFI.
+        let fdt = unsafe { self.boot.fdt_bytes() };
+        // SAFETY: FDT header lives at the same stable address.
+        if let Some((base, size)) = unsafe { self.boot.fdt_reservation() } {
+            self.static_entries.push(machine::region(
+                Range::new(base, size),
+                MemoryType::Reserved,
+            ));
+        }
+
+        let ecam = machine::ecam_regions(&self.description);
+        crate::crabefi::launch_uefi(
             UefiLaunchConfig {
-                acpi_s5: description.acpi_s5,
+                acpi_s5: self.description.acpi_s5,
                 acpi_devices: &[],
-                console: description.console,
-                block_devices: &mut [],
-                framebuffer: None,
+                console: self.description.console,
+                framebuffer: self.description.framebuffer,
                 acpi_rsdp: None,
                 acpi_log: None,
                 smbios: None,
                 fdt,
                 ecam_regions: &ecam,
-                services: handoff.uefi,
+                services: self.services,
             },
-            &static_entries,
-            ram.base,
-            ram.size,
-            fdt_reservation,
+            self.description.memory,
+            &self.static_entries,
         )
+    }
+}
+
+#[cfg(all(feature = "crabefi-basic", target_arch = "aarch64"))]
+impl Aarch64UefiPayload {
+    #[inline]
+    pub fn boot(handoff: Handoff<'_>) -> ! {
+        Self::load(handoff).enter_el2().launch()
+    }
+
+    #[inline]
+    pub fn load(handoff: Handoff<'_>) -> LoadedAarch64Uefi<'_> {
+        use fstart_stage::fixed_helpers::PayloadBoot;
+
+        let (description, placement, services) =
+            (handoff.description, handoff.placement, handoff.uefi);
+        let Some(ram) = description.ram() else {
+            fstart_log::error!("AArch64 UEFI payload: no RAM described");
+            fstart_arch::aarch64::halt();
+        };
+        let mut boot = PayloadBoot::new(description.device_tree.unwrap_or(0));
+        if boot.load_firmware().is_err()
+            || (description.device_tree.is_none()
+                && placement.device_tree != 0
+                && (boot.load_fdt(placement.device_tree).is_err()
+                    || boot
+                        .prepare_fdt(
+                            placement.device_tree,
+                            placement.bootargs,
+                            ram.base,
+                            ram.size,
+                        )
+                        .is_err()))
+        {
+            fstart_log::error!("AArch64 UEFI payload: FFS payload load failed");
+            fstart_arch::aarch64::halt();
+        }
+
+        let Ok(entry) = boot.checked_firmware_entry(placement.firmware.base) else {
+            fstart_log::error!("AArch64 UEFI payload: configured BL31 entry was not verified");
+            fstart_arch::aarch64::halt();
+        };
+        // Collect static regions while the MMU is still on.
+        let static_entries = static_regions(&description);
+        LoadedAarch64Uefi {
+            boot,
+            entry,
+            description,
+            services,
+            static_entries,
+        }
     }
 }
 
@@ -267,10 +406,10 @@ impl Riscv64UefiPayload {
         use crate::crabefi::{MemoryType, UefiLaunchConfig};
 
         let (description, placement) = (handoff.description, handoff.placement);
-        let Some(ram) = description.ram() else {
+        if description.ram().is_none() {
             fstart_log::error!("RISC-V UEFI payload: no RAM described");
             fstart_arch::riscv64::halt();
-        };
+        }
         let Ok(fdt_size) = fstart_stage::copy_fdt_to_workspace(dtb_addr, placement.device_tree)
         else {
             fstart_log::error!("RISC-V UEFI payload: bounded FDT copy failed");
@@ -278,35 +417,34 @@ impl Riscv64UefiPayload {
         };
         // SAFETY: bounded copy validated and initialized the dedicated workspace;
         // this flow makes no further mutations before passing it to CrabEFI.
-        let fdt = Some(unsafe {
-            core::slice::from_raw_parts(placement.device_tree as *const u8, fdt_size)
-        });
-        let fdt_reservation =
-            fdt.map(|bytes| (placement.device_tree, (bytes.len() as u64 + 0xfff) & !0xfff));
+        let fdt =
+            unsafe { core::slice::from_raw_parts(placement.device_tree as *const u8, fdt_size) };
         crate::crabefi::set_riscv_boot_hartid(hart_id);
 
         let ecam = machine::ecam_regions(&description);
         // OpenSBI stays resident in the RAM it was loaded to.
         let mut static_entries = static_regions(&description);
         static_entries.push(machine::region(placement.firmware, MemoryType::Reserved));
-        crate::crabefi::launch_flat_uefi(
+        let aligned_size = (fdt.len() as u64 + 0xfff) & !0xfff;
+        static_entries.push(machine::region(
+            Range::new(placement.device_tree, aligned_size),
+            MemoryType::Reserved,
+        ));
+        crate::crabefi::launch_uefi(
             UefiLaunchConfig {
                 acpi_s5: description.acpi_s5,
                 acpi_devices: &[],
                 console: description.console,
-                block_devices: &mut [],
-                framebuffer: None,
+                framebuffer: description.framebuffer,
                 acpi_rsdp: None,
                 acpi_log: None,
                 smbios: None,
-                fdt,
+                fdt: Some(fdt),
                 ecam_regions: &ecam,
                 services: handoff.uefi,
             },
+            description.memory,
             &static_entries,
-            ram.base,
-            ram.size,
-            fdt_reservation,
         )
     }
 }
@@ -458,10 +596,7 @@ pub fn boot(handoff: Handoff<'_>) -> ! {
     cfg_select! {
         all(feature = "crabefi-basic", target_arch = "aarch64") => Aarch64UefiPayload::boot(handoff),
         all(feature = "crabefi-basic", target_arch = "riscv64") => Riscv64UefiPayload::boot(handoff),
-        all(
-            feature = "crabefi-basic",
-            any(target_arch = "x86", target_arch = "x86_64")
-        ) => X86UefiPayload::boot(handoff),
+        all(feature = "crabefi-basic", target_arch = "x86_64") => X86UefiPayload::boot(handoff),
         all(feature = "linux", any(target_arch = "x86", target_arch = "x86_64")) => {
             X86LinuxPayload::boot(handoff)
         }
@@ -524,16 +659,10 @@ where
     }
 }
 
-#[cfg(all(
-    feature = "crabefi-basic",
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
+#[cfg(all(feature = "crabefi-basic", target_arch = "x86_64"))]
 pub struct X86UefiPayload;
 
-#[cfg(all(
-    feature = "crabefi-basic",
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
+#[cfg(all(feature = "crabefi-basic", target_arch = "x86_64"))]
 impl X86UefiPayload {
     #[inline]
     pub fn boot(handoff: Handoff<'_>) -> ! {
@@ -554,13 +683,12 @@ impl X86UefiPayload {
 
         let ecam = machine::ecam_regions(&description);
         fstart_stage::timestamps::handoff();
-        crate::crabefi::launch_x86_uefi(
+        crate::crabefi::launch_uefi(
             UefiLaunchConfig {
                 acpi_s5: description.acpi_s5,
                 console: description.console,
-                block_devices: &mut [],
                 acpi_devices: description.acpi_devices,
-                framebuffer: description.framebuffer.map(machine::framebuffer),
+                framebuffer: description.framebuffer,
                 acpi_rsdp: description.acpi.map(|acpi| acpi.rsdp),
                 acpi_log: description.acpi.and_then(|acpi| acpi.log),
                 smbios: description.smbios,

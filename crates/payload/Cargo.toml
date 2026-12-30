@@ -26,7 +26,7 @@ crabefi-elan-i2c = ["crabefi-basic", "fstart-boot/crabefi-elan-i2c"]
 crabefi-hid-i2c = ["crabefi-basic", "fstart-boot/crabefi-hid-i2c"]
 # crabios legacy PC BIOS (x86), linked as a library.
 crabios = ["fstart-stage/alloc", "dep:fstart-boot", "fstart-boot/crabios"]
-crabefi-basic = ["fstart-stage/alloc", "fstart-stage/bootstrap", "dep:fstart-boot", "fstart-arch/riscv64-sbi-resume", "fstart-boot/crabefi-basic"]
+crabefi-basic = ["fstart-stage/alloc", "fstart-stage/bootstrap", "dep:fstart-boot", "dep:fstart-options", "fstart-arch/riscv64-sbi-resume", "fstart-boot/crabefi-basic"]
 
 [dependencies]
 fstart-acpi = { workspace = true, optional = true }
@@ -36,6 +36,7 @@ fstart-log = { workspace = true }
 fstart-stage = { workspace = true }
 fstart-boot = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
+fstart-options = { workspace = true, optional = true, features = ["alloc"] }
 fstart-tcg = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 ufmt = { workspace = true }

@@ -1,11 +1,5 @@
 //! Separate runtime mechanisms and boot-firmware memory ownership.
-use super::{MemoryRegion, MemoryType, RuntimePlatformConfig};
-
-pub(super) const EMPTY_REGION: MemoryRegion = MemoryRegion {
-    base: 0,
-    size: 0,
-    region_type: MemoryType::Reserved,
-};
+use super::RuntimePlatformConfig;
 
 pub(super) fn runtime_platform_config(
     deferred_buffer: crabefi::DeferredBufferConfig,
@@ -50,6 +44,30 @@ pub(super) fn runtime_platform_config(
     }
 }
 
+pub(super) fn deferred_buffer_config(
+    has_variable_storage: bool,
+    range: Option<fstart_core::description::Range>,
+) -> crabefi::DeferredBufferConfig {
+    let Some(range) = range.filter(|_| has_variable_storage) else {
+        return crabefi::DeferredBufferConfig::disabled();
+    };
+    let Ok(size) = usize::try_from(range.size) else {
+        return crabefi::DeferredBufferConfig::disabled();
+    };
+    if range.base == 0
+        || size == 0
+        || !range.base.is_multiple_of(0x1000)
+        || !size.is_multiple_of(0x1000)
+        || range.base.checked_add(range.size).is_none()
+    {
+        return crabefi::DeferredBufferConfig::disabled();
+    }
+    crabefi::DeferredBufferConfig {
+        base: range.base,
+        size,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -76,21 +94,21 @@ mod tests {
 
     #[test]
     fn firmware_reservations_are_not_returned_as_allocatable_ram() {
+        use super::super::MemoryType;
         let reserved = crate::machine::from_bounds([
             (0x4000000, 0x4008123),
             (0x4008100, 0x4008123),
             (0x4400000, 0x5000000),
         ])
         .map(|range| crate::machine::region(range, MemoryType::Reserved));
-        let mut output = [EMPTY_REGION; 16];
         let ram = super::super::E820Entry {
             addr: 0x100000,
             size: 0x7f00000,
             kind: 1,
         };
-        let count = super::super::build_efi_memory_map_from_e820(&[ram], &reserved, &mut output);
+        let output = super::super::build_efi_memory_map_from_e820(&[ram], &reserved);
         assert!(
-            output[..count]
+            output
                 .iter()
                 .filter(|r| r.region_type == MemoryType::Ram)
                 .all(|r| {
@@ -100,13 +118,9 @@ mod tests {
                         .all(|s| r.base + r.size <= s.base || s.base + s.size <= r.base)
                 })
         );
-        assert!(
-            output[..count]
-                .iter()
-                .any(|r| r.region_type == MemoryType::Ram
-                    && r.base == 0x4009000
-                    && r.base + r.size == 0x4400000)
-        );
+        assert!(output.iter().any(|r| r.region_type == MemoryType::Ram
+            && r.base == 0x4009000
+            && r.base + r.size == 0x4400000));
     }
 
     #[test]
@@ -156,29 +170,5 @@ mod tests {
             runtime.deferred_buffer.size,
             super::super::DEFERRED_BUFFER_SIZE as usize
         );
-    }
-}
-
-pub(super) fn deferred_buffer_config(
-    has_variable_storage: bool,
-    range: Option<fstart_core::description::Range>,
-) -> crabefi::DeferredBufferConfig {
-    let Some(range) = range.filter(|_| has_variable_storage) else {
-        return crabefi::DeferredBufferConfig::disabled();
-    };
-    let Ok(size) = usize::try_from(range.size) else {
-        return crabefi::DeferredBufferConfig::disabled();
-    };
-    if range.base == 0
-        || size == 0
-        || !range.base.is_multiple_of(0x1000)
-        || !size.is_multiple_of(0x1000)
-        || range.base.checked_add(range.size).is_none()
-    {
-        return crabefi::DeferredBufferConfig::disabled();
-    }
-    crabefi::DeferredBufferConfig {
-        base: range.base,
-        size,
     }
 }

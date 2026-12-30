@@ -2182,6 +2182,7 @@ dependencies = [
  "fstart-core",
  "fstart-coreboot",
  "fstart-log",
+ "fstart-options",
  "fstart-stage",
  "fstart-tcg",
  "heapless",
