@@ -17,13 +17,14 @@ fn main() -> ! {
     let mut rs = Ramstage::<Board>::enter()
         .console(&CONSOLE, ())
         .memory_map()
+        .start_cpus()
         .scan_bus()
         .init_chipset();
     let resume = rs.is_resume();
     let tpm = rs.init_tis_tpm();
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));
     let (identity, acpi) = mainboard::init_devices(rs.southbridge(), &ec, tpm.family, resume);
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&identity.smbios(), &acpi),
         Path::Resume(rs) => rs.keep_tables(),

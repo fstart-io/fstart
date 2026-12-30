@@ -20,15 +20,12 @@ fn main() -> ! {
     let rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
+        .start_cpus()
         .scan_bus();
     if mainboard::init_hwmon().is_err() {
         rs.fail("hardware monitor");
     }
-    let rs = rs
-        .init_chipset()
-        .start_cpus()
-        .verify_boot_media()
-        .init_display();
+    let rs = rs.init_chipset().finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::MB899_SMBIOS_IDENTITY, &mainboard::Acpi),
         Path::Resume(rs) => rs.keep_tables(),

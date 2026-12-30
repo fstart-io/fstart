@@ -15,12 +15,16 @@ fstart_platform_intel::entry!(main);
 
 fn main() -> ! {
     let rs = Ramstage::<Board>::enter();
-    let rs = rs.console(&CONSOLE, ()).memory_map().scan_bus();
+    let rs = rs
+        .console(&CONSOLE, ())
+        .memory_map()
+        .start_cpus()
+        .scan_bus();
     let mut rs = rs.init_chipset();
     let resume = rs.is_resume();
     let ec = rs.resolve_set(&mainboard::EC, |_| Ok(()));
     let (identity, acpi) = mainboard::init_devices(&mut rs.smbus(), &ec, resume);
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => {
             mainboard::legacy_ec_events();

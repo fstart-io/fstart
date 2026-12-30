@@ -301,12 +301,15 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
+        chipset::{
+            BootstrapWindows, Graphics, Parked, TrainingIdentity, boot_path, detect_dram, park,
+        },
         legacy_cpu::{CpuPowerPolicy, LegacyCpu},
-        mp::Relocation,
+        mp::{Cpus, Relocation},
     };
-    use alloc::boxed::Box;
+    use alloc::{boxed::Box, vec::Vec};
     use core::marker::PhantomData;
+    use fstart_arch::x86::mp::MpHandle;
     use fstart_core::services::{
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
@@ -427,6 +430,8 @@ mod stage {
     }
 
     impl<C: LegacyCpu> RamstageChipset for Gm965Chipset<C> {
+        type Cpus = Cpus<C::Driver>;
+
         fn open(config: &'static Gm965Ich8Platform, resume: bool) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.ich.set_resume(resume);
@@ -456,7 +461,19 @@ mod stage {
             self.gmch.set_s3_enabled(enabled);
         }
 
-        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+        unsafe fn start_cpus(
+            &mut self,
+            smm_image: Option<Vec<u8>>,
+        ) -> Result<Self::Cpus, ServiceError> {
+            let driver = C::cpu_driver(
+                ICH8_PMBASE,
+                fstart_stage::microcode_blob(),
+                CpuPowerPolicy::default(),
+            );
+            Cpus::start::<Gm965Ich8<C>, _>(driver, &self.ich, self.config.max_cpus, smm_image)
+        }
+
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
             crate::pci::scan(&self.gmch, &self.ich, &[])
         }
 
@@ -466,19 +483,13 @@ mod stage {
             Ok(())
         }
 
-        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
-            let cpu = C::cpu_driver(
-                ICH8_PMBASE,
-                fstart_stage::microcode_blob(),
-                CpuPowerPolicy::default(),
-            );
-            crate::mp::Start {
-                max_cpus: self.config.max_cpus,
-                resume: self.ich.is_resume(),
-                smm_image,
-                relocation: Relocation::AfterSetup,
-            }
-            .run::<Gm965Ich8<C>, _>(&self.gmch, &self.ich, &cpu)
+        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
+            cpus.finish::<Gm965Ich8<C>>(
+                Relocation::AfterSetup,
+                self.ich.is_resume(),
+                &self.gmch,
+                &self.ich,
+            )
         }
 
         fn init_graphics(
@@ -502,13 +513,9 @@ mod stage {
             Ok(())
         }
 
-        fn lock(&mut self) -> Result<(), ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
             self.ich.lock();
-            Ok(())
-        }
-
-        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
-            Ok(())
+            Ok(park(self, mp))
         }
     }
 

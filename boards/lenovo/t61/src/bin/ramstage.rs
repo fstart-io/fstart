@@ -14,6 +14,7 @@ fn main() -> ! {
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
+        .start_cpus()
         .scan_bus();
     rs.southbridge_mut()
         .set_ide_primary_enabled(mainboard::ultrabay_populated());
@@ -23,8 +24,7 @@ fn main() -> ! {
     rs.resolve_set(&mainboard::CPU, |_| Ok(())).apply();
     let identity = mainboard::init_devices(&mut pins.bluetooth_card, &mut rs.smbus(), &ec, resume);
     let rs = rs
-        .start_cpus()
-        .verify_boot_media()
+        .finish_cpus()
         .init_display()
         .init_pci_display(0x10de, fstart_board_lenovo_t61::acpi::DGPU);
     let rs = match rs.boot_path() {

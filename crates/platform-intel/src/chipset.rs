@@ -10,13 +10,14 @@
 //! chipset.
 //!
 //! The pieces several chipsets share are functions: [`crate::pci::scan`],
-//! [`crate::mp::Start`], [`detect_dram`], [`crate::train_from_spds`].
+//! [`crate::mp::Cpus`], [`detect_dram`], [`crate::train_from_spds`].
 
 extern crate alloc;
 
 use crate::{IntelChipsetConfig, IntelNorthbridgeDriver, IntelSouthbridgeDriver};
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
+use fstart_arch::x86::mp::MpHandle;
 use fstart_core::services::{
     FramebufferInfo, ServiceError,
     memory_detect::{E820State, MemoryDetector},
@@ -111,8 +112,11 @@ pub trait BootblockChipset: Chipset {
 }
 
 /// A chipset in the ramstage, in the order of the calls. An S3 resume makes
-/// the same calls but for [`Self::before_payload`].
+/// the same calls.
 pub trait RamstageChipset: Chipset {
+    /// The started processors, as [`Self::finish_cpus`] takes them.
+    type Cpus: AsRef<MpHandle>;
+
     /// Bind the chips again and open the decodes the console needs.
     fn open(config: &'static Self::Config, resume: bool) -> Result<Self, ServiceError>;
     fn early_init(&mut self) -> Result<(), ServiceError>;
@@ -131,16 +135,21 @@ pub trait RamstageChipset: Chipset {
     ) -> Result<(), ServiceError>;
     /// Whether the OS may be offered S3.
     fn set_s3(&mut self, enabled: bool);
-    /// Enumerate PCI and assign its resources ([`crate::pci::scan`]).
+    /// Start the processors ([`crate::mp::Cpus::start`]), which then wait for
+    /// work. What has to come first, or needs them before the PCI scan, is here
+    /// too. `smm_image` is the handler to install.
     ///
     /// # Safety
     /// Only once in the ramstage, on the BSP, with no other processor started.
-    unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError>;
+    unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>)
+    -> Result<Self::Cpus, ServiceError>;
+    /// Enumerate PCI and assign its resources ([`crate::pci::scan`]).
+    fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError>;
     /// Program the devices, now that their BARs are assigned.
     fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError>;
-    /// Start the processors and install the SMM handler
-    /// ([`crate::mp::Start`]), then what waits for that.
-    fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError>;
+    /// Set up the processors and install the SMM handler
+    /// ([`crate::mp::Cpus::finish`]), then what waits for that.
+    fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError>;
     /// Set up the graphics device, with the boot media verified.
     fn init_graphics(
         &mut self,
@@ -148,14 +157,13 @@ pub trait RamstageChipset: Chipset {
     ) -> Result<Option<FramebufferInfo>, ServiceError>;
     /// Lock the memory configuration: before the tables on a cold boot.
     fn lock_memory(&mut self) -> Result<(), ServiceError>;
-    /// Lock the rest, with everything set up.
-    fn lock(&mut self) -> Result<(), ServiceError>;
-    /// The last word before the payload.
+    /// Lock the rest and take the other processors out of the firmware
+    /// ([`park`]), in the order the chips want. The machine is the payload's or
+    /// the OS's after this.
     ///
     /// # Safety
-    /// [`Self::init_devices`] succeeded on this boot, and the other processors
-    /// are parked.
-    unsafe fn before_payload(&mut self) -> Result<(), ServiceError>;
+    /// [`Self::init_devices`] succeeded on this boot.
+    unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError>;
 }
 
 /// Which boot this is, of a chipset that resumes. A wake from S3 comes first:
@@ -169,6 +177,21 @@ pub(crate) fn boot_path(s3_wake: bool, kept_memory: impl FnOnce() -> bool) -> Bo
         BootPath::Normal
     }
 }
+
+/// Take the other processors out of the firmware. They poll its mailboxes until
+/// then, in memory the payload or the OS will use, so the system resets if one
+/// does not answer.
+pub(crate) fn park(chipset: &impl Chipset, mp: MpHandle) -> Parked {
+    if mp.park().is_err() {
+        fstart_log::error!("failed to quiesce APs for OS handoff; resetting");
+        fstart_log::flush();
+        chipset.reset();
+    }
+    Parked(())
+}
+
+/// The other processors are out of the firmware. Only [`park`] makes one.
+pub struct Parked(());
 
 /// The memory map as `northbridge` decodes it.
 pub(crate) fn detect_dram(

@@ -20,6 +20,7 @@ fn main() -> ! {
     let mut rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
+        .start_cpus()
         .scan_bus();
     // ICH8 reads the IDE population when it programs the timings.
     let ultrabay = mainboard::ultrabay_populated(&mut pins.dock_present);
@@ -30,7 +31,7 @@ fn main() -> ! {
     rs.resolve_set(&mainboard::CPU, |_| Ok(())).apply();
     let (identity, acpi) =
         mainboard::init_devices(&mut pins.bluetooth_card, &mut rs.smbus(), &ec, resume);
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&identity.smbios(), &acpi),
         Path::Resume(rs) => rs.keep_tables(),

@@ -15,12 +15,13 @@ fn main() -> ! {
     let mut rs = Ramstage::<Board>::enter()
         .console(&CONSOLE, console())
         .memory_map()
+        .start_cpus()
         .scan_bus()
         .init_chipset();
     let devices = acpi::Devices {
         tpm: rs.init_tis_tpm().family,
     };
-    let rs = rs.start_cpus().verify_boot_media().init_display();
+    let rs = rs.finish_cpus().init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::SMBIOS, &devices),
         Path::Resume(rs) => rs.keep_tables(),

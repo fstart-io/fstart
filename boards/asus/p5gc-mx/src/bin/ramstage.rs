@@ -20,10 +20,10 @@ fn main() -> ! {
     let rs = rs
         .console(&CONSOLE, mainboard::console())
         .memory_map()
+        .start_cpus()
         .scan_bus()
         .init_chipset()
-        .start_cpus()
-        .verify_boot_media()
+        .finish_cpus()
         .init_display();
     let rs = match rs.boot_path() {
         Path::Cold(rs) => rs.emit_tables(&acpi::P5GC_MX_SMBIOS_IDENTITY, &mainboard::Acpi),

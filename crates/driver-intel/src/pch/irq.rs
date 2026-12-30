@@ -238,7 +238,9 @@ pub unsafe fn configure_native(pcr: &Pcr, enabled: &[u8], policy: Policy) -> Res
     Ok(())
 }
 /// # Safety
-/// Own P2SB, ITSS and the mapped UC IOAPIC window before MP/interrupt delivery.
+/// The BSP owns P2SB, ITSS and the mapped UC IOAPIC window: no other processor,
+/// SMM or OS uses them, interrupts are off, and nothing is routed through the
+/// controller yet.
 pub unsafe fn initialize_ioapic(
     pcr: &Pcr,
     p2sb: &EcamDevice,

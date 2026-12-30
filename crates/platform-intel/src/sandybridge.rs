@@ -413,11 +413,13 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
-        mp::Relocation,
+        chipset::{
+            BootstrapWindows, Graphics, Parked, TrainingIdentity, boot_path, detect_dram, park,
+        },
+        mp::{Cpus, Relocation},
     };
-    use alloc::boxed::Box;
-    use fstart_arch::x86::cpu::intel::model_206ax::Model206axCpuDriver;
+    use alloc::{boxed::Box, vec::Vec};
+    use fstart_arch::x86::{cpu::intel::model_206ax::Model206axCpuDriver, mp::MpHandle};
     use fstart_core::services::{
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
@@ -544,6 +546,8 @@ mod stage {
     }
 
     impl RamstageChipset for SandybridgeChipset {
+        type Cpus = Cpus<Model206axCpuDriver>;
+
         fn open(
             config: &'static SandybridgeBd82x6xPlatform,
             resume: bool,
@@ -576,7 +580,18 @@ mod stage {
             self.pch.set_s3_enabled(enabled);
         }
 
-        unsafe fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+        unsafe fn start_cpus(
+            &mut self,
+            smm_image: Option<Vec<u8>>,
+        ) -> Result<Self::Cpus, ServiceError> {
+            let driver = Model206axCpuDriver::new(
+                self.config.northbridge.cpu,
+                fstart_stage::microcode_blob(),
+            );
+            Cpus::start::<SandybridgeBd82x6x, _>(driver, &self.pch, self.config.max_cpus, smm_image)
+        }
+
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
             crate::pci::scan(&self.system_agent, &self.pch, &[])
         }
 
@@ -585,23 +600,17 @@ mod stage {
                 self.config.pci_subsystem_ids,
                 fstart_driver_intel::southbridge::set_subsystem,
             );
-            fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
             self.system_agent.northbridge_init();
             self.pch.init_devices()
         }
 
-        fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
-            let cpu = Model206axCpuDriver::new(
-                self.config.northbridge.cpu,
-                fstart_stage::microcode_blob(),
-            );
-            crate::mp::Start {
-                max_cpus: self.config.max_cpus,
-                resume: self.pch.is_resume(),
-                smm_image,
-                relocation: Relocation::AfterSetup,
-            }
-            .run::<SandybridgeBd82x6x, _>(&self.system_agent, &self.pch, &cpu)
+        fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
+            cpus.finish::<SandybridgeBd82x6x>(
+                Relocation::AfterSetup,
+                self.pch.is_resume(),
+                &self.system_agent,
+                &self.pch,
+            )
         }
 
         fn init_graphics(
@@ -626,13 +635,9 @@ mod stage {
             Ok(())
         }
 
-        fn lock(&mut self) -> Result<(), ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
             self.pch.lock();
-            Ok(())
-        }
-
-        unsafe fn before_payload(&mut self) -> Result<(), ServiceError> {
-            Ok(())
+            Ok(park(self, mp))
         }
     }
 

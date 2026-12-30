@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Native client package limits, after BIOS_RESET_CPL and before MP startup.
+//! Native client package limits, after BIOS_RESET_CPL and before the CPU model setup.
 //! No RAPL disabling, OC mailbox, PSys/PL3/PL4 or server PL2 time programming.
 //! Limit readback is not power telemetry, cooling approval or thermal proof.
 use super::registers::{

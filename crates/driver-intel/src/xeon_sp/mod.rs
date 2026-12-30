@@ -103,7 +103,7 @@ pub trait Generation: 'static {
         ranges: &[MemoryRange],
     ) -> Result<(), Error>;
 
-    /// Set up every socket before the application processors start.
+    /// Set up every socket, before its processors are set up.
     fn prepare(topology: &Topology<Self::Uncore>) -> Result<(), Error>;
 
     /// Limit the packages to `power` and end initialization, once the processors

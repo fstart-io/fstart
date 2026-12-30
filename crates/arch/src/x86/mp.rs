@@ -1124,17 +1124,6 @@ impl MpHandle {
     }
 }
 
-/// [`MpHandle::park`] for a caller that let go of the handle.
-#[must_use]
-pub fn park_aps_for_payload() -> bool {
-    MpHandle {
-        num_aps: AP_COUNT.load(Ordering::Acquire) as u16,
-        _not_send: PhantomData,
-    }
-    .park()
-    .is_ok()
-}
-
 /// Flush caches and place an AP into hardware Wait-for-SIPI (matching coreboot
 /// `stop_this_cpu()`), falling back to a halted loop if INIT does not take hold.
 fn park_cpu(_data: *const (), cpu: u32) {
