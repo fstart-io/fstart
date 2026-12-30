@@ -33,6 +33,7 @@ fstart-driver-superio = { workspace = true, features = ["acpi"] }
 fstart-driver-uart = { workspace = true }
 fstart-driver-vrm = { workspace = true }
 fstart-log = { workspace = true }
+fstart-options = { workspace = true }
 ufmt = { workspace = true }
 
 [dev-dependencies]

@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! MSI MS-7B90 (B450M-S01, sold as B450M BAZOOKA PLUS): socket AM4, a B450
 //! chipset, an NCT6797D Super I/O with COM1.
+//!
+//! The board came with E7B90AMT.1HD (AGESA 1.2.0.8), which MSI doesn't
+//! publish. What is cited from MSI's download E7B90AMS.1G0 is the same in
+//! it; [`options`], [`power`], [`superio`] and the fan pads of [`gpio`] differ.
 #![cfg_attr(not(test), no_std)]
 extern crate alloc;
 pub mod chipset;
 pub mod fch;
 pub mod gpio;
 pub mod links;
+pub mod options;
 pub mod power;
 #[cfg(feature = "smm")]
 pub mod smm;
@@ -78,6 +83,7 @@ impl fstart_platform_amd::board::Board for Board {
     const SOCS: &'static [SocId] = &[SocId::Matisse, SocId::Vermeer];
     /// Sixteen cores of two threads.
     const MAX_CPUS: u16 = 32;
+    const OPTION_SETS: &'static [&'static dyn fstart_options::Describe] = &[&options::OPTIONS];
 
     fn acpi_board() -> fstart_platform_amd::acpi::Board {
         superio::acpi()

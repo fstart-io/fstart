@@ -5,7 +5,7 @@
 #![no_std]
 #![no_main]
 
-use fstart_board_msi_ms7b90::{self as ms7b90, Board, gpio, links, superio, voltage};
+use fstart_board_msi_ms7b90::{self as ms7b90, Board, gpio, links, options, superio, voltage};
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::StaticConsole;
 use fstart_platform_amd::flow::{Cpu, Early};
@@ -27,16 +27,19 @@ fn flow<V: Variant>(stage: Early<Am4<V>>) -> ! {
     if superio::early(&stage.hw().fch).is_err() {
         stage.fail("Super I/O");
     }
-    let stage = stage.console(&CONSOLE, ms7b90::CONSOLE);
+    let mut stage = stage.console(&CONSOLE, ms7b90::CONSOLE);
+    let options = stage.resolve_set(&options::OPTIONS, |_| Ok(()));
     // Without the sensors the fans stay at a fixed duty: a curve on a wrong
     // temperature could run them too slowly.
-    let sensors = superio::monitor(&stage.clock())
+    let sensors = superio::monitor(&stage.clock(), options.power_on_after_fail)
         .inspect_err(|_| fstart_log::error!("ms7b90: hardware monitor"))
         .ok();
     gpio::early(&stage.hw().fch);
     let stage = stage.init_fch();
     voltage::set_defaults(&stage.hw().fch);
-    let stage = stage.train_dxio(&links::engines()).init_chipset(());
+    let stage = stage
+        .train_dxio(&links::engines(options.slot))
+        .init_chipset(());
     gpio::chipset(&stage.hw().fch);
     let stage = stage.start_cpus().scan_bus().ready_to_boot();
     gpio::report_over_current(&stage.hw().fch);

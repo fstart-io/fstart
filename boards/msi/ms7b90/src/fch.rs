@@ -68,6 +68,8 @@ pub const FCH: Policy<'static> = Policy {
         shadow_sram: ShadowSram::Full,
     },
     env_acpi: EnvAcpiPolicy {
+        // Off whatever the option for AC loss says, as in the vendor firmware:
+        // the Super I/O turns the board on.
         power_fail: PowerFailState::Off,
         lpc_gating: false,
         native_pcie_wake: true,
