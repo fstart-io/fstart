@@ -170,8 +170,10 @@ pub(crate) fn place_slot(flash: &mut [u8], extent: SlotExtent, ffs: &[u8]) -> Re
     }
     let slot = flash
         .get_mut(extent.offset as usize..)
-        .and_then(|flash| flash.get_mut(..ffs.len()))
-        .ok_or("slot outside the flash image")?;
+        .and_then(|flash| flash.get_mut(..extent.size as usize))
+        .ok_or("slot outside the flash image")?
+        .get_mut(..ffs.len())
+        .ok_or("the slot image is larger than its slot")?;
     slot.copy_from_slice(ffs);
     mark::mark_new_flash(slot);
     Ok(())
@@ -1176,12 +1178,15 @@ pub fn apply_slot_damage(
                     ..
                 } => {
                     let segment = segments.first()?;
-                    Some(ro.offset + entry.offset + segment.offset + segment.stored_size / 2)
+                    [entry.offset, segment.offset, segment.stored_size / 2]
+                        .into_iter()
+                        .try_fold(ro.offset, u32::checked_add)
                 }
                 _ => None,
             });
             let at = at.ok_or_else(|| format!("slot {} has no payload file", slot.name()))?;
-            flash[base + at as usize] ^= 0xff;
+            let byte = flash[base..end].get_mut(at as usize);
+            *byte.ok_or_else(|| format!("slot {} payload is out of bounds", slot.name()))? ^= 0xff;
         }
     }
     Ok(())
@@ -1212,6 +1217,11 @@ mod tests {
         flash[0x3000..0x5000].fill(ERASED_BYTE);
         assert!(flash.iter().all(|&byte| byte == ERASED_BYTE));
 
+        let small = SlotExtent {
+            size: 0x1000,
+            ..extent
+        };
+        assert!(place_slot(&mut flash, small, &ffs).is_err());
         ffs[mark::MARKS_OFFSET + mark::MARKS_SIZE - 1] = 0;
         assert!(place_slot(&mut flash, extent, &ffs).is_err());
         assert!(flash.iter().all(|&byte| byte == ERASED_BYTE));

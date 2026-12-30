@@ -151,9 +151,13 @@ impl<D: DelayNs + Copy> Flash<D> {
     /// caller read through the ROM window) in the part's address mode.
     ///
     /// # Safety
-    /// The FCH decodes the SPI100 registers at [`SPI_BASE`] and no other
-    /// normal-mode code uses the command engine while this exists. If SMM
-    /// does, `sharing` is [`Sharing::Claimed`]. The caller runs from RAM.
+    /// The FCH decodes the SPI100 registers at [`SPI_BASE`] while this exists,
+    /// and no other normal-mode code uses the command engine during a call to
+    /// it. Between calls a second driver may come and go: it is dropped before
+    /// the next call, as that puts the engine's speed back. It leaves the part's
+    /// address mode as it found it, since this reads that only once, here. If
+    /// SMM uses the engine, `sharing` is [`Sharing::Claimed`]. The caller runs
+    /// from RAM.
     pub unsafe fn new(
         delay: D,
         sharing: Sharing,
