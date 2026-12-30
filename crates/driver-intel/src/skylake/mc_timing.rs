@@ -6,12 +6,13 @@
 use super::{
     Error,
     cpu::{Cpu, Package},
-    registers::*,
+    registers::{channel_registers::Interface as _, mch_registers::Interface as _, *},
     spd::Dimms,
     timings::Timings,
     training_state::CalibrationState,
 };
-use tock_registers::interfaces::{ReadWriteable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelTiming {
@@ -231,45 +232,54 @@ impl TimingRegisters {
     /// Program initial timing words AND their pre-RCOMP host baselines in
     /// one operation. No MC timing/scheduler readback is safe before RCOMP.
     /// These are initial 3N defaults, not measured/final timing or usable RAM.
-    pub fn program(&self, registers: &MchRegisters, state: &mut CalibrationState) {
+    pub fn program(&self, registers: mch_registers::Real, state: &mut CalibrationState) {
         for (ch, t) in self.channel.iter().enumerate() {
-            let r = &registers.channel[ch];
+            let r = registers.channel().at(ch);
             if let Some(mr2) = t.mr2_shadow {
-                r.mr2_shadow.set(mr2);
+                r.mr2_shadow().set(mr2);
             }
-            r.tc_pre.set(t.pre);
-            r.tc_act.set(t.act);
-            r.tc_power_down.set(t.power_down);
-            r.tc_rdrd.set(t.rdrd);
-            r.tc_rdwr.set(t.rdwr);
-            r.tc_wrrd.set(t.wrrd);
-            r.tc_wrwr.set(t.wrwr);
-            r.tc_odt.set(t.odt);
-            r.write_delay.set(t.write_delay);
-            r.scheduler.set(t.scheduler);
+            r.tc_pre().set(t.pre);
+            r.tc_act().set(t.act);
+            r.tc_power_down().set(t.power_down);
+            r.tc_rdrd().set(t.rdrd);
+            r.tc_rdwr().set(t.rdwr);
+            r.tc_wrrd().set(t.wrrd);
+            r.tc_wrwr().set(t.wrwr);
+            r.tc_odt().set(t.odt);
+            r.write_delay().set(t.write_delay);
+            r.scheduler().set(t.scheduler);
             state.mchbar_tc_rdrd[ch] = t.rdrd;
             state.mchbar_tc_rdwr[ch] = t.rdwr;
             state.mchbar_tc_odt[ch] = t.odt;
             state.mchbar_sc_gs_cfg[ch] = t.scheduler;
-            registers.reut_bank_map[ch][0].set(t.bank_map as u32);
-            registers.reut_bank_map[ch][1].set((t.bank_map >> 32) as u32);
-            r.refresh_policy.set(t.refresh_policy);
-            r.refresh_timing.set(t.refresh_timing);
-            r.self_refresh_timing.set(t.self_refresh_timing);
-            r.zq_calibration
+            registers
+                .reut_bank_map()
+                .at(ch)
+                .at(0)
+                .set(t.bank_map as u32);
+            registers
+                .reut_bank_map()
+                .at(ch)
+                .at(1)
+                .set((t.bank_map >> 32) as u32);
+            r.refresh_policy().set(t.refresh_policy);
+            r.refresh_timing().set(t.refresh_timing);
+            r.self_refresh_timing().set(t.self_refresh_timing);
+            r.zq_calibration()
                 .write(ZqCalibration::PERIOD.val(128) + ZqCalibration::TZQCS.val(128));
-            r.refresh_stagger.write(RefreshStagger::DISPLAY_ENABLE::SET);
+            r.refresh_stagger()
+                .write(RefreshStagger::DISPLAY_ENABLE::SET);
         }
-        registers.decode_cbit.modify(
+        registers.decode_cbit().modify(
             DecodeCbit::DIS_SINGLE_CHANNEL_SR::CLEAR
                 + DecodeCbit::DIS_OTHER_CHANNEL_STOLEN_REFRESH::CLEAR,
         );
-        registers.decode_misc.modify(DecodeMisc::SPARE.val(0x13));
+        registers.decode_misc().modify(DecodeMisc::SPARE.val(0x13));
         registers
-            .driver_gate
+            .driver_gate()
             .modify(DriverGate::BIT10::SET + DriverGate::BIT13::SET);
         registers
-            .sched_cbit
+            .sched_cbit()
             .write(SchedulerCbit::DIS_ODT.val(!self.dram_odt as u32));
         let wdb = (WdbWatermarks::LOW.val(0x38)
             + WdbWatermarks::HIGH.val(0x28)
@@ -279,8 +289,8 @@ impl TimingRegisters {
             + WdbWatermarks::READ_VC1.val(0x10)
             + WdbWatermarks::WRITE_STARVATION.val(0x40))
         .value;
-        registers.sched_wdbwm[0].set(wdb as u32);
-        registers.sched_wdbwm[1].set((wdb >> 32) as u32);
+        registers.sched_wdbwm().at(0).set(wdb as u32);
+        registers.sched_wdbwm().at(1).set((wdb >> 32) as u32);
         let qos = (Qos::ISO_WINDOW.val(0x1c2)
             + Qos::WRITE_STARVATION_WINDOW.val(0x5a)
             + Qos::READ_STARVATION_WINDOW.val(0x5a)
@@ -290,13 +300,13 @@ impl TimingRegisters {
             + Qos::READ_STARVATION_ISO::SET
             + Qos::DIS_VC0_COUNTER::SET)
             .value;
-        registers.sched_qos[0].set(qos as u32);
-        registers.sched_qos[1].set((qos >> 32) as u32);
+        registers.sched_qos().at(0).set(qos as u32);
+        registers.sched_qos().at(1).set((qos >> 32) as u32);
         registers
-            .sched_second_cbit
+            .sched_second_cbit()
             .write(SchedulerSecondCbit::DIS_BURST_REFRESH_LIMIT::SET);
         registers
-            .sched_pcit
+            .sched_pcit()
             .write(Pcit::CPU.val(0x40) + Pcit::GT.val(0x60));
     }
 }
@@ -312,7 +322,7 @@ mod tests {
         timings,
     };
     use super::*;
-    use tock_registers::interfaces::Readable;
+    use tock_registers::Read;
     #[test]
     fn mc_timing_full_width_spd_refresh_and_unrepresentable_recovery() {
         let mut raw = sodimm();
@@ -331,8 +341,11 @@ mod tests {
         let image = image();
         p.program(image.registers(), &mut CalibrationState::default());
         assert_eq!(
-            image.registers().channel[0]
-                .refresh_timing
+            image
+                .registers()
+                .channel()
+                .at(0)
+                .refresh_timing()
                 .read(RefreshTiming::TRFC),
             587
         );
@@ -365,9 +378,9 @@ mod tests {
         let image = image();
         p.program(image.registers(), &mut CalibrationState::default());
         let r = image.registers();
-        assert_eq!(r.reut_bank_map[0][1].get(), 0x76543210);
-        assert_eq!(r.channel[0].mr2_shadow.get(), 0x4080);
-        assert_eq!(r.channel[0].tc_odt.read(TcOdt::WRITE_DURATION), 0);
-        assert_eq!(r.sched_cbit.get(), 1 << 12);
+        assert_eq!(r.reut_bank_map().at(0).at(1).get(), 0x76543210);
+        assert_eq!(r.channel().at(0).mr2_shadow().get(), 0x4080);
+        assert_eq!(r.channel().at(0).tc_odt().read(TcOdt::WRITE_DURATION), 0);
+        assert_eq!(r.sched_cbit().get(), 1 << 12);
     }
 }

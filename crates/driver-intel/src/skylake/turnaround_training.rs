@@ -10,9 +10,12 @@ use super::{
         Address, AddressSetup, CommandPattern, DqPattern, StopOnError, TestSetup, WdbPattern,
     },
     opt_tradeoff::effective_margin,
-    phy_registers::DataControl1,
+    phy_registers::{DataControl1, data_lane_registers::Interface as _},
     read_centering::ReadSnapshot,
-    registers::{MrCommand, Pcit, ReutSequence},
+    registers::{
+        MrCommand, Pcit, ReutSequence, channel_registers::Interface as _,
+        mch_registers::Interface as _, modify_dword_pair,
+    },
     reut::{Engine, rank_mask},
     reut_registers::TestAddress,
     training::{channels, cold_ranks},
@@ -20,10 +23,8 @@ use super::{
     write_centering::WriteSnapshot,
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::{
-    LocalRegisterCopy,
-    interfaces::{ReadWriteable, Readable, Writeable},
-};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{LocalRegisterCopy, Read, Write};
 
 /// Rust-local discriminants, NOT native TA_OPTPARAM numeric IDs. Parameters
 /// with no DDR4 setter in native dispatch (RDODTD/WRODTD) are not accepted.
@@ -150,21 +151,21 @@ pub(crate) fn no_eye(ch: usize, rank: usize, lane: usize) -> Error {
     }
 }
 fn timing_words(e: &Engine<'_>, ch: usize) -> [u32; 4] {
-    let c = &e.registers.channel[ch];
+    let c = e.registers.channel().at(ch);
     [
-        c.tc_rdrd.get(),
-        c.tc_rdwr.get(),
-        c.tc_wrrd.get(),
-        c.tc_wrwr.get(),
+        c.tc_rdrd().get(),
+        c.tc_rdwr().get(),
+        c.tc_wrrd().get(),
+        c.tc_wrwr().get(),
     ]
 }
 fn set_timing(e: &Engine<'_>, ch: usize, index: usize, word: u32) {
-    let c = &e.registers.channel[ch];
+    let c = e.registers.channel().at(ch);
     match index {
-        0 => c.tc_rdrd.set(word),
-        1 => c.tc_rdwr.set(word),
-        2 => c.tc_wrrd.set(word),
-        _ => c.tc_wrwr.set(word),
+        0 => c.tc_rdrd().set(word),
+        1 => c.tc_rdwr().set(word),
+        2 => c.tc_wrrd().set(word),
+        _ => c.tc_wrwr().set(word),
     }
 }
 pub(crate) fn merge(a: Result<(), Error>, b: Result<(), Error>) -> Result<(), Error> {
@@ -184,12 +185,13 @@ impl Engine<'_> {
         self.validate_write_centering(s, ctx, channels(ranks))?;
         self.require_stopped(s)?;
         // Independent PDA/MR command ownership is not covered by REUT/CADB.
-        if self
-            .registers
-            .channel
-            .iter()
-            .any(|channel| channel.mr_command.is_set(MrCommand::BUSY))
-        {
+        if (0..2).any(|ch| {
+            self.registers
+                .channel()
+                .at(ch)
+                .mr_command()
+                .is_set(MrCommand::BUSY)
+        }) {
             return Err(Error::InvalidReutConfig);
         }
         Ok(ranks)
@@ -205,14 +207,14 @@ impl Engine<'_> {
             w.pi[ch] = Some(PiSnapshot::load(self, s, ch));
             w.timing[ch] = timing_words(self, ch);
             w.host_timing[ch] = [s.mchbar_tc_rdrd[ch], s.mchbar_tc_rdwr[ch]];
-            let c = &self.registers.channel[ch];
-            w.latency[ch] = [c.roundtrip_latency.get(), c.io_latency.get()];
-            w.pcit[ch] = c.pcit.get();
+            let c = self.registers.channel().at(ch);
+            w.latency[ch] = [c.roundtrip_latency().get(), c.io_latency().get()];
+            w.pcit[ch] = c.pcit().get();
             for i in 0..2 {
-                w.bank[ch][i] = self.registers.reut_bank_map[ch][i].get();
+                w.bank[ch][i] = self.registers.reut_bank_map().at(ch).at(i).get();
             }
             for b in 0..9 {
-                w.control1[ch][b] = self.registers.data_lane[b][ch].control1.get();
+                w.control1[ch][b] = self.registers.data_lane().at(b).at(ch).control1().get();
                 if b < 8 {
                     w.odt_host[ch][b] = w.control1[ch][b];
                 }
@@ -272,19 +274,29 @@ impl Engine<'_> {
                 );
             }
             for i in 0..2 {
-                self.registers.reut_bank_map[ch][i].set(w.bank[ch][i]);
+                self.registers
+                    .reut_bank_map()
+                    .at(ch)
+                    .at(i)
+                    .set(w.bank[ch][i]);
             }
-            self.registers.channel[ch].pcit.set(w.pcit[ch]);
+            self.registers.channel().at(ch).pcit().set(w.pcit[ch]);
             if rollback {
                 for i in 0..4 {
                     set_timing(self, ch, i, w.timing[ch][i]);
                 }
                 s.mchbar_tc_rdrd[ch] = w.host_timing[ch][0];
                 s.mchbar_tc_rdwr[ch] = w.host_timing[ch][1];
-                self.registers.channel[ch]
-                    .roundtrip_latency
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .roundtrip_latency()
                     .set(w.latency[ch][0]);
-                self.registers.channel[ch].io_latency.set(w.latency[ch][1]);
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .io_latency()
+                    .set(w.latency[ch][1]);
                 for r in 0..4 {
                     s.training.ch[ch].rank[r].rt_latency = w.host_latency[ch][r][0];
                     s.training.ch[ch].rank[r].io_latency = w.host_latency[ch][r][1];
@@ -294,8 +306,11 @@ impl Engine<'_> {
                     }
                 }
                 for b in 0..9 {
-                    self.registers.data_lane[b][ch]
-                        .control1
+                    self.registers
+                        .data_lane()
+                        .at(b)
+                        .at(ch)
+                        .control1()
                         .set(w.control1[ch][b]);
                 }
             }
@@ -304,12 +319,17 @@ impl Engine<'_> {
         // selectors after read/write cleanup. Restore broadcast first, then
         // each independent unicast image, on success and every failure exit.
         for ch in 0..2 {
-            self.registers.data_channel[ch]
-                .control0
+            self.registers
+                .data_channel()
+                .at(ch)
+                .control0()
                 .set(w.read.channel_controls[ch]);
             for byte in 0..9 {
-                self.registers.data_lane[byte][ch]
-                    .control0
+                self.registers
+                    .data_lane()
+                    .at(byte)
+                    .at(ch)
+                    .control0()
                     .set(w.read.controls[ch][byte]);
             }
         }
@@ -318,7 +338,11 @@ impl Engine<'_> {
     pub(crate) fn latency_stress(&self, ranks: [u8; 2]) {
         for ch in 0..2 {
             if ranks[ch] != 0 {
-                self.registers.channel[ch].pcit.modify(Pcit::CPU.val(255));
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .pcit()
+                    .modify(Pcit::CPU.val(255));
             }
         }
     }
@@ -338,8 +362,12 @@ impl Engine<'_> {
             } else {
                 0x0000_0440_0440_4040
             };
-            self.registers.reut_bank_map[ch][0].set(map as u32);
-            self.registers.reut_bank_map[ch][1].set((map >> 32) as u32);
+            self.registers.reut_bank_map().at(ch).at(0).set(map as u32);
+            self.registers
+                .reut_bank_map()
+                .at(ch)
+                .at(1)
+                .set((map >> 32) as u32);
         }
     }
     pub(crate) fn latency_setup(
@@ -431,8 +459,8 @@ impl Engine<'_> {
             } else if matches!(p, SameReadWriteSg | SameWriteReadSg) {
                 for ch in 0..2 {
                     if selected & (1 << ch) != 0 {
-                        self.registers.reut_bank_map[ch][0].set(0x2110_3210);
-                        self.registers.reut_bank_map[ch][1].set(0x332);
+                        self.registers.reut_bank_map().at(ch).at(0).set(0x2110_3210);
+                        self.registers.reut_bank_map().at(ch).at(1).set(0x332);
                     }
                 }
             }
@@ -457,7 +485,10 @@ impl Engine<'_> {
             [0x21303120, 0x2120, 0x3020, 0x20, 0, 0],
         ];
         for ch in 0..2 {
-            self.registers.reut_sequence[ch][0]
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
                 .modify(ReutSequence::GLOBAL_CONTROL.val(u32::from(selected & (1 << ch) != 0)));
             if selected & (1 << ch) == 0 {
                 continue;
@@ -487,8 +518,11 @@ impl Engine<'_> {
             if count == 0 {
                 return Err(Error::InvalidRank);
             }
-            self.registers.reut_rank_map[ch].set(map);
-            self.registers.reut_address_wrap[ch].modify(TestAddress::RANK.val(count - 1));
+            self.registers.reut_rank_map().at(ch).set(map);
+            modify_dword_pair(
+                self.registers.reut_address_wrap().at(ch),
+                TestAddress::RANK.val(count - 1),
+            );
         }
         Ok(())
     }
@@ -727,7 +761,12 @@ impl Engine<'_> {
                     DataControl1::ODT_DURATION.val(n) + DataControl1::SENSE_AMP_DURATION.val(n),
                 );
             }
-            self.registers.data_lane[byte][ch].control1.set(v.get());
+            self.registers
+                .data_lane()
+                .at(byte)
+                .at(ch)
+                .control1()
+                .set(v.get());
         } else {
             let (idx, shift, max) = p.field();
             if !(0..=max).contains(&off) {
@@ -962,12 +1001,12 @@ impl Engine<'_> {
         // the outer TAT transaction. Later dr/dd tests need their entry map,
         // not the preceding SG/DG stress map.
         let bank = core::array::from_fn::<_, 2, _>(|ch| {
-            core::array::from_fn::<_, 2, _>(|i| self.registers.reut_bank_map[ch][i].get())
+            core::array::from_fn::<_, 2, _>(|i| self.registers.reut_bank_map().at(ch).at(i).get())
         });
         let result = self.cliff_search_body(s, ctx, ranks, cfg, w, delay);
         for ch in 0..2 {
             for i in 0..2 {
-                self.registers.reut_bank_map[ch][i].set(bank[ch][i]);
+                self.registers.reut_bank_map().at(ch).at(i).set(bank[ch][i]);
             }
         }
         result
@@ -1052,7 +1091,8 @@ impl Engine<'_> {
             for ch in 0..2 {
                 if masks[ch] != 0 {
                     for b in 0..8 {
-                        w.odt_host[ch][b] = self.registers.data_lane[b][ch].control1.get();
+                        w.odt_host[ch][b] =
+                            self.registers.data_lane().at(b).at(ch).control1().get();
                     }
                 }
             }
@@ -1226,7 +1266,7 @@ impl Engine<'_> {
                 let wake = (80000 / qclk_ps).max(128) as i32;
                 let on = (((min - wake) >> 6) - 1).clamp(-4, 6);
                 let duration = ((max >> 6) + 1 - on - 1 + 1).clamp(0, 7);
-                let v = &self.registers.data_lane[b][ch].control1;
+                let v = self.registers.data_lane().at(b).at(ch).control1();
                 v.modify(
                     DataControl1::ODT_DELAY.val((on as u32) & 15)
                         + DataControl1::SENSE_AMP_DELAY.val((on as u32) & 15)

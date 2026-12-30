@@ -6,8 +6,14 @@
 
 use super::{
     Error, TrainingStep,
-    phy_registers::*,
-    registers::*,
+    phy_registers::{
+        cke_channel_registers::Interface as _, clock_channel_registers::Interface as _,
+        command_channel_registers::Interface as _, data_lane_registers::Interface as _, *,
+    },
+    registers::{
+        channel_registers::Interface as _, control_channel_registers::Interface as _,
+        mch_registers::Interface as _, *,
+    },
     reut::{DownloadTarget, Engine, RankLane, RegisterFile, io_reset},
     reut_registers::{ErrorDetail, WdbMux},
     timings::Timings,
@@ -17,7 +23,8 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 fn failure(step: TrainingStep, ch: usize, rank: usize, lane: usize) -> Error {
     Error::TrainingFailed {
@@ -104,6 +111,20 @@ impl LevelWindow {
     }
 }
 
+fn stretch_turnaround(
+    tc: impl Read<DataType = Turnaround::Register> + Write,
+    dr: u32,
+    dd: u32,
+) -> Result<(), Error> {
+    let dr = tc.read(Turnaround::DR) + dr;
+    let dd = tc.read(Turnaround::DD) + dd;
+    if dr > 63 || dd > 63 {
+        return Err(Error::InvalidTiming);
+    }
+    tc.modify(Turnaround::DR.val(dr) + Turnaround::DD.val(dd));
+    Ok(())
+}
+
 impl Engine<'_> {
     /// BER_PARAM_WRT subset used by WL cleanup and write timing. Preserve
     /// unrelated offset fields and download the physical write register file.
@@ -117,8 +138,11 @@ impl Engine<'_> {
             return Err(Error::InvalidPolicy);
         }
         for lane in 0..8 {
-            self.registers.data_lane[lane][ch]
-                .offset_train
+            self.registers
+                .data_lane()
+                .at(lane)
+                .at(ch)
+                .offset_train()
                 .modify(DataOffsetTrain::TX_DQ.val((offset as u32) & 0x3f));
             self.download(
                 DownloadTarget::Lane { channel: ch, lane },
@@ -139,15 +163,16 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let r = self.registers;
-        let misc = r.ddr_misc.get();
-        let dc0 = r.data_channel[ch].control0.get();
-        let dc2 = core::array::from_fn::<_, 8, _>(|lane| r.data_lane[lane][ch].control2.get());
+        let misc = r.ddr_misc().get();
+        let dc0 = r.data_channel().at(ch).control0().get();
+        let dc2 =
+            core::array::from_fn::<_, 8, _>(|lane| r.data_lane().at(lane).at(ch).control2().get());
         let high = t.clock.tck_fs < 1_500_000;
         let wait_us = ((u64::from(t.clock.tck_fs) / 2000) * if high { 2048 } else { 1024 })
             .div_ceil(1_000_000) as u32;
         let mut windows = [LevelWindow::EMPTY; 8];
         let result = (|| {
-            r.ddr_misc.modify(DdrMisc::DATA_CLOCK_GATE_DISABLE::SET);
+            r.ddr_misc().modify(DdrMisc::DATA_CLOCK_GATE_DISABLE::SET);
             for other in 0..4 {
                 if other == rank || mask & (1 << other) == 0 {
                     continue;
@@ -170,7 +195,7 @@ impl Engine<'_> {
                 delay,
             )?;
             for lane in 0..8 {
-                let ctl = &r.data_lane[lane][ch].control2;
+                let ctl = r.data_lane().at(lane).at(ch).control2();
                 ctl.modify(DataControl2::FORCE_BIAS::SET + DataControl2::FORCE_RX::CLEAR);
                 if high {
                     ctl.modify(DataControl2::WL_LONG_DELAY::SET);
@@ -192,7 +217,7 @@ impl Engine<'_> {
                         d,
                     )?;
                 }
-                r.data_channel[ch].control0.set(wl_dc0);
+                r.data_channel().at(ch).control0().set(wl_dc0);
                 if d == 128 {
                     delay.delay_us(wait_us);
                 }
@@ -261,11 +286,11 @@ impl Engine<'_> {
             let m5 = self.training_mrs(ch, other, 5, state.saved_mr.rank[ch][other][5], delay);
             restore = restore.and(m1).and(m5);
         }
-        r.data_channel[ch].control0.set(dc0);
+        r.data_channel().at(ch).control0().set(dc0);
         let reset = io_reset(r, delay, 1000, 1);
-        r.ddr_misc.set(misc);
+        r.ddr_misc().set(misc);
         for lane in 0..8 {
-            r.data_lane[lane][ch].control2.set(dc2[lane]);
+            r.data_lane().at(lane).at(ch).control2().set(dc2[lane]);
         }
         result.and(restore).and(reset)
     }
@@ -306,7 +331,7 @@ impl Engine<'_> {
                 return Err(failure(TrainingStep::WriteLevelingCleanup, ch, rank, lane));
             }
         }
-        let reg = &self.registers.channel[ch].write_delay;
+        let reg = self.registers.channel().at(ch).write_delay();
         let shift = rank * 2;
         reg.set((reg.get() & !(3 << shift)) | ((cycle.clamp(0, 2) as u32) << shift));
         for (lane, &v) in base.iter().enumerate() {
@@ -331,7 +356,7 @@ impl Engine<'_> {
         standard: bool,
         delay: &mut impl DelayNs,
     ) -> Result<bool, Error> {
-        let r = &self.registers.channel[ch];
+        let r = self.registers.channel().at(ch);
         let base =
             core::array::from_fn::<_, 8, _>(|lane| state.training.ch[ch].rank[rank].wl_dly[lane]);
         if base.iter().any(|&v| v > 479) {
@@ -339,7 +364,7 @@ impl Engine<'_> {
         }
         let start = -(*base.iter().min().unwrap() as i16) / 128;
         let end = 2 + (479 - *base.iter().max().unwrap() as i16) / 128;
-        let wdb = r.wdb_control.get();
+        let wdb = r.wdb_control().get();
         let mut pattern = [[0x00, 0xff], [0xff, 0x00], [0xc3, 0x3c], [0x3c, 0xc3]];
         let mut first = [0i16; 8];
         let mut pass = 0u8;
@@ -369,15 +394,15 @@ impl Engine<'_> {
                         p[0] = !p[0];
                         p[1] = !p[1];
                     }
-                    r.wdb_control.set(wdb);
-                    r.wdb_mux.write(
+                    r.wdb_control().set(wdb);
+                    r.wdb_mux().write(
                         WdbMux::MUX0.val(1)
                             + WdbMux::MUX1.val(1)
                             + WdbMux::MUX2.val(1)
                             + WdbMux::ECC_SOURCE::SET,
                     );
                     self.run_io(1 << ch, delay)?;
-                    let good = !(r.error_detail.read(ErrorDetail::BYTE_GROUPS) as u8);
+                    let good = !(r.error_detail().read(ErrorDetail::BYTE_GROUPS) as u8);
                     for lane in 0..8 {
                         if good & (1 << lane) != 0 && pass & (1 << lane) == 0 {
                             first[lane] = cycle;
@@ -391,7 +416,7 @@ impl Engine<'_> {
         let clear = self.write_timing_offset(ch, rank, 0);
         result.and(clear)?;
         if pass != 0xff {
-            if !r.write_delay.is_set(WriteDelay::DEC_WRD) {
+            if !r.write_delay().is_set(WriteDelay::DEC_WRD) {
                 return Err(failure(
                     TrainingStep::WriteLevelingCleanup,
                     ch,
@@ -399,7 +424,7 @@ impl Engine<'_> {
                     (!pass).trailing_zeros() as usize,
                 ));
             }
-            r.write_delay.modify(WriteDelay::DEC_WRD::CLEAR);
+            r.write_delay().modify(WriteDelay::DEC_WRD::CLEAR);
             return Ok(true);
         }
         let sum: i16 = first.iter().sum();
@@ -445,8 +470,8 @@ impl Engine<'_> {
         // Do not write the source's transient out-of-range base+cycle PI:
         // only the final per-byte values are representable and meaningful.
         let shift = rank * 2;
-        r.write_delay
-            .set((r.write_delay.get() & !(3 << shift)) | ((target.clamp(0, 2) as u32) << shift));
+        r.write_delay()
+            .set((r.write_delay().get() & !(3 << shift)) | ((target.clamp(0, 2) as u32) << shift));
         for (lane, &dqs) in final_dqs.iter().enumerate() {
             let p = RankLane {
                 channel: ch,
@@ -472,7 +497,7 @@ impl Engine<'_> {
         standard: bool,
     ) -> Result<(), Error> {
         let rt = &mut state.training.ch[ch].rank[rank];
-        let reg = &self.registers.channel[ch].write_delay;
+        let reg = self.registers.channel().at(ch).write_delay();
         let shift = rank * 2;
         let add = (reg.get() >> shift) & 3;
         let (_, right) = reserves(t, standard);
@@ -548,15 +573,15 @@ impl Engine<'_> {
             if ranks[ch] == 0 {
                 continue;
             }
-            let r = &self.registers.channel[ch];
-            let wrwr = r.tc_wrwr.get();
-            let rdrd = r.tc_rdrd.get();
-            let mux = r.wdb_mux.get();
-            let wdb = r.wdb_control.get();
+            let r = self.registers.channel().at(ch);
+            let wrwr = r.tc_wrwr().get();
+            let rdrd = r.tc_rdrd().get();
+            let mux = r.wdb_mux().get();
+            let wdb = r.wdb_control().get();
             let result = (|| {
                 self.setup_wl_cleanup_test(state, 1 << ch, delay)?;
-                r.tc_wrwr.set((wrwr & !0x3f3f) | 30 | (30 << 8));
-                r.tc_rdrd.set(widen_rdrd(rdrd));
+                r.tc_wrwr().set((wrwr & !0x3f3f) | 30 | (30 << 8));
+                r.tc_rdrd().set(widen_rdrd(rdrd));
                 // DEC_WRD can only clear once, bounding the all-rank rerun.
                 for attempt in 0..2 {
                     let mut rerun = false;
@@ -584,11 +609,15 @@ impl Engine<'_> {
                 Ok(())
             })();
             self.stop(delay);
-            self.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
-            r.tc_wrwr.set(wrwr);
-            r.tc_rdrd.set(rdrd);
-            r.wdb_mux.set(mux);
-            r.wdb_control.set(wdb);
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            r.tc_wrwr().set(wrwr);
+            r.tc_rdrd().set(rdrd);
+            r.wdb_mux().set(mux);
+            r.wdb_control().set(wdb);
             for rank in 0..4 {
                 if ranks[ch] & (1 << rank) != 0 {
                     self.write_timing_offset(ch, rank, 0)?;
@@ -598,7 +627,7 @@ impl Engine<'_> {
         }
         self.setup_wdb(channels(ranks))?;
         self.wl_post_processing(state, ranks, t, standard_profile, shared_clock)?;
-        self.registers.data_multicast.offset_train.set(0);
+        self.registers.data_multicast().offset_train().set(0);
         Ok(())
     }
 
@@ -616,8 +645,8 @@ impl Engine<'_> {
             if mask == 0 {
                 continue;
             }
-            let r = &self.registers.channel[ch];
-            let mut add_reg = r.write_delay.get();
+            let r = self.registers.channel().at(ch);
+            let mut add_reg = r.write_delay().get();
             let add = core::array::from_fn::<_, 4, _>(|rank| ((add_reg >> (2 * rank)) & 3) as i16);
             let mut shifts = [0i16; 4];
             let run_dd = mask & 3 != 0 && mask & 12 != 0;
@@ -666,8 +695,20 @@ impl Engine<'_> {
                     let mut underflow = false;
                     let mut overflow = false;
                     for lane in 0..8 {
-                        let lo = &self.registers.data_lane[lane][ch].tx_train[low];
-                        let hi = &self.registers.data_lane[lane][ch].tx_train[high];
+                        let lo = self
+                            .registers
+                            .data_lane()
+                            .at(lane)
+                            .at(ch)
+                            .tx_train()
+                            .at(low);
+                        let hi = self
+                            .registers
+                            .data_lane()
+                            .at(lane)
+                            .at(ch)
+                            .tx_train()
+                            .at(high);
                         if (lo.read(TxTrain::DQS) as i16) - 128 * diff < left_res {
                             underflow = true;
                         } else if hi.read(TxTrain::DQ) as i16 + 128 * diff + right_res > 511 {
@@ -692,7 +733,13 @@ impl Engine<'_> {
                     return Err(Error::InvalidTiming);
                 }
                 for lane in 0..8 {
-                    let tx = &self.registers.data_lane[lane][ch].tx_train[rank];
+                    let tx = self
+                        .registers
+                        .data_lane()
+                        .at(lane)
+                        .at(ch)
+                        .tx_train()
+                        .at(rank);
                     let dq = tx.read(TxTrain::DQ) as i16 - 128 * shifts[rank];
                     let dqs = tx.read(TxTrain::DQS) as i16 - 128 * shifts[rank];
                     if !(0..=511).contains(&dq) || !(0..=511).contains(&dqs) {
@@ -700,9 +747,15 @@ impl Engine<'_> {
                     }
                 }
                 add_reg = (add_reg & !(3 << (2 * rank))) | ((new_add as u32) << (2 * rank));
-                r.write_delay.set(add_reg);
+                r.write_delay().set(add_reg);
                 for lane in 0..8 {
-                    let tx = &self.registers.data_lane[lane][ch].tx_train[rank];
+                    let tx = self
+                        .registers
+                        .data_lane()
+                        .at(lane)
+                        .at(ch)
+                        .tx_train()
+                        .at(rank);
                     let dq = (tx.read(TxTrain::DQ) as i16 - 128 * shifts[rank]) as u16;
                     let dqs = (tx.read(TxTrain::DQS) as i16 - 128 * shifts[rank]) as u16;
                     self.set_tx_delay(
@@ -749,10 +802,10 @@ impl Engine<'_> {
                 if !shared || rank == mask.trailing_zeros() as usize {
                     self.shift_clock_and_data(state, ch, selected, shift)?;
                 }
-                let ctl = &self.registers.control_channel[ch].rank_pi;
+                let ctl = self.registers.control_channel().at(ch).rank_pi();
                 let value = (((ctl.get() >> (rank * 7)) & 127) as i16 + shift).clamp(0, 127) as u32;
                 ctl.set((ctl.get() & !(127 << (rank * 7))) | (value << (rank * 7)));
-                let cke = &self.registers.cke_channel[ch].control_pi;
+                let cke = self.registers.cke_channel().at(ch).control_pi();
                 let mut value_cke = cke.get() & !(127 << 21);
                 if rank < 3 {
                     value_cke = (value_cke & !(127 << (rank * 7))) | (value << (rank * 7));
@@ -762,18 +815,17 @@ impl Engine<'_> {
             }
             if sum_shift != 0 {
                 let shift = sum_shift / mask.count_ones() as i16;
-                for cmd in [
-                    &self.registers.command_south[ch].cmd_pi,
-                    &self.registers.command_north[ch].cmd_pi,
-                ] {
-                    let value = ((cmd.get() & 127) as i16 + shift).clamp(0, 127) as u32;
-                    cmd.set(value | (value << 7));
-                    if core::ptr::eq(cmd, &self.registers.command_south[ch].cmd_pi) {
-                        self.registers.cke_channel[ch]
-                            .cmd_pi
-                            .set(value | (value << 7));
-                    }
-                }
+                let south = self.registers.command_south().at(ch).cmd_pi();
+                let value = ((south.get() & 127) as i16 + shift).clamp(0, 127) as u32;
+                south.set(value | (value << 7));
+                self.registers
+                    .cke_channel()
+                    .at(ch)
+                    .cmd_pi()
+                    .set(value | (value << 7));
+                let north = self.registers.command_north().at(ch).cmd_pi();
+                let value = ((north.get() & 127) as i16 + shift).clamp(0, 127) as u32;
+                north.set(value | (value << 7));
             }
             let mut rank_diff = 0;
             let mut dimm_diff = 0;
@@ -794,14 +846,8 @@ impl Engine<'_> {
             }
             stretch_dr += u32::from(rank_diff > 64);
             stretch_dd += u32::from(dimm_diff > 64);
-            for tc in [&r.tc_wrrd, &r.tc_wrwr] {
-                let dr = tc.read(Turnaround::DR) + stretch_dr;
-                let dd = tc.read(Turnaround::DD) + stretch_dd;
-                if dr > 63 || dd > 63 {
-                    return Err(Error::InvalidTiming);
-                }
-                tc.modify(Turnaround::DR.val(dr) + Turnaround::DD.val(dd));
-            }
+            stretch_turnaround(r.tc_wrrd(), stretch_dr, stretch_dd)?;
+            stretch_turnaround(r.tc_wrwr(), stretch_dr, stretch_dd)?;
         }
         Ok(())
     }
@@ -812,11 +858,11 @@ impl Engine<'_> {
         for rank in 0..4 {
             if mask & (1 << rank) != 0 {
                 for lane in 0..8 {
-                    let l = &self.registers.data_lane[lane][ch];
+                    let l = self.registers.data_lane().at(lane).at(ch);
                     for v in [
-                        l.tx_train[rank].read(TxTrain::DQ),
-                        l.tx_train[rank].read(TxTrain::DQS),
-                        l.rx_train[rank].read(RxTrain::RCVEN),
+                        l.tx_train().at(rank).read(TxTrain::DQ),
+                        l.tx_train().at(rank).read(TxTrain::DQS),
+                        l.rx_train().at(rank).read(RxTrain::RCVEN),
                     ] {
                         min = min.min(v as i16);
                         max = max.max(v as i16);
@@ -829,16 +875,18 @@ impl Engine<'_> {
     fn wl_rank_difference(&self, ch: usize, a: usize, b: usize) -> u32 {
         let mut diff = 0;
         for lane in 0..8 {
-            let l = &self.registers.data_lane[lane][ch];
+            let l = self.registers.data_lane().at(lane).at(ch);
             diff = diff.max(
-                l.tx_train[a]
+                l.tx_train()
+                    .at(a)
                     .read(TxTrain::DQ)
-                    .abs_diff(l.tx_train[b].read(TxTrain::DQ)),
+                    .abs_diff(l.tx_train().at(b).read(TxTrain::DQ)),
             );
             diff = diff.max(
-                l.tx_train[a]
+                l.tx_train()
+                    .at(a)
                     .read(TxTrain::DQS)
-                    .abs_diff(l.tx_train[b].read(TxTrain::DQS)),
+                    .abs_diff(l.tx_train().at(b).read(TxTrain::DQS)),
             );
         }
         diff
@@ -857,11 +905,11 @@ impl Engine<'_> {
         for rank in 0..4 {
             if mask & (1 << rank) != 0 {
                 for lane in 0..8 {
-                    let l = &self.registers.data_lane[lane][ch];
+                    let l = self.registers.data_lane().at(lane).at(ch);
                     for v in [
-                        l.tx_train[rank].read(TxTrain::DQ),
-                        l.tx_train[rank].read(TxTrain::DQS),
-                        l.rx_train[rank].read(RxTrain::RCVEN),
+                        l.tx_train().at(rank).read(TxTrain::DQ),
+                        l.tx_train().at(rank).read(TxTrain::DQS),
+                        l.rx_train().at(rank).read(RxTrain::RCVEN),
                     ] {
                         if !(0..=511).contains(&(v as i16 + shift)) {
                             return Err(failure(
@@ -875,7 +923,7 @@ impl Engine<'_> {
                 }
             }
         }
-        let clk = &self.registers.clock_channel[ch].rank_pi;
+        let clk = self.registers.clock_channel().at(ch).rank_pi();
         let mut value = clk.get();
         for rank in 0..4 {
             if mask & (1 << rank) == 0 {
@@ -884,15 +932,15 @@ impl Engine<'_> {
             let code = ((((value >> (rank * 7)) & 127) as i16 + shift).rem_euclid(128)) as u32;
             value = (value & !(127 << (rank * 7))) | (code << (rank * 7));
             for lane in 0..8 {
-                let l = &self.registers.data_lane[lane][ch];
+                let l = self.registers.data_lane().at(lane).at(ch);
                 let p = RankLane {
                     channel: ch,
                     rank,
                     lane,
                 };
-                let dq = (l.tx_train[rank].read(TxTrain::DQ) as i16 + shift) as u16;
-                let dqs = (l.tx_train[rank].read(TxTrain::DQS) as i16 + shift) as u16;
-                let rcven = (l.rx_train[rank].read(RxTrain::RCVEN) as i16 + shift) as u16;
+                let dq = (l.tx_train().at(rank).read(TxTrain::DQ) as i16 + shift) as u16;
+                let dqs = (l.tx_train().at(rank).read(TxTrain::DQS) as i16 + shift) as u16;
+                let rcven = (l.rx_train().at(rank).read(RxTrain::RCVEN) as i16 + shift) as u16;
                 self.set_tx_delay(p, dqs)?;
                 self.set_tx_dq_byte_delay(p, dq)?;
                 self.set_rcven_delay(state, p, rcven)?;

@@ -3,9 +3,11 @@
 //! geometry, above-4G pool, OpRegion, P-states or resumed-memory state.
 use super::*;
 use crate::IntelNorthbridgeDriver;
+use crate::skylake::registers::mch_registers::Interface as _;
 use alloc::vec::Vec;
 use fstart_acpi::{Aml, device::AcpiDevice};
 use fstart_acpi_macros::acpi_dsl;
+use tock_registers::Read as _;
 
 impl IntelSkylake {
     fn acpi_ready(&self, config: &Config) {
@@ -161,17 +163,17 @@ impl AcpiDevice for IntelSkylake {
         }
         let (resources, _) = self.live_resources().expect("live VT-d resources");
         let mch = resources.mch;
-        if mch.vtvc0_bar.get() == 0 {
+        if mch.vtvc0_bar().get() == 0 {
             return tables;
         }
-        assert_eq!(mch.vtvc0_bar.get(), early_sa::VTVC0_BASE | 1);
-        assert_eq!(mch.vtvc0_bar_high.get(), 0);
+        assert_eq!(mch.vtvc0_bar().get(), early_sa::VTVC0_BASE | 1);
+        assert_eq!(mch.vtvc0_bar_high().get(), 0);
         use fstart_acpi::dmar::{Drhd, Rmrr, dmar_with_reserved};
         let mut units = Vec::new();
         let mut reserved = Vec::new();
-        if mch.gfx_vtd_bar.get() != 0 {
-            assert_eq!(mch.gfx_vtd_bar.get(), early_sa::GFX_VTD_BASE | 1);
-            assert_eq!(mch.gfx_vtd_bar_high.get(), 0);
+        if mch.gfx_vtd_bar().get() != 0 {
+            assert_eq!(mch.gfx_vtd_bar().get(), early_sa::GFX_VTD_BASE | 1);
+            assert_eq!(mch.gfx_vtd_bar_high().get(), 0);
             assert!(config.post_memory.devices.igd);
             units.push(Drhd {
                 include_pci_all: false,

@@ -13,9 +13,10 @@ use super::{
         Grid, GridMode, OptHost, OptParameter, OptResult, OptSweep, OptWorkspace, opt_param_limits,
     },
     phy::{PhyPolicy, force_rcomp, rx_vref_for_clock},
-    phy_registers::DataComp1,
+    phy_registers::{DataComp1, data_lane_registers::Interface as _},
     power_model::{LimitKind, MarginKind, TrainingMode, margin_limit},
     read_centering::{ReadSnapshot, ReadTiming2d, ReadVoltage2d},
+    registers::mch_registers::Interface as _,
     reut::{Engine, RankLane},
     timings::{Clock, FrequencyBin},
     training::{PassingWindow, channels, cold_ranks},
@@ -24,7 +25,8 @@ use super::{
     write_centering::{WriteCenteringWorkspace, WriteSnapshot},
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy)]
 pub struct DqSiPolicy {
@@ -132,8 +134,8 @@ impl Engine<'_> {
                 }
             }
         }
-        w.comp2 = self.registers.comp_control2.get();
-        w.misc = self.registers.ddr_misc.get();
+        w.comp2 = self.registers.comp_control2().get();
+        w.misc = self.registers.ddr_misc().get();
         Ok(ranks)
     }
     fn restore_dq_si(
@@ -148,16 +150,16 @@ impl Engine<'_> {
         if rollback {
             let h = w.host.as_ref().ok_or(Error::InvalidPolicy)?;
             s.saved_mr = h.mr;
-            self.registers.comp_control0.set(h.comp_control0);
-            self.registers.comp_control1.set(h.comp_control1);
-            self.registers.comp_control2.set(w.comp2);
+            self.registers.comp_control0().set(h.comp_control0);
+            self.registers.comp_control1().set(h.comp_control1);
+            self.registers.comp_control2().set(w.comp2);
             for ch in 0..2 {
                 s.training.ch[ch].data_comp_offset = w.host_comp[ch];
                 for b in 0..9 {
-                    let l = &self.registers.data_lane[b][ch];
-                    l.offset_comp.set(h.comp[ch][b]);
-                    l.control1.set(h.control1[ch][b]);
-                    l.control2.set(h.control2[ch][b]);
+                    let l = self.registers.data_lane().at(b).at(ch);
+                    l.offset_comp().set(h.comp[ch][b]);
+                    l.control1().set(h.control1[ch][b]);
+                    l.control2().set(h.control2[ch][b]);
                     for r in 0..4 {
                         s.margin_results[ch][r][b][8..10]
                             .copy_from_slice(&w.receive_margins[ch][r][b]);
@@ -189,7 +191,7 @@ impl Engine<'_> {
         if result.is_ok() {
             result = write;
         }
-        self.registers.ddr_misc.set(w.misc);
+        self.registers.ddr_misc().set(w.misc);
         result
     }
     fn finish_dq_si<T>(
@@ -755,8 +757,8 @@ impl Engine<'_> {
     ) -> Result<OptResult, Error> {
         let params = [OptParameter::ReadOdt];
         let mut g = grid(&params, p, GridMode::Full)?;
-        let up = self.registers.data_comp1.read(DataComp1::ODT_UP) as i16;
-        let dn = self.registers.data_comp1.read(DataComp1::ODT_DOWN) as i16;
+        let up = self.registers.data_comp1().read(DataComp1::ODT_UP) as i16;
+        let dn = self.registers.data_comp1().read(DataComp1::ODT_DOWN) as i16;
         let lo = i16::from(g.start[0]).max(-up.min(dn));
         let hi = (i16::from(g.start[0]) + g.lengths[0] as i16 - 1).min(63 - up.max(dn));
         if hi < lo {

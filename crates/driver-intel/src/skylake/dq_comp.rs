@@ -6,16 +6,15 @@ use super::{
     cpu::Package,
     opt_param::{OptHost, OptParameter},
     phy::force_rcomp,
-    phy_registers::*,
+    phy_registers::{data_lane_registers::Interface as _, *},
+    registers::mch_registers::Interface as _,
     reut::Engine,
     training::cold_ranks,
     training_state::CalibrationState,
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::{
-    LocalRegisterCopy,
-    interfaces::{Readable, Writeable},
-};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{LocalRegisterCopy, Read, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalComp {
@@ -53,26 +52,26 @@ impl Engine<'_> {
             ),
             _ => return Err(Error::InvalidPolicy),
         }
-        self.registers.comp_control0.set(c0.get());
-        self.registers.comp_control1.set(c1.get());
+        self.registers.comp_control0().set(c0.get());
+        self.registers.comp_control1().set(c1.get());
         force_rcomp(self.registers, delay)?;
         let codes = match parameter {
             GlobalComp::ReadOdt => {
-                let up = self.registers.data_comp1.read(DataComp1::ODT_UP);
-                let down = self.registers.data_comp1.read(DataComp1::ODT_DOWN);
+                let up = self.registers.data_comp1().read(DataComp1::ODT_UP);
+                let down = self.registers.data_comp1().read(DataComp1::ODT_DOWN);
                 c0.modify(
                     CompControl0::ODT_UP_DOWN.val(down.wrapping_sub(up) & 63)
                         + CompControl0::FIX_ODT_DOWN::SET,
                 );
-                self.registers.comp_control0.set(c0.get());
+                self.registers.comp_control0().set(c0.get());
                 (up, down)
             }
             GlobalComp::WriteDrive => (
-                self.registers.data_comp0.read(DataComp0::DRIVE_UP),
-                self.registers.data_comp0.read(DataComp0::DRIVE_DOWN),
+                self.registers.data_comp0().read(DataComp0::DRIVE_UP),
+                self.registers.data_comp0().read(DataComp0::DRIVE_DOWN),
             ),
             GlobalComp::DqSlew => {
-                let v = self.registers.data_comp0.read(DataComp0::SLEW);
+                let v = self.registers.data_comp0().read(DataComp0::SLEW);
                 (v, v)
             }
         };
@@ -97,8 +96,8 @@ impl Engine<'_> {
         let (global, current, down, vref, lo, hi, max, bits) = match p {
             OptParameter::WriteDrive => (
                 GlobalComp::WriteDrive,
-                self.registers.data_comp0.read(DataComp0::DRIVE_UP),
-                self.registers.data_comp0.read(DataComp0::DRIVE_DOWN),
+                self.registers.data_comp0().read(DataComp0::DRIVE_UP),
+                self.registers.data_comp0().read(DataComp0::DRIVE_DOWN),
                 signed(c0.read(CompControl0::DQ_DRIVE_VREF), 4),
                 -8,
                 7,
@@ -107,8 +106,8 @@ impl Engine<'_> {
             ),
             OptParameter::ReadOdt => (
                 GlobalComp::ReadOdt,
-                self.registers.data_comp1.read(DataComp1::ODT_UP),
-                self.registers.data_comp1.read(DataComp1::ODT_DOWN),
+                self.registers.data_comp1().read(DataComp1::ODT_UP),
+                self.registers.data_comp1().read(DataComp1::ODT_DOWN),
                 signed(c0.read(CompControl0::DQ_ODT_VREF), 5),
                 -16,
                 15,
@@ -117,8 +116,8 @@ impl Engine<'_> {
             ),
             OptParameter::Slew => (
                 GlobalComp::DqSlew,
-                self.registers.data_comp0.read(DataComp0::SLEW),
-                self.registers.data_comp0.read(DataComp0::SLEW),
+                self.registers.data_comp0().read(DataComp0::SLEW),
+                self.registers.data_comp0().read(DataComp0::SLEW),
                 c1.read(CompControl1::DQ_CELLS) as i16,
                 4,
                 15,
@@ -237,7 +236,8 @@ impl Engine<'_> {
                     if let Some(p) = down_param {
                         // Compose the down field with the just-programmed up residual even without host publication.
                         let base = host.comp[ch][b];
-                        host.comp[ch][b] = self.registers.data_lane[b][ch].offset_comp.get();
+                        host.comp[ch][b] =
+                            self.registers.data_lane().at(b).at(ch).offset_comp().get();
                         self.update_opt_param_offset(
                             s,
                             host,
@@ -310,7 +310,7 @@ impl Engine<'_> {
         }
         let original = self.opt_host_sync(s, ctx.policy.sdram_lanes)?;
         let host_offsets = core::array::from_fn::<_, 2, _>(|ch| s.training.ch[ch].data_comp_offset);
-        let misc = self.registers.ddr_misc.get();
+        let misc = self.registers.ddr_misc().get();
         let mut host = original;
         let result = (|| {
             let mut out = [0; 3];
@@ -320,18 +320,21 @@ impl Engine<'_> {
             Ok(out)
         })();
         if result.is_err() {
-            self.registers.comp_control0.set(original.comp_control0);
-            self.registers.comp_control1.set(original.comp_control1);
+            self.registers.comp_control0().set(original.comp_control0);
+            self.registers.comp_control1().set(original.comp_control1);
             for ch in 0..2 {
                 s.training.ch[ch].data_comp_offset = host_offsets[ch];
                 for b in 0..9 {
-                    self.registers.data_lane[b][ch]
-                        .offset_comp
+                    self.registers
+                        .data_lane()
+                        .at(b)
+                        .at(ch)
+                        .offset_comp()
                         .set(original.comp[ch][b]);
                 }
             }
             let cleanup = force_rcomp(self.registers, delay);
-            self.registers.ddr_misc.set(misc);
+            self.registers.ddr_misc().set(misc);
             cleanup?;
         } else if update_host {
             // Even a zero-mean no-probe path must publish the actual hardware
@@ -343,7 +346,7 @@ impl Engine<'_> {
                 }
             }
         }
-        self.registers.ddr_misc.set(misc);
+        self.registers.ddr_misc().set(misc);
         result
     }
 }

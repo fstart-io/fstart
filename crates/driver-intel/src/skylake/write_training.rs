@@ -8,7 +8,7 @@ use super::{
     io_test::StopOnError,
     jedec::vref_code,
     read_training::ReadEye,
-    registers::ReutSequence,
+    registers::{ReutSequence, channel_registers::Interface as _, mch_registers::Interface as _},
     reut::{Engine, RankLane, io_reset},
     reut_registers::ErrorDetail,
     timings::Timings,
@@ -19,7 +19,8 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 fn failed(step: TrainingStep, ch: usize, rank: usize, lane: usize) -> Error {
     Error::TrainingFailed {
@@ -37,7 +38,11 @@ impl Engine<'_> {
     fn quiesce_write_training(&self, delay: &mut impl DelayNs) {
         self.stop(delay);
         for ch in 0..2 {
-            self.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
         }
     }
 
@@ -54,7 +59,12 @@ impl Engine<'_> {
         let mut windows = [[PassingWindow::EMPTY; 8]; 2];
         for ch in 0..2 {
             if mask & (1 << ch) != 0 {
-                self.registers.channel[ch].error_counter_control[0].set(0);
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .error_counter_control()
+                    .at(0)
+                    .set(0);
             }
         }
         for offset in -31i16..=31 {
@@ -77,8 +87,11 @@ impl Engine<'_> {
             self.run_io(mask, delay)?;
             for ch in 0..2 {
                 if mask & (1 << ch) != 0 {
-                    let errors = self.registers.channel[ch]
-                        .error_detail
+                    let errors = self
+                        .registers
+                        .channel()
+                        .at(ch)
+                        .error_detail()
                         .read(ErrorDetail::BYTE_GROUPS);
                     for lane in 0..8 {
                         // Clipped endpoints are not distinct passing timing points.
@@ -152,13 +165,13 @@ impl Engine<'_> {
                 if ranks[ch] & (1 << rank) == 0 {
                     continue;
                 }
-                let r = &self.registers.channel[ch];
-                let rdrd = r.tc_rdrd.get();
+                let r = self.registers.channel().at(ch);
+                let rdrd = r.tc_rdrd().get();
                 let result = (|| {
                     self.setup_wdb(1 << ch)?;
                     self.setup_basic_va_test(state, 1 << ch, 10, 8, StopOnError::Never, delay)?;
                     self.program_rank_map(ch, 1 << rank)?;
-                    r.error_counter_control[0].set(0);
+                    r.error_counter_control().at(0).set(0);
                     let mut base = [0u16; 8];
                     for lane in 0..8 {
                         let wl = state.training.ch[ch].rank[rank].wl_dly[lane];
@@ -180,13 +193,13 @@ impl Engine<'_> {
                         )?;
                         state.margin_results[ch][rank][lane][6..8].fill(0);
                     }
-                    r.tc_rdrd.set(widen_rdrd(rdrd));
+                    r.tc_rdrd().set(widen_rdrd(rdrd));
                     let mut windows = [PassingWindow::EMPTY; 8];
                     let sweep = (|| {
                         for d in -31i16..=31 {
                             self.write_timing_offset(ch, rank, d)?;
                             self.run_io(1 << ch, delay)?;
-                            let errors = r.error_detail.read(ErrorDetail::BYTE_GROUPS);
+                            let errors = r.error_detail().read(ErrorDetail::BYTE_GROUPS);
                             for (lane, window) in windows.iter_mut().enumerate() {
                                 window.sample(d, 1, errors & (1 << lane) == 0);
                             }
@@ -202,7 +215,7 @@ impl Engine<'_> {
                     self.apply_write_eyes(state, rank, 1 << ch, all_base, all_eyes, minimum_eye(t))
                 })();
                 self.quiesce_write_training(delay);
-                r.tc_rdrd.set(rdrd);
+                r.tc_rdrd().set(rdrd);
                 result?;
             }
         }
@@ -231,10 +244,15 @@ impl Engine<'_> {
         let saved_mr6 = core::array::from_fn::<_, 2, _>(|ch| {
             core::array::from_fn::<_, 4, _>(|rank| state.saved_mr.rank[ch][rank][6])
         });
-        let rdrd = core::array::from_fn::<_, 2, _>(|ch| self.registers.channel[ch].tc_rdrd.get());
+        let rdrd =
+            core::array::from_fn::<_, 2, _>(|ch| self.registers.channel().at(ch).tc_rdrd().get());
         for ch in 0..2 {
             if ranks[ch] != 0 {
-                self.registers.channel[ch].tc_rdrd.set(widen_rdrd(rdrd[ch]));
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .tc_rdrd()
+                    .set(widen_rdrd(rdrd[ch]));
             }
         }
         let result = (|| {
@@ -326,7 +344,7 @@ impl Engine<'_> {
             if ranks[ch] == 0 {
                 continue;
             }
-            self.registers.channel[ch].tc_rdrd.set(rdrd[ch]);
+            self.registers.channel().at(ch).tc_rdrd().set(rdrd[ch]);
             if result.is_err() {
                 for rank in 0..4 {
                     if ranks[ch] & (1 << rank) != 0 {
@@ -393,10 +411,15 @@ impl Engine<'_> {
             core::array::from_fn::<_, 4, _>(|rank| state.saved_mr.rank[ch][rank][6])
         });
         let saved_pda = state.ddr4_pda_mr6;
-        let rdrd = core::array::from_fn::<_, 2, _>(|ch| self.registers.channel[ch].tc_rdrd.get());
+        let rdrd =
+            core::array::from_fn::<_, 2, _>(|ch| self.registers.channel().at(ch).tc_rdrd().get());
         for ch in 0..2 {
             if ranks[ch] != 0 {
-                self.registers.channel[ch].tc_rdrd.set(widen_rdrd(rdrd[ch]));
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .tc_rdrd()
+                    .set(widen_rdrd(rdrd[ch]));
             }
         }
         let result = (|| {
@@ -417,7 +440,12 @@ impl Engine<'_> {
                 for ch in 0..2 {
                     if mask & (1 << ch) != 0 {
                         self.program_rank_map(ch, 1 << rank)?;
-                        self.registers.channel[ch].error_counter_control[0].set(0);
+                        self.registers
+                            .channel()
+                            .at(ch)
+                            .error_counter_control()
+                            .at(0)
+                            .set(0);
                         self.write_vref_offset(state, ch, rank, 0, delay)?;
                         for lane in 0..8 {
                             state.margin_results[ch][rank][lane][4..6].fill(0);
@@ -434,8 +462,11 @@ impl Engine<'_> {
                     self.run_io(mask, delay)?;
                     for ch in 0..2 {
                         if mask & (1 << ch) != 0 {
-                            let errors = self.registers.channel[ch]
-                                .error_detail
+                            let errors = self
+                                .registers
+                                .channel()
+                                .at(ch)
+                                .error_detail()
                                 .read(ErrorDetail::BYTE_GROUPS);
                             let (min, max) = vref_bounds(state.ddr4_tx_vref_range[ch])?;
                             // Range-constrained repeated endpoint commands do not
@@ -501,7 +532,7 @@ impl Engine<'_> {
             if ranks[ch] == 0 {
                 continue;
             }
-            self.registers.channel[ch].tc_rdrd.set(rdrd[ch]);
+            self.registers.channel().at(ch).tc_rdrd().set(rdrd[ch]);
             if result.is_err() {
                 for rank in 0..4 {
                     if ranks[ch] & (1 << rank) != 0 {

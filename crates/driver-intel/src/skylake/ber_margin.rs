@@ -8,8 +8,14 @@ use super::{
     Error, TrainingStep,
     command_training::{CaVrefConfig, CommandContext, pi, replace_pi},
     jedec::vref_code,
-    phy_registers::{DataOffsetTrain, RxTrain},
-    registers::ReutSequence,
+    phy_registers::{
+        DataOffsetTrain, RxTrain, clock_channel_registers::Interface as _,
+        data_lane_registers::Interface as _,
+    },
+    registers::{
+        ReutSequence, channel_registers::Interface as _, mch_registers::Interface as _,
+        read_dword_pair_field,
+    },
     reut::{DownloadTarget, Engine, RegisterFile, rank_mask},
     reut_registers::{ErrorCounterControl, TestAddress},
     training::cold_ranks,
@@ -17,7 +23,8 @@ use super::{
     vref_training::{park_rtt_wr, vref_dq_to_offset},
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 pub const BER_LOG_TARGET: u32 = 7;
 pub const BER_ERROR_MASK: u32 = 0xffff_00ff;
@@ -259,26 +266,36 @@ impl Engine<'_> {
             ranks,
             lanes: ctx.policy.sdram_lanes,
             offsets: core::array::from_fn(|ch| {
-                core::array::from_fn(|b| self.registers.data_lane[b][ch].offset_train.get())
+                core::array::from_fn(|b| {
+                    self.registers.data_lane().at(b).at(ch).offset_train().get()
+                })
             }),
             controls: core::array::from_fn(|ch| {
-                core::array::from_fn(|b| self.registers.data_lane[b][ch].control0.get())
+                core::array::from_fn(|b| self.registers.data_lane().at(b).at(ch).control0().get())
             }),
             channel_controls: core::array::from_fn(|ch| {
-                self.registers.data_channel[ch].control0.get()
+                self.registers.data_channel().at(ch).control0().get()
             }),
             rx: core::array::from_fn(|ch| {
                 core::array::from_fn(|r| {
-                    core::array::from_fn(|b| self.registers.data_lane[b][ch].rx_train[r].get())
+                    core::array::from_fn(|b| {
+                        self.registers
+                            .data_lane()
+                            .at(b)
+                            .at(ch)
+                            .rx_train()
+                            .at(r)
+                            .get()
+                    })
                 })
             }),
-            clock: core::array::from_fn(|ch| self.registers.clock_channel[ch].rank_pi.get()),
-            ca_word: self.registers.data_lane[0][0].vref_adjust.get(),
+            clock: core::array::from_fn(|ch| self.registers.clock_channel().at(ch).rank_pi().get()),
+            ca_word: self.registers.data_lane().at(0).at(0).vref_adjust().get(),
             ca: self.ca_vref_base(),
-            cke: core::array::from_fn(|ch| self.registers.channel[ch].cke.get()),
-            odt: core::array::from_fn(|ch| self.registers.channel[ch].odt.get()),
-            init_state: self.registers.init_state.get(),
-            cadb: core::array::from_fn(|ch| self.registers.channel[ch].cadb_control.get()),
+            cke: core::array::from_fn(|ch| self.registers.channel().at(ch).cke().get()),
+            odt: core::array::from_fn(|ch| self.registers.channel().at(ch).odt().get()),
+            init_state: self.registers.init_state().get(),
+            cadb: core::array::from_fn(|ch| self.registers.channel().at(ch).cadb_control().get()),
         })
     }
     /// Resolve logical REUT start/current rank through the actual rank map.
@@ -286,11 +303,17 @@ impl Engine<'_> {
     pub fn ber_regfile_rank(&self, ch: usize, current: bool) -> Result<usize, Error> {
         self.channel(ch)?;
         let logical = if current {
-            self.registers.reut_address_current[ch].read(TestAddress::RANK)
+            self.registers
+                .reut_address_current()
+                .at(ch)
+                .read(TestAddress::RANK)
         } else {
-            self.registers.reut_address_start[ch].read(TestAddress::RANK)
+            read_dword_pair_field(
+                self.registers.reut_address_start().at(ch),
+                TestAddress::RANK,
+            )
         };
-        let rank = ((self.registers.reut_rank_map[ch].get() >> (logical * 4)) & 3) as usize;
+        let rank = ((self.registers.reut_rank_map().at(ch).get() >> (logical * 4)) & 3) as usize;
         if rank_mask(self.dimms, ch)? & (1 << rank) == 0 {
             return Err(Error::InvalidRank);
         }
@@ -515,14 +538,20 @@ impl Engine<'_> {
                             continue;
                         }
                         for byte in 0..base.lanes {
-                            self.registers.data_lane[byte][ch]
-                                .offset_train
+                            self.registers
+                                .data_lane()
+                                .at(byte)
+                                .at(ch)
+                                .offset_train()
                                 .set(fields.value | (base.offsets[ch][byte] & orthogonal));
                             self.ber_download(ch, Some(byte), true, false)?;
                         }
                     }
                 } else {
-                    self.registers.data_multicast.offset_train.set(fields.value);
+                    self.registers
+                        .data_multicast()
+                        .offset_train()
+                        .set(fields.value);
                     for ch in 0..2 {
                         if base.ranks[ch] != 0 {
                             self.ber_download(ch, None, true, param.write_rf())?;
@@ -535,7 +564,12 @@ impl Engine<'_> {
                     if byte_mask & (1 << byte) == 0 {
                         continue;
                     }
-                    let r = &self.registers.data_lane[byte][channel].offset_train;
+                    let r = self
+                        .registers
+                        .data_lane()
+                        .at(byte)
+                        .at(channel)
+                        .offset_train();
                     if param == MarginParameter::ReadTiming {
                         // Late read 2D supplies a baseline voltage point. Keep it
                         // fixed across the timing walk; native's whole-word clear
@@ -569,7 +603,12 @@ impl Engine<'_> {
                             }
                             let center = i32::from(state.training.ch[ch].rank[r].rcven_dly[byte]);
                             let v = (center + i32::from(value.clamp(-64, 63)) * 4).clamp(0, 511);
-                            self.registers.data_lane[byte][ch].rx_train[r]
+                            self.registers
+                                .data_lane()
+                                .at(byte)
+                                .at(ch)
+                                .rx_train()
+                                .at(r)
                                 .modify(RxTrain::RCVEN.val(v as u32));
                             self.ber_download(ch, Some(byte), false, false)?;
                         }
@@ -590,14 +629,14 @@ impl Engine<'_> {
                     }
                 }
                 MarginParameter::CommandTiming => {
-                    let mut word = self.registers.clock_channel[ch].rank_pi.get();
+                    let mut word = self.registers.clock_channel().at(ch).rank_pi().get();
                     for r in 0..4 {
                         if base.ranks[ch] & (1 << r) != 0 && (multicast || r == rank) {
                             word =
                                 replace_pi(word, r, (pi(base.clock[ch], r) + value).clamp(0, 127));
                         }
                     }
-                    self.registers.clock_channel[ch].rank_pi.set(word);
+                    self.registers.clock_channel().at(ch).rank_pi().set(word);
                 }
                 MarginParameter::CommandVoltage => {
                     let selector = ctx.policy.ca_vref_config.selector(ch);
@@ -893,7 +932,7 @@ impl Engine<'_> {
         self.stop(delay);
         // A failed IO reset may leave its request asserted. Restore the entry
         // mode rather than returning with a live transient reset request.
-        self.registers.init_state.set(base.init_state);
+        self.registers.init_state().set(base.init_state);
         let mut result = Ok(());
         if cfg.parameter == MarginParameter::WriteVoltage {
             for ch in 0..2 {
@@ -928,11 +967,11 @@ impl Engine<'_> {
         if cfg.parameter == MarginParameter::CommandVoltage {
             // Saved-MR reset affects all populated channels, not just selected
             // REUT participants. Restore every affected physical CKE/ODT word.
-            self.registers.init_state.set(base.init_state);
+            self.registers.init_state().set(base.init_state);
             for ch in 0..2 {
                 if base.ranks[ch] != 0 {
-                    self.registers.channel[ch].cke.set(base.cke[ch]);
-                    self.registers.channel[ch].odt.set(base.odt[ch]);
+                    self.registers.channel().at(ch).cke().set(base.cke[ch]);
+                    self.registers.channel().at(ch).odt().set(base.odt[ch]);
                 }
             }
         }
@@ -940,21 +979,31 @@ impl Engine<'_> {
             if cfg.channels & (1 << ch) == 0 {
                 continue;
             }
-            self.registers.channel[ch].cadb_control.set(base.cadb[ch]);
-            self.registers.clock_channel[ch].rank_pi.set(base.clock[ch]);
+            self.registers
+                .channel()
+                .at(ch)
+                .cadb_control()
+                .set(base.cadb[ch]);
+            self.registers
+                .clock_channel()
+                .at(ch)
+                .rank_pi()
+                .set(base.clock[ch]);
             // Broadcast before unicast: the alias really overwrites each lane.
-            self.registers.data_channel[ch]
-                .control0
+            self.registers
+                .data_channel()
+                .at(ch)
+                .control0()
                 .set(base.channel_controls[ch]);
             for byte in 0..base.lanes {
-                let lane = &self.registers.data_lane[byte][ch];
-                lane.offset_train.set(base.offsets[ch][byte]);
+                let lane = self.registers.data_lane().at(byte).at(ch);
+                lane.offset_train().set(base.offsets[ch][byte]);
                 for rank in 0..4 {
                     if base.ranks[ch] & (1 << rank) == 0 {
                         continue;
                     }
                     if cfg.parameter == MarginParameter::ReceiveEnableExtended {
-                        lane.rx_train[rank].set(base.rx[ch][rank][byte]);
+                        lane.rx_train().at(rank).set(base.rx[ch][rank][byte]);
                     }
                     let restore = self.download(
                         DownloadTarget::Lane {
@@ -972,16 +1021,22 @@ impl Engine<'_> {
                         result = restore;
                     }
                 }
-                lane.control0.set(base.controls[ch][byte]);
+                lane.control0().set(base.controls[ch][byte]);
             }
             // Broadcast controls/raw multicast offsets also reach an inactive
             // ninth lane. It is not measured, but must not retain a transient.
             for byte in base.lanes..9 {
-                self.registers.data_lane[byte][ch]
-                    .offset_train
+                self.registers
+                    .data_lane()
+                    .at(byte)
+                    .at(ch)
+                    .offset_train()
                     .set(base.offsets[ch][byte]);
-                self.registers.data_lane[byte][ch]
-                    .control0
+                self.registers
+                    .data_lane()
+                    .at(byte)
+                    .at(ch)
+                    .control0()
                     .set(base.controls[ch][byte]);
             }
         }
@@ -1090,22 +1145,31 @@ impl Engine<'_> {
         }
         let saved_counter = core::array::from_fn::<_, 2, _>(|ch| {
             core::array::from_fn::<_, 9, _>(|b| {
-                self.registers.channel[ch].error_counter_control[b].get()
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .error_counter_control()
+                    .at(b)
+                    .get()
             })
         });
         let saved_seq =
-            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence[ch][0].get());
+            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence().at(ch).at(0).get());
         let mut local_stats = [0; 4];
         let result = (|| {
             for ch in 0..2 {
-                self.registers.reut_sequence[ch][0].modify(
+                self.registers.reut_sequence().at(ch).at(0).modify(
                     ReutSequence::GLOBAL_CONTROL.val(u32::from(cfg.channels & (1 << ch) != 0)),
                 );
                 if cfg.channels & (1 << ch) == 0 {
                     continue;
                 }
                 if channel_walk {
-                    self.registers.channel[ch].error_counter_control[0]
+                    self.registers
+                        .channel()
+                        .at(ch)
+                        .error_counter_control()
+                        .at(0)
                         .write(ErrorCounterControl::KIND::Channel);
                 } else {
                     for byte in 0..base.lanes {
@@ -1335,10 +1399,18 @@ impl Engine<'_> {
             }
         }
         for ch in 0..2 {
-            self.registers.reut_sequence[ch][0].set(saved_seq[ch]);
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .set(saved_seq[ch]);
             if cfg.channels & (1 << ch) != 0 {
                 for byte in 0..base.lanes {
-                    self.registers.channel[ch].error_counter_control[byte]
+                    self.registers
+                        .channel()
+                        .at(ch)
+                        .error_counter_control()
+                        .at(byte)
                         .set(saved_counter[ch][byte]);
                 }
             }

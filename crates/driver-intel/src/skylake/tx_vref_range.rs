@@ -3,12 +3,20 @@
 //! This is a late cold-training operation, not a dispatcher or RAM certificate.
 
 use super::{
-    Error, ber_margin::MarginParameter, command_training::CommandContext, jedec::vref_code,
-    opt_param::sweep::TestSnapshot, registers::MrCommand, reut::Engine, training::cold_ranks,
-    training_state::CalibrationState, vref_training::vref_dq_to_offset,
+    Error,
+    ber_margin::MarginParameter,
+    command_training::CommandContext,
+    jedec::vref_code,
+    opt_param::sweep::TestSnapshot,
+    registers::{MrCommand, channel_registers::Interface as _, mch_registers::Interface as _},
+    reut::Engine,
+    training::cold_ranks,
+    training_state::CalibrationState,
+    vref_training::vref_dq_to_offset,
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 // Validate the encoded range, not the channel's prospective range: final
 // trained device centers can legitimately use both overlapping JEDEC ranges.
@@ -92,12 +100,13 @@ impl Engine<'_> {
         self.require_stopped(s)?;
         // The independent PDA MR-command engine must also be idle before
         // changing even a host range or issuing the first global MRS.
-        if self
-            .registers
-            .channel
-            .iter()
-            .any(|c| c.mr_command.is_set(MrCommand::BUSY))
-        {
+        if (0..2).any(|ch| {
+            self.registers
+                .channel()
+                .at(ch)
+                .mr_command()
+                .is_set(MrCommand::BUSY)
+        }) {
             return Err(Error::MrCommandTimeout);
         }
         for ch in 0..2 {
@@ -125,8 +134,8 @@ impl Engine<'_> {
         let old_ranges = s.ddr4_tx_vref_range;
         let old_pda = s.ddr4_pda_mr6;
         let tests = [TestSnapshot::load(self, 0)?, TestSnapshot::load(self, 1)?];
-        let init = self.registers.init_state.get();
-        let global_control = self.registers.reut_global_control.get();
+        let init = self.registers.init_state().get();
+        let global_control = self.registers.reut_global_control().get();
         let base = self.ber_baseline(ctx)?;
         s.ddr4_tx_vref_range = ranges;
         let result = (|| {
@@ -180,11 +189,11 @@ impl Engine<'_> {
         } else {
             Ok(())
         };
-        self.registers.init_state.set(init);
+        self.registers.init_state().set(init);
         for (ch, saved) in tests.iter().enumerate() {
             saved.restore(self, ch);
         }
-        self.registers.reut_global_control.set(global_control);
+        self.registers.reut_global_control().set(global_control);
         s.dq_pat = None;
         s.dq_pat_lc = 0;
         cleanup.and(result)

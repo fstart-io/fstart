@@ -6,13 +6,26 @@
 
 use super::{
     Error,
-    registers::*,
+    registers::{
+        channel_registers::{self, Interface as _},
+        mch_registers::{self, Interface as _},
+        reut_subsequences::Interface as _,
+        *,
+    },
     spd::{Dimm, Dimms},
 };
-use super::{phy_registers::*, reut_registers::*, training_state::CalibrationState};
+use super::{
+    phy_registers::{
+        data_lane_registers::{self, Interface as _},
+        *,
+    },
+    reut_registers::*,
+    training_state::CalibrationState,
+};
 use embedded_hal::delay::DelayNs;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -115,7 +128,7 @@ impl CadbCommand {
     /// the high dword is never touched.
     pub fn issue(
         &self,
-        registers: &MchRegisters,
+        registers: mch_registers::Real,
         channel: usize,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
@@ -123,12 +136,15 @@ impl CadbCommand {
     }
     fn issue_bounded(
         &self,
-        registers: &MchRegisters,
+        registers: mch_registers::Real,
         channel: usize,
         delay: &mut impl DelayNs,
         polls: u32,
     ) -> Result<(), Error> {
-        let r = registers.channel.get(channel).ok_or(Error::InvalidRank)?;
+        if channel >= 2 {
+            return Err(Error::InvalidRank);
+        }
+        let r = registers.channel().at(channel);
         if self.count == 0 || self.count > 4 {
             return Err(Error::InvalidRank);
         }
@@ -139,24 +155,24 @@ impl CadbCommand {
         if !cfg!(target_arch = "x86_64") {
             return Err(Error::InvalidRank);
         }
-        r.cadb_write_pointer
+        r.cadb_write_pointer()
             .write(CadbWritePointer::WRITE_ENABLE::SET);
         for pattern in &self.patterns[..self.count] {
-            r.cadb_program.set(*pattern);
+            r.cadb_program().set(*pattern);
         }
-        r.cadb_mrs.set(self.mrs);
-        let cfg = &registers.reut_sequence[channel][0];
-        let ctl = &registers.reut_control[channel];
+        r.cadb_mrs().set(self.mrs);
+        let cfg = registers.reut_sequence().at(channel).at(0);
+        let ctl = registers.reut_control().at(channel);
         let saved = cfg.get();
         let testing = (saved & !((1 << 11) | (3 << 12))) | ReutSequence::INIT_MODE::Testing.value;
         cfg.set(testing);
         ctl.write(ReutControl::CLEAR_ERRORS::SET);
         cfg.set((testing & !(3 << 12)) | ReutSequence::INIT_MODE::Mrs.value);
-        r.cadb_loop_count.set(1);
+        r.cadb_loop_count().set(1);
         ctl.write(ReutControl::CLEAR_ERRORS::SET + ReutControl::START::SET);
         let mut result = Err(Error::ReutTimeout);
         for _ in 0..polls {
-            let status = registers.reut_global_error.extract();
+            let status = registers.reut_global_error().extract();
             if status.read(ReutGlobalError::ERRORS) & (1 << channel) != 0 {
                 result = Err(Error::ReutError);
                 break;
@@ -176,7 +192,7 @@ impl CadbCommand {
 /// Hardware engine with explicit topology, never a global bound context.
 /// Channel, rank and byte indices are physical; address rank fields are logical.
 pub struct Engine<'a> {
-    pub registers: &'a MchRegisters,
+    pub registers: mch_registers::Real,
     pub dimms: &'a Dimms<'a>,
 }
 
@@ -215,11 +231,11 @@ pub struct ErrorSnapshot {
 }
 
 impl Engine<'_> {
-    pub(crate) fn channel(&self, ch: usize) -> Result<&ChannelRegisters, Error> {
+    pub(crate) fn channel(&self, ch: usize) -> Result<channel_registers::Real, Error> {
         if rank_mask(self.dimms, ch)? == 0 {
             return Err(Error::InvalidRank);
         }
-        Ok(&self.registers.channel[ch])
+        Ok(self.registers.channel().at(ch))
     }
     pub(crate) fn validate_channels(&self, mask: u8) -> Result<(), Error> {
         if mask == 0 || mask & !3 != 0 {
@@ -232,11 +248,11 @@ impl Engine<'_> {
         }
         Ok(())
     }
-    fn lane(&self, p: RankLane) -> Result<&DataLaneRegisters, Error> {
+    fn lane(&self, p: RankLane) -> Result<data_lane_registers::Real, Error> {
         if p.rank >= 4 || p.lane >= 9 || rank_mask(self.dimms, p.channel)? & (1 << p.rank) == 0 {
             return Err(Error::InvalidRank);
         }
-        Ok(&self.registers.data_lane[p.lane][p.channel])
+        Ok(self.registers.data_lane().at(p.lane).at(p.channel))
     }
     /// Persistent READ/WRITE/RANK replacement, not the Vref pulse-and-clear.
     pub fn download(
@@ -255,8 +271,8 @@ impl Engine<'_> {
             lane: lane.unwrap_or(0),
         })?;
         let ctl = match lane {
-            Some(lane) => &self.registers.data_lane[lane][ch].control0,
-            None => &self.registers.data_channel[ch].control0,
+            Some(lane) => self.registers.data_lane().at(lane).at(ch).control0(),
+            None => self.registers.data_channel().at(ch).control0(),
         };
         ctl.modify(
             DataControl0::READ_RF_READ.val(u32::from(rf != RegisterFile::Write))
@@ -276,7 +292,10 @@ impl Engine<'_> {
         )
     }
     pub fn set_tx_delay(&self, p: RankLane, delay: u16) -> Result<(), Error> {
-        self.lane(p)?.tx_train[p.rank].modify(TxTrain::DQS.val(u32::from(delay & 0x1ff)));
+        self.lane(p)?
+            .tx_train()
+            .at(p.rank)
+            .modify(TxTrain::DQS.val(u32::from(delay & 0x1ff)));
         self.download_lane(p, RegisterFile::Write)
     }
     pub fn set_rx_dqs_delay(
@@ -286,7 +305,9 @@ impl Engine<'_> {
         delay: u8,
     ) -> Result<(), Error> {
         let delay = delay & 0x3f;
-        self.lane(p)?.rx_train[p.rank]
+        self.lane(p)?
+            .rx_train()
+            .at(p.rank)
             .modify(RxTrain::DQS_P.val(delay.into()) + RxTrain::DQS_N.val(delay.into()));
         state.training.ch[p.channel].rx_dqs_p[p.rank][p.lane] = delay;
         state.training.ch[p.channel].rx_dqs_n[p.rank][p.lane] = delay;
@@ -296,12 +317,18 @@ impl Engine<'_> {
         if !(-32..=31).contains(&vref) {
             return Err(Error::InvalidReutConfig);
         }
-        self.lane(p)?.rx_train[p.rank].modify(RxTrain::VREF.val((vref as u8 & 0x3f).into()));
+        self.lane(p)?
+            .rx_train()
+            .at(p.rank)
+            .modify(RxTrain::VREF.val((vref as u8 & 0x3f).into()));
         self.download_lane(p, RegisterFile::Read)
     }
     /// Margining write only; does not overwrite the host receive-enable center.
     pub fn write_rcven_pi(&self, p: RankLane, delay: u16) -> Result<(), Error> {
-        self.lane(p)?.rx_train[p.rank].modify(RxTrain::RCVEN.val(u32::from(delay & 0x1ff)));
+        self.lane(p)?
+            .rx_train()
+            .at(p.rank)
+            .modify(RxTrain::RCVEN.val(u32::from(delay & 0x1ff)));
         self.download_lane(p, RegisterFile::Read)
     }
     pub fn set_rcven_delay(
@@ -315,11 +342,17 @@ impl Engine<'_> {
         Ok(())
     }
     pub fn set_rx_eq(&self, p: RankLane, eq: u8) -> Result<(), Error> {
-        self.lane(p)?.rx_train[p.rank].modify(RxTrain::EQ.val(u32::from(eq & 0x1f)));
+        self.lane(p)?
+            .rx_train()
+            .at(p.rank)
+            .modify(RxTrain::EQ.val(u32::from(eq & 0x1f)));
         self.download_lane(p, RegisterFile::Read)
     }
     pub fn set_tx_eq(&self, p: RankLane, eq: u8) -> Result<(), Error> {
-        self.lane(p)?.tx_train[p.rank].modify(TxTrain::EQ.val(u32::from(eq & 0x3f)));
+        self.lane(p)?
+            .tx_train()
+            .at(p.rank)
+            .modify(TxTrain::EQ.val(u32::from(eq & 0x3f)));
         self.download_lane(p, RegisterFile::Write)
     }
     pub fn set_tx_dq_delay(
@@ -337,17 +370,20 @@ impl Engine<'_> {
             rank,
             lane: bit / 8,
         };
-        let reg = &self.lane(p)?.tx_per_bit[rank];
+        let reg = self.lane(p)?.tx_per_bit().at(rank);
         let shift = (bit % 8) * 4;
         reg.set((reg.get() & !(0xf << shift)) | (u32::from(delay & 0xf) << shift));
         self.download_lane(p, RegisterFile::Write)
     }
     pub fn set_tx_dq_byte_delay(&self, p: RankLane, delay: u16) -> Result<(), Error> {
-        self.lane(p)?.tx_train[p.rank].modify(TxTrain::DQ.val(u32::from(delay & 0x1ff)));
+        self.lane(p)?
+            .tx_train()
+            .at(p.rank)
+            .modify(TxTrain::DQ.val(u32::from(delay & 0x1ff)));
         self.download_lane(p, RegisterFile::Write)
     }
     pub fn feedback(&self, p: RankLane) -> Result<u16, Error> {
-        Ok(self.lane(p)?.feedback.read(TrainingFeedback::VALUE) as u16)
+        Ok(self.lane(p)?.feedback().read(TrainingFeedback::VALUE) as u16)
     }
     /// All eight LDAT chunks, two DATAIN halves, SDAT then PDAT trigger.
     /// This is an upload, not a read/modify/write of existing WDB bits.
@@ -359,18 +395,18 @@ impl Engine<'_> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let r = self.channel(ch)?;
-        r.wdb_mux.set(0);
-        r.wdb_control.set(0);
+        r.wdb_mux().set(0);
+        r.wdb_control().set(0);
         for chunk in 0..8 {
             let data = pattern & mask;
-            r.ldat_data[0].set(data as u32);
-            r.ldat_data[1].set((data >> 32) as u32);
-            r.ldat_sdat
+            r.ldat_data().at(0).set(data as u32);
+            r.ldat_data().at(1).set((data >> 32) as u32);
+            r.ldat_sdat()
                 .write(LdatSdat::MODE::SET + LdatSdat::BANK.val(chunk));
-            r.ldat_pdat.write(LdatPdat::COMMAND::Write);
+            r.ldat_pdat().write(LdatPdat::COMMAND::Write);
             delay.delay_us(1);
         }
-        r.ldat_sdat.set(0);
+        r.ldat_sdat().set(0);
         Ok(())
     }
     pub fn write_wdb(
@@ -413,8 +449,8 @@ impl Engine<'_> {
             return Err(Error::InvalidReutConfig);
         }
         let r = self.channel(ch)?;
-        r.wdb_mux.set(0);
-        r.wdb_control.set(0);
+        r.wdb_mux().set(0);
+        r.wdb_control().set(0);
         for chunk in 0..8 {
             for half in 0..2 {
                 let mut data = 0;
@@ -426,15 +462,15 @@ impl Engine<'_> {
                         data |= 1 << b;
                     }
                 }
-                r.ldat_data[half].set(data);
+                r.ldat_data().at(half).set(data);
             }
-            r.ldat_sdat
+            r.ldat_sdat()
                 .write(LdatSdat::MODE::SET + LdatSdat::BANK.val(chunk));
-            r.ldat_pdat
+            r.ldat_pdat()
                 .write(LdatPdat::COMMAND::Write + LdatPdat::ADDRESS.val(u32::from(start.min(63))));
             delay.delay_us(1);
         }
-        r.ldat_sdat.set(0);
+        r.ldat_sdat().set(0);
         Ok(())
     }
     fn write_wdb_va_pattern(
@@ -464,12 +500,12 @@ impl Engine<'_> {
                     if channels & (1 << ch) == 0 {
                         continue;
                     }
-                    let r = &self.registers.channel[ch];
-                    r.ldat_data[0].set(data);
-                    r.ldat_data[1].set(data);
-                    r.ldat_sdat
+                    let r = self.registers.channel().at(ch);
+                    r.ldat_data().at(0).set(data);
+                    r.ldat_data().at(1).set(data);
+                    r.ldat_sdat()
                         .write(LdatSdat::MODE::SET + LdatSdat::BANK.val(chunk));
-                    r.ldat_pdat.write(
+                    r.ldat_pdat().write(
                         LdatPdat::COMMAND::Write
                             + LdatPdat::ADDRESS.val(u32::from((start + v).min(63))),
                     );
@@ -480,7 +516,7 @@ impl Engine<'_> {
         }
         for ch in 0..2 {
             if channels & (1 << ch) != 0 {
-                self.registers.channel[ch].ldat_sdat.set(0);
+                self.registers.channel().at(ch).ldat_sdat().set(0);
             }
         }
     }
@@ -500,12 +536,12 @@ impl Engine<'_> {
             if channels & (1 << ch) == 0 {
                 continue;
             }
-            let r = &self.registers.channel[ch];
+            let r = self.registers.channel().at(ch);
             for (i, seed) in [0xa10ca1, 0xef0d08, 0xad0a1e].iter().enumerate() {
-                r.wdb_read_seed[i].set(*seed);
-                r.wdb_write_seed[i].set(*seed);
+                r.wdb_read_seed().at(i).set(*seed);
+                r.wdb_write_seed().at(i).set(*seed);
             }
-            r.wdb_lmn
+            r.wdb_lmn()
                 .write(Lmn::N.val(10) + Lmn::M.val(1) + Lmn::L.val(1) + Lmn::SWEEP::SET);
         }
         Ok(())
@@ -515,7 +551,7 @@ impl Engine<'_> {
         if count == 0 {
             return Err(Error::InvalidReutConfig);
         }
-        self.registers.reut_loop_count[ch].set(count);
+        self.registers.reut_loop_count().at(ch).set(count);
         Ok(())
     }
     /// Empty intersection disables this channel. Nibble packing retains rank holes.
@@ -529,8 +565,12 @@ impl Engine<'_> {
         }
         let selected = selected & populated;
         if selected == 0 {
-            self.registers.reut_rank_map[ch].set(0);
-            self.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            self.registers.reut_rank_map().at(ch).set(0);
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
             return Ok(0);
         }
         let mut count: u32 = 0;
@@ -541,17 +581,22 @@ impl Engine<'_> {
                 count += 1;
             }
         }
-        self.registers.reut_rank_map[ch].set(map);
-        self.registers.reut_address_wrap[ch]
-            .modify(TestAddress::RANK.val(u64::from(count.saturating_sub(1))));
-        self.registers.reut_sequence[ch][0]
+        self.registers.reut_rank_map().at(ch).set(map);
+        modify_dword_pair(
+            self.registers.reut_address_wrap().at(ch),
+            TestAddress::RANK.val(u64::from(count.saturating_sub(1))),
+        );
+        self.registers
+            .reut_sequence()
+            .at(ch)
+            .at(0)
             .modify(ReutSequence::GLOBAL_CONTROL.val(u32::from(count != 0)));
         Ok(selected)
     }
     pub fn setup_error_counters(&self, ch: usize) -> Result<(), Error> {
         let r = self.channel(ch)?;
         for byte in 0..8 {
-            r.error_counter_control[byte].write(
+            r.error_counter_control().at(byte).write(
                 ErrorCounterControl::POINTER.val(byte as u32) + ErrorCounterControl::KIND::Byte,
             );
         }
@@ -559,58 +604,67 @@ impl Engine<'_> {
     }
     pub fn read_errors(&self, ch: usize) -> Result<ErrorSnapshot, Error> {
         let r = self.channel(ch)?;
-        let dq = r.error_data.get();
+        let dq = r.error_data().get();
         Ok(ErrorSnapshot {
             failing_dq: dq,
             failing_bits_per_byte: core::array::from_fn(|lane| {
                 ((dq >> (lane * 8)) as u8).count_ones() as u8
             }),
-            context: r.error_detail.get(),
+            context: r.error_detail().get(),
             counters: core::array::from_fn(|byte| {
-                r.error_count[byte].read(ErrorCounterStatus::COUNT)
+                r.error_count().at(byte).read(ErrorCounterStatus::COUNT)
             }),
         })
     }
     pub fn set_soe(&self, ch: usize, mode: super::io_test::StopOnError) -> Result<(), Error> {
         self.channel(ch)?
-            .error_control
+            .error_control()
             .modify(ErrorControl::STOP.val(mode as u32));
         Ok(())
     }
     /// Lane/byte selection is a DQ bit mask, not a permutation of board wiring.
     pub fn set_error_masks(&self, ch: usize, dq_ignore: u64, ecc_ignore: u8) -> Result<(), Error> {
         let r = self.channel(ch)?;
-        r.error_data_mask.set(dq_ignore);
-        r.error_ecc_mask.set(ecc_ignore.into());
+        write_dword_pair(r.error_data_mask(), dq_ignore);
+        r.error_ecc_mask().set(ecc_ignore.into());
         Ok(())
     }
     pub fn save_and_set_pcit(&self, ch: usize) -> Result<u32, Error> {
         let r = self.channel(ch)?;
-        let saved = r.pcit.get();
-        r.pcit.modify(Pcit::CPU.val(255));
+        let saved = r.pcit().get();
+        r.pcit().modify(Pcit::CPU.val(255));
         Ok(saved)
     }
     pub fn restore_pcit(&self, ch: usize, saved: u32) -> Result<(), Error> {
-        self.channel(ch)?.pcit.set(saved);
+        self.channel(ch)?.pcit().set(saved);
         Ok(())
     }
     /// Normal mode is a primitive only, not a training/activation certificate.
     pub fn set_normal_mode(&self, ch: usize) -> Result<(), Error> {
         self.channel(ch)?;
-        self.registers.reut_sequence[ch][0].write(ReutSequence::INIT_MODE::Normal);
-        self.registers.reut_sequence[ch][1].set(0);
+        self.registers
+            .reut_sequence()
+            .at(ch)
+            .at(0)
+            .write(ReutSequence::INIT_MODE::Normal);
+        self.registers.reut_sequence().at(ch).at(1).set(0);
         Ok(())
     }
     pub fn start(&self, channels: u8, clear_errors: bool) -> Result<(), Error> {
         self.validate_channels(channels)?;
         // Global start must not run a stale enabled channel outside the selection.
         for ch in 0..2 {
-            let enabled = self.registers.reut_sequence[ch][0].is_set(ReutSequence::GLOBAL_CONTROL);
+            let enabled = self
+                .registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .is_set(ReutSequence::GLOBAL_CONTROL);
             if enabled != (channels & (1 << ch) != 0) {
                 return Err(Error::InvalidReutConfig);
             }
         }
-        let ctl = &self.registers.reut_global_control;
+        let ctl = self.registers.reut_global_control();
         let policy = ctl.get() & ReutControl::STOP_ON_ANY_ERROR::SET.value;
         ctl.set(
             policy
@@ -627,11 +681,28 @@ impl Engine<'_> {
     /// training step may take the engine. The caller still owns it alone.
     pub(crate) fn require_stopped(&self, s: &CalibrationState) -> Result<(), Error> {
         if s.dq_pat == Some(super::io_test::DqPattern::Cadb)
-            || (self.registers.reut_global_control).is_set(ReutControl::START)
+            || self
+                .registers
+                .reut_global_control()
+                .is_set(ReutControl::START)
             || (0..2).any(|ch| {
-                self.registers.reut_control[ch].is_set(ReutControl::START)
-                    || (self.registers.channel[ch].cadb_control).is_set(CadbControl::DESELECT)
-                    || self.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
+                self.registers
+                    .reut_control()
+                    .at(ch)
+                    .is_set(ReutControl::START)
+                    || self
+                        .registers
+                        .channel()
+                        .at(ch)
+                        .cadb_control()
+                        .is_set(CadbControl::DESELECT)
+                    || self
+                        .registers
+                        .reut_sequence()
+                        .at(ch)
+                        .at(0)
+                        .read(ReutSequence::INIT_MODE)
+                        == 2
             })
         {
             return Err(Error::InvalidReutConfig);
@@ -640,10 +711,10 @@ impl Engine<'_> {
     }
     pub fn stop(&self, delay: &mut impl DelayNs) {
         self.registers
-            .reut_global_control
+            .reut_global_control()
             .write(ReutControl::STOP::SET);
         delay.delay_us(1);
-        self.registers.reut_global_control.set(0);
+        self.registers.reut_global_control().set(0);
     }
     /// Waits for ALL selected done bits; error bits never stand in for completion.
     /// Always stops, including timeout. Mismatch feedback is returned separately.
@@ -656,7 +727,7 @@ impl Engine<'_> {
         self.validate_channels(channels)?;
         let mut done = 0;
         for _ in 0..timeout_us.div_ceil(10).max(1) {
-            let status = self.registers.reut_global_error.extract();
+            let status = self.registers.reut_global_error().extract();
             done = status.read(ReutGlobalError::DONE) as u8 & channels;
             if done == channels {
                 let result = TestResult {
@@ -692,17 +763,17 @@ impl Engine<'_> {
 /// Shared bounded IO reset; interval/count preserve each source caller's budget.
 /// A timeout is fatal, not a successful reset followed by a 60us delay.
 pub fn io_reset(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     delay: &mut impl DelayNs,
     polls: u32,
     interval_us: u32,
 ) -> Result<(), Error> {
-    registers.init_state.modify(InitState::IO_RESET::SET);
+    registers.init_state().modify(InitState::IO_RESET::SET);
     if polls == 0 {
         return Err(Error::IoResetTimeout);
     }
     poll_tries(delay, polls - 1, interval_us, || {
-        (!registers.init_state.is_set(InitState::IO_RESET)).then_some(())
+        (!registers.init_state().is_set(InitState::IO_RESET)).then_some(())
     })
     .ok_or(Error::IoResetTimeout)?;
     delay.delay_us(60);
@@ -729,20 +800,20 @@ impl Engine<'_> {
             return Err(Error::InvalidRank);
         }
         let rank = selected.trailing_zeros();
-        let sub = self.subsequences(ch)?;
         let common = Subsequence::COUNT.val(1) + Subsequence::RESET_BASE::SET;
+        let sub = self.subsequences(ch)?.entry();
         if mode == BasicIoMode::ReadOnly {
-            sub[0].write(common + Subsequence::KIND::Read);
+            sub.at(0).write(common + Subsequence::KIND::Read);
         } else {
-            sub[0].write(common + Subsequence::KIND::Write);
-            sub[1].write(common + Subsequence::KIND::Read);
+            sub.at(0).write(common + Subsequence::KIND::Write);
+            sub.at(1).write(common + Subsequence::KIND::Read);
         }
-        self.registers.reut_sequence[ch][0].write(
+        self.registers.reut_sequence().at(ch).at(0).write(
             ReutSequence::GLOBAL_CONTROL::SET
                 + ReutSequence::INIT_MODE::Testing
                 + ReutSequence::SUBSEQ_END.val(u32::from(mode == BasicIoMode::WriteRead)),
         );
-        self.registers.reut_sequence[ch][1].set(2);
+        self.registers.reut_sequence().at(ch).at(1).set(2);
         self.program_address(
             ch,
             &AddressSetup {
@@ -756,9 +827,9 @@ impl Engine<'_> {
                 increment: [0, 1, 1, 1],
             },
         )?;
-        self.registers.reut_rank_map[ch].set(rank);
-        let r = &self.registers.channel[ch];
-        r.error_control.write(
+        self.registers.reut_rank_map().at(ch).set(rank);
+        let r = self.registers.channel().at(ch);
+        r.error_control().write(
             ErrorControl::NTH.val(1)
                 + ErrorControl::STOP.val(StopOnError::Never as u32)
                 + ErrorControl::CHUNKS.val(255)
@@ -766,13 +837,16 @@ impl Engine<'_> {
         );
         self.set_error_masks(ch, 0, 0)?;
         self.setup_error_counters(ch)?;
-        self.registers.reut_control[ch].write(ReutControl::CLEAR_ERRORS::SET);
+        self.registers
+            .reut_control()
+            .at(ch)
+            .write(ReutControl::CLEAR_ERRORS::SET);
         self.set_loop_count(ch, 64)
     }
     pub fn set_rcven_address(&self, ch: usize) -> Result<(), Error> {
         use super::io_test::{Address, AddressSetup};
         self.channel(ch)?;
-        let order = self.registers.reut_address_order[ch].get();
+        let order = self.registers.reut_address_order().at(ch).get();
         self.program_address(
             ch,
             &AddressSetup {
@@ -787,11 +861,11 @@ impl Engine<'_> {
                 increment: [0, 1, 0, 1],
             },
         )?;
-        self.registers.reut_address_order[ch].set(order);
+        self.registers.reut_address_order().at(ch).set(order);
         Ok(())
     }
     pub fn set_rcven_read_burst(&self, ch: usize) -> Result<(), Error> {
-        self.subsequences(ch)?[0].modify(
+        self.subsequences(ch)?.entry().at(0).modify(
             Subsequence::COUNT.val(8) + Subsequence::LINEAR::SET + Subsequence::WAIT.val(4),
         );
         Ok(())
@@ -808,7 +882,7 @@ impl Engine<'_> {
         if counter >= 9 || physical_byte >= 9 {
             return Err(Error::InvalidReutConfig);
         }
-        r.error_counter_control[counter].write(
+        r.error_counter_control().at(counter).write(
             ErrorCounterControl::POINTER.val(physical_byte.into())
                 + ErrorCounterControl::KIND::Byte,
         );
@@ -816,14 +890,19 @@ impl Engine<'_> {
     }
     pub fn read_error_counter(&self, ch: usize, counter: usize) -> Result<u32, Error> {
         let r = self.channel(ch)?;
-        let reg = r.error_count.get(counter).ok_or(Error::InvalidReutConfig)?;
-        Ok(reg.read(ErrorCounterStatus::COUNT))
+        if counter >= 9 {
+            return Err(Error::InvalidReutConfig);
+        }
+        Ok(r.error_count().at(counter).read(ErrorCounterStatus::COUNT))
     }
     pub fn set_scrub_sequence(&self, ch: usize) -> Result<(), Error> {
         self.channel(ch)?;
-        self.registers.reut_sequence[ch][0]
+        self.registers
+            .reut_sequence()
+            .at(ch)
+            .at(0)
             .write(ReutSequence::GLOBAL_CONTROL::SET + ReutSequence::INIT_MODE::Testing);
-        self.registers.reut_sequence[ch][1].set(2);
+        self.registers.reut_sequence().at(ch).at(1).set(2);
         Ok(())
     }
     /// Scrub count is an EXPONENT already, unlike setup_io_test's CL count.
@@ -831,7 +910,9 @@ impl Engine<'_> {
         if cacheline_exponent > 127 {
             return Err(Error::InvalidReutConfig);
         }
-        self.subsequences(ch)?[0]
+        self.subsequences(ch)?
+            .entry()
+            .at(0)
             .write(Subsequence::COUNT.val(cacheline_exponent.into()) + Subsequence::KIND::Write);
         Ok(())
     }
@@ -847,7 +928,8 @@ impl Engine<'_> {
         use super::io_test::{Address, AddressSetup, encode_rate};
         self.channel(ch)?;
         // Preserve the logical rank-count field installed by program_rank_map.
-        let ranks = self.registers.reut_address_wrap[ch].read(TestAddress::RANK);
+        let ranks =
+            read_dword_pair_field(self.registers.reut_address_wrap().at(ch), TestAddress::RANK);
         let address = AddressSetup {
             start: Address::default(),
             end: Address {
@@ -864,7 +946,8 @@ impl Engine<'_> {
         encode_rate(row_rate, 15)?;
         encode_rate(bank_rate, 31)?;
         self.program_address(ch, &address)?;
-        self.registers.reut_address_increment[ch].modify(
+        modify_dword_pair(
+            self.registers.reut_address_increment().at(ch),
             AddressIncrement::COLUMN_RATE.val(0)
                 + AddressIncrement::COLUMN_LINEAR::CLEAR
                 + AddressIncrement::RANK_RATE.val(0)

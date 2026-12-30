@@ -5,16 +5,17 @@
 
 use super::{
     Error,
-    registers::*,
+    registers::{
+        channel_registers::Interface as _, mch_registers::Interface as _,
+        reut_subsequences::Interface as _, *,
+    },
     reut::{self, Engine, TestResult},
     reut_registers::*,
     training_state::CalibrationState,
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::{
-    LocalRegisterCopy,
-    interfaces::{ReadWriteable, Readable, Writeable},
-};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{LocalRegisterCopy, Read, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -169,24 +170,17 @@ pub struct TestSetup {
 }
 
 impl Engine<'_> {
-    pub fn subsequences(
-        &self,
-        ch: usize,
-    ) -> Result<&[fstart_core::mmio::MmioReadWrite<u32, Subsequence::Register>; 8], Error> {
+    pub fn subsequences(&self, ch: usize) -> Result<reut_subsequences::Real, Error> {
         self.channel(ch)?;
-        Ok(if ch == 0 {
-            &self.registers.reut_subsequence0
-        } else {
-            &self.registers.reut_subsequence1
-        })
+        Ok(self.registers.reut_subsequences().at(ch))
     }
     pub fn program_address(&self, ch: usize, address: &AddressSetup) -> Result<(), Error> {
         self.channel(ch)?;
         let (start, end, order, inc) = address.images()?;
-        self.registers.reut_address_start[ch].set(start);
-        self.registers.reut_address_wrap[ch].set(end);
-        self.registers.reut_address_order[ch].set(order);
-        self.registers.reut_address_increment[ch].set(inc);
+        write_dword_pair(self.registers.reut_address_start().at(ch), start);
+        write_dword_pair(self.registers.reut_address_wrap().at(ch), end);
+        self.registers.reut_address_order().at(ch).set(order);
+        write_dword_pair(self.registers.reut_address_increment().at(ch), inc);
         Ok(())
     }
     /// Source io_setup_cadb: eight pointer-advancing, single-u64 FIFO writes.
@@ -200,7 +194,7 @@ impl Engine<'_> {
         if !cfg!(target_arch = "x86_64") {
             return Err(Error::InvalidReutConfig);
         }
-        r.cadb_write_pointer
+        r.cadb_write_pointer()
             .write(CadbWritePointer::WRITE_ENABLE::SET);
         for row in 0..8 {
             let mut pattern = 0;
@@ -221,18 +215,18 @@ impl Engine<'_> {
                     pattern |= 1u64 << remap;
                 }
             }
-            r.cadb_program.set(pattern);
+            r.cadb_program().set(pattern);
         }
-        r.cadb_mux.write(
+        r.cadb_mux().write(
             CadbMux::MUX0.val(if lmn { 0 } else { 2 })
                 + CadbMux::MUX1.val(2)
                 + CadbMux::MUX2.val(2)
                 + CadbMux::LFSR.val(3),
         );
-        r.cadb_lmn
+        r.cadb_lmn()
             .write(Lmn::SWEEP::SET + Lmn::L.val(1) + Lmn::M.val(1) + Lmn::N.val(6));
         for (i, seed) in [0x96ea1, 0xcabeef, 0x53dead].iter().enumerate() {
-            r.cadb_seed[i].set(*seed);
+            r.cadb_seed().at(i).set(*seed);
         }
         Ok(())
     }
@@ -240,8 +234,10 @@ impl Engine<'_> {
         self.validate_channels(channels)?;
         for ch in 0..2 {
             if channels & (1 << ch) != 0 {
-                self.registers.channel[ch]
-                    .cadb_control
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .cadb_control()
                     .modify(CadbControl::DESELECT::CLEAR);
             }
         }
@@ -312,7 +308,7 @@ impl Engine<'_> {
         if setup.cke_wait {
             wait = wait.max(
                 self.registers
-                    .power_down_config
+                    .power_down_config()
                     .read(PowerDownConfig::IDLE_TIMER)
                     + 16,
             );
@@ -332,56 +328,61 @@ impl Engine<'_> {
         let rdwr = Subsequence::KIND::ReadWrite.value;
         let wrrd = Subsequence::KIND::WriteRead.value;
         for ch in 0..2 {
-            let cfg = &self.registers.reut_sequence[ch];
+            let cfg = self.registers.reut_sequence().at(ch);
             if channels & (1 << ch) == 0 {
-                cfg[0].set(0);
-                cfg[1].set(0);
+                cfg.at(0).set(0);
+                cfg.at(1).set(0);
                 continue;
             }
-            let r = &self.registers.channel[ch];
-            r.cadb_control
+            let r = self.registers.channel().at(ch);
+            r.cadb_control()
                 .write(CadbControl::DESELECT.val(u32::from(setup.cadb)));
             if setup.cadb {
                 self.setup_cadb(ch, 7, 8, false)?;
             }
-            cfg[0].write(
+            cfg.at(0).write(
                 ReutSequence::GLOBAL_CONTROL::SET
                     + ReutSequence::INIT_MODE::Testing
                     + ReutSequence::SUBSEQ_START.val(ss_start)
                     + ReutSequence::SUBSEQ_END.val(ss_end)
                     + ReutSequence::DUMMY_READS.val(u32::from(state.en_dummy_reads)),
             );
-            cfg[1].set(2);
-            self.registers.reut_loop_count[ch].set(loop_count);
-            self.registers.reut_control[ch].write(ReutControl::CLEAR_ERRORS::SET);
-            let sub = self.subsequences(ch)?;
+            cfg.at(1).set(2);
+            self.registers.reut_loop_count().at(ch).set(loop_count);
+            self.registers
+                .reut_control()
+                .at(ch)
+                .write(ReutControl::CLEAR_ERRORS::SET);
+            let sub = self.subsequences(ch)?.entry();
             match setup.command {
-                CommandPattern::ReadWriteTurnaround => sub[0].set(common(cl2) | wrrd),
+                CommandPattern::ReadWriteTurnaround => {
+                    sub.at(0).set(common(cl2) | wrrd);
+                }
                 CommandPattern::WriteReadTurnaround => {
-                    sub[0].set(common(cl) | wr);
-                    for s in &sub[1..7] {
-                        s.set(common(cl2) | rdwr);
+                    sub.at(0).set(common(cl) | wr);
+                    for i in 1..7 {
+                        sub.at(i).set(common(cl2) | rdwr);
                     }
-                    sub[7].set(common(cl));
+                    sub.at(7).set(common(cl));
                 }
                 CommandPattern::OdtTurnaround => {
-                    sub[0].set(common(cl) | wr);
-                    sub[1].set(common(cl2) | rdwr);
-                    sub[2].set(common(cl));
-                    sub[3].set(common(cl2) | wrrd);
+                    sub.at(0).set(common(cl) | wr);
+                    sub.at(1).set(common(cl2) | rdwr);
+                    sub.at(2).set(common(cl));
+                    sub.at(3).set(common(cl2) | wrrd);
                 }
                 _ => {
-                    sub[0].set(common(cl) | wr);
+                    sub.at(0).set(common(cl) | wr);
                     if setup.command != CommandPattern::Write {
-                        sub[1].set(common(cl));
+                        sub.at(1).set(common(cl));
                     }
                 }
             }
-            self.registers.reut_address_start[ch].set(start);
-            self.registers.reut_address_wrap[ch].set(end);
-            self.registers.reut_address_order[ch].set(order);
-            self.registers.reut_address_increment[ch].set(inc);
-            r.wdb_control.write(
+            write_dword_pair(self.registers.reut_address_start().at(ch), start);
+            write_dword_pair(self.registers.reut_address_wrap().at(ch), end);
+            self.registers.reut_address_order().at(ch).set(order);
+            write_dword_pair(self.registers.reut_address_increment().at(ch), inc);
+            r.wdb_control().write(
                 WdbControl::RATE.val(wdb_rate.into())
                     + WdbControl::LINEAR.val(u32::from(wdb_linear))
                     + WdbControl::START.val(setup.wdb.start.into())
@@ -406,9 +407,9 @@ impl Engine<'_> {
                     + WdbMux::SAVE_RATE.val(1))
                 .value;
             }
-            r.wdb_mux.set(mux);
-            r.wdb_invert.set(0);
-            r.error_control.write(
+            r.wdb_mux().set(mux);
+            r.wdb_invert().set(0);
+            r.error_control().write(
                 ErrorControl::NTH.val(1)
                     + ErrorControl::STOP.val(setup.stop as u32)
                     + ErrorControl::CHUNKS.val(255)
@@ -417,8 +418,8 @@ impl Engine<'_> {
             self.set_error_masks(ch, 0, 0)?;
             self.setup_error_counters(ch)?;
             if state.en_dummy_reads {
-                self.registers.reut_dummy_mask[ch].set(0xfc);
-                self.registers.reut_dummy_control[ch].write(
+                self.registers.reut_dummy_mask().at(ch).set(0xfc);
+                self.registers.reut_dummy_control().at(ch).write(
                     Lmn::L.val((40000 / setup.qclk_ps) & 255)
                         + Lmn::M.val((40000 / setup.qclk_ps) & 255)
                         + Lmn::N.val((200000 / setup.qclk_ps) & 255)
@@ -432,9 +433,15 @@ impl Engine<'_> {
                 if channels & (1 << ch) == 0 {
                     continue;
                 }
-                self.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
-                self.registers.channel[ch]
-                    .cadb_control
+                self.registers
+                    .reut_sequence()
+                    .at(ch)
+                    .at(0)
+                    .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .cadb_control()
                     .modify(CadbControl::DESELECT::CLEAR);
             }
             return Err(error);
@@ -453,8 +460,18 @@ impl Engine<'_> {
                 continue;
             }
             for (i, seed) in [0xaaaaaa, 0xcccccc, 0xf0f0f0].iter().enumerate() {
-                self.registers.channel[ch].wdb_read_seed[i].set(*seed);
-                self.registers.channel[ch].wdb_write_seed[i].set(*seed);
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .wdb_read_seed()
+                    .at(i)
+                    .set(*seed);
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .wdb_write_seed()
+                    .at(i)
+                    .set(*seed);
             }
         }
         let mut setup = basic_setup(4, 4, StopOnError::Never)?;
@@ -523,11 +540,20 @@ impl Engine<'_> {
         Ok(())
     }
     fn set_bank_range(&self, ch: usize, start: u8, end: u8) {
-        self.registers.reut_address_start[ch].modify(TestAddress::BANK.val(start.into()));
-        self.registers.reut_address_wrap[ch].modify(TestAddress::BANK.val(end.into()));
+        modify_dword_pair(
+            self.registers.reut_address_start().at(ch),
+            TestAddress::BANK.val(start.into()),
+        );
+        modify_dword_pair(
+            self.registers.reut_address_wrap().at(ch),
+            TestAddress::BANK.val(end.into()),
+        );
     }
     fn setup_turnaround_test(&self, ch: usize, pattern: DqPattern, t: u32) {
-        self.registers.reut_sequence[ch][0]
+        self.registers
+            .reut_sequence()
+            .at(ch)
+            .at(0)
             .modify(ReutSequence::SUBSEQ_START.val(t) + ReutSequence::SUBSEQ_END.val(t));
         let wr = matches!(
             pattern,
@@ -541,7 +567,8 @@ impl Engine<'_> {
             pattern,
             DqPattern::TurnaroundWrSg | DqPattern::TurnaroundWrDg
         );
-        self.registers.reut_address_increment[ch].modify(
+        modify_dword_pair(
+            self.registers.reut_address_increment().at(ch),
             AddressIncrement::RANK_LINEAR.val(u64::from(!same_rank))
                 + AddressIncrement::RANK_RATE.val(if same_rank { rate + 5 } else { rate })
                 + AddressIncrement::ROW.val(1)
@@ -609,17 +636,20 @@ impl Engine<'_> {
             }
         }
         let saved_cfg =
-            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence[ch][0].get());
-        let saved_start =
-            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_address_start[ch].get());
-        let saved_wrap =
-            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_address_wrap[ch].get());
-        let saved_inc =
-            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_address_increment[ch].get());
+            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence().at(ch).at(0).get());
+        let saved_start = core::array::from_fn::<_, 2, _>(|ch| {
+            read_dword_pair(self.registers.reut_address_start().at(ch))
+        });
+        let saved_wrap = core::array::from_fn::<_, 2, _>(|ch| {
+            read_dword_pair(self.registers.reut_address_wrap().at(ch))
+        });
+        let saved_inc = core::array::from_fn::<_, 2, _>(|ch| {
+            read_dword_pair(self.registers.reut_address_increment().at(ch))
+        });
         // Host timings define sweep points, not the independent hardware image
         // to restore after success, dead eyes, reset failures or timeouts.
         let saved_rdrd =
-            core::array::from_fn::<_, 2, _>(|ch| self.registers.channel[ch].tc_rdrd.get());
+            core::array::from_fn::<_, 2, _>(|ch| self.registers.channel().at(ch).tc_rdrd().get());
         let result = (|| {
             let mut errors = 0;
             for t in 0..tests {
@@ -628,8 +658,11 @@ impl Engine<'_> {
                     if channels & (1 << ch) == 0 {
                         continue;
                     }
-                    let soe = self.registers.channel[ch]
-                        .error_control
+                    let soe = self
+                        .registers
+                        .channel()
+                        .at(ch)
+                        .error_control()
                         .read(ErrorControl::STOP);
                     if soe == 1 || soe == 3 {
                         stop_channels |= 1 << ch;
@@ -667,12 +700,13 @@ impl Engine<'_> {
                                 | ReadReadTurnaround::DR
                                     .val(tc.read(ReadReadTurnaround::DR) + off)
                                     .value;
-                            self.registers.reut_address_increment[ch].modify(
+                            modify_dword_pair(
+                                self.registers.reut_address_increment().at(ch),
                                 AddressIncrement::RANK_LINEAR::SET
                                     + AddressIncrement::RANK_RATE.val(if t > 3 { 0 } else { 31 }),
                             );
                         }
-                        self.registers.channel[ch].tc_rdrd.set(value);
+                        self.registers.channel().at(ch).tc_rdrd().set(value);
                     }
                 }
                 reut::io_reset(self.registers, delay, reset_polls, 1)?;
@@ -694,12 +728,23 @@ impl Engine<'_> {
                 continue;
             }
             if rdrd {
-                self.registers.channel[ch].tc_rdrd.set(saved_rdrd[ch]);
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .tc_rdrd()
+                    .set(saved_rdrd[ch]);
             }
-            self.registers.reut_sequence[ch][0].set(saved_cfg[ch]);
-            self.registers.reut_address_start[ch].set(saved_start[ch]);
-            self.registers.reut_address_wrap[ch].set(saved_wrap[ch]);
-            self.registers.reut_address_increment[ch].set(saved_inc[ch]);
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .set(saved_cfg[ch]);
+            write_dword_pair(self.registers.reut_address_start().at(ch), saved_start[ch]);
+            write_dword_pair(self.registers.reut_address_wrap().at(ch), saved_wrap[ch]);
+            write_dword_pair(
+                self.registers.reut_address_increment().at(ch),
+                saved_inc[ch],
+            );
         }
         result
     }
@@ -712,8 +757,10 @@ impl Engine<'_> {
         self.run_io_test(state, channels, delay)?;
         Ok(core::array::from_fn(|ch| {
             if channels & (1 << ch) != 0 {
-                self.registers.channel[ch]
-                    .error_detail
+                self.registers
+                    .channel()
+                    .at(ch)
+                    .error_detail()
                     .read(ErrorDetail::BYTE_GROUPS) as u8
             } else {
                 0

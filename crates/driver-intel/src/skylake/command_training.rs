@@ -5,8 +5,15 @@
 use super::{
     Error, TrainingStep,
     io_test::{DqPattern, StopOnError},
-    phy_registers::{RxTrain, TxTrain, VrefAdjust},
-    registers::ReutSequence,
+    phy_registers::{
+        RxTrain, TxTrain, VrefAdjust, cke_channel_registers::Interface as _,
+        clock_channel_registers::Interface as _, command_channel_registers::Interface as _,
+        data_lane_registers::Interface as _,
+    },
+    registers::{
+        ReutSequence, channel_registers::Interface as _, control_channel_registers::Interface as _,
+        mch_registers::Interface as _,
+    },
     reut::{DownloadTarget, Engine, RegisterFile, TestResult, rank_mask},
     reut_registers::ErrorDetail,
     timings::Timings,
@@ -15,8 +22,9 @@ use super::{
 };
 use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 /// CA Vref board routing (`ca_vref_config` 0 vs 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,17 +129,21 @@ pub(crate) struct PiSnapshot {
 impl PiSnapshot {
     pub(crate) fn load(e: &Engine<'_>, s: &CalibrationState, ch: usize) -> Self {
         Self {
-            clk: e.registers.clock_channel[ch].rank_pi.get(),
-            ctl: e.registers.control_channel[ch].rank_pi.get(),
-            cke_ctl: e.registers.cke_channel[ch].control_pi.get(),
-            cmds: e.registers.command_south[ch].cmd_pi.get(),
-            cmdn: e.registers.command_north[ch].cmd_pi.get(),
-            cke: e.registers.cke_channel[ch].cmd_pi.get(),
+            clk: e.registers.clock_channel().at(ch).rank_pi().get(),
+            ctl: e.registers.control_channel().at(ch).rank_pi().get(),
+            cke_ctl: e.registers.cke_channel().at(ch).control_pi().get(),
+            cmds: e.registers.command_south().at(ch).cmd_pi().get(),
+            cmdn: e.registers.command_north().at(ch).cmd_pi().get(),
+            cke: e.registers.cke_channel().at(ch).cmd_pi().get(),
             tx: core::array::from_fn(|r| {
-                core::array::from_fn(|b| e.registers.data_lane[b][ch].tx_train[r].get())
+                core::array::from_fn(|b| {
+                    e.registers.data_lane().at(b).at(ch).tx_train().at(r).get()
+                })
             }),
             rx: core::array::from_fn(|r| {
-                core::array::from_fn(|b| e.registers.data_lane[b][ch].rx_train[r].get())
+                core::array::from_fn(|b| {
+                    e.registers.data_lane().at(b).at(ch).rx_train().at(r).get()
+                })
             }),
             host_dq: core::array::from_fn(|r| s.training.ch[ch].rank[r].tx_dq_dly),
             host_dqs: core::array::from_fn(|r| s.training.ch[ch].rank[r].wl_dly),
@@ -152,20 +164,24 @@ impl PiSnapshot {
         lanes: usize,
         restore_margins: bool,
     ) -> Result<(), Error> {
-        e.registers.clock_channel[ch].rank_pi.set(self.clk);
-        e.registers.control_channel[ch].rank_pi.set(self.ctl);
-        e.registers.cke_channel[ch].control_pi.set(self.cke_ctl);
-        e.registers.command_south[ch].cmd_pi.set(self.cmds);
-        e.registers.command_north[ch].cmd_pi.set(self.cmdn);
-        e.registers.cke_channel[ch].cmd_pi.set(self.cke);
+        e.registers.clock_channel().at(ch).rank_pi().set(self.clk);
+        e.registers.control_channel().at(ch).rank_pi().set(self.ctl);
+        e.registers
+            .cke_channel()
+            .at(ch)
+            .control_pi()
+            .set(self.cke_ctl);
+        e.registers.command_south().at(ch).cmd_pi().set(self.cmds);
+        e.registers.command_north().at(ch).cmd_pi().set(self.cmdn);
+        e.registers.cke_channel().at(ch).cmd_pi().set(self.cke);
         for rank in 0..4 {
             if ranks & (1 << rank) == 0 {
                 continue;
             }
             for byte in 0..lanes {
-                let lane = &e.registers.data_lane[byte][ch];
-                lane.tx_train[rank].set(self.tx[rank][byte]);
-                lane.rx_train[rank].set(self.rx[rank][byte]);
+                let lane = e.registers.data_lane().at(byte).at(ch);
+                lane.tx_train().at(rank).set(self.tx[rank][byte]);
+                lane.rx_train().at(rank).set(self.rx[rank][byte]);
                 let host = &mut s.training.ch[ch].rank[rank];
                 host.tx_dq_dly[byte] = self.host_dq[rank][byte];
                 host.wl_dly[byte] = self.host_dqs[rank][byte];
@@ -204,9 +220,13 @@ impl Engine<'_> {
         if state.dq_pat != Some(DqPattern::Cadb) {
             return Err(Error::InvalidReutConfig);
         }
-        let saved = core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence[ch][0].get());
+        let saved =
+            core::array::from_fn::<_, 2, _>(|ch| self.registers.reut_sequence().at(ch).at(0).get());
         for ch in 0..2 {
-            self.registers.reut_sequence[ch][0]
+            self.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
                 .modify(ReutSequence::GLOBAL_CONTROL.val(u32::from(selected & (1 << ch) != 0)));
         }
         let result = self.run_io_test(state, selected, delay).map(|r| {
@@ -214,8 +234,10 @@ impl Engine<'_> {
                 r,
                 core::array::from_fn(|ch| {
                     if selected & (1 << ch) != 0 {
-                        self.registers.channel[ch]
-                            .error_detail
+                        self.registers
+                            .channel()
+                            .at(ch)
+                            .error_detail()
                             .read(ErrorDetail::BYTE_GROUPS) as u8
                     } else {
                         0
@@ -224,7 +246,7 @@ impl Engine<'_> {
             )
         });
         for ch in 0..2 {
-            self.registers.reut_sequence[ch][0].set(saved[ch]);
+            self.registers.reut_sequence().at(ch).at(0).set(saved[ch]);
         }
         result
     }
@@ -246,7 +268,13 @@ impl Engine<'_> {
     }
     /// highspeed.c:meminit_ca_vref_base. Signed seven-bit, not RX-Vref's six bits.
     pub fn ca_vref_base(&self) -> [i16; 2] {
-        let r = self.registers.data_lane[0][0].vref_adjust.extract();
+        let r = self
+            .registers
+            .data_lane()
+            .at(0)
+            .at(0)
+            .vref_adjust()
+            .extract();
         [
             signed7(r.read(VrefAdjust::CA)),
             signed7(r.read(VrefAdjust::CH1)),
@@ -265,7 +293,7 @@ impl Engine<'_> {
             return Err(Error::InvalidTiming);
         }
         let value = ((i32::from(base) + i32::from(offset)).clamp(-63, 63) as u32) & 127;
-        let r = &self.registers.data_lane[0][0].vref_adjust;
+        let r = self.registers.data_lane().at(0).at(0).vref_adjust();
         let (fields, status) = if channel == 0 {
             (
                 VrefAdjust::CA.val(value) + VrefAdjust::ENABLE_CA::SET,
@@ -328,7 +356,7 @@ impl Engine<'_> {
         } else {
             Ok(())
         };
-        let r = &self.registers.data_lane[0][0].vref_adjust;
+        let r = self.registers.data_lane().at(0).at(0).vref_adjust();
         r.set(saved);
         // Slow-bandwidth status is live; compare the writable controls only.
         let mask = (VrefAdjust::CA.val(0)
@@ -353,22 +381,24 @@ impl Engine<'_> {
         match iteration {
             CommandIteration::Clock => {
                 let ranks = self.clock_ranks(ch, ranks, policy)?;
-                let mut clk = self.registers.clock_channel[ch].rank_pi.get();
+                let mut clk = self.registers.clock_channel().at(ch).rank_pi().get();
                 for rank in 0..4 {
                     if ranks & (1 << rank) == 0 {
                         continue;
                     }
                     clk = replace_pi(clk, rank, (pi(base.clk, rank) + value).rem_euclid(128));
                     for byte in 0..policy.sdram_lanes {
-                        let lane = &self.registers.data_lane[byte][ch];
+                        let lane = self.registers.data_lane().at(byte).at(ch);
                         let dq =
                             (((base.tx[rank][byte] & 511) as i16 + value).clamp(0, 511)) as u32;
                         let dqs = ((((base.tx[rank][byte] >> 9) & 511) as i16 + value)
                             .clamp(0, 511)) as u32;
                         let rcven =
                             (((base.rx[rank][byte] & 511) as i16 + value).clamp(0, 511)) as u32;
-                        lane.tx_train[rank].modify(TxTrain::DQ.val(dq) + TxTrain::DQS.val(dqs));
-                        lane.rx_train[rank].modify(RxTrain::RCVEN.val(rcven));
+                        lane.tx_train()
+                            .at(rank)
+                            .modify(TxTrain::DQ.val(dq) + TxTrain::DQS.val(dqs));
+                        lane.rx_train().at(rank).modify(RxTrain::RCVEN.val(rcven));
                         let target = DownloadTarget::Lane {
                             channel: ch,
                             lane: byte,
@@ -383,31 +413,27 @@ impl Engine<'_> {
                         }
                     }
                 }
-                self.registers.clock_channel[ch].rank_pi.set(clk);
+                self.registers.clock_channel().at(ch).rank_pi().set(clk);
             }
             CommandIteration::CmdNorth | CommandIteration::CmdSouth | CommandIteration::Cke => {
-                let r = match iteration {
-                    CommandIteration::CmdNorth => &self.registers.command_north[ch].cmd_pi,
-                    CommandIteration::CmdSouth => &self.registers.command_south[ch].cmd_pi,
-                    _ => &self.registers.cke_channel[ch].cmd_pi,
-                };
-                r.set(replace_pi(
-                    replace_pi(r.get(), 0, value_clamped),
-                    1,
-                    value_clamped,
-                ));
-                if iteration == CommandIteration::CmdSouth {
-                    let cke = &self.registers.cke_channel[ch].cmd_pi;
-                    cke.set(replace_pi(
-                        replace_pi(cke.get(), 0, value_clamped),
-                        1,
-                        value_clamped,
-                    ));
+                let pi = |value| replace_pi(replace_pi(value, 0, value_clamped), 1, value_clamped);
+                let cke = self.registers.cke_channel().at(ch).cmd_pi();
+                match iteration {
+                    CommandIteration::CmdNorth => {
+                        let r = self.registers.command_north().at(ch).cmd_pi();
+                        r.set(pi(r.get()));
+                    }
+                    CommandIteration::CmdSouth => {
+                        let r = self.registers.command_south().at(ch).cmd_pi();
+                        r.set(pi(r.get()));
+                        cke.set(pi(cke.get()));
+                    }
+                    _ => cke.set(pi(cke.get())),
                 }
             }
             CommandIteration::Control => {
-                let r = &self.registers.control_channel[ch].rank_pi;
-                let cke = &self.registers.cke_channel[ch].control_pi;
+                let r = self.registers.control_channel().at(ch).rank_pi();
+                let cke = self.registers.cke_channel().at(ch).control_pi();
                 let mut ctl = r.get();
                 let mut cke_ctl = cke.get() & !(127 << 21);
                 for rank in 0..4 {
@@ -464,11 +490,11 @@ impl Engine<'_> {
                 continue;
             }
             for byte in 0..policy.sdram_lanes {
-                let lane = &self.registers.data_lane[byte][ch];
+                let lane = self.registers.data_lane().at(byte).at(ch);
                 for v in [
-                    lane.tx_train[rank].read(TxTrain::DQ),
-                    lane.tx_train[rank].read(TxTrain::DQS),
-                    lane.rx_train[rank].read(RxTrain::RCVEN),
+                    lane.tx_train().at(rank).read(TxTrain::DQ),
+                    lane.tx_train().at(rank).read(TxTrain::DQS),
+                    lane.rx_train().at(rank).read(RxTrain::RCVEN),
                 ] {
                     min = min.min(v as i16);
                     max = max.max(v as i16);
@@ -743,7 +769,7 @@ impl Engine<'_> {
         }
         let saved = PiSnapshot::load(self, state, ch);
         self.program_rank_map(ch, ranks)?;
-        let vref = self.registers.data_lane[0][0].vref_adjust.get();
+        let vref = self.registers.data_lane().at(0).at(0).vref_adjust().get();
         let base = self.ca_vref_base();
         let result = (|| {
             // Verify the supplied midpoint rather than assuming it passed.
@@ -807,8 +833,8 @@ impl Engine<'_> {
     pub fn cmd_timing_midpoints(&self) -> [[u8; 2]; 2] {
         core::array::from_fn(|ch| {
             [
-                (self.registers.command_south[ch].cmd_pi.get() & 127) as u8,
-                (self.registers.command_north[ch].cmd_pi.get() & 127) as u8,
+                (self.registers.command_south().at(ch).cmd_pi().get() & 127) as u8,
+                (self.registers.command_north().at(ch).cmd_pi().get() & 127) as u8,
             ]
         })
     }
@@ -928,7 +954,7 @@ impl Engine<'_> {
             }
             let selected = self.clock_ranks(ch, 1 << rank, ctx.policy)?;
             let (min, _) = self.cmd_dq_pi_limits(ch, selected, ctx.policy)?;
-            let clk = pi(self.registers.clock_channel[ch].rank_pi.get(), rank);
+            let clk = pi(self.registers.clock_channel().at(ch).rank_pi().get(), rank);
             self.shift_pi_for_cmd_training(
                 state,
                 ch,
@@ -1005,7 +1031,10 @@ impl Engine<'_> {
             self.shift_pi_for_cmd_training(state, ch, ranks, CommandIteration::Clock, shift, ctx)?;
             for rank in 0..4 {
                 if ranks & (1 << rank) != 0 {
-                    let ctl = pi(self.registers.control_channel[ch].rank_pi.get(), rank);
+                    let ctl = pi(
+                        self.registers.control_channel().at(ch).rank_pi().get(),
+                        rank,
+                    );
                     self.shift_pi_for_cmd_training(
                         state,
                         ch,
@@ -1019,11 +1048,11 @@ impl Engine<'_> {
             for (iteration, value) in [
                 (
                     CommandIteration::CmdSouth,
-                    pi(self.registers.command_south[ch].cmd_pi.get(), 0),
+                    pi(self.registers.command_south().at(ch).cmd_pi().get(), 0),
                 ),
                 (
                     CommandIteration::CmdNorth,
-                    pi(self.registers.command_north[ch].cmd_pi.get(), 0),
+                    pi(self.registers.command_north().at(ch).cmd_pi().get(), 0),
                 ),
             ] {
                 self.shift_pi_for_cmd_training(
@@ -1226,9 +1255,11 @@ impl Engine<'_> {
         let mask = channels(ranks);
         let saved = core::array::from_fn::<_, 2, _>(|ch| PiSnapshot::load(self, state, ch));
         let offsets = core::array::from_fn::<_, 2, _>(|ch| {
-            core::array::from_fn::<_, 9, _>(|b| self.registers.data_lane[b][ch].offset_train.get())
+            core::array::from_fn::<_, 9, _>(|b| {
+                self.registers.data_lane().at(b).at(ch).offset_train().get()
+            })
         });
-        let vref = self.registers.data_lane[0][0].vref_adjust.get();
+        let vref = self.registers.data_lane().at(0).at(0).vref_adjust().get();
         let base = self.ca_vref_base();
         // Retain signed endpoints until the center has been selected. Taking
         // ABS first (as the C source does) destroys a same-side asymmetric eye.
@@ -1243,7 +1274,12 @@ impl Engine<'_> {
                     continue;
                 }
                 for b in 0..8 {
-                    self.registers.data_lane[b][ch].offset_train.set(0);
+                    self.registers
+                        .data_lane()
+                        .at(b)
+                        .at(ch)
+                        .offset_train()
+                        .set(0);
                 }
             }
             for rank in 0..4 {
@@ -1385,8 +1421,11 @@ impl Engine<'_> {
         for ch in 0..2 {
             if ranks[ch] != 0 {
                 for b in 0..ctx.policy.sdram_lanes {
-                    self.registers.data_lane[b][ch]
-                        .offset_train
+                    self.registers
+                        .data_lane()
+                        .at(b)
+                        .at(ch)
+                        .offset_train()
                         .set(offsets[ch][b]);
                 }
             }

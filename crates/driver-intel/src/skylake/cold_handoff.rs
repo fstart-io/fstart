@@ -8,7 +8,7 @@ use super::{
     cse::{self, Cse, DramAction, DramInitStatus, UmaRequest, ValidatedDram},
     memory_check::MemoryCheckWorkspace,
     memory_map::{self, Plan, ProgrammedMap},
-    registers::MchRegisters,
+    registers::mch_registers,
     smram::Smram,
     training_state::CalibrationState,
 };
@@ -390,7 +390,8 @@ where
     reason = "the register blocks, policies and workspaces of cold training"
 )]
 pub unsafe fn train_and_handoff_cold<'a, H, M, W, R>(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
+    mch_base: usize,
     pmc: &PmcRegisters,
     sa: &'a EcamDevice,
     map: &'a ProgrammedMap,
@@ -433,6 +434,7 @@ where
     let (controller, smram) = unsafe {
         cold_controller::train_and_finalize_cold(
             registers,
+            mch_base,
             pmc,
             sa,
             map,

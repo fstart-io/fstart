@@ -5,12 +5,15 @@
 
 use super::{
     Error,
-    registers::{BiosData, BiosRequest, Compensation, MchRegisters},
+    registers::{
+        BiosData, BiosRequest, Compensation,
+        mch_registers::{self, Interface as _},
+    },
     timings::{Clock, ReferenceClock, select_clock},
 };
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pll {
@@ -45,7 +48,7 @@ fn requested(clock: Clock) -> Result<Pll, Error> {
 
 /// Real selected/accepted PLL QCLK for late cold services. Reject malformed
 /// positive periods, a busy request, or stale/inconsistent hardware frequency.
-pub(crate) fn qclk_ps(registers: &MchRegisters, clock: Clock) -> Result<u32, Error> {
+pub(crate) fn qclk_ps(registers: mch_registers::Real, clock: Clock) -> Result<u32, Error> {
     validate_running(registers, clock)?;
     let ps = clock.tck_fs / 2000;
     if !(312..=1250).contains(&ps) {
@@ -54,9 +57,9 @@ pub(crate) fn qclk_ps(registers: &MchRegisters, clock: Clock) -> Result<u32, Err
     Ok(ps)
 }
 
-fn running_matches(registers: &MchRegisters, pll: Pll) -> bool {
-    let data = registers.bios_data.extract();
-    let req = registers.bios_request.extract();
+fn running_matches(registers: mch_registers::Real, pll: Pll) -> bool {
+    let data = registers.bios_data().extract();
+    let req = registers.bios_request().extract();
     !req.is_set(BiosRequest::RUN_BUSY)
         && data.read(BiosData::RATIO) == u32::from(pll.ratio)
         && !data.is_set(BiosData::RATIO_MSB)
@@ -66,7 +69,7 @@ fn running_matches(registers: &MchRegisters, pll: Pll) -> bool {
 
 /// Read-only acceptance check for late consumers. A selected profile is not
 /// evidence that PCODE accepted it; compare the actual PLL before any writes.
-pub(crate) fn validate_running(registers: &MchRegisters, clock: Clock) -> Result<Pll, Error> {
+pub(crate) fn validate_running(registers: mch_registers::Real, clock: Clock) -> Result<Pll, Error> {
     if select_clock(clock.tck_fs, clock.reference)? != clock {
         return Err(Error::InvalidTiming);
     }
@@ -85,21 +88,21 @@ pub(crate) fn validate_running(registers: &MchRegisters, clock: Clock) -> Result
 /// Prerequisites: system-agent BARs enabled, CPU/pre-SPD overrides complete;
 /// no DDRIO/MCDECS accesses yet. This does not initialize or train DRAM.
 pub fn initialize(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     clock: Clock,
     delay: &mut impl DelayNs,
 ) -> Result<Pll, Error> {
     initialize_bounded(registers, clock, delay, 1_000_000)
 }
 fn initialize_bounded(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     clock: Clock,
     delay: &mut impl DelayNs,
     polls: u32,
 ) -> Result<Pll, Error> {
     let pll = requested(clock)?;
-    let data = registers.bios_data.extract();
-    let req = registers.bios_request.extract();
+    let data = registers.bios_data().extract();
+    let req = registers.bios_request().extract();
     if req.is_set(BiosRequest::RUN_BUSY) {
         return Err(Error::PllAlreadyConfigured);
     }
@@ -108,7 +111,7 @@ fn initialize_bounded(
             return Err(Error::PllAlreadyConfigured);
         }
     } else {
-        registers.bios_request.write(
+        registers.bios_request().write(
             BiosRequest::RATIO.val(pll.ratio.into())
                 + BiosRequest::REFCLK_100.val((pll.reference == ReferenceClock::Mhz100) as u32)
                 + BiosRequest::ODD_RATIO.val(pll.odd_ratio as u32)
@@ -118,7 +121,7 @@ fn initialize_bounded(
             return Err(Error::PllTimeout);
         }
         poll_tries(delay, polls - 1, 10, || {
-            (!registers.bios_request.is_set(BiosRequest::RUN_BUSY)).then_some(())
+            (!registers.bios_request().is_set(BiosRequest::RUN_BUSY)).then_some(())
         })
         .ok_or(Error::PllTimeout)?;
         if !running_matches(registers, pll) {
@@ -130,7 +133,7 @@ fn initialize_bounded(
     }
     poll_tries(delay, polls - 1, 10, || {
         registers
-            .rcomp_timer
+            .rcomp_timer()
             .is_set(Compensation::DONE)
             .then_some(())
     })

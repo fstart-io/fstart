@@ -10,8 +10,16 @@ use super::{
     capabilities::MemoryConfiguration,
     cpu::{Cpu, Family, Package},
     jedec::{BoardType, ModeRegisters, termination},
-    phy_registers::*,
-    registers::MchRegisters,
+    phy_registers::{
+        cke_channel_registers::Interface as _, cke_control_channel_registers::Interface as _,
+        clock_channel_registers::Interface as _, command_channel_registers::Interface as _,
+        data_lane_registers::Interface as _, *,
+    },
+    registers::{
+        channel_registers::Interface as _,
+        control_channel_registers::Interface as _,
+        mch_registers::{self, Interface as _},
+    },
     reut::rank_mask,
     spd::Dimms,
     timings::Timings,
@@ -19,8 +27,9 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 /// Board-supplied electrical/routing policy, not inferred from SPD. VCCIO
 /// must already be resolved by platform code (power_model.c uses 950 mV or
@@ -41,10 +50,10 @@ pub struct PhyPolicy {
 /// Bounded 10-second RCOMP force handshake; preserves periodic-compensation
 /// policy and all unrelated bits. Unlike the native caller, propagate failure
 /// rather than logging and continuing with unknown analog compensation.
-pub fn force_rcomp(r: &MchRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
-    r.comp_pcu.modify(CompPcu::FORCE::SET);
+pub fn force_rcomp(r: mch_registers::Real, delay: &mut impl DelayNs) -> Result<(), Error> {
+    r.comp_pcu().modify(CompPcu::FORCE::SET);
     poll_tries(delay, 10_000_000, 1, || {
-        (!r.comp_pcu.is_set(CompPcu::FORCE)).then_some(())
+        (!r.comp_pcu().is_set(CompPcu::FORCE)).then_some(())
     })
     .ok_or(Error::CompensationTimeout)?;
     delay.delay_us(10);
@@ -171,7 +180,7 @@ pub(crate) fn rx_vref_for_clock(
 }
 
 pub(crate) fn program_rx_vref(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     delay: &mut impl DelayNs,
     ranks: [u8; 2],
     training: &mut TrainingOutput,
@@ -186,11 +195,16 @@ pub(crate) fn program_rx_vref(
         // ECC's ninth lane has storage, but is not calibrated by this step.
         for lane in 0..8 {
             training.ch[ch].rd_vref[lane] = vref[ch];
-            for (rank, rx_train) in r.data_lane[lane][ch].rx_train.iter().enumerate() {
+            for rank in 0..4 {
                 if ranks & (1 << rank) == 0 {
                     continue;
                 }
-                rx_train.modify(RxTrain::VREF.val(vref[ch] as u32));
+                r.data_lane()
+                    .at(lane)
+                    .at(ch)
+                    .rx_train()
+                    .at(rank)
+                    .modify(RxTrain::VREF.val(vref[ch] as u32));
             }
         }
         // sense_amp.c:update_rxt: READ register-file download, never RFWR.
@@ -198,7 +212,7 @@ pub(crate) fn program_rx_vref(
             if ranks & (1 << rank) == 0 {
                 continue;
             }
-            let ctl = &r.data_channel[ch].control0;
+            let ctl = r.data_channel().at(ch).control0();
             ctl.modify(
                 DataControl0::READ_RF_READ::SET
                     + DataControl0::READ_RF_WRITE::CLEAR
@@ -210,7 +224,7 @@ pub(crate) fn program_rx_vref(
     }
 }
 
-fn program_fub_controls(r: &MchRegisters, cpu: Cpu, t: &Timings, vdd_high: bool) {
+fn program_fub_controls(r: mch_registers::Real, cpu: Cpu, t: &Timings, vdd_high: bool) {
     let ref_pi = if cpu.family == Family::KabyLake && t.clock.data_rate_mts() <= 1333 {
         7
     } else {
@@ -222,27 +236,29 @@ fn program_fub_controls(r: &MchRegisters, cpu: Cpu, t: &Timings, vdd_high: bool)
     let cmd_pi = RankPi::RANK0.val(64) + RankPi::RANK1.val(64);
     let rank_pi = cmd_pi + RankPi::RANK2.val(64) + RankPi::RANK3.val(64);
     for ch in 0..2 {
-        r.clock_channel[ch].control.write(common);
-        r.command_channel[ch]
-            .control
+        r.clock_channel().at(ch).control().write(common);
+        r.command_channel()
+            .at(ch)
+            .control()
             .write(common + FubControl::EARLY_WEAK_DRIVE.val(3) + FubControl::CMD_TX_EQ.val(1));
-        r.cke_channel[ch].control.write(
+        r.cke_channel().at(ch).control().write(
             common
                 + FubControl::CMD_TX_EQ.val(1)
                 + FubControl::EARLY_WEAK_DRIVE.val(3)
                 + FubControl::CTL_TX_EQ.val(1)
                 + FubControl::CTL_SR_DRIVE.val(2),
         );
-        r.control_channel[ch]
-            .control
+        r.control_channel()
+            .at(ch)
+            .control()
             .write(common + FubControl::CTL_TX_EQ.val(1) + FubControl::CTL_SR_DRIVE.val(2));
-        r.command_channel[ch].cmd_pi.write(cmd_pi);
-        r.cke_channel[ch].cmd_pi.write(cmd_pi);
-        r.cke_control_channel[ch].rank_pi.write(rank_pi);
-        r.clock_channel[ch].rank_pi.write(rank_pi);
-        r.command_channel[ch].comp_offset.set(0);
-        r.cke_control_channel[ch].comp_offset.set(0);
-        r.clock_channel[ch].comp_offset.write(
+        r.command_channel().at(ch).cmd_pi().write(cmd_pi);
+        r.cke_channel().at(ch).cmd_pi().write(cmd_pi);
+        r.cke_control_channel().at(ch).rank_pi().write(rank_pi);
+        r.clock_channel().at(ch).rank_pi().write(rank_pi);
+        r.command_channel().at(ch).comp_offset().set(0);
+        r.cke_control_channel().at(ch).comp_offset().set(0);
+        r.clock_channel().at(ch).comp_offset().write(
             ClockCompOffset::DRIVE_UP.val(if cpu.package == Package::DesktopHalo {
                 7
             } else {
@@ -257,7 +273,7 @@ fn program_fub_controls(r: &MchRegisters, cpu: Cpu, t: &Timings, vdd_high: bool)
 }
 
 fn initial_slew_comp(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     delay: &mut impl DelayNs,
     t: &Timings,
     command_rate: u8,
@@ -281,7 +297,7 @@ fn initial_slew_comp(
         let stages = (qclk_ps + stage_ps[i] / 2) / stage_ps[i];
         let phase = stages > 16 || stage_ps[i] < min_cycle_ps[i];
         let cells = if phase { stages / 2 - 1 } else { stages - 1 };
-        r.comp_control1
+        r.comp_control1()
             .modify(cell_fields[i].val(cells.min(15)) + cycle_fields[i].val(!phase as u32));
         force_rcomp(r, delay)?;
     }
@@ -289,7 +305,7 @@ fn initial_slew_comp(
 }
 
 fn initial_drive_comp(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     delay: &mut impl DelayNs,
     cpu: Cpu,
     p: &PhyPolicy,
@@ -317,26 +333,27 @@ fn initial_drive_comp(
         let vref = round_signed(steps[i] * (reference - target), 2 * (reference + target))
             .clamp(if i == 0 { -16 } else { -8 }, if i == 0 { 15 } else { 7 });
         if i == 0 {
-            r.comp_control0.modify(CompControl0::FIX_ODT_DOWN::CLEAR);
+            r.comp_control0().modify(CompControl0::FIX_ODT_DOWN::CLEAR);
         }
-        r.comp_control0.modify(fields[i].val(vref as u32));
+        r.comp_control0().modify(fields[i].val(vref as u32));
         force_rcomp(r, delay)?;
         if i == 0 {
-            let mut up = r.data_comp1.read(DataComp1::ODT_UP);
+            let mut up = r.data_comp1().read(DataComp1::ODT_UP);
             if !(16..=48).contains(&up) {
                 let disable = (up < 16) as u32;
-                r.comp_control0
+                r.comp_control0()
                     .modify(CompControl0::DISABLE_STATIC_ODT.val(disable));
-                for channel in &r.data_channel {
-                    channel
-                        .control0
+                for ch in 0..2 {
+                    r.data_channel()
+                        .at(ch)
+                        .control0()
                         .modify(DataControl0::DISABLE_STATIC_ODT.val(disable));
                 }
                 force_rcomp(r, delay)?;
-                up = r.data_comp1.read(DataComp1::ODT_UP);
+                up = r.data_comp1().read(DataComp1::ODT_UP);
             }
-            let down = r.data_comp1.read(DataComp1::ODT_DOWN);
-            r.comp_control0.modify(
+            let down = r.data_comp1().read(DataComp1::ODT_DOWN);
+            r.comp_control0().modify(
                 CompControl0::ODT_UP_DOWN.val(down.wrapping_sub(up))
                     + CompControl0::FIX_ODT_DOWN::SET,
             );
@@ -355,7 +372,7 @@ fn initial_drive_comp(
     reason = "the register blocks and inputs of MC programming"
 )]
 pub fn program_mc_registers(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     delay: &mut impl DelayNs,
     mode: MemoryBootMode,
     cpu: Cpu,
@@ -417,28 +434,30 @@ pub fn program_mc_registers(
     let misc =
         DdrMisc::DDR4::SET + DdrMisc::NO_CHANNEL_INTERLEAVE.val(!p.dq_pins_interleaved as u32);
     // Must be the first DDRIO write.
-    r.ddr_misc.write(misc);
-    r.mrc_revision.set(if cpu.family == Family::Skylake {
+    r.ddr_misc().write(misc);
+    r.mrc_revision().set(if cpu.family == Family::Skylake {
         0x02000006
     } else {
         0x03070900
     });
     for (ch, mask) in ranks.iter().copied().enumerate() {
-        let prev = r.channel[ch].init_state.get();
-        r.channel[ch]
-            .init_state
+        let prev = r.channel().at(ch).init_state().get();
+        r.channel()
+            .at(ch)
+            .init_state()
             .set((prev & !0xff) | u32::from(mask));
-        r.clock_channel[ch]
-            .ranks_used
+        r.clock_channel()
+            .at(ch)
+            .ranks_used()
             .set(u32::from(if p.ddp_shared_clock {
                 mask & 0xd
             } else {
                 mask
             }));
-        r.control_channel[ch].ranks_used.set(mask.into());
-        r.cke_channel[ch].ranks_used.set(mask.into());
+        r.control_channel().at(ch).ranks_used().set(mask.into());
+        r.cke_channel().at(ch).ranks_used().set(mask.into());
     }
-    let data = &r.data_multicast;
+    let data = r.data_multicast();
     let rx_default = RxTrain::RCVEN.val(64) + RxTrain::DQS_P.val(32) + RxTrain::DQS_N.val(32);
     let tx_default = TxTrain::DQ.val(96) + TxTrain::DQS.val(64) + TxTrain::EQ.val(0x3f);
     let rx_fields =
@@ -450,10 +469,10 @@ pub fn program_mc_registers(
         if (ranks[0] | ranks[1]) & (1 << rank) == 0 {
             continue;
         }
-        data.rx_train[rank].write(rx_default);
-        data.rx_per_bit[rank].set(PER_BIT_DEFAULT);
-        data.tx_train[rank].write(tx_default);
-        data.tx_per_bit[rank].set(PER_BIT_DEFAULT);
+        data.rx_train().at(rank).write(rx_default);
+        data.rx_per_bit().at(rank).set(PER_BIT_DEFAULT);
+        data.tx_train().at(rank).write(tx_default);
+        data.tx_per_bit().at(rank).set(PER_BIT_DEFAULT);
         // Publish nominal bank defaults only for real physical ranks. These
         // derive from the same words just written, never synthetic eye seeds.
         // Actual receive/WL/read/write training must replace them later.
@@ -475,12 +494,12 @@ pub fn program_mc_registers(
             channel.rx_dqs_n[rank][..lanes].fill(32);
         }
     }
-    data.tx_crosstalk.set(0);
-    for offset in &data.rx_offset_vdq {
-        offset.set(PER_BIT_DEFAULT);
+    data.tx_crosstalk().set(0);
+    for i in 0..4 {
+        data.rx_offset_vdq().at(i).set(PER_BIT_DEFAULT);
     }
-    data.offset_train.set(0);
-    data.offset_comp.set(0);
+    data.offset_train().set(0);
+    data.offset_comp().set(0);
     for ch in 0..2 {
         if ranks[ch] != 0 {
             training.ch[ch].data_comp_offset[..lanes].fill(0);
@@ -488,15 +507,15 @@ pub fn program_mc_registers(
     }
     program_rx_vref(r, delay, ranks, training, vref);
     let high = vdd > 1350;
-    r.comp_control2.write(
+    r.comp_control2().write(
         CompControl2::VDDQ_ODT.val(!p.vtt_odt as u32)
             + CompControl2::VTT_ODT.val(p.vtt_odt as u32)
             + CompControl2::CBEN.val(3)
             + CompControl2::CMD_DRIVE_VREF200.val(8),
     );
-    data.control0
+    data.control0()
         .write(DataControl0::VDDQ_HIGH.val(high as u32));
-    data.control1.write(
+    data.control1().write(
         DataControl1::DLL_MASK.val(1)
             + DataControl1::RX_BIAS.val(rxbias)
             + DataControl1::ODT_DELAY.val(14)
@@ -505,9 +524,9 @@ pub fn program_mc_registers(
             + DataControl1::SENSE_AMP_DURATION.val(7),
     );
     let byte_stagger = [0, 4, 1, 5, 2, 6, 3, 7, 8];
-    for (ch, _) in r.data_channel.iter().enumerate() {
+    for ch in 0..2 {
         for (lane, stagger) in byte_stagger.iter().enumerate().take(lanes) {
-            r.data_lane[lane][ch].control2.write(
+            r.data_lane().at(lane).at(ch).control2().write(
                 DataControl2::RX_DQS_AMP.val(8)
                     + DataControl2::RX_CLOCK_STAGGER.val(31)
                     + DataControl2::RX_STAGGER
@@ -528,12 +547,12 @@ pub fn program_mc_registers(
         + VsshiControl::PNC_ENABLE::SET
         + VsshiControl::ENABLE::SET
         + VsshiControl::TARGET.val(vsshi_target);
-    data.vsshi_control.write(vsshi_control);
-    r.comp_vsshi_control.write(vsshi_control);
+    data.vsshi_control().write(vsshi_control);
+    r.comp_vsshi_control().write(vsshi_control);
     let itarget = 2500 * 20 / qclk_ps;
     let panic_up = (itarget * u32::from(p.rcomp_resistor[2]) / vsshi).min(127);
     let panic_down = (itarget * u32::from(p.rcomp_resistor[2]) / (vccio - vsshi)).min(127);
-    r.comp_vsshi.write(
+    r.comp_vsshi().write(
         VsshiComp::PANIC_VREF.val(vsshi_target)
             + VsshiComp::VT_OFFSET.val(0x1f)
             + VsshiComp::VT_SLOPE_A.val(4)
@@ -541,7 +560,7 @@ pub fn program_mc_registers(
             + VsshiComp::PANIC_UP.val(panic_up)
             + VsshiComp::PANIC_DOWN.val(panic_down),
     );
-    r.data_lane[0][0].vref_control.write(
+    r.data_lane().at(0).at(0).vref_control().write(
         VrefControl::OUTPUT_PANIC.val(60 * 48 / vdd)
             + VrefControl::VT_SLOPE.val(vt_slope_code(slope))
             + VrefControl::SLOPE_BOOST::SET
@@ -549,7 +568,7 @@ pub fn program_mc_registers(
             + VrefControl::HI_BW::SET
             + VrefControl::BW_DIVIDER.val(3),
     );
-    data.vref_adjust.write(
+    data.vref_adjust().write(
         VrefAdjust::ENABLE_CA::SET
             + VrefAdjust::ENABLE_CH0::SET
             + VrefAdjust::ENABLE_CH1::SET
@@ -560,10 +579,10 @@ pub fn program_mc_registers(
     // mc_registers.h gives the interval shift, not a field width. Retain
     // mc_reg.c's fixed interval rather than expose an invented writable range.
     const INITIAL_COMP_INTERVAL: u32 = 10 << 1;
-    r.comp_pcu
+    r.comp_pcu()
         .set(CompPcu::DISABLE::SET.value | INITIAL_COMP_INTERVAL);
-    r.comp_control0.set(0);
-    r.comp_control1.write(
+    r.comp_control0().set(0);
+    r.comp_control1().write(
         CompControl1::VDDQ_HIGH.val(high as u32)
             + CompControl1::VDDQ_LOW.val((vdd <= 1200) as u32)
             + CompControl1::DQ_STATIC_LEGS.val(if cpu.package == Package::DesktopHalo {
@@ -574,39 +593,54 @@ pub fn program_mc_registers(
     );
     initial_slew_comp(r, delay, t, mem.command_rate)?;
     initial_drive_comp(r, delay, cpu, p)?;
-    r.ddr_misc.write(
+    r.ddr_misc().write(
         misc + DdrMisc::WEAK_LOCK_LATENCY.val(12)
             + DdrMisc::SLEEP_CYCLES.val(5)
             + DdrMisc::WAKE_CYCLES.val(2)
             + DdrMisc::DATA_CLOCK_GATE_DISABLE::SET,
     );
-    for scramble in &r.scramble {
-        scramble.set(0);
+    for ch in 0..2 {
+        r.scramble().at(ch).set(0);
     }
-    r.comp_override.modify(CompOverride::LS_COMP.val(6));
-    data.dll_pi.write(DataDllPi::PHASE_DRIVER_POWER_SAVE::SET);
-    r.cke_control_dll_pi
+    r.comp_override().modify(CompOverride::LS_COMP.val(6));
+    data.dll_pi().write(DataDllPi::PHASE_DRIVER_POWER_SAVE::SET);
+    r.cke_control_dll_pi()
         .write(FubDllPi::PHASE_DRIVER_POWER_SAVE::SET);
-    r.clock_dll_pi.write(FubDllPi::PHASE_DRIVER_POWER_SAVE::SET);
-    r.command_dll_pi
+    r.clock_dll_pi()
         .write(FubDllPi::PHASE_DRIVER_POWER_SAVE::SET);
-    r.data_lane[6][1].vtt_gen.write(VttGen::PANIC.val(12));
+    r.command_dll_pi()
+        .write(FubDllPi::PHASE_DRIVER_POWER_SAVE::SET);
+    r.data_lane()
+        .at(6)
+        .at(1)
+        .vtt_gen()
+        .write(VttGen::PANIC.val(12));
     let (top, other, vsshi_lanes) = if p.dq_pins_interleaved {
         ((2, 1), [(4, 1), (0, 1), (5, 1), (1, 1)], [(5, 0), (2, 0)])
     } else {
         ((6, 0), [(2, 1), (2, 0), (3, 1), (3, 0)], [(1, 1), (4, 0)])
     };
-    r.data_lane[top.0][top.1]
-        .vtt_gen
+    r.data_lane()
+        .at(top.0)
+        .at(top.1)
+        .vtt_gen()
         .write(VttGen::PANIC.val(12));
     for (lane, ch) in other {
-        r.data_lane[lane][ch].vtt_gen.write(VttGen::PANIC.val(8));
+        r.data_lane()
+            .at(lane)
+            .at(ch)
+            .vtt_gen()
+            .write(VttGen::PANIC.val(8));
     }
     for (lane, ch) in vsshi_lanes {
-        r.data_lane[lane][ch].vtt_gen.write(VttGen::VSSHI_COMP::SET);
+        r.data_lane()
+            .at(lane)
+            .at(ch)
+            .vtt_gen()
+            .write(VttGen::VSSHI_COMP::SET);
     }
-    r.clock_vsshi.write(ClockVsshi::VTT_COMP_FOR_VSSHI::SET);
-    r.ddr_voltage.set(match vdd {
+    r.clock_vsshi().write(ClockVsshi::VTT_COMP_FOR_VSSHI::SET);
+    r.ddr_voltage().set(match vdd {
         1350 => 1,
         1200 => 7,
         _ => 0,

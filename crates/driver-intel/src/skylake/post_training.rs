@@ -4,17 +4,18 @@
 use super::{
     Error,
     mc_timing::txp,
-    registers::{RoundtripLatency, Scheduler, TcPowerDown},
+    registers::{
+        RoundtripLatency, Scheduler, TcPowerDown, channel_registers::Interface as _,
+        mch_registers::Interface as _,
+    },
     reut::Engine,
     timings::Timings,
     training::{PopulatedRanks, cold_ranks},
     training_state::CalibrationState,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
-use tock_registers::{
-    LocalRegisterCopy,
-    interfaces::{ReadWriteable, Readable, Writeable},
-};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{LocalRegisterCopy, Read, Write};
 
 impl Engine<'_> {
     /// `post_training.c:meminit_cmdn_update`, DDR4: leave initial 3N training
@@ -40,8 +41,8 @@ impl Engine<'_> {
         if !(1..=3).contains(&command_rate) {
             return Err(Error::InvalidPolicy);
         }
-        let r = &self.registers.channel[ch];
-        let mut scheduler = LocalRegisterCopy::<u32, Scheduler::Register>::new(r.scheduler.get());
+        let r = self.registers.channel().at(ch);
+        let mut scheduler = LocalRegisterCopy::<u32, Scheduler::Register>::new(r.scheduler().get());
         // Source old_n_val=2 assumes initial 3N command stretch. N_TO_ONE is
         // a ratio (initialized to 3), NOT its enable state; preserve it.
         // Reject repeated adjustment rather than subtract twice from RTL.
@@ -51,7 +52,7 @@ impl Engine<'_> {
         let diff = 2 * (i16::from(command_rate) - 3);
         let mut new_rtl = [0u8; 4];
         let mut rtl =
-            LocalRegisterCopy::<u32, RoundtripLatency::Register>::new(r.roundtrip_latency.get());
+            LocalRegisterCopy::<u32, RoundtripLatency::Register>::new(r.roundtrip_latency().get());
         let fields = [
             RoundtripLatency::RANK0,
             RoundtripLatency::RANK1,
@@ -67,10 +68,10 @@ impl Engine<'_> {
             rtl.modify(fields[rank].val(value as u32));
         }
         scheduler.modify(Scheduler::COMMAND_STRETCH.val(u32::from(command_rate - 1)));
-        r.scheduler.set(scheduler.get());
-        r.tc_power_down
+        r.scheduler().set(scheduler.get());
+        r.tc_power_down()
             .modify(TcPowerDown::TXP.val(txp(timings.clock.data_rate_mts()).clamp(5, 15)));
-        r.roundtrip_latency.set(rtl.get());
+        r.roundtrip_latency().set(rtl.get());
         for rank in ch_ranks.iter() {
             state.training.ch[ch].rank[rank].rt_latency = new_rtl[rank];
         }

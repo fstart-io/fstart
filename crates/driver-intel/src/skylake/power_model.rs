@@ -444,12 +444,13 @@ use super::{
     },
     opt_param::OptParameter,
     phy::PhyPolicy,
-    phy_registers::*,
-    registers::MchRegisters,
+    phy_registers::{data_lane_registers::Interface as _, *},
+    registers::mch_registers::{self, Interface as _},
     reut::{RankLane, rank_mask},
     spd::Dimms,
 };
-use tock_registers::interfaces::Readable;
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy)]
 pub struct PowerCoefficient {
@@ -539,7 +540,7 @@ pub enum CompSelection {
 }
 /// `meminit_get_comp_code`; unsupported selectors reject, not a zero code.
 pub fn get_comp_code(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     p: OptParameter,
     selection: CompSelection,
     vtt_odt: bool,
@@ -547,43 +548,43 @@ pub fn get_comp_code(
     use OptParameter::*;
     let (up, down) = match p {
         WriteDrive | TxEq => (
-            r.data_comp0.read(DataComp0::DRIVE_UP),
-            r.data_comp0.read(DataComp0::DRIVE_DOWN),
+            r.data_comp0().read(DataComp0::DRIVE_UP),
+            r.data_comp0().read(DataComp0::DRIVE_DOWN),
         ),
         WriteDriveUpCoarse => {
-            let n = r.data_comp0.read(DataComp0::DRIVE_UP) / 4;
+            let n = r.data_comp0().read(DataComp0::DRIVE_UP) / 4;
             (n, n)
         }
         WriteDriveDownCoarse => {
-            let n = r.data_comp0.read(DataComp0::DRIVE_DOWN) / 4;
+            let n = r.data_comp0().read(DataComp0::DRIVE_DOWN) / 4;
             (n, n)
         }
         CommandDrive => (
-            r.command_comp.read(CommandComp::DRIVE_UP),
-            r.command_comp.read(CommandComp::DRIVE_DOWN),
+            r.command_comp().read(CommandComp::DRIVE_UP),
+            r.command_comp().read(CommandComp::DRIVE_DOWN),
         ),
         CommandSlew => {
-            let n = r.command_comp.read(CommandComp::SLEW);
+            let n = r.command_comp().read(CommandComp::SLEW);
             (n, n)
         }
         ControlDrive => (
-            r.control_comp.read(CommandComp::DRIVE_UP),
-            r.control_comp.read(CommandComp::DRIVE_DOWN),
+            r.control_comp().read(CommandComp::DRIVE_UP),
+            r.control_comp().read(CommandComp::DRIVE_DOWN),
         ),
         ClockDrive => (
-            r.clock_comp.read(ClockComp::DRIVE_UP),
-            r.clock_comp.read(ClockComp::DRIVE_DOWN),
+            r.clock_comp().read(ClockComp::DRIVE_UP),
+            r.clock_comp().read(ClockComp::DRIVE_DOWN),
         ),
         ReadOdt => (
-            r.data_comp1.read(DataComp1::ODT_UP),
-            r.data_comp1.read(DataComp1::ODT_DOWN),
+            r.data_comp1().read(DataComp1::ODT_UP),
+            r.data_comp1().read(DataComp1::ODT_DOWN),
         ),
         Slew => {
-            let n = r.data_comp0.read(DataComp0::SLEW);
+            let n = r.data_comp0().read(DataComp0::SLEW);
             (n, n)
         }
         Tco => {
-            let n = r.data_comp0.read(DataComp0::TCO);
+            let n = r.data_comp0().read(DataComp0::TCO);
             (n, n)
         }
         _ => return Err(Error::InvalidPolicy),
@@ -625,7 +626,7 @@ pub struct CompensationOverride {
 /// Explicit model resources: accepted PLL, resolved electrical policy, actual
 /// population/saved MRs and live DDRIO. No implicit board defaults or callbacks.
 pub struct PowerModel<'a, 'd> {
-    pub registers: &'a MchRegisters,
+    pub registers: mch_registers::Real,
     pub dimms: &'a Dimms<'d>,
     pub saved_mr: &'a ModeRegisters,
     pub clock: Clock,
@@ -659,8 +660,8 @@ impl PowerModel<'_, '_> {
     ) -> Result<u16, Error> {
         self.validate(point)?;
         let r = self.registers;
-        let lane = &r.data_lane[point.lane][point.channel];
-        let ctl = &r.comp_control0;
+        let lane = r.data_lane().at(point.lane).at(point.channel);
+        let ctl = r.comp_control0();
         let (code, vref) = if let Some(c) = comp {
             (i32::from(c.code), i32::from(c.vref))
         } else {
@@ -684,11 +685,11 @@ impl PowerModel<'_, '_> {
                 if self.phy.vtt_odt { 1 } else { 2 },
                 i32::from(!ctl.is_set(CompControl0::DISABLE_STATIC_ODT)),
                 offset.map(i32::from).unwrap_or_else(|| {
-                    signed_field(lane.offset_comp.read(DataOffsetComp::ODT_UP), 5)
+                    signed_field(lane.offset_comp().read(DataOffsetComp::ODT_UP), 5)
                 }),
             ),
             OptParameter::WriteDrive | OptParameter::TxEq => {
-                let eq = lane.tx_train[point.rank].read(TxTrain::EQ);
+                let eq = lane.tx_train().at(point.rank).read(TxTrain::EQ);
                 let segments = if self.package == Package::UltUlx {
                     2
                 } else {
@@ -696,7 +697,7 @@ impl PowerModel<'_, '_> {
                 };
                 let digital = offset.map(i32::from).unwrap_or_else(|| {
                     if p == OptParameter::WriteDrive {
-                        signed_field(lane.offset_comp.read(DataOffsetComp::DRIVE_UP), 6)
+                        signed_field(lane.offset_comp().read(DataOffsetComp::DRIVE_UP), 6)
                     } else if self.package == Package::UltUlx {
                         ((eq & 15) as i32 * 2 + 2) / 3
                     } else {
@@ -780,12 +781,12 @@ impl PowerModel<'_, '_> {
         {
             return Err(Error::InvalidPolicy);
         }
-        let lane = &self.registers.data_lane[point.lane][point.channel];
+        let lane = self.registers.data_lane().at(point.lane).at(point.channel);
         let find = |p| candidates.iter().find(|c| c.parameter == p);
         // Preserve the source raw, unsigned DQ-drive Vref in override paths.
         let raw_vref = self
             .registers
-            .comp_control0
+            .comp_control0()
             .read(CompControl0::DQ_DRIVE_VREF) as i8;
         let impedance = |p| {
             let c = find(p);
@@ -802,10 +803,14 @@ impl PowerModel<'_, '_> {
         let ron = impedance(OptParameter::WriteDrive)?.clamp(35, 65);
         let slew = find(OptParameter::Slew)
             .map(|x| i32::from(x.offset))
-            .unwrap_or_else(|| signed_field(lane.offset_comp.read(DataOffsetComp::SLEW), 5));
-        let cells = self.registers.comp_control1.read(CompControl1::DQ_CELLS) + 1;
+            .unwrap_or_else(|| signed_field(lane.offset_comp().read(DataOffsetComp::SLEW), 5));
+        let cells = self.registers.comp_control1().read(CompControl1::DQ_CELLS) + 1;
         let stages = cells
-            * if self.registers.comp_control1.is_set(CompControl1::DQ_CYCLE) {
+            * if self
+                .registers
+                .comp_control1()
+                .is_set(CompControl1::DQ_CYCLE)
+            {
                 1
             } else {
                 2
@@ -883,7 +888,7 @@ impl PowerModel<'_, '_> {
         )?;
         let bias = find(OptParameter::RxBias)
             .map(|x| x.offset.clamp(0, 15) as u32)
-            .unwrap_or_else(|| lane.control1.read(DataControl1::RX_BIAS));
+            .unwrap_or_else(|| lane.control1().read(DataControl1::RX_BIAS));
         let (vdd_current, vccio_current) = if self.phy.vccio_mv < 900 {
             (1288, 900)
         } else {
@@ -1020,18 +1025,17 @@ fn saving_fraction(base: u16, current: u16) -> u32 {
     }
 }
 fn record_power_saving(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     state: &mut super::training_state::OdtPowerSaving,
     current: SystemPower,
 ) {
-    use tock_registers::interfaces::ReadWriteable;
     if !state.base_flag {
         state.base_saving_rd = current.read;
         state.base_saving_wr = current.write;
         state.base_saving_cmd = 0;
         state.base_flag = true;
     } else {
-        r.odt_power_saving.modify(
+        r.odt_power_saving().modify(
             OdtPowerSavingControl::READ.val(saving_fraction(state.base_saving_rd, current.read))
             + OdtPowerSavingControl::WRITE.val(saving_fraction(state.base_saving_wr, current.write))
             // Native DDR4 has no command model, even if stale caller state

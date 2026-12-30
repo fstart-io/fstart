@@ -16,7 +16,7 @@ use super::{
     memory_map::{self, ProgrammedMap},
     overrides::{self, PostSpdOverrides, PreSpdOutcome},
     phy::PhyPolicy,
-    registers::{GdxcRegisters, MCHBAR_BASE, MchRegisters},
+    registers::{MCHBAR_BASE, gdxc_at, mch_at},
     sa_dmi, sa_graphics, sa_peg, sa_post_mem, sa_pre_mem,
     spd::{self, Dimm, SPD_BYTES},
     training_state::CalibrationState,
@@ -406,7 +406,7 @@ impl IntelSkylake {
         unsafe { crate::txt::unlock_inactive_memory(&mut delay) }.map_err(Error::Txt)?;
         fstart_log::debug!("DRAM: enable system agent, PAM/TSEG and VT-d decodes");
         early_sa::enable_pci_decodes_cold(&sa, config.ecam, mode).map_err(Error::Early)?;
-        let mch = unsafe { MchRegisters::at(MCHBAR_BASE) };
+        let mch = unsafe { mch_at(MCHBAR_BASE) };
         early_sa::prepare_auxiliary_pam_tseg_cold(&sa, mch, config.ecam, mode)
             .map_err(Error::Early)?;
         let p2sb = EcamDevice::new(0, 0x1f, 1);
@@ -552,7 +552,7 @@ impl IntelSkylake {
                 }
             }
         }
-        let gdxc_overrides = unsafe { overrides::GdxcRegisters::at(early_sa::GDXC_BASE as usize) };
+        let gdxc_overrides = unsafe { overrides::gdxc_at(early_sa::GDXC_BASE as usize) };
         let policy = ColdPolicy::resolve(
             &dimms,
             gdxc_overrides,
@@ -608,7 +608,7 @@ impl IntelSkylake {
             uma.mib()
         );
         let prmrr = uncore_prmrr::Request::read(&msrs, config.prmrr).map_err(Error::Prmrr)?;
-        let gdxc = unsafe { GdxcRegisters::at(early_sa::GDXC_BASE as usize) };
+        let gdxc = unsafe { gdxc_at(early_sa::GDXC_BASE as usize) };
         let map = unsafe {
             memory_map::program_cold(
                 &sa,
@@ -641,6 +641,7 @@ impl IntelSkylake {
         let outcome = unsafe {
             cold_handoff::train_and_handoff_cold(
                 mch,
+                MCHBAR_BASE,
                 pmc,
                 &sa,
                 &map,

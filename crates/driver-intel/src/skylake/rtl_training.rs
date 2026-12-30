@@ -6,14 +6,17 @@ use super::{
     ber_margin::{BerSweep, MarginParameter},
     command_training::CommandContext,
     opt_tradeoff::effective_margin,
-    registers::{IoLatency, Turnaround},
+    registers::{
+        IoLatency, Turnaround, channel_registers::Interface as _, mch_registers::Interface as _,
+    },
     reut::Engine,
     training::{PopulatedRanks, channels},
     training_state::CalibrationState,
     turnaround_training::{LatencyWorkspace, merge, no_eye},
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 const MIN_MARGIN: u16 = 20;
 const READ_TIMING_RESULT: usize = MarginParameter::ReadTiming.result_type() * 2;
@@ -86,8 +89,8 @@ impl Engine<'_> {
             rt |= u32::from(t.rank[r].rt_latency.min(127)) << (r * 8);
             io |= u32::from(t.rank[r].io_latency.min(15)) << (r * 4);
         }
-        self.registers.channel[ch].io_latency.set(io);
-        self.registers.channel[ch].roundtrip_latency.set(rt);
+        self.registers.channel().at(ch).io_latency().set(io);
+        self.registers.channel().at(ch).roundtrip_latency().set(rt);
         Ok(())
     }
     fn rtl_measure_phase(
@@ -300,7 +303,7 @@ impl Engine<'_> {
                 if ranks[ch] == 0 {
                     continue;
                 }
-                let reg = self.registers.channel[ch].tc_rdrd.extract();
+                let reg = self.registers.channel().at(ch).tc_rdrd().extract();
                 let limit = (2 * (reg.read(Turnaround::DR).min(reg.read(Turnaround::DD)) as i16)
                     - 8)
                 .max(0);

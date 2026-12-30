@@ -6,7 +6,12 @@
 use super::{
     Error,
     cpu::{Cpu, Package},
-    registers::*,
+    registers::{
+        channel_registers::Interface as _,
+        control_channel_registers::Interface as _,
+        mch_registers::{self, Interface as _},
+        *,
+    },
     reut::{CadbCommand, Command, rank_mask},
     spd::Dimms,
     timings::Timings,
@@ -14,9 +19,9 @@ use super::{
 };
 use crate::sunrise_point::pmc::{MemoryBootMode, PmcRegisters};
 use embedded_hal::delay::DelayNs;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::register_bitfields;
+use tock_registers::{Read, Write, register_bitfields};
 
 register_bitfields![u16,
     Mr0 [
@@ -362,11 +367,15 @@ fn initial_vref(
     vref_code(offset, 0)
 }
 
-fn io_reset(registers: &MchRegisters, delay: &mut impl DelayNs, polls: u32) -> Result<(), Error> {
+fn io_reset(
+    registers: mch_registers::Real,
+    delay: &mut impl DelayNs,
+    polls: u32,
+) -> Result<(), Error> {
     super::reut::io_reset(registers, delay, polls, 100)
 }
 fn wait_compensation(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     delay: &mut impl DelayNs,
     polls: u32,
 ) -> Result<(), Error> {
@@ -375,7 +384,7 @@ fn wait_compensation(
     }
     poll_tries(delay, polls - 1, 100, || {
         registers
-            .rcomp_timer
+            .rcomp_timer()
             .is_set(Compensation::DONE)
             .then_some(())
     })
@@ -384,25 +393,31 @@ fn wait_compensation(
 
 // Shared by first initialization and destructive training reinitialization.
 fn reset_cold(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     pmc: &PmcRegisters,
     masks: [u8; 2],
     delay: &mut impl DelayNs,
 ) -> Result<(), Error> {
     io_reset(registers, delay, 100_000)?;
     wait_compensation(registers, delay, 100_000)?;
-    registers.odt_multicast.write(OdtControl::OVERRIDE.val(15));
+    registers
+        .odt_multicast()
+        .write(OdtControl::OVERRIDE.val(15));
     pmc.assert_dram_reset(false);
-    registers.cke_multicast.write(CkeControl::OVERRIDE.val(15));
+    registers
+        .cke_multicast()
+        .write(CkeControl::OVERRIDE.val(15));
     pmc.assert_dram_reset(true);
     delay.delay_ms(1);
     pmc.assert_dram_reset(false);
     delay.delay_ms(1);
-    registers.init_state.modify(InitState::DCLK_ENABLE::SET);
+    registers.init_state().modify(InitState::DCLK_ENABLE::SET);
     delay.delay_us(1);
     for (ch, mask) in masks.iter().enumerate() {
-        registers.channel[ch]
-            .cke
+        registers
+            .channel()
+            .at(ch)
+            .cke()
             .modify(CkeControl::ON.val((*mask).into()));
     }
     delay.delay_us(1);
@@ -521,7 +536,7 @@ impl super::reut::Engine<'_> {
             }
             Ok(())
         })();
-        self.registers.odt_multicast.set(0);
+        self.registers.odt_multicast().set(0);
         result
     }
 }
@@ -536,7 +551,7 @@ impl super::reut::Engine<'_> {
     reason = "the electrical settings of one JEDEC init"
 )]
 pub fn initialize_cold(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     pmc: &PmcRegisters,
     dimms: &Dimms<'_>,
     t: &Timings,
@@ -579,8 +594,10 @@ pub fn initialize_cold(
         }
         for slot in 0..2 {
             if masks[ch] & (3 << (slot * 2)) != 0 {
-                registers.channel[ch]
-                    .mr2_shadow
+                registers
+                    .channel()
+                    .at(ch)
+                    .mr2_shadow()
                     .modify(Mr2Shadow::MR2.val(mrs.rank[ch][slot * 2][2].into()));
             }
         }
@@ -612,11 +629,13 @@ pub fn initialize_cold(
             mrs.rank[ch][rank][6] = mr6;
         }
     }
-    registers.odt_multicast.set(0);
+    registers.odt_multicast().set(0);
     if !dram_odt {
-        for control in &registers.control_channel {
-            control
-                .ranks_used
+        for ch in 0..2 {
+            registers
+                .control_channel()
+                .at(ch)
+                .ranks_used()
                 .modify(ControlRanksUsed::DIS_ODT_STATIC.val(3));
         }
     }

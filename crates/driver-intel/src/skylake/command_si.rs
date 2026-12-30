@@ -14,18 +14,23 @@ use super::{
     opt_param::{OptWorkspace, sweep::TestSnapshot},
     opt_tradeoff::{TradeoffConfig, find_optimal_trade_off, running_average_2d},
     phy::{PhyPolicy, force_rcomp},
-    phy_registers::{CommandComp, CommandCompOffset, CompControl0, CompControl1, FubControl},
+    phy_registers::{
+        CommandComp, CommandCompOffset, CompControl0, CompControl1, FubControl,
+        command_channel_registers::Interface as _, data_lane_registers::Interface as _,
+    },
     power_model::{
         LimitKind, MarginKind, Power, PowerModel, TrainingMode, margin_limit,
         normalize_power_to_margins,
     },
+    registers::{channel_registers::Interface as _, mch_registers::Interface as _},
     reut::{Engine, RankLane},
     timings::{Clock, Timings},
     training::channels,
     training_state::CalibrationState,
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 /// Small additional caller-owned snapshot, alongside the shared 42,472-byte
 /// OptWorkspace. No full CalibrationState clone or stack-local sweep matrices.
@@ -59,27 +64,27 @@ impl CommandSiWorkspace {
             self.pi[ch] = Some(PiSnapshot::load(e, s, ch));
             self.tests[ch] = Some(TestSnapshot::load(e, ch)?);
             self.controls[ch] = [
-                e.registers.command_north[ch].control.get(),
-                e.registers.command_south[ch].control.get(),
+                e.registers.command_north().at(ch).control().get(),
+                e.registers.command_south().at(ch).control().get(),
             ];
             self.offsets[ch] = [
-                e.registers.command_north[ch].comp_offset.get(),
-                e.registers.command_south[ch].comp_offset.get(),
+                e.registers.command_north().at(ch).comp_offset().get(),
+                e.registers.command_south().at(ch).comp_offset().get(),
             ];
-            let c = &e.registers.channel[ch];
+            let c = e.registers.channel().at(ch);
             for i in 0..3 {
-                self.wdb_seeds[ch][i] = c.wdb_read_seed[i].get();
-                self.wdb_seeds[ch][i + 3] = c.wdb_write_seed[i].get();
-                self.cadb_seeds[ch][i] = c.cadb_seed[i].get();
+                self.wdb_seeds[ch][i] = c.wdb_read_seed().at(i).get();
+                self.wdb_seeds[ch][i + 3] = c.wdb_write_seed().at(i).get();
+                self.cadb_seeds[ch][i] = c.cadb_seed().at(i).get();
             }
-            self.wdb_lmn[ch] = c.wdb_lmn.get();
-            self.cadb_lmn[ch] = c.cadb_lmn.get();
+            self.wdb_lmn[ch] = c.wdb_lmn().get();
+            self.cadb_lmn[ch] = c.cadb_lmn().get();
         }
         self.ctl = [
-            e.registers.comp_control0.get(),
-            e.registers.comp_control1.get(),
+            e.registers.comp_control0().get(),
+            e.registers.comp_control1().get(),
         ];
-        self.vref = e.registers.data_lane[0][0].vref_adjust.get();
+        self.vref = e.registers.data_lane().at(0).at(0).vref_adjust().get();
         Ok(())
     }
     fn restore_pi(
@@ -165,15 +170,15 @@ impl Engine<'_> {
                 if !(-6..=7).contains(&value) || eq > 1 {
                     return Err(Error::InvalidPolicy);
                 }
-                self.registers.comp_control0.set(saved.ctl[0]);
+                self.registers.comp_control0().set(saved.ctl[0]);
                 self.registers
-                    .comp_control0
+                    .comp_control0()
                     .modify(CompControl0::CMD_DRIVE_VREF.val(u32::from(value as u8 & 15)));
             }
             Sweep::Slew => {
                 let vref = cmd_slew_rate_stages_to_vref(clock, value)?;
-                self.registers.comp_control1.set(saved.ctl[1]);
-                self.registers.comp_control1.modify(
+                self.registers.comp_control1().set(saved.ctl[1]);
+                self.registers.comp_control1().modify(
                     CompControl1::CMD_CELLS.val(u32::from(vref & 15))
                         + CompControl1::CMD_CYCLE.val(u32::from(vref >> 4)),
                 );
@@ -183,19 +188,20 @@ impl Engine<'_> {
         if sweep == Sweep::DriveEq {
             for ch in 0..2 {
                 if mask & (1 << ch) != 0 {
-                    for reg in [
-                        &self.registers.command_north[ch].control,
-                        &self.registers.command_south[ch].control,
+                    for fub in [
+                        self.registers.command_north().at(ch),
+                        self.registers.command_south().at(ch),
                     ] {
-                        reg.modify(FubControl::CMD_TX_EQ.val(u32::from(eq)));
+                        fub.control()
+                            .modify(FubControl::CMD_TX_EQ.val(u32::from(eq)));
                     }
                 }
             }
         }
         delay.delay_us(1);
         Ok(match sweep {
-            Sweep::DriveEq => self.registers.command_comp.read(CommandComp::DRIVE_UP),
-            Sweep::Slew => self.registers.command_comp.read(CommandComp::SLEW),
+            Sweep::DriveEq => self.registers.command_comp().read(CommandComp::DRIVE_UP),
+            Sweep::Slew => self.registers.command_comp().read(CommandComp::SLEW),
         } as u8)
     }
     /// `cmd_ds_find_range` / `probe_sr_start/stop`, bounded inward searches.
@@ -229,8 +235,8 @@ impl Engine<'_> {
                 }
             }
         }
-        self.registers.comp_control0.set(saved.ctl[0]);
-        self.registers.comp_control1.set(saved.ctl[1]);
+        self.registers.comp_control0().set(saved.ctl[0]);
+        self.registers.comp_control1().set(saved.ctl[1]);
         force_rcomp(self.registers, delay)?;
         if start > stop {
             Err(no_eye(0, 0))
@@ -611,18 +617,18 @@ impl Engine<'_> {
                     } else {
                         delta.clamp(-16, 15)
                     } as i8;
-                    for reg in [
-                        &self.registers.command_north[ch].comp_offset,
-                        &self.registers.command_south[ch].comp_offset,
+                    for fub in [
+                        self.registers.command_north().at(ch),
+                        self.registers.command_south().at(ch),
                     ] {
                         if sweep == Sweep::DriveEq {
-                            reg.modify(
+                            fub.comp_offset().modify(
                                 CommandCompOffset::DRIVE_UP.val(u32::from(residual[ch] as u8 & 15))
                                     + CommandCompOffset::DRIVE_DOWN
                                         .val(u32::from(residual[ch] as u8 & 15)),
                             );
                         } else {
-                            reg.modify(
+                            fub.comp_offset().modify(
                                 CommandCompOffset::SLEW.val(u32::from(residual[ch] as u8 & 31)),
                             );
                         }
@@ -653,23 +659,31 @@ impl Engine<'_> {
         })();
         // Taking destructive ownership consumes the old pattern configuration
         // on every exit, even if failure precedes the first WDB overwrite.
-        self.registers.reut_global_control.set(0);
+        self.registers.reut_global_control().set(0);
         let mut cleanup = self.disable_cadb_deselects(mask);
         if result.is_err() {
-            self.registers.comp_control0.set(saved.ctl[0]);
-            self.registers.comp_control1.set(saved.ctl[1]);
+            self.registers.comp_control0().set(saved.ctl[0]);
+            self.registers.comp_control1().set(saved.ctl[1]);
             for ch in 0..2 {
-                self.registers.command_north[ch]
-                    .control
+                self.registers
+                    .command_north()
+                    .at(ch)
+                    .control()
                     .set(saved.controls[ch][0]);
-                self.registers.command_south[ch]
-                    .control
+                self.registers
+                    .command_south()
+                    .at(ch)
+                    .control()
                     .set(saved.controls[ch][1]);
-                self.registers.command_north[ch]
-                    .comp_offset
+                self.registers
+                    .command_north()
+                    .at(ch)
+                    .comp_offset()
                     .set(saved.offsets[ch][0]);
-                self.registers.command_south[ch]
-                    .comp_offset
+                self.registers
+                    .command_south()
+                    .at(ch)
+                    .comp_offset()
                     .set(saved.offsets[ch][1]);
             }
             cleanup = merge(cleanup, force_rcomp(self.registers, delay));
@@ -686,14 +700,14 @@ impl Engine<'_> {
             }
             // These seed/LMN words are readable configuration, unlike the
             // destructive pattern memories and their invalidated ownership.
-            let c = &self.registers.channel[ch];
+            let c = self.registers.channel().at(ch);
             for i in 0..3 {
-                c.wdb_read_seed[i].set(saved.wdb_seeds[ch][i]);
-                c.wdb_write_seed[i].set(saved.wdb_seeds[ch][i + 3]);
-                c.cadb_seed[i].set(saved.cadb_seeds[ch][i]);
+                c.wdb_read_seed().at(i).set(saved.wdb_seeds[ch][i]);
+                c.wdb_write_seed().at(i).set(saved.wdb_seeds[ch][i + 3]);
+                c.cadb_seed().at(i).set(saved.cadb_seeds[ch][i]);
             }
-            c.wdb_lmn.set(saved.wdb_lmn[ch]);
-            c.cadb_lmn.set(saved.cadb_lmn[ch]);
+            c.wdb_lmn().set(saved.wdb_lmn[ch]);
+            c.cadb_lmn().set(saved.cadb_lmn[ch]);
         }
         // cmd_voltage_centering calls setup_wdb: restoring old SegmentWdb
         // metadata would advertise different unreadable rows as runnable.

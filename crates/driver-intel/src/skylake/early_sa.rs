@@ -10,11 +10,14 @@
 //! of being overwritten. The supported resources are fixed below 4 GiB.
 
 use super::capabilities::CapidA;
-use super::registers::{MCHBAR_BASE, MCHBAR_SIZE, MchRegisters, SaDecode};
+use super::registers::{
+    MCHBAR_BASE, MCHBAR_SIZE, SaDecode,
+    mch_registers::{self, Interface as _},
+};
 use crate::sunrise_point::{pcr, pmc::MemoryBootMode};
 use fstart_pci::ecam::{self, EcamDevice};
 use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::register_bitfields;
+use tock_registers::{Read, Write, register_bitfields};
 
 pub const DMI_BASE: u32 = 0xfed1_8000;
 pub const EP_BASE: u32 = 0xfed1_9000;
@@ -330,6 +333,23 @@ pub fn enable_pci_decodes_cold(
     Ok(())
 }
 
+/// Program (if `program`) and verify one BAR as two dwords, high first.
+fn program_bar(
+    low: impl Read<DataType = SaDecode::Register> + Write,
+    high: impl Read<DataType = u32> + Write,
+    base: u32,
+    program: bool,
+) -> Result<(), Error> {
+    if program {
+        high.set(0);
+        low.set(base | SaDecode::ENABLE::SET.value);
+    }
+    if low.get() != base | 1 || high.get() != 0 {
+        return Err(Error::Readback);
+    }
+    Ok(())
+}
+
 /// Second cold phase: fixed GDXC/EDRAM decodes, PAM DRAM routing and TSEG clear.
 ///
 /// `mch` must reference the mapped MCHBAR enabled by the first phase (a virtual
@@ -341,7 +361,7 @@ pub fn enable_pci_decodes_cold(
 /// occurs. These phases establish decodes only, not usable DRAM or SMM setup.
 pub fn prepare_auxiliary_pam_tseg_cold(
     sa: &EcamDevice,
-    mch: &MchRegisters,
+    mch: mch_registers::Real,
     config: EcamConfig,
     mode: MemoryBootMode,
 ) -> Result<(), Error> {
@@ -356,31 +376,21 @@ pub fn prepare_auxiliary_pam_tseg_cold(
     }
     legacy_unlocked(sa)?;
     let gdxc = plan_decode(
-        mch.gdxc_bar.get(),
-        mch.gdxc_bar_high.get(),
+        mch.gdxc_bar().get(),
+        mch.gdxc_bar_high().get(),
         GDXC_BASE,
         GDXC_SIZE,
     )?;
     let edram = plan_decode(
-        mch.edram_bar.get(),
-        mch.edram_bar_high.get(),
+        mch.edram_bar().get(),
+        mch.edram_bar_high().get(),
         EDRAM_BASE,
         EDRAM_SIZE,
     )?;
     // Native order is GDXC, then EDRAM. Explicit dword writes, never a u64
     // access whose width/order differs from the source.
-    for (low, high, base, program) in [
-        (&mch.gdxc_bar, &mch.gdxc_bar_high, GDXC_BASE, gdxc),
-        (&mch.edram_bar, &mch.edram_bar_high, EDRAM_BASE, edram),
-    ] {
-        if program {
-            high.set(0);
-            low.set(base | SaDecode::ENABLE::SET.value);
-        }
-        if low.get() != base | 1 || high.get() != 0 {
-            return Err(Error::Readback);
-        }
-    }
+    program_bar(mch.gdxc_bar(), mch.gdxc_bar_high(), GDXC_BASE, gdxc)?;
+    program_bar(mch.edram_bar(), mch.edram_bar_high(), EDRAM_BASE, edram)?;
     let pam0 = unsafe { sa.register::<u8, Pam0::Register>(0x80) };
     let desired0 = Pam0::DRAM.val(3).modify(pam0.get());
     pam0.set(desired0);
@@ -424,7 +434,7 @@ pub const VTVC0_BASE: u32 = 0xfed9_1000;
 /// initialization/security and memory-map reservation remain separate work.
 pub fn prepare_vtd_decodes_cold(
     sa: &EcamDevice,
-    mch: &MchRegisters,
+    mch: mch_registers::Real,
     p2sb: &EcamDevice,
     config: EcamConfig,
     mode: MemoryBootMode,
@@ -446,39 +456,22 @@ pub fn prepare_vtd_decodes_cold(
     }
     // Preflight every relevant live decoder before programming originators.
     let gfx = plan_decode(
-        mch.gfx_vtd_bar.get(),
-        mch.gfx_vtd_bar_high.get(),
+        mch.gfx_vtd_bar().get(),
+        mch.gfx_vtd_bar_high().get(),
         GFX_VTD_BASE,
         0x1000,
     )?;
     let vtvc0 = plan_decode(
-        mch.vtvc0_bar.get(),
-        mch.vtvc0_bar_high.get(),
+        mch.vtvc0_bar().get(),
+        mch.vtvc0_bar_high().get(),
         VTVC0_BASE,
         0x1000,
     )?;
     pcr::configure_vtd_originators(p2sb).map_err(Error::Originators)?;
-    for (low, high, base, program, selected) in [
-        (
-            &mch.gfx_vtd_bar,
-            &mch.gfx_vtd_bar_high,
-            GFX_VTD_BASE,
-            gfx,
-            igd_enabled,
-        ),
-        (&mch.vtvc0_bar, &mch.vtvc0_bar_high, VTVC0_BASE, vtvc0, true),
-    ] {
-        if !selected {
-            continue;
-        }
-        if program {
-            high.set(0);
-            low.set(base | SaDecode::ENABLE::SET.value);
-        }
-        if low.get() != base | 1 || high.get() != 0 {
-            return Err(Error::Readback);
-        }
+    if igd_enabled {
+        program_bar(mch.gfx_vtd_bar(), mch.gfx_vtd_bar_high(), GFX_VTD_BASE, gfx)?;
     }
+    program_bar(mch.vtvc0_bar(), mch.vtvc0_bar_high(), VTVC0_BASE, vtvc0)?;
     Ok(VtdDecodeStatus::Configured {
         graphics: igd_enabled,
     })

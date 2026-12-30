@@ -72,7 +72,7 @@ impl IntelSkylake {
         let map = self.programmed_map().ok_or(ServiceError::NotInitialized)?;
         map.validate_live(self.sa.as_ref().ok_or(ServiceError::NotInitialized)?)
             .map_err(|_| ServiceError::HardwareError)?;
-        let mch = unsafe { MchRegisters::at(MCHBAR_BASE) };
+        let mch = unsafe { mch_at(MCHBAR_BASE) };
         let resources = unsafe {
             sa_peg::Resources::from_ecam(
                 self.root_info(),
@@ -121,7 +121,7 @@ impl IntelSkylake {
             sa_post_mem::init_links(
                 &resources,
                 &dmi,
-                sa_post_mem::EgressRegisters::at(early_sa::EP_BASE as usize),
+                sa_post_mem::egress_at(early_sa::EP_BASE as usize),
                 map,
                 cpu,
                 mode,
@@ -135,8 +135,8 @@ impl IntelSkylake {
                 &resources,
                 self.config.ecam,
                 mode,
-                sa_post_mem::VtdRegisters::at(early_sa::GFX_VTD_BASE as usize),
-                sa_post_mem::VtdRegisters::at(early_sa::VTVC0_BASE as usize),
+                sa_post_mem::vtd_at(early_sa::GFX_VTD_BASE as usize),
+                sa_post_mem::vtd_at(early_sa::VTVC0_BASE as usize),
             )
         }
         .map_err(|_| Error::Service(ServiceError::HardwareError))?;

@@ -6,13 +6,17 @@
 use super::{
     Error,
     cpu::Package,
-    registers::{OdtMatrix, ReadReadTurnaround, Scheduler, TcOdt},
+    registers::{
+        OdtMatrix, ReadReadTurnaround, Scheduler, TcOdt, channel_registers::Interface as _,
+        mch_registers::Interface as _,
+    },
     reut::{Engine, rank_mask},
     spd::Dimms,
     training_state::CalibrationState,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
-use tock_registers::{LocalRegisterCopy, interfaces::Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{LocalRegisterCopy, Write};
 
 // A bounded, source-ordered transaction plan makes BOTH channels' arithmetic
 // reject before the first write/host mutation, including an overflow on CH1.
@@ -178,25 +182,25 @@ impl Engine<'_> {
             ChannelPlan::for_channel(self.dimms, state, 1, package)?,
         ];
         for (ch, plan) in plans.iter().enumerate() {
-            let r = &self.registers.channel[ch];
+            let r = self.registers.channel().at(ch);
             for write in plan.writes.iter().flatten() {
                 match *write {
-                    PowerWrite::Matrix(word) => r.odt_matrix.set(word),
+                    PowerWrite::Matrix(word) => r.odt_matrix().set(word),
                     PowerWrite::Scheduler(word) => {
                         state.mchbar_sc_gs_cfg[ch] = word;
-                        r.scheduler.set(word);
+                        r.scheduler().set(word);
                     }
                     PowerWrite::ReadDuration(word) => {
                         state.mchbar_tc_odt[ch] = word;
-                        r.tc_odt.set(word);
+                        r.tc_odt().set(word);
                     }
                     PowerWrite::ReadRead(word) => {
                         state.mchbar_tc_rdrd[ch] = word;
-                        r.tc_rdrd.set(word);
+                        r.tc_rdrd().set(word);
                     }
                     PowerWrite::ReadWrite(word) => {
                         state.mchbar_tc_rdwr[ch] = word;
-                        r.tc_rdwr.set(word);
+                        r.tc_rdwr().set(word);
                     }
                 }
             }

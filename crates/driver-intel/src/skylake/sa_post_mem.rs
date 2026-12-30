@@ -3,19 +3,25 @@
 
 use super::{
     cpu::Cpu,
-    dmi_registers::{Nfts, TopologyControl, TopologyLink, TopologyPortId, VcControl},
+    dmi_registers::{
+        Nfts, TopologyControl, TopologyPortId, VcControl,
+        dmi_registers::{self, Interface as _},
+        topology_link,
+        topology_link::Interface as _,
+    },
     early_sa::{self, EP_BASE},
     memory_map::ProgrammedMap,
-    registers::{DdrPtm, SaPmControl},
+    registers::{DdrPtm, SaPmControl, mch_registers::Interface as _},
     sa_dmi, sa_peg,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::poll_tries;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
-    register_bitfields, register_structs,
+    register_bitfields, register_map,
 };
 
 register_bitfields![u16,
@@ -60,32 +66,31 @@ register_bitfields![u32,
         PCM_BASE OFFSET(20) NUMBITS(12) []
     ]
 ];
-register_structs! {
-    pub EgressRegisters {
-        (0 => _reserved0),
-        (0x04 => capability: RW<u32, EgressCapability::Register>),
-        (0x08 => _reserved1),
-        (0x14 => vc0: RW<u32, VcControl::Register>),
-        (0x18 => _reserved2),
-        (0x20 => vc1: RW<u32, VcControl::Register>),
-        (0x24 => _reserved3),
-        (0x26 => status: RO<u8>),
-        (0x27 => _reserved4),
-        (0x44 => port_id: RW<u32, TopologyPortId::Register>),
-        (0x48 => _reserved5),
-        (0x50 => links: [TopologyLink; 4]),
-        (0x90 => _reserved6),
-        (0x1000 => @END),
-    }
+register_map! {
+    #![bus(MmioBus)]
+    pub egress_registers {
+        0x00 => _,
+        0x04 => capability: EgressCapability::Register { Read, Write },
+        0x08 => _,
+        0x14 => vc0: VcControl::Register { Read, Write },
+        0x18 => _,
+        0x20 => vc1: VcControl::Register { Read, Write },
+        0x24 => _,
+        0x26 => status: u8 { Read },
+        0x27 => _,
+        0x44 => port_id: TopologyPortId::Register { Read, Write },
+        0x48 => _,
+        0x50 => links: [topology_link; 4],
+        0x90 => _: 0xf70,
+    },
 }
+use egress_registers::Interface as _;
 
-impl EgressRegisters {
-    /// # Safety
-    /// Map the entire native EPBAR UC and own its registers exclusively for 'a.
-    pub unsafe fn at<'a>(base: usize) -> &'a Self {
-        assert!(base != 0 && base & 0xfff == 0);
-        unsafe { &*(base as *const Self) }
-    }
+/// # Safety
+/// Map the entire native EPBAR UC and own its registers exclusively for the duration of use.
+pub unsafe fn egress_at(base: usize) -> egress_registers::Real {
+    assert!(base != 0 && base & 0xfff == 0);
+    unsafe { egress_registers::Real::new(MmioBus::from_addr(base)) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,10 +131,10 @@ pub enum Error {
     Readback,
 }
 
-fn topology_link(link: &TopologyLink, cid: u32, port: u32, address: u32) {
-    link.address.set(address);
-    link.address_high.set(0);
-    link.control.modify(
+fn topology_link(link: impl topology_link::Interface, cid: u32, port: u32, address: u32) {
+    link.address().set(address);
+    link.address_high().set(0);
+    link.control().modify(
         TopologyControl::CID.val(cid)
             + TopologyControl::PORT.val(port)
             + TopologyControl::ENABLE::SET,
@@ -144,7 +149,7 @@ fn topology_link(link: &TopologyLink, cid: u32, port: u32, address: u32) {
 pub unsafe fn init_links(
     resources: &sa_peg::Resources<'_>,
     dmi: &sa_dmi::Dmi<'_>,
-    egress: &EgressRegisters,
+    egress: egress_registers::Real,
     map: &ProgrammedMap,
     cpu: Cpu,
     mode: MemoryBootMode,
@@ -176,15 +181,15 @@ pub unsafe fn init_links(
         ports[function] = Some(port);
     }
     // systemagent_native_egress_port_init, preserving only the native TC0 bit.
-    egress.vc0.set(egress.vc0.get() & 1);
+    egress.vc0().set(egress.vc0().get() & 1);
     egress
-        .capability
+        .capability()
         .modify(EgressCapability::ARBITRATION.val(1));
     egress
-        .vc1
+        .vc1()
         .modify(VcControl::ID.val(1) + VcControl::MAP.val(1) + VcControl::ENABLE::SET);
     poll_tries(delay, 100_000, 1, || {
-        (egress.status.get() & 2 == 0).then_some(())
+        (egress.status().get() & 2 == 0).then_some(())
     })
     .ok_or(Error::EgressTimeout)?;
 
@@ -248,12 +253,14 @@ pub unsafe fn init_links(
     }
 
     let dm = dmi.registers;
-    dm.uncorrectable_status.set(u32::MAX);
-    dm.correctable_status.set(u32::MAX);
-    dm.nfts.modify(Nfts::L0S_LOCK::SET);
+    dm.uncorrectable_status().set(u32::MAX);
+    dm.correctable_status().set(u32::MAX);
+    dm.nfts().modify(Nfts::L0S_LOCK::SET);
     // The source writes only the low byte of LCTL, not adjacent status.
     let link = unsafe {
-        fstart_core::mmio::MmioRegister::<u8>::new(core::ptr::addr_of!(dm.link_control) as usize)
+        fstart_core::mmio::MmioRegister::<u8>::new(
+            dmi.base() + <MmioBus as dmi_registers::Bus>::link_control_offset,
+        )
     };
     let mut control = link.get() & !3;
     if !policy.legacy_io_low_latency {
@@ -264,17 +271,17 @@ pub unsafe fn init_links(
         link.set(link.get() | 0x10);
     }
     if policy.dmi_iot {
-        dm.iot.set(0x44);
+        dm.iot().set(0x44);
     }
 
-    egress.port_id.modify(TopologyPortId::CID.val(1));
-    topology_link(&egress.links[0], 1, 0, early_sa::DMI_BASE);
+    egress.port_id().modify(TopologyPortId::CID.val(1));
+    topology_link(egress.links().at(0), 1, 0, early_sa::DMI_BASE);
     for (function, port) in ports.iter().enumerate() {
         let Some(port) = port else {
             continue;
         };
         topology_link(
-            &egress.links[function + 1],
+            egress.links().at(function + 1),
             1,
             0,
             0x8000 + function as u32 * 0x1000,
@@ -290,56 +297,56 @@ pub unsafe fn init_links(
             port.register::<u32, ()>(0xc4).set(port.read32(0xc4));
         }
     }
-    dm.topology_id.modify(TopologyPortId::CID.val(1));
-    dm.topology_link[0].control.modify(
+    dm.topology_id().modify(TopologyPortId::CID.val(1));
+    dm.topology_link().at(0).control().modify(
         TopologyControl::CID.val(2) + TopologyControl::PORT.val(0) + TopologyControl::ENABLE::SET,
     );
-    dm.topology_link[0].address_high.set(0);
-    topology_link(&dm.topology_link[1], 1, 0, EP_BASE);
-    dm.capability.set(dm.capability.get());
-    dm.link_cap.set(dm.link_cap.get());
+    dm.topology_link().at(0).address_high().set(0);
+    topology_link(dm.topology_link().at(1), 1, 0, EP_BASE);
+    dm.capability().set(dm.capability().get());
+    dm.link_cap().set(dm.link_cap().get());
     Ok(())
 }
 
-register_structs! {
-    pub VtdRegisters {
-        (0 => _reserved0),
-        (0x100 => queue_address: RW<u32>),
-        (0x104 => _reserved1),
-        (0xf04 => configuration: RW<u32>),
-        (0xf08 => _reserved2),
-        (0xff0 => control: RW<u32, VtdEngineControl::Register>),
-        (0xff4 => tracking: RW<u32>),
-        (0xff8 => _reserved3),
-        (0x1000 => @END),
-    }
+register_map! {
+    #![bus(MmioBus)]
+    pub vtd_registers {
+        0x00 => _,
+        0x100 => queue_address: u32 { Read, Write },
+        0x104 => _,
+        0xf04 => configuration: u32 { Read, Write },
+        0xf08 => _,
+        0xff0 => control: VtdEngineControl::Register { Read, Write },
+        0xff4 => tracking: u32 { Read, Write },
+        0xff8 => _: 0x8,
+    },
 }
-impl VtdRegisters {
-    /// # Safety
-    /// The whole page must map the selected native VT-d engine UC, exclusively.
-    pub unsafe fn at<'a>(base: usize) -> &'a Self {
-        assert!(base != 0 && base & 0xfff == 0);
-        unsafe { &*(base as *const Self) }
-    }
+use vtd_registers::Interface as _;
 
-    fn initialize(&self, graphics: bool) -> Result<(), Error> {
-        if self.control.is_set(VtdEngineControl::LOCK) {
-            return Ok(());
-        }
-        let configuration = self.configuration.get();
-        let tracking = self.tracking.get();
-        let control = self.control.get() | VtdEngineControl::LOCK::SET.value;
-        if graphics {
-            self.queue_address.set(0x50a);
-        }
-        self.configuration.set(configuration);
-        self.tracking.set(tracking);
-        self.control.set(control);
-        if !self.control.is_set(VtdEngineControl::LOCK) {
-            return Err(Error::Readback);
-        }
-        Ok(())
+/// # Safety
+/// The whole page must map the selected native VT-d engine UC, exclusively.
+pub unsafe fn vtd_at(base: usize) -> vtd_registers::Real {
+    assert!(base != 0 && base & 0xfff == 0);
+    unsafe { vtd_registers::Real::new(MmioBus::from_addr(base)) }
+}
+
+fn initialize_vtd(r: vtd_registers::Real, graphics: bool) -> Result<(), Error> {
+    if r.control().is_set(VtdEngineControl::LOCK) {
+        return Ok(());
     }
+    let configuration = r.configuration().get();
+    let tracking = r.tracking().get();
+    let control = r.control().get() | VtdEngineControl::LOCK::SET.value;
+    if graphics {
+        r.queue_address().set(0x50a);
+    }
+    r.configuration().set(configuration);
+    r.tracking().set(tracking);
+    r.control().set(control);
+    if !r.control().is_set(VtdEngineControl::LOCK) {
+        return Err(Error::Readback);
+    }
+    Ok(())
 }
 
 /// Native VT-d engine configuration, not address translation or DMA protection.
@@ -350,8 +357,8 @@ pub unsafe fn init_vtd(
     resources: &sa_peg::Resources<'_>,
     ecam: early_sa::EcamConfig,
     mode: MemoryBootMode,
-    graphics: &VtdRegisters,
-    other: &VtdRegisters,
+    graphics: vtd_registers::Real,
+    other: vtd_registers::Real,
 ) -> Result<early_sa::VtdDecodeStatus, Error> {
     let sa = resources.sa().map_err(Error::Resources)?;
     let mch = resources.mch;
@@ -364,23 +371,24 @@ pub unsafe fn init_vtd(
     let result = early_sa::prepare_vtd_decodes_cold(&sa, mch, &p2sb, ecam, mode, present)
         .map_err(|_| Error::Decode)?;
     if result == early_sa::VtdDecodeStatus::FusedOff {
-        mch.gfx_vtd_bar.set(0);
-        mch.gfx_vtd_bar_high.set(0);
-        mch.vtvc0_bar.set(0);
-        mch.vtvc0_bar_high.set(0);
+        mch.gfx_vtd_bar().set(0);
+        mch.gfx_vtd_bar_high().set(0);
+        mch.vtvc0_bar().set(0);
+        mch.vtvc0_bar_high().set(0);
     } else {
         if present {
-            graphics.initialize(true)?;
+            initialize_vtd(graphics, true)?;
         } else {
-            mch.gfx_vtd_bar.set(0);
-            mch.gfx_vtd_bar_high.set(0);
+            mch.gfx_vtd_bar().set(0);
+            mch.gfx_vtd_bar_high().set(0);
         }
-        other.initialize(false)?;
+        initialize_vtd(other, false)?;
     }
-    if mch.gfx_vtd_bar_high.get() != 0
-        || mch.vtvc0_bar_high.get() != 0
-        || (!present || result == early_sa::VtdDecodeStatus::FusedOff) && mch.gfx_vtd_bar.get() != 0
-        || result == early_sa::VtdDecodeStatus::FusedOff && mch.vtvc0_bar.get() != 0
+    if mch.gfx_vtd_bar_high().get() != 0
+        || mch.vtvc0_bar_high().get() != 0
+        || (!present || result == early_sa::VtdDecodeStatus::FusedOff)
+            && mch.gfx_vtd_bar().get() != 0
+        || result == early_sa::VtdDecodeStatus::FusedOff && mch.vtvc0_bar().get() != 0
     {
         return Err(Error::Readback);
     }
@@ -403,9 +411,9 @@ pub fn lock(
     }
     let mch = resources.mch;
     if !pch_h {
-        for register in [&mch.edram_pm0, &mch.edram_pm1, &mch.edram_pm2] {
-            register.set(register.get() & !1);
-        }
+        mch.edram_pm0().set(mch.edram_pm0().get() & !1);
+        mch.edram_pm1().set(mch.edram_pm1().get() & !1);
+        mch.edram_pm2().set(mch.edram_pm2().get() & !1);
     }
     for (offset, bits) in [
         (0x50, 1),
@@ -426,37 +434,39 @@ pub fn lock(
             return Err(Error::Readback);
         }
     }
-    for (register, bits) in [
-        (&mch.pavp_message, 1),
-        (
-            &mch.mc_lock,
-            if thermal_device_enabled { 0x87 } else { 0x8f },
-        ),
-        (&mch.bios_reset_lock, 1 << 31),
-        (&mch.ipu_vtd_lock, 1),
-        (&mch.itt_vtd_lock, 1),
-        (&mch.edram_lock, 1 << 31),
-        (&mch.remap_base_lock, 1),
-        (&mch.vtd_track_lock, 1),
-    ] {
-        register.set(register.get() | bits);
-        if register.get() & bits != bits {
+    fn set_and_verify(reg: impl Read<DataType = u32> + Write, bits: u32) -> Result<(), Error> {
+        reg.set(reg.get() | bits);
+        if reg.get() & bits != bits {
             return Err(Error::Readback);
         }
+        Ok(())
     }
-    mch.remap_base_readback.set(mch.remap_base_readback.get());
-    mch.remap_limit_readback.set(mch.remap_limit_readback.get());
-    mch.ddr_ptm.modify(DdrPtm::LOCK::SET);
+    set_and_verify(mch.pavp_message(), 1)?;
+    set_and_verify(
+        mch.mc_lock(),
+        if thermal_device_enabled { 0x87 } else { 0x8f },
+    )?;
+    set_and_verify(mch.bios_reset_lock(), 1 << 31)?;
+    set_and_verify(mch.ipu_vtd_lock(), 1)?;
+    set_and_verify(mch.itt_vtd_lock(), 1)?;
+    set_and_verify(mch.edram_lock(), 1 << 31)?;
+    set_and_verify(mch.remap_base_lock(), 1)?;
+    set_and_verify(mch.vtd_track_lock(), 1)?;
+    mch.remap_base_readback()
+        .set(mch.remap_base_readback().get());
+    mch.remap_limit_readback()
+        .set(mch.remap_limit_readback().get());
+    mch.ddr_ptm().modify(DdrPtm::LOCK::SET);
     dmi.registers
-        .pcie_lock2
-        .set(dmi.registers.pcie_lock2.get() | 1);
-    if !mch.ddr_ptm.is_set(DdrPtm::LOCK) || dmi.registers.pcie_lock2.get() & 1 == 0 {
+        .pcie_lock2()
+        .set(dmi.registers.pcie_lock2().get() | 1);
+    if !mch.ddr_ptm().is_set(DdrPtm::LOCK) || dmi.registers.pcie_lock2().get() & 1 == 0 {
         return Err(Error::Readback);
     }
     // PM synchronization was established before BIOS_RESET_CPL. Lockdown
     // verifies that producer's result rather than programming it a second time.
-    if mch.sa_pm_control.get() == u32::MAX
-        || !mch.sa_pm_control.matches_all(SaPmControl::PM_SYNC.val(3))
+    if mch.sa_pm_control().get() == u32::MAX
+        || !mch.sa_pm_control().matches_all(SaPmControl::PM_SYNC.val(3))
     {
         return Err(Error::Readback);
     }

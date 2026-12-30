@@ -8,13 +8,15 @@ use super::{
     Error,
     cpu::Package,
     jedec::ModeRegisters,
-    phy_registers::DataControl2,
+    phy_registers::{DataControl2, data_lane_registers::Interface as _},
+    registers::mch_registers::Interface as _,
     reut::{Engine, RankLane},
     training::{PopulatedRanks, cold_ranks},
     training_state::SDRAM_LANES,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
-use tock_registers::interfaces::ReadWriteable;
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 /// Source additional_steps.c:meminit_force_oltm policy, not a thermal-ready flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,8 +42,10 @@ impl Engine<'_> {
         mode: MemoryBootMode,
         policy: &mut OltmPolicy,
     ) -> Result<bool, Error> {
-        use super::registers::{MaintenanceSpare, MrParams, SchedulerSecondCbit};
-        use tock_registers::interfaces::{Readable, Writeable};
+        use super::registers::{
+            MaintenanceSpare, MrParams, SchedulerSecondCbit, channel_registers::Interface as _,
+            mch_registers::Interface as _,
+        };
         cold_ranks(self, mode)?;
         if policy.refresh_2x > 2 {
             return Err(Error::InvalidPolicy);
@@ -59,16 +63,16 @@ impl Engine<'_> {
         if !needed {
             return Ok(false);
         }
-        let baseline = self.registers.channel[0].sched_second_cbit.get();
+        let baseline = self.registers.channel().at(0).sched_second_cbit().get();
         self.registers
-            .sched_second_cbit
+            .sched_second_cbit()
             .set(baseline | SchedulerSecondCbit::DIS_SRX_MR4::SET.value);
         // The native physical controller count is two, including an empty channel.
-        for c in &self.registers.channel {
-            c.mr_params
+        for c in (0..2).map(|ch| self.registers.channel().at(ch)) {
+            c.mr_params()
                 .modify(MrParams::MR4_PERIOD.val(0) + MrParams::DDR4_TS_READOUT::CLEAR);
             if policy.override_mode == OltmOverride::Refresh2x {
-                c.maintenance_spare
+                c.maintenance_spare()
                     .modify(MaintenanceSpare::FORCE_X2REF::SET);
             }
         }
@@ -110,8 +114,11 @@ impl Engine<'_> {
                     0x3f,
                 )?;
                 if package == Package::DesktopHalo {
-                    self.registers.data_lane[lane][ch]
-                        .control2
+                    self.registers
+                        .data_lane()
+                        .at(lane)
+                        .at(ch)
+                        .control2()
                         .modify(DataControl2::CONSTANT_Z_TX::SET);
                 }
             }

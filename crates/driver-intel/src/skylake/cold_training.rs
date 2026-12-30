@@ -17,12 +17,12 @@ use super::{
     frequency, jedec,
     mc_timing::TimingRegisters,
     opt_param::OptWorkspace,
-    overrides::{GdxcRegisters, PostSpdOverrides},
+    overrides::{PostSpdOverrides, gdxc_registers},
     phy::{self, PhyPolicy},
     post_services::{PostServicesPolicy, PostServicesWorkspace, RetrainOutcome},
     power_model::{self, LimitKind, MarginKind, PowerModel, SystemPower, TrainingMode},
     read_centering::ReadCenteringWorkspace,
-    registers::MchRegisters,
+    registers::mch_registers,
     reut::{Engine, rank_mask},
     spd::{Dimm, Dimms},
     timings::{self, Timings},
@@ -100,12 +100,12 @@ pub struct ColdPolicy<'a> {
     memory: MemoryConfiguration<'a>,
     timings: Timings,
     overrides: PostSpdOverrides,
-    gdxc: &'a GdxcRegisters,
+    gdxc: gdxc_registers::Real,
 }
 impl<'a> ColdPolicy<'a> {
     pub fn resolve(
         inventory: &Dimms<'a>,
-        gdxc: &'a GdxcRegisters,
+        gdxc: gdxc_registers::Real,
         input: ColdPolicyInput,
     ) -> Result<Self, Error> {
         if Cpu::from_signature(input.cpu.signature)? != input.cpu {
@@ -393,7 +393,7 @@ macro_rules! phase {
 /// activation/normal-mode tail may have run. Do not re-enter after any error.
 /// This routine performs no physical platform reset, mapping or allocation.
 pub unsafe fn train_cold(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     pmc: &PmcRegisters,
     policy: &ColdPolicy<'_>,
     state: &mut CalibrationState,
@@ -800,7 +800,8 @@ pub unsafe fn train_cold(
 /// All `train_cold` obligations apply. `record` must have been parsed for
 /// this boot's identity (CPU, fuses, exact SPDs) and the same firmware.
 pub unsafe fn restore_fast(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
+    mch_base: usize,
     pmc: &PmcRegisters,
     policy: &ColdPolicy<'_>,
     mode: MemoryBootMode,
@@ -874,7 +875,7 @@ pub unsafe fn restore_fast(
         );
     }
     fstart_log::debug!("DDR4 training: Restore");
-    record.restore_registers(registers);
+    record.restore_registers(mch_base);
     phase!(Rcomp, phy::force_rcomp(registers, delay));
     phase!(Preflight, super::memory_check::stopped(&engine));
     if mode == MemoryBootMode::S3 {

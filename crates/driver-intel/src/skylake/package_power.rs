@@ -3,12 +3,15 @@
 //! No RAPL disabling, OC mailbox, PSys/PL3/PL4 or server PL2 time programming.
 //! Limit readback is not power telemetry, cooling approval or thermal proof.
 use super::registers::{
-    BiosResetComplete, MchPowerLimit, MchRegisters, PowerAwareInterrupts, SaPmControl,
+    BiosResetComplete, MchPowerLimit, PowerAwareInterrupts, SaPmControl,
+    mch_registers::{self, Interface as _},
 };
 use core::num::NonZeroU16;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess, PLATFORM_INFO, PlatformInfo};
+use fstart_core::mmio::RegisterArrayExt as _;
 use tock_registers::{
+    Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
     register_bitfields,
 };
@@ -94,7 +97,7 @@ fn window_quarter_ticks(encoded: u8) -> u64 {
 
 impl Plan {
     pub(crate) fn prepare(
-        mch: &MchRegisters,
+        mch: mch_registers::Real,
         cpu: &impl MsrAccess,
         policy: Policy,
     ) -> Result<Self, Error> {
@@ -136,17 +139,17 @@ impl Plan {
         Ok(plan)
     }
 
-    fn preflight(&self, mch: &MchRegisters, cpu: &impl MsrAccess) -> Result<(), Error> {
+    fn preflight(&self, mch: mch_registers::Real, cpu: &impl MsrAccess) -> Result<(), Error> {
         if self.limits.is_none() {
             return Ok(());
         }
         let package = cpu.reg(PACKAGE).extract();
         let dram = cpu.reg(DRAM).extract();
-        let high = mch.package_power_limit[1].extract();
+        let high = mch.package_power_limit().at(1).extract();
         if package.get() == u64::MAX
             || dram.get() == u64::MAX
             || high.get() == u32::MAX
-            || mch.package_power_limit[0].get() == u32::MAX
+            || mch.package_power_limit().at(0).get() == u32::MAX
         {
             return Err(Error::Unavailable);
         }
@@ -158,7 +161,7 @@ impl Plan {
         }
         // The actual cold activation producer disables both DDR MMIO words.
         // Active DDR power limits are not an implemented policy in this port.
-        if mch.rapl_limit.iter().any(|word| word.get() != 0) {
+        if (0..2).any(|i| mch.rapl_limit().at(i).get() != 0) {
             return Err(Error::UnsupportedDramLimits);
         }
         if self.nominal_ratio.is_some() {
@@ -176,11 +179,11 @@ impl Plan {
     /// Graphics PM runs after reset completion and before this source wait.
     pub(crate) fn install(
         self,
-        mch: &MchRegisters,
+        mch: mch_registers::Real,
         cpu: &impl MsrAccess,
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
-        let reset = mch.bios_reset_complete.extract();
+        let reset = mch.bios_reset_complete().extract();
         if reset.get() == u32::MAX {
             return Err(Error::Unavailable);
         }
@@ -213,7 +216,8 @@ impl Plan {
                 + MchPowerLimit::ENABLE::SET
                 + MchPowerLimit::CLAMP::SET,
         ];
-        for (word, fields) in mch.package_power_limit.iter().zip(mmio_fields) {
+        for (i, fields) in mmio_fields.into_iter().enumerate() {
+            let word = mch.package_power_limit().at(i);
             word.modify(fields);
             if !word.matches_all(fields) {
                 return Err(Error::Readback);
@@ -232,11 +236,10 @@ impl Plan {
         }
         self.preflight(mch, cpu)?;
         if !cpu.reg(PACKAGE).matches_all(fields)
-            || mch
-                .package_power_limit
-                .iter()
-                .zip(mmio_fields)
-                .any(|(word, fields)| !word.matches_all(fields))
+            || mmio_fields
+                .into_iter()
+                .enumerate()
+                .any(|(i, fields)| !mch.package_power_limit().at(i).matches_all(fields))
         {
             return Err(Error::Readback);
         }
@@ -245,8 +248,8 @@ impl Plan {
 }
 
 /// Source PAIR routing is established before post-memory link initialization.
-pub(crate) fn configure_interrupt_routing(mch: &MchRegisters) -> Result<(), Error> {
-    let pair = &mch.power_aware_interrupts;
+pub(crate) fn configure_interrupt_routing(mch: mch_registers::Real) -> Result<(), Error> {
+    let pair = mch.power_aware_interrupts();
     if pair.get() == u8::MAX {
         return Err(Error::Unavailable);
     }
@@ -259,33 +262,33 @@ pub(crate) fn configure_interrupt_routing(mch: &MchRegisters) -> Result<(), Erro
 
 /// Publish the real SA initialization boundary, preserving PEG/other bits.
 /// This is not MC training completion or permission to import arbitrary RAM.
-pub(crate) fn complete_bios_reset(mch: &MchRegisters) -> Result<(), Error> {
-    let current = mch.bios_reset_complete.get();
+pub(crate) fn complete_bios_reset(mch: mch_registers::Real) -> Result<(), Error> {
+    let current = mch.bios_reset_complete().get();
     if current == u32::MAX {
         return Err(Error::Unavailable);
     }
     let completion = BiosResetComplete::MEMORY_AND_PM.val(3);
     if mch
-        .bios_reset_complete
+        .bios_reset_complete()
         .read(BiosResetComplete::MEMORY_AND_PM)
         != 0
     {
         return Err(Error::ResetComplete);
     }
-    if mch.power_aware_interrupts.get() == u8::MAX
+    if mch.power_aware_interrupts().get() == u8::MAX
         || !mch
-            .power_aware_interrupts
+            .power_aware_interrupts()
             .matches_all(PowerAwareInterrupts::PRIORITY::Fixed)
-        || mch.sa_pm_control.get() == u32::MAX
+        || mch.sa_pm_control().get() == u32::MAX
     {
         return Err(Error::Readback);
     }
-    mch.sa_pm_control.modify(SaPmControl::PM_SYNC.val(3));
-    if !mch.sa_pm_control.matches_all(SaPmControl::PM_SYNC.val(3)) {
+    mch.sa_pm_control().modify(SaPmControl::PM_SYNC.val(3));
+    if !mch.sa_pm_control().matches_all(SaPmControl::PM_SYNC.val(3)) {
         return Err(Error::Readback);
     }
-    mch.bios_reset_complete.modify(completion);
-    if !mch.bios_reset_complete.matches_all(completion) {
+    mch.bios_reset_complete().modify(completion);
+    if !mch.bios_reset_complete().matches_all(completion) {
         return Err(Error::Readback);
     }
     Ok(())

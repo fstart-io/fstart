@@ -5,13 +5,13 @@
 use super::{
     Error,
     jedec::vref_code,
-    registers::MrCommand,
+    registers::{MrCommand, channel_registers::Interface as _},
     reut::{Engine, rank_mask},
     training_state::CalibrationState,
 };
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 /// training.c:meminit_vref_dq_to_offset (inverse of jedec::vref_code).
 pub fn vref_dq_to_offset(code: u8) -> i16 {
@@ -105,14 +105,14 @@ impl Engine<'_> {
         }
         let wait = |delay: &mut dyn DelayNs| {
             poll_tries(delay, 10_000, 1, || {
-                (!r.mr_command.is_set(MrCommand::BUSY)).then_some(())
+                (!r.mr_command().is_set(MrCommand::BUSY)).then_some(())
             })
             .ok_or(Error::MrCommandTimeout)
         };
         wait(delay)?;
         let mr6 =
             (state.saved_mr.rank[ch][rank][6] & !0xff) | u16::from(code) | (u16::from(enable) << 7);
-        r.mr_command.write(
+        r.mr_command().write(
             MrCommand::ADDRESS.val(u32::from((mr6 & 0x1f00) >> 5) | 6)
                 + MrCommand::DATA.val(u32::from(mr6 & 0xff))
                 + MrCommand::RANK.val(rank as u32)

@@ -6,7 +6,11 @@ use super::{
     Error,
     io_test::{Address, AddressSetup, StopOnError, encode_rate},
     opt_param::sweep::TestSnapshot,
-    registers::{InitState, MadIntra, MrCommand, ReutControl, ReutSequence},
+    registers::{
+        InitState, MadIntra, MrCommand, ReutControl, ReutSequence,
+        channel_registers::Interface as _, mch_registers::Interface as _,
+        reut_subsequences::Interface as _,
+    },
     reut::{Engine, io_reset},
     reut_registers::{CadbControl, ErrorControl, Subsequence, WdbControl, WdbMux},
     spd::Dimm,
@@ -15,7 +19,8 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 /// Independent readable state, never unreadable WDB/CADB contents.
 pub struct MemoryCheckWorkspace {
@@ -41,37 +46,41 @@ impl MemoryCheckWorkspace {
         unsafe { core::ptr::copy_nonoverlapping(&IMAGE, destination, 1) };
     }
     fn save(&mut self, e: &Engine<'_>) -> Result<(), Error> {
-        self.init = e.registers.init_state.get();
+        self.init = e.registers.init_state().get();
         for ch in 0..2 {
             self.tests[ch] = TestSnapshot::load(e, ch)?;
-            let c = &e.registers.channel[ch];
-            self.pcit[ch] = c.pcit.get();
+            let c = e.registers.channel().at(ch);
+            self.pcit[ch] = c.pcit().get();
             for i in 0..3 {
-                self.seeds[ch][i] = c.wdb_read_seed[i].get();
-                self.seeds[ch][i + 3] = c.wdb_write_seed[i].get();
-                self.seeds[ch][i + 6] = c.cadb_seed[i].get();
+                self.seeds[ch][i] = c.wdb_read_seed().at(i).get();
+                self.seeds[ch][i + 3] = c.wdb_write_seed().at(i).get();
+                self.seeds[ch][i + 6] = c.cadb_seed().at(i).get();
             }
-            self.seeds[ch][9] = c.wdb_lmn.get();
-            self.seeds[ch][10] = c.cadb_lmn.get();
+            self.seeds[ch][9] = c.wdb_lmn().get();
+            self.seeds[ch][10] = c.cadb_lmn().get();
         }
         Ok(())
     }
     fn restore(&self, e: &Engine<'_>, s: &mut CalibrationState, delay: &mut impl DelayNs) {
         e.stop(delay);
-        e.registers.init_state.set(self.init);
+        e.registers.init_state().set(self.init);
         for ch in 0..2 {
             self.tests[ch].restore(e, ch);
-            let c = &e.registers.channel[ch];
-            c.pcit.set(self.pcit[ch]);
+            let c = e.registers.channel().at(ch);
+            c.pcit().set(self.pcit[ch]);
             for i in 0..3 {
-                c.wdb_read_seed[i].set(self.seeds[ch][i]);
-                c.wdb_write_seed[i].set(self.seeds[ch][i + 3]);
-                c.cadb_seed[i].set(self.seeds[ch][i + 6]);
+                c.wdb_read_seed().at(i).set(self.seeds[ch][i]);
+                c.wdb_write_seed().at(i).set(self.seeds[ch][i + 3]);
+                c.cadb_seed().at(i).set(self.seeds[ch][i + 6]);
             }
-            c.wdb_lmn.set(self.seeds[ch][9]);
-            c.cadb_lmn.set(self.seeds[ch][10]);
+            c.wdb_lmn().set(self.seeds[ch][9]);
+            c.cadb_lmn().set(self.seeds[ch][10]);
             // Pattern memories were consumed; do not restore runnable identity.
-            e.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            e.registers
+                .reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
         }
         s.dq_pat = None;
         s.dq_pat_lc = 0;
@@ -80,15 +89,26 @@ impl MemoryCheckWorkspace {
 
 /// Reject another owner's independent command engine as well as REUT/CADB.
 pub(crate) fn stopped(e: &Engine<'_>) -> Result<(), Error> {
-    if e.registers.reut_global_control.is_set(ReutControl::START)
-        || e.registers.init_state.is_set(InitState::IO_RESET)
+    if e.registers.reut_global_control().is_set(ReutControl::START)
+        || e.registers.init_state().is_set(InitState::IO_RESET)
         || (0..2).any(|ch| {
-            e.registers.reut_control[ch].is_set(ReutControl::START)
-                || e.registers.channel[ch]
-                    .cadb_control
+            e.registers.reut_control().at(ch).is_set(ReutControl::START)
+                || e.registers
+                    .channel()
+                    .at(ch)
+                    .cadb_control()
                     .is_set(CadbControl::DESELECT)
-                || e.registers.reut_sequence[ch][0].read(ReutSequence::INIT_MODE) == 2
-                || e.registers.channel[ch].mr_command.is_set(MrCommand::BUSY)
+                || e.registers
+                    .reut_sequence()
+                    .at(ch)
+                    .at(0)
+                    .read(ReutSequence::INIT_MODE)
+                    == 2
+                || e.registers
+                    .channel()
+                    .at(ch)
+                    .mr_command()
+                    .is_set(MrCommand::BUSY)
         })
     {
         return Err(Error::InvalidReutConfig);
@@ -187,13 +207,7 @@ enum Check {
 impl Engine<'_> {
     fn check_preflight(&self, mode: MemoryBootMode, ecc: bool) -> Result<[u8; 2], Error> {
         let ranks = cold_ranks(self, mode)?;
-        if ecc
-            || self
-                .registers
-                .mad_intra
-                .iter()
-                .any(|r| r.read(MadIntra::ECC) != 0)
-        {
+        if ecc || (0..2).any(|ch| self.registers.mad_intra().at(ch).read(MadIntra::ECC) != 0) {
             return Err(Error::EccRequired);
         }
         stopped(self)?;
@@ -256,7 +270,7 @@ impl Engine<'_> {
             self.setup_wdb(channels(ranks))?;
             if matches!(kind, Check::Zero) {
                 self.registers
-                    .init_state
+                    .init_state()
                     .modify(InitState::REFRESH_ENABLE::SET);
             }
             for rank in 0..4 {
@@ -267,7 +281,10 @@ impl Engine<'_> {
                 for ch in 0..2 {
                     let selected = ranks[ch] & (1 << rank);
                     if ranks[ch] == 0 {
-                        self.registers.reut_sequence[ch][0]
+                        self.registers
+                            .reut_sequence()
+                            .at(ch)
+                            .at(0)
                             .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
                         continue;
                     }
@@ -289,12 +306,12 @@ impl Engine<'_> {
                             g.sweep()
                         },
                     )?;
-                    self.registers.reut_sequence[ch][0].write(
+                    self.registers.reut_sequence().at(ch).at(0).write(
                         ReutSequence::GLOBAL_CONTROL::SET
                             + ReutSequence::INIT_MODE::Testing
                             + ReutSequence::SUBSEQ_END.val(u32::from(matches!(kind, Check::Alias))),
                     );
-                    self.registers.reut_sequence[ch][1].set(2);
+                    self.registers.reut_sequence().at(ch).at(1).set(2);
                     self.set_loop_count(
                         ch,
                         if matches!(kind, Check::Alias) {
@@ -306,17 +323,17 @@ impl Engine<'_> {
                     self.setup_error_counters(ch)?;
                     self.set_error_masks(ch, 0, 0xff)?;
                     self.set_soe(ch, StopOnError::Never)?;
-                    let c = &self.registers.channel[ch];
+                    let c = self.registers.channel().at(ch);
                     // Never inherit stopped diagnostic selection/inversion:
                     // complete traversal must compare every chunk/cacheline.
-                    c.error_control.modify(
+                    c.error_control().modify(
                         ErrorControl::NTH.val(1)
                             + ErrorControl::CHUNKS.val(255)
                             + ErrorControl::CACHELINES.val(255),
                     );
-                    c.wdb_invert.set(0);
-                    c.wdb_control.write(WdbControl::LINEAR::SET);
-                    c.wdb_mux.write(
+                    c.wdb_invert().set(0);
+                    c.wdb_control().write(WdbControl::LINEAR::SET);
+                    c.wdb_mux().write(
                         WdbMux::ECC_SOURCE::SET
                             + WdbMux::MUX0.val(2)
                             + WdbMux::MUX1.val(2)
@@ -325,7 +342,7 @@ impl Engine<'_> {
                     );
                     if matches!(kind, Check::Zero) {
                         self.write_wdb_data(ch, 0, 0, delay)?;
-                        c.wdb_mux.set(0);
+                        c.wdb_mux().set(0);
                         self.save_and_set_pcit(ch)?;
                     }
                 }
@@ -347,14 +364,14 @@ impl Engine<'_> {
                         } else {
                             (g.columns / 8).ilog2()
                         };
-                        let sub = self.subsequences(ch)?;
-                        sub[0].write(
+                        let sub = self.subsequences(ch)?.entry();
+                        sub.at(0).write(
                             Subsequence::COUNT.val(count)
                                 + Subsequence::KIND.val(if pass % 2 == 0 { 1 } else { 0 })
                                 + Subsequence::INVERT.val(u32::from(pass >= 2)),
                         );
                         if matches!(kind, Check::Alias) {
-                            sub[1].write(
+                            sub.at(1).write(
                                 Subsequence::COUNT.val(count)
                                     + Subsequence::KIND::Read
                                     + Subsequence::RESET_BASE::SET,
@@ -382,7 +399,7 @@ impl Engine<'_> {
             // Refresh enable is the scrub's persistent source configuration,
             // not a transient reset bit to erase after a successful clear.
             self.registers
-                .init_state
+                .init_state()
                 .modify(InitState::REFRESH_ENABLE::SET);
         }
         result

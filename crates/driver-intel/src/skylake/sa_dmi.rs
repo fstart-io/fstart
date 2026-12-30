@@ -15,13 +15,19 @@ use crate::sunrise_point::{
     pcr::Pcr,
     pmc::MemoryBootMode,
 };
+use bundle::Interface as _;
+use dmi_registers::Interface as _;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_pci::ecam::EcamDevice;
+use io::Interface as _;
+use lane::Interface as _;
 use tock_registers::{
-    LocalRegisterCopy,
+    BorrowedBus, LocalRegisterCopy, Read, Write,
     interfaces::{ReadWriteable, Readable, Writeable},
 };
+use tx::Interface as _;
 
 const SA_MSRIO: Msr<SaMsrio::Register> = Msr::new(0x791);
 const DMI_AFE_PH3_CFG0_BND0: u64 = 0xa00;
@@ -57,7 +63,8 @@ pub struct Policy {
 
 /// Caller-owned operational DMIBAR. No resource allocation or enabling here.
 pub struct Dmi<'a> {
-    pub(crate) registers: &'a DmiRegisters,
+    pub(crate) registers: dmi_registers::Real<BorrowedBus<'a, MmioBus>>,
+    base: usize,
     physical: u32,
 }
 impl<'a> Dmi<'a> {
@@ -74,9 +81,17 @@ impl<'a> Dmi<'a> {
             return Err(Error::InvalidMapping);
         }
         Ok(Self {
-            registers: unsafe { &*(virtual_base as *const DmiRegisters) },
+            // SAFETY: validated non-zero page-aligned base spanning 4 KiB, owned for 'a.
+            registers: unsafe {
+                dmi_registers::Real::new(BorrowedBus::new(MmioBus::from_addr(virtual_base)))
+            },
+            base: virtual_base,
             physical,
         })
+    }
+
+    pub(crate) fn base(&self) -> usize {
+        self.base
     }
 
     pub(crate) fn preflight(
@@ -121,12 +136,12 @@ impl<'a> Dmi<'a> {
 
     /// Source SI 3.7.9.0 recipe tag, not a claim of an Intel binary release.
     pub(crate) fn report_version(&self) {
-        self.registers.si_version[0].set(0x03070900);
-        self.registers.si_version[1].set(0x03070900);
+        self.registers.si_version().at(0).set(0x03070900);
+        self.registers.si_version().at(1).set(0x03070900);
     }
 
     pub(crate) fn gate_peg_spine_clock(&self) {
-        let r = &self.registers.peg_clock;
+        let r = self.registers.peg_clock();
         r.set(r.get() & !(7 << 27));
     }
 
@@ -161,7 +176,7 @@ impl<'a> Dmi<'a> {
         };
         self.program_afe(cpu, msrs);
         let r = self.registers;
-        r.nfts.modify(Nfts::COUNTS.val(0x2020));
+        r.nfts().modify(Nfts::COUNTS.val(0x2020));
         self.configure_deemphasis();
         self.configure_speed(pcr, speed, policy, delay)?;
         Ok(speed)
@@ -169,56 +184,56 @@ impl<'a> Dmi<'a> {
 
     fn configure_deemphasis(&self) {
         // Native deemphasis uses a dword; TLS below uses a word at the same
-        // address. Preserve those actual transaction widths without a raw
-        // accessor suite or writing back the adjacent word on TLS updates.
+        // address (DMIBAR + 0x98). Preserve those actual transaction widths
+        // without a raw accessor suite or writing back the adjacent word on TLS updates.
         let r = unsafe {
-            fstart_core::mmio::MmioRegister::<u32, Deemphasis::Register>::new(core::ptr::addr_of!(
-                self.registers.link_control2
+            fstart_core::mmio::MmioRegister::<u32, Deemphasis::Register>::new(
+                self.base + <MmioBus as dmi_registers::Bus>::link_control2_offset,
             )
-                as usize)
         };
         r.modify(Deemphasis::SELECTABLE::SET);
     }
 
     fn program_afe(&self, cpu: Cpu, msrs: &impl MsrAccess) {
         let r = self.registers;
-        for b in &r.bundle {
-            b.cfg1.modify(
+        for b in (0..2).map(|i| r.bundle().at(i)) {
+            b.cfg1().modify(
                 Bundle1::IGACQ.val(0)
                     + Bundle1::DFEIDACPD.val(3)
                     + Bundle1::PGACQ.val(10)
                     + Bundle1::OFFCORGAIN.val(3),
             );
-            b.cfg2.modify(
+            b.cfg2().modify(
                 Bundle2::RXVCMDSSEL.val(1)
                     + Bundle2::G3BYPCOEFF.val(1)
                     + Bundle2::TXEQCUR.val(20)
                     + Bundle2::TXEQPOSTCUR.val(2)
                     + Bundle2::TXEQPRECUR.val(2),
             );
-            b.cfg3
+            b.cfg3()
                 .modify(Bundle3::RXRTBIN.val(3) + Bundle3::TXRTBIN.val(4) + Bundle3::PGTRK.val(10));
-            b.cfg4.modify(Bundle4::G2RXCTLEPEAK.val(2));
-            b.cfg4.modify(Bundle4::SPARE.val(0x40));
+            b.cfg4().modify(Bundle4::G2RXCTLEPEAK.val(2));
+            b.cfg4().modify(Bundle4::SPARE.val(0x40));
         }
-        r.common1
+        r.common1()
             .modify(Common1::IBIAS.val(1) + Common1::PIBIASICTRLGEN3.val(4));
-        r.common2
+        r.common2()
             .modify(Common2::VREFRXDET.val(0x17) + Common2::RXINCMSEL.val(4));
         for lane in 0..4 {
-            r.lane[lane].cfg0.modify(Lane0::G23RXVREF.val(10));
-            r.lane[lane]
-                .cfg1
+            r.lane().at(lane).cfg0().modify(Lane0::G23RXVREF.val(10));
+            r.lane()
+                .at(lane)
+                .cfg1()
                 .modify(Lane1::CDRPDDATMODE::SET + Lane1::G1RXVREFSEL.val(12));
-            r.tx[lane].control.modify(
+            r.tx().at(lane).control().modify(
                 LaneTx::OVERRIDE::SET + LaneTx::PI_RESSEL.val(16) + LaneTx::SWING.val(0x88),
             );
-            r.io[lane].control.modify(
+            r.io().at(lane).control().modify(
                 LaneIo::GEN3_GAIN.val(0) + LaneIo::GEN2_GAIN.val(1) + LaneIo::GEN1_GAIN.val(2),
             );
         }
-        for b in &r.bundle {
-            b.spare.modify(
+        for b in (0..2).map(|i| r.bundle().at(i)) {
+            b.spare().modify(
                 BundleSpare::SPARE30.val(0)
                     + BundleSpare::GEN3DFEIDACPD.val(3)
                     + BundleSpare::GEN2DFEIDACPD.val(3)
@@ -229,16 +244,16 @@ impl<'a> Dmi<'a> {
                     + BundleSpare::GEN2DFESUMADDMFC.val(0),
             );
         }
-        r.config5.modify(Config5::UPCFGSLVTMR.val(4));
-        r.eq_config.modify(EqConfig::EXTEIEOS::SET);
-        r.eq_config.modify(EqConfig::BYPADFSM::SET);
+        r.config5().modify(Config5::UPCFGSLVTMR.val(4));
+        r.eq_config().modify(EqConfig::EXTEIEOS::SET);
+        r.eq_config().modify(EqConfig::BYPADFSM::SET);
         for lane in 0..4 {
-            r.eq_phase3.write(
+            r.eq_phase3().write(
                 EqPhase3::COEFFICIENT.val(0x160c7)
                     + EqPhase3::LANE.val(lane)
                     + EqPhase3::LATCH::SET,
             );
-            r.eq_phase3
+            r.eq_phase3()
                 .modify(EqPhase3::LANE.val(0) + EqPhase3::LATCH::CLEAR);
         }
         if cpu.package == Package::DesktopHalo {
@@ -253,20 +268,20 @@ impl<'a> Dmi<'a> {
                 }
             }
         }
-        for b in &r.bundle {
-            b.cfg4.modify(Bundle4::G3RXCTLEPEAK.val(3));
+        for b in (0..2).map(|i| r.bundle().at(i)) {
+            b.cfg4().modify(Bundle4::G3RXCTLEPEAK.val(3));
         }
     }
 
     fn train(&self, budget: u16, delay: &mut impl DelayNs) -> Result<(), Error> {
         self.registers
-            .link_control
+            .link_control()
             .modify(LinkControl::RETRAIN::SET);
         for elapsed in 0..=budget {
             // Also observe the self-clearing retrain request: an idle LSTS
             // sampled before hardware accepts the request is not completion.
-            if !self.registers.link_status.is_set(LinkStatus::TRAINING)
-                && !self.registers.link_control.is_set(LinkControl::RETRAIN)
+            if !self.registers.link_status().is_set(LinkStatus::TRAINING)
+                && !self.registers.link_control().is_set(LinkControl::RETRAIN)
             {
                 return Ok(());
             }
@@ -286,9 +301,9 @@ impl<'a> Dmi<'a> {
         delay: &mut impl DelayNs,
     ) -> Result<(), Error> {
         let r = self.registers;
-        r.link_cap.set(r.link_cap.get());
+        r.link_cap().set(r.link_cap().get());
         if speed >= 3 {
-            for eq in &r.eq_preset {
+            for eq in (0..2).map(|i| r.eq_preset().at(i)) {
                 eq.modify(
                     EqPreset::RP0.val(4)
                         + EqPreset::EP0.val(7)
@@ -303,22 +318,22 @@ impl<'a> Dmi<'a> {
             pch::before_speed_change(pcr, speed);
         }
         if speed > 1 {
-            r.link_control2
+            r.link_control2()
                 .modify(LinkControl2::SPEED.val(u16::from(speed)));
         }
         if speed >= 3 {
-            r.eq_config.modify(EqConfig::PHASE2_BYPASS::SET);
+            r.eq_config().modify(EqConfig::PHASE2_BYPASS::SET);
         }
         self.train(policy.poll_budget_ms, delay)?;
-        if r.link_status.read(LinkStatus::SPEED) < u16::from(speed)
+        if r.link_status().read(LinkStatus::SPEED) < u16::from(speed)
             || pch::link_status(pcr) & 15 < u16::from(speed)
         {
             self.train(policy.poll_budget_ms, delay)?;
         }
         if speed >= 3 {
-            r.eq_config.modify(EqConfig::PHASE2_BYPASS::CLEAR);
+            r.eq_config().modify(EqConfig::PHASE2_BYPASS::CLEAR);
         }
-        let sa_status = r.link_status.extract();
+        let sa_status = r.link_status().extract();
         let pch_status = LocalRegisterCopy::<u16, LinkStatus::Register>::new(pch::link_status(pcr));
         // Source only logs final status. Require both ends at target, no ongoing
         // training, and the native four lanes; a partial link is not completion.
@@ -330,7 +345,7 @@ impl<'a> Dmi<'a> {
                 return Err(Error::LinkStatus);
             }
         }
-        r.power_timer.modify(PowerTimer::VALUE.val(match speed {
+        r.power_timer().modify(PowerTimer::VALUE.val(match speed {
             3 => 16,
             2 => 8,
             _ => 4,
@@ -349,10 +364,10 @@ impl<'a> Dmi<'a> {
     ) -> Result<(), Error> {
         self.preflight(sa, cpu, mode, policy)?;
         let r = self.registers;
-        let cap = r.device_cap.extract();
-        r.device_cap.set(cap.get());
+        let cap = r.device_cap().extract();
+        r.device_cap().set(cap.get());
         if cap.read(DeviceCap::MPS) == 1 {
-            r.device_control.modify(DeviceControl::MPS.val(1));
+            r.device_control().modify(DeviceControl::MPS.val(1));
         }
         Ok(())
     }
@@ -371,27 +386,27 @@ impl<'a> Dmi<'a> {
         self.preflight(sa, cpu, mode, policy)?;
         let r = self.registers;
         if policy.pch == Kind::Lp {
-            r.opi.modify(Opi::INIT::SET);
+            r.opi().modify(Opi::INIT::SET);
         }
         let tvm0 = if policy.vc1 { 1 } else { 3 };
-        r.vc0.modify(
+        r.vc0().modify(
             VcControl::TC0::SET
                 + VcControl::MAP.val(tvm0 >> 1)
                 + VcControl::ID.val(0)
                 + VcControl::ENABLE::SET,
         );
         if policy.vc1 {
-            r.vc1
+            r.vc1()
                 .modify(VcControl::MAP.val(1) + VcControl::ID.val(1) + VcControl::ENABLE::SET);
         }
-        r.vcm
+        r.vcm()
             .modify(VcControl::MAP.val(2) + VcControl::ID.val(7) + VcControl::ENABLE::SET);
         pch::configure_vcs(pcr, policy.vc1);
         for elapsed in 0..=policy.poll_budget_ms {
             if !pch::vcs_pending(pcr, policy.vc1)
-                && !r.vc0_status.is_set(VcStatus::PENDING)
-                && (!policy.vc1 || !r.vc1_status.is_set(VcStatus::PENDING))
-                && !r.vcm_status.is_set(VcStatus::PENDING)
+                && !r.vc0_status().is_set(VcStatus::PENDING)
+                && (!policy.vc1 || !r.vc1_status().is_set(VcStatus::PENDING))
+                && !r.vcm_status().is_set(VcStatus::PENDING)
             {
                 return Ok(());
             }

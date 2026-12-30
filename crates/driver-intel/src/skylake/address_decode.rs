@@ -4,11 +4,16 @@
 
 use super::{
     Error,
-    registers::{ChannelHash, MadDimm, MadInter, MadIntra, MchRegisters, MrParams},
+    registers::{
+        ChannelHash, MadDimm, MadInter, MadIntra, MrParams,
+        channel_registers::Interface as _,
+        mch_registers::{self, Interface as _},
+    },
     spd::{Dimm, Dimms},
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::Writeable;
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddressDecode {
@@ -110,11 +115,11 @@ impl AddressDecode {
 
     /// Call after PLL initialization and initial RCOMP completion, before the
     /// post-MAD forced compensation. Does not enable normal MC operation.
-    pub fn program(&self, registers: &MchRegisters, delay: &mut impl DelayNs) {
-        registers.channel_hash.write(
+    pub fn program(&self, registers: mch_registers::Real, delay: &mut impl DelayNs) {
+        registers.channel_hash().write(
             ChannelHash::MASK.val(0x30c8) + ChannelHash::LSB.val(2) + ChannelHash::ENABLE::SET,
         );
-        registers.mad_inter.set(self.inter);
+        registers.mad_inter().set(self.inter);
         for ch in 0..2 {
             if !self.populated[ch] {
                 continue;
@@ -122,9 +127,13 @@ impl AddressDecode {
             if self.ecc_io {
                 delay.delay_us(4);
             }
-            registers.mad_dimm[ch].set(self.dimm[ch]);
-            registers.mad_intra[ch].set(self.intra[ch]);
-            registers.channel[ch].mr_params.set(self.mr_params[ch]);
+            registers.mad_dimm().at(ch).set(self.dimm[ch]);
+            registers.mad_intra().at(ch).set(self.intra[ch]);
+            registers
+                .channel()
+                .at(ch)
+                .mr_params()
+                .set(self.mr_params[ch]);
         }
     }
 }
@@ -139,7 +148,7 @@ mod tests {
         },
     };
     use super::*;
-    use tock_registers::interfaces::Readable;
+    use tock_registers::Read;
     struct Delay(u32);
     impl DelayNs for Delay {
         fn delay_ns(&mut self, ns: u32) {
@@ -155,11 +164,11 @@ mod tests {
         let image = image();
         map.program(image.registers(), &mut Delay(0));
         let r = image.registers();
-        assert_eq!(r.mad_inter.get(), 8 << 12);
-        assert_eq!(r.channel_hash.get(), 0x120c3200);
-        assert_eq!(r.mad_dimm[0].get(), 8);
-        assert_eq!(r.mad_intra[0].get(), 0x110);
-        assert_eq!(r.channel[1].mr_params.get(), 0x01200d00);
+        assert_eq!(r.mad_inter().get(), 8 << 12);
+        assert_eq!(r.channel_hash().get(), 0x120c3200);
+        assert_eq!(r.mad_dimm().at(0).get(), 8);
+        assert_eq!(r.mad_intra().at(0).get(), 0x110);
+        assert_eq!(r.channel().at(1).mr_params().get(), 0x01200d00);
         let empty_ch =
             AddressDecode::for_dimms(&[[None, None], [Some(d), None]], false, false, false)
                 .unwrap();
@@ -198,7 +207,7 @@ mod tests {
         let mut delay = Delay(0);
         map.program(image.registers(), &mut delay);
         assert_eq!(delay.0, 4000);
-        assert_eq!(image.registers().mad_intra[0].read(MadIntra::ECC), 1);
+        assert_eq!(image.registers().mad_intra().at(0).read(MadIntra::ECC), 1);
         assert_eq!(
             AddressDecode::for_dimms(&[[None; 2]; 2], true, true, false),
             Err(Error::NoMemory)

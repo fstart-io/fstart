@@ -6,17 +6,16 @@ use super::{
     Error,
     cpu::Package,
     jedec::{ModeRegisters, Mr1, get_other_dimm},
-    phy_registers::*,
+    phy_registers::{data_lane_registers::Interface as _, *},
     power_model::TrainingMode,
+    registers::mch_registers::Interface as _,
     reut::{Engine, RankLane, rank_mask},
     timings::{Clock, FrequencyBin},
     training_state::CalibrationState,
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::{
-    LocalRegisterCopy,
-    interfaces::{ReadWriteable, Readable, Writeable},
-};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{LocalRegisterCopy, Read, Write};
 
 pub const MAX_OPT_POINTS: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,16 +283,18 @@ impl Engine<'_> {
         }
         Ok(OptHost {
             comp: core::array::from_fn(|ch| {
-                core::array::from_fn(|b| self.registers.data_lane[b][ch].offset_comp.get())
+                core::array::from_fn(|b| {
+                    self.registers.data_lane().at(b).at(ch).offset_comp().get()
+                })
             }),
             control1: core::array::from_fn(|ch| {
-                core::array::from_fn(|b| self.registers.data_lane[b][ch].control1.get())
+                core::array::from_fn(|b| self.registers.data_lane().at(b).at(ch).control1().get())
             }),
             control2: core::array::from_fn(|ch| {
-                core::array::from_fn(|b| self.registers.data_lane[b][ch].control2.get())
+                core::array::from_fn(|b| self.registers.data_lane().at(b).at(ch).control2().get())
             }),
-            comp_control0: self.registers.comp_control0.get(),
-            comp_control1: self.registers.comp_control1.get(),
+            comp_control0: self.registers.comp_control0().get(),
+            comp_control1: self.registers.comp_control1().get(),
             mr: state.saved_mr,
             lanes,
         })
@@ -354,7 +355,7 @@ impl Engine<'_> {
             }
             return Ok(());
         }
-        let lane = &self.registers.data_lane[byte][ch];
+        let lane = self.registers.data_lane().at(byte).at(ch);
         if matches!(parameter, TxEq | RxEq) {
             for rank in 0..4 {
                 if selected & (1 << rank) == 0 {
@@ -389,7 +390,7 @@ impl Engine<'_> {
             let mut ctl =
                 LocalRegisterCopy::<u32, DataControl2::Register>::new(host.control2[ch][byte]);
             ctl.modify(DataControl2::CBEN.val(off.clamp(0, 7) as u32));
-            lane.control2.set(ctl.get());
+            lane.control2().set(ctl.get());
             if update_host {
                 host.control2[ch][byte] = ctl.get();
                 let sum: u32 = host.control2[ch][..host.lanes]
@@ -400,7 +401,7 @@ impl Engine<'_> {
                     })
                     .sum();
                 self.registers
-                    .comp_control2
+                    .comp_control2()
                     .modify(CompControl2::CBEN.val(sum / host.lanes as u32));
             }
             return Ok(());
@@ -409,7 +410,7 @@ impl Engine<'_> {
             let mut ctl =
                 LocalRegisterCopy::<u32, DataControl1::Register>::new(host.control1[ch][byte]);
             ctl.modify(DataControl1::RX_BIAS.val(off.clamp(0, 15) as u32));
-            lane.control1.set(ctl.get());
+            lane.control1().set(ctl.get());
             if update_host {
                 host.control1[ch][byte] = ctl.get();
             }
@@ -440,21 +441,21 @@ impl Engine<'_> {
                 if off != -17 {
                     comp.modify(DataOffsetComp::SLEW.val(off as u32 & 31));
                 }
-                lane.control2.set(ctl.get());
+                lane.control2().set(ctl.get());
                 if update_host {
                     host.control2[ch][byte] = ctl.get();
                 }
             }
             _ => return Err(Error::InvalidPolicy),
         }
-        lane.offset_comp.set(comp.get());
+        lane.offset_comp().set(comp.get());
         if update_host {
             host.comp[ch][byte] = comp.get();
             state.training.ch[ch].data_comp_offset[byte] = comp.get();
         }
         // DDRIO latch trigger is NOT the bounded PCU force_rcomp handshake.
         self.registers
-            .ddr_misc
+            .ddr_misc()
             .modify(DdrMisc::DATA_CLOCK_GATE_DISABLE::SET + DdrMisc::FORCE_COMP_UPDATE::SET);
         Ok(())
     }

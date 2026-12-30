@@ -6,8 +6,8 @@
 use super::{
     Error, TrainingStep,
     io_test::StopOnError,
-    phy_registers::*,
-    registers::*,
+    phy_registers::{data_lane_registers::Interface as _, *},
+    registers::{channel_registers::Interface as _, mch_registers::Interface as _, *},
     reut::{BasicIoMode, DownloadTarget, Engine, RankLane, RegisterFile, io_reset},
     reut_registers::ErrorDetail,
     timings::Timings,
@@ -16,7 +16,8 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 const PREAMBLE_MAP: u64 = 0x7654321076543240;
 
@@ -72,12 +73,12 @@ impl Engine<'_> {
                 continue;
             }
             // Source captures lane zero, not a stale broadcast readback.
-            ctl0[ch] = r.data_lane[0][ch].control0.get()
+            ctl0[ch] = r.data_lane().at(0).at(ch).control0().get()
                 & !(DataControl0::READ_RF_READ::SET.value
                     | DataControl0::READ_RF_WRITE::SET.value
                     | (DataControl0::READ_RF_RANK.mask << DataControl0::READ_RF_RANK.shift));
             for lane in 0..8 {
-                ctl2[ch][lane] = r.data_lane[lane][ch].control2.get();
+                ctl2[ch][lane] = r.data_lane().at(lane).at(ch).control2().get();
             }
         }
         let restore = || {
@@ -86,15 +87,15 @@ impl Engine<'_> {
                     continue;
                 }
                 for lane in 0..8 {
-                    r.data_lane[lane][ch].control2.set(ctl2[ch][lane]);
+                    r.data_lane().at(lane).at(ch).control2().set(ctl2[ch][lane]);
                 }
-                r.data_channel[ch].control0.set(ctl0[ch]);
+                r.data_channel().at(ch).control0().set(ctl0[ch]);
             }
         };
         let result: Result<_, Error> = (|| {
             for dqs in -31i16..32 {
-                r.data_multicast
-                    .offset_train
+                r.data_multicast()
+                    .offset_train()
                     .write(DataOffsetTrain::RX_DQS.val((dqs as u32) & 0x3f));
                 for ch in 0..2 {
                     if mask & (1 << ch) == 0 {
@@ -102,7 +103,7 @@ impl Engine<'_> {
                     }
                     self.download(DownloadTarget::Channel(ch), rank, RegisterFile::Read)?;
                     for lane in 0..8 {
-                        let ctl = &r.data_lane[lane][ch].control2;
+                        let ctl = r.data_lane().at(lane).at(ch).control2();
                         ctl.set(ctl2[ch][lane]);
                         ctl.modify(
                             DataControl2::FORCE_BIAS::SET
@@ -110,7 +111,7 @@ impl Engine<'_> {
                                 + DataControl2::LEAKER_COMP.val(0),
                         );
                     }
-                    r.data_channel[ch].control0.set(
+                    r.data_channel().at(ch).control0().set(
                         (ctl0[ch]
                             | DataControl0::RX_TRAIN::SET.value
                             | DataControl0::FORCE_ODT::SET.value)
@@ -130,7 +131,11 @@ impl Engine<'_> {
                         continue;
                     }
                     for lane in 0..8 {
-                        windows[ch][lane].sample(dqs, 1, r.data_lane[lane][ch].feedback.get() == 1);
+                        windows[ch][lane].sample(
+                            dqs,
+                            1,
+                            r.data_lane().at(lane).at(ch).feedback().get() == 1,
+                        );
                     }
                 }
                 restore();
@@ -140,12 +145,12 @@ impl Engine<'_> {
         })();
         self.stop(delay);
         restore();
-        r.data_multicast.offset_train.set(0);
+        r.data_multicast().offset_train().set(0);
         // Clear the transient offset at the pads even on the last/reset-failed point.
         for ch in 0..2 {
             if mask & (1 << ch) != 0 {
                 self.download(DownloadTarget::Channel(ch), rank, RegisterFile::Read)?;
-                r.data_channel[ch].control0.set(ctl0[ch]);
+                r.data_channel().at(ch).control0().set(ctl0[ch]);
             }
         }
         result?;
@@ -171,7 +176,7 @@ impl Engine<'_> {
             self.program_rank_map(ch, 1 << rank)?;
             if ranks[ch] & (1 << rank) != 0 {
                 mask |= 1 << ch;
-                saved_odt[ch] = r.channel[ch].odt.get();
+                saved_odt[ch] = r.channel().at(ch).odt().get();
             }
         }
         let result: Result<_, Error> = (|| {
@@ -181,7 +186,7 @@ impl Engine<'_> {
                 }
                 attempted |= 1 << ch;
                 self.training_mrs(ch, rank, 3, state.saved_mr.rank[ch][rank][3] | 4, delay)?;
-                r.channel[ch].odt.modify(OdtControl::MPR_TRAIN::SET);
+                r.channel().at(ch).odt().modify(OdtControl::MPR_TRAIN::SET);
             }
             self.mpr_dqs_sweep(rank, mask, delay)
         })();
@@ -190,7 +195,7 @@ impl Engine<'_> {
             if attempted & (1 << ch) == 0 {
                 continue;
             }
-            r.channel[ch].odt.set(saved_odt[ch]);
+            r.channel().at(ch).odt().set(saved_odt[ch]);
             let restored = self.training_mrs(ch, rank, 3, state.saved_mr.rank[ch][rank][3], delay);
             if cleanup.is_ok() {
                 cleanup = restored;
@@ -240,12 +245,19 @@ impl Engine<'_> {
             if ranks[ch] == 0 {
                 continue;
             }
-            bank[ch] = r.reut_bank_map[ch].each_ref().map(|v| v.get());
-            r.reut_bank_map[ch][0].set(PREAMBLE_MAP as u32);
-            r.reut_bank_map[ch][1].set((PREAMBLE_MAP >> 32) as u32);
-            sched[ch] = r.channel[ch].sched_cbit.get();
-            r.channel[ch]
-                .sched_cbit
+            bank[ch] = [
+                r.reut_bank_map().at(ch).at(0).get(),
+                r.reut_bank_map().at(ch).at(1).get(),
+            ];
+            r.reut_bank_map().at(ch).at(0).set(PREAMBLE_MAP as u32);
+            r.reut_bank_map()
+                .at(ch)
+                .at(1)
+                .set((PREAMBLE_MAP >> 32) as u32);
+            sched[ch] = r.channel().at(ch).sched_cbit().get();
+            r.channel()
+                .at(ch)
+                .sched_cbit()
                 .modify(SchedulerCbit::DIS_PT_IT::SET);
             for rank in 0..4 {
                 for lane in 0..8 {
@@ -254,14 +266,14 @@ impl Engine<'_> {
                 }
             }
         }
-        r.data_multicast.offset_train.set(0);
+        r.data_multicast().offset_train().set(0);
         let result: Result<_, Error> = (|| {
             self.setup_mpr_test(state, mask, 10, delay)?;
             for ch in 0..2 {
                 if ranks[ch] != 0 {
                     // training.c intentionally uses hardware's continuous mode,
                     // unlike the finite nonzero Engine::set_loop_count contract.
-                    r.reut_loop_count[ch].set(0);
+                    r.reut_loop_count().at(ch).set(0);
                 }
             }
             let mut failure = None;
@@ -281,14 +293,17 @@ impl Engine<'_> {
             if ranks[ch] == 0 {
                 continue;
             }
-            r.channel[ch].sched_cbit.set(sched[ch]);
+            r.channel().at(ch).sched_cbit().set(sched[ch]);
             for i in 0..2 {
-                r.reut_bank_map[ch][i].set(bank[ch][i]);
+                r.reut_bank_map().at(ch).at(i).set(bank[ch][i]);
             }
-            r.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            r.reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
         }
         let apply = self.all_mpr_dqs(state, ranks, true);
-        r.data_multicast.offset_train.set(0);
+        r.data_multicast().offset_train().set(0);
         let reset = self.reset_read_io(delay);
         let failure = result?;
         apply.and(reset)?;
@@ -464,7 +479,7 @@ impl Engine<'_> {
         if rt.rt_latency > 127 || rt.io_latency > 15 || channel.rt_iocomp > 127 {
             return Err(Error::InvalidTiming);
         }
-        let r = &self.registers.channel[ch];
+        let r = self.registers.channel().at(ch);
         let rtl = [
             RoundtripLatency::RANK0,
             RoundtripLatency::RANK1,
@@ -477,10 +492,10 @@ impl Engine<'_> {
             IoLatency::RANK2,
             IoLatency::RANK3,
         ][rank];
-        r.roundtrip_latency
+        r.roundtrip_latency()
             .modify(rtl.val(u32::from(rt.rt_latency)));
         // Preserve all other rank fields, program SKL RFR=14 and io_comp.
-        r.io_latency.modify(
+        r.io_latency().modify(
             iol.val(u32::from(rt.io_latency))
                 + IoLatency::IO_COMP.val(u32::from(channel.rt_iocomp))
                 + IoLatency::RFR.val(14),
@@ -489,7 +504,7 @@ impl Engine<'_> {
     }
 
     fn rre_io_reset(&self, ch: usize, delay: &mut impl DelayNs) -> Result<(), Error> {
-        let ctl = &self.registers.data_channel[ch].control0;
+        let ctl = self.registers.data_channel().at(ch).control0();
         let saved = ctl.get();
         ctl.modify(DataControl0::FORCE_ODT::CLEAR);
         let result = self.reset_read_io(delay);
@@ -571,18 +586,21 @@ impl Engine<'_> {
         state.training.ch[ch].rank[rank].io_latency = iol;
         state.training.ch[ch].rank[rank].rt_latency = rtl as u8;
         self.set_read_latencies(state, ch, rank)?;
-        let saved_ctl0 = r.data_channel[ch].control0.get();
+        let saved_ctl0 = r.data_channel().at(ch).control0().get();
         let saved_ctl2 =
-            core::array::from_fn::<_, 8, _>(|lane| r.data_lane[lane][ch].control2.get());
-        let saved_odt = r.channel[ch].odt.get();
+            core::array::from_fn::<_, 8, _>(|lane| r.data_lane().at(lane).at(ch).control2().get());
+        let saved_odt = r.channel().at(ch).odt().get();
         let mut mr3_attempted = false;
         let mut mr4_attempted = false;
-        r.data_channel[ch]
-            .control0
+        r.data_channel()
+            .at(ch)
+            .control0()
             .modify(DataControl0::RL_TRAIN::SET + DataControl0::FORCE_ODT::SET);
         for lane in 0..8 {
-            r.data_lane[lane][ch]
-                .control2
+            r.data_lane()
+                .at(lane)
+                .at(ch)
+                .control2()
                 .modify(DataControl2::FORCE_RX::SET);
         }
         let result: Result<_, Error> = (|| {
@@ -596,7 +614,7 @@ impl Engine<'_> {
                 state.saved_mr.rank[ch][rank][4] | (1 << 10),
                 delay,
             )?;
-            r.channel[ch].odt.modify(OdtControl::MPR_TRAIN::SET);
+            r.channel().at(ch).odt().modify(OdtControl::MPR_TRAIN::SET);
             // The native FREQ_1867 band's rounded tCK produces 1866 MT/s
             // through integer division. Compare the actual PLL band boundary.
             let start = if t.clock.tck_fs <= 1_071_429 {
@@ -735,7 +753,7 @@ impl Engine<'_> {
             Ok(())
         })();
         self.stop(delay);
-        r.channel[ch].odt.set(saved_odt);
+        r.channel().at(ch).odt().set(saved_odt);
         let restore4 = if mr4_attempted {
             self.training_mrs(ch, rank, 4, state.saved_mr.rank[ch][rank][4], delay)
         } else {
@@ -746,9 +764,13 @@ impl Engine<'_> {
         } else {
             Ok(())
         };
-        r.data_channel[ch].control0.set(saved_ctl0);
+        r.data_channel().at(ch).control0().set(saved_ctl0);
         for lane in 0..8 {
-            r.data_lane[lane][ch].control2.set(saved_ctl2[lane]);
+            r.data_lane()
+                .at(lane)
+                .at(ch)
+                .control2()
+                .set(saved_ctl2[lane]);
         }
         let reset = self.rre_io_reset(ch, delay);
         result.and(restore4).and(restore3).and(reset)
@@ -772,16 +794,25 @@ impl Engine<'_> {
         let r = self.registers;
         // A single-channel REUT run must not include the previous channel.
         for ch in 0..2 {
-            r.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            r.reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
         }
         for ch in 0..2 {
             if ranks[ch] == 0 {
                 continue;
             }
             state.training.ch[ch].rt_iocomp = 21;
-            let bank = r.reut_bank_map[ch].each_ref().map(|v| v.get());
-            r.reut_bank_map[ch][0].set(PREAMBLE_MAP as u32);
-            r.reut_bank_map[ch][1].set((PREAMBLE_MAP >> 32) as u32);
+            let bank = [
+                r.reut_bank_map().at(ch).at(0).get(),
+                r.reut_bank_map().at(ch).at(1).get(),
+            ];
+            r.reut_bank_map().at(ch).at(0).set(PREAMBLE_MAP as u32);
+            r.reut_bank_map()
+                .at(ch)
+                .at(1)
+                .set((PREAMBLE_MAP >> 32) as u32);
             let result: Result<_, Error> = (|| {
                 self.write_wdb(ch, 0x00ff00ff, 0xffffffff, delay)?;
                 self.set_loop_count(ch, 64)?;
@@ -798,9 +829,12 @@ impl Engine<'_> {
             })();
             self.stop(delay);
             for i in 0..2 {
-                r.reut_bank_map[ch][i].set(bank[i]);
+                r.reut_bank_map().at(ch).at(i).set(bank[i]);
             }
-            r.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+            r.reut_sequence()
+                .at(ch)
+                .at(0)
+                .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
             result?;
         }
         for ch in 0..2 {
@@ -879,8 +913,11 @@ impl Engine<'_> {
             }
             delay.delay_us(1);
             self.run_io(1 << ch, delay)?;
-            let errors = self.registers.channel[ch]
-                .error_detail
+            let errors = self
+                .registers
+                .channel()
+                .at(ch)
+                .error_detail()
                 .read(ErrorDetail::BYTE_GROUPS);
             for (lane, w) in windows.iter_mut().enumerate() {
                 w.sample(i16::from(dqs), 1, errors & (1 << lane) == 0);
@@ -910,7 +947,11 @@ impl Engine<'_> {
         self.setup_basic_va_test(state, 1 << ch, 10, 8, StopOnError::Never, delay)?;
         let result = self.normal_read_sweep(state, ch, rank, delay);
         self.stop(delay);
-        self.registers.reut_sequence[ch][0].modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
+        self.registers
+            .reut_sequence()
+            .at(ch)
+            .at(0)
+            .modify(ReutSequence::GLOBAL_CONTROL::CLEAR);
         result
     }
 
@@ -1030,14 +1071,18 @@ impl Engine<'_> {
     ) -> Result<(), Error> {
         let ranks = cold_ranks(self, mode)?;
         let min_eye = minimum_read_eye(t);
-        self.registers.data_multicast.rx_per_bit[0].set(0x88888888);
+        self.registers
+            .data_multicast()
+            .rx_per_bit()
+            .at(0)
+            .set(0x88888888);
         for ch in 0..2 {
             if ranks[ch] == 0 {
                 continue;
             }
             // Source resets the rank-0 multicast per-bit regfile; download it
             // even when a physical rank hole means rank 0 is not installed.
-            self.registers.data_channel[ch].control0.modify(
+            self.registers.data_channel().at(ch).control0().modify(
                 DataControl0::READ_RF_READ::SET
                     + DataControl0::READ_RF_WRITE::CLEAR
                     + DataControl0::READ_RF_RANK.val(0),

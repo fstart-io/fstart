@@ -9,14 +9,14 @@ use super::{
         Bundle1, Bundle2, Bundle3, Bundle4, BundleSpare, EqPreset, Lane0, Lane1, LaneIo, LaneTx,
         LinkControl2, LinkStatus, Nfts, SaMsrio, VcStatus,
     },
-    registers::MchRegisters,
+    registers::mch_registers::{self, Interface as _},
     sa_dmi,
     sa_registers::{DEVEN, GGC, GraphicsControl},
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::{Msr, MsrAccess};
-use fstart_core::mmio::MmioBus;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::poll_tries;
 use fstart_pci::{EcamDevice, PciAddress, ecam_host::PciEcam};
 use tock_registers::{
@@ -308,7 +308,8 @@ impl Policy {
 pub struct Resources<'a> {
     pub(crate) root: fstart_pci::PciRootInfo,
     mapped_bytes: usize,
-    pub(crate) mch: &'a MchRegisters,
+    pub(crate) mch: mch_registers::Real,
+    _owner: core::marker::PhantomData<&'a ()>,
 }
 impl<'a> Resources<'a> {
     /// # Safety
@@ -316,7 +317,7 @@ impl<'a> Resources<'a> {
     /// Both mappings must refer to this same SA, be UC, and remain live for
     /// `'a`. No other enumerator/DMA user may own temporary downstream buses.
     /// Actual PMC boot classification is required by each operation.
-    pub unsafe fn new(pci: &'a PciEcam, mch: &'a MchRegisters) -> Self {
+    pub unsafe fn new(pci: &'a PciEcam, mch: mch_registers::Real) -> Self {
         Self {
             root: fstart_pci::PciRootInfo {
                 segment: 0,
@@ -326,6 +327,7 @@ impl<'a> Resources<'a> {
             },
             mapped_bytes: pci.ecam_size() as usize,
             mch,
+            _owner: core::marker::PhantomData,
         }
     }
 
@@ -336,7 +338,7 @@ impl<'a> Resources<'a> {
     pub unsafe fn from_ecam(
         root: fstart_pci::PciRootInfo,
         mapped_bytes: usize,
-        mch: &'a MchRegisters,
+        mch: mch_registers::Real,
     ) -> Result<Self, Error> {
         if root.segment != 0
             || root.bus_start != 0
@@ -352,6 +354,7 @@ impl<'a> Resources<'a> {
             root,
             mapped_bytes,
             mch,
+            _owner: core::marker::PhantomData,
         })
     }
 
@@ -792,7 +795,7 @@ impl Resources<'_> {
             }
         }
         if mask == 7 && cpu.package == Package::DesktopHalo {
-            let r = &self.mch.bios_reset_complete;
+            let r = self.mch.bios_reset_complete();
             r.set(r.get() | 8);
         }
         Ok(())
@@ -811,16 +814,13 @@ impl Resources<'_> {
         } else {
             return;
         };
-        for (r, v) in self
-            .mch
-            .peg_credit0
-            .iter()
-            .chain(self.mch.peg_credit1.iter())
-            .chain(core::iter::once(&self.mch.peg_credit2))
-            .zip(table)
-        {
-            r.set(*v);
+        for (i, &v) in table[..8].iter().enumerate() {
+            self.mch.peg_credit0().at(i).set(v);
         }
+        for (i, &v) in table[8..12].iter().enumerate() {
+            self.mch.peg_credit1().at(i).set(v);
+        }
+        self.mch.peg_credit2().set(table[12]);
     }
     pub(crate) fn validate_visible_ports(&self, policy: Policy) -> Result<(), Error> {
         if !self.port(0).is_present() {

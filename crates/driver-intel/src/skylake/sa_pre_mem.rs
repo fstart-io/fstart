@@ -6,7 +6,7 @@
 use super::{
     cpu::{Cpu, Package},
     cse,
-    registers::{HdaAudioRouting, SaPreMemControl},
+    registers::{HdaAudioRouting, SaPreMemControl, mch_registers::Interface as _},
     sa_dmi, sa_graphics, sa_peg,
 };
 use crate::{
@@ -15,7 +15,10 @@ use crate::{
 };
 use embedded_hal::delay::DelayNs;
 use fstart_arch::x86::cpu::msr::MsrAccess;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{
+    Write,
+    interfaces::{Readable, Writeable},
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
@@ -146,11 +149,11 @@ where
     };
     resources
         .mch
-        .hdaudio_routing
+        .hdaudio_routing()
         .modify(HdaAudioRouting::DEVICE_NUMBER.val(0x1f) + HdaAudioRouting::ENABLE::SET);
     resources
         .mch
-        .sa_pre_mem_control
+        .sa_pre_mem_control()
         .modify(SaPreMemControl::BIT22::SET);
     Ok(Outcome::Complete(Completed {
         dmi_speed,

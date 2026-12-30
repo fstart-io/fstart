@@ -14,8 +14,8 @@ impl GdxcImage {
     pub(crate) fn new() -> Self {
         Self([const { UnsafeCell::new(0) }; 12])
     }
-    pub(crate) fn registers(&self) -> &GdxcRegisters {
-        unsafe { GdxcRegisters::at(self.0.as_ptr() as usize) }
+    pub(crate) fn registers(&self) -> gdxc_registers::Real {
+        unsafe { crate::skylake::overrides::gdxc_at(self.0.as_ptr() as usize) }
     }
 }
 pub(crate) fn input(signature: u32) -> ColdPolicyInput {

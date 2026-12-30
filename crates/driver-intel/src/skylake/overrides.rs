@@ -2,36 +2,39 @@
 //! native/overrides.c PCODE DLL bandwidth and post-SPD DDR4 overrides.
 //! BARs and saved power state must be established by the platform first.
 
-use super::{Error, phy_registers::*, registers::MchRegisters};
+use super::{
+    Error,
+    phy_registers::*,
+    registers::mch_registers::{self, Interface as _},
+};
 use embedded_hal::delay::DelayNs;
-use fstart_core::mmio::MmioReadOnly;
+use fstart_core::mmio::MmioBus;
 use fstart_core::services::poll_tries;
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, register_bitfields, register_structs};
+use tock_registers::{LocalRegisterCopy, Read, Write, register_bitfields, register_map};
 
-fn mailbox_ready(r: &MchRegisters, delay: &mut impl DelayNs) -> Result<(), Error> {
+fn mailbox_ready(r: mch_registers::Real, delay: &mut impl DelayNs) -> Result<(), Error> {
     poll_tries(delay, 10_000, 10, || {
-        (!r.mailbox_interface.is_set(MailboxInterface::RUN_BUSY)).then_some(())
+        (!r.mailbox_interface().is_set(MailboxInterface::RUN_BUSY)).then_some(())
     })
     .ok_or(Error::MailboxTimeout)
 }
-fn mailbox_status(r: &MchRegisters) -> Result<(), Error> {
-    let status = r.mailbox_interface.read(MailboxInterface::COMMAND_STATUS) as u8;
+fn mailbox_status(r: mch_registers::Real) -> Result<(), Error> {
+    let status = r.mailbox_interface().read(MailboxInterface::COMMAND_STATUS) as u8;
     if status == 0 {
         Ok(())
     } else {
         Err(Error::MailboxCompletion(status))
     }
 }
-fn read_dll_bandwidth(r: &MchRegisters, delay: &mut impl DelayNs) -> Result<u32, Error> {
+fn read_dll_bandwidth(r: mch_registers::Real, delay: &mut impl DelayNs) -> Result<u32, Error> {
     mailbox_ready(r, delay)?;
-    r.mailbox_interface
+    r.mailbox_interface()
         .write(MailboxInterface::COMMAND_STATUS.val(0x29) + MailboxInterface::RUN_BUSY::SET);
     mailbox_ready(r, delay)?;
-    let interface = r.mailbox_interface.get();
-    let data = r.mailbox_data.get();
+    let interface = r.mailbox_interface().get();
+    let data = r.mailbox_data().get();
     delay.delay_us(10);
-    if interface != r.mailbox_interface.get() {
+    if interface != r.mailbox_interface().get() {
         return Err(Error::MailboxInconsistent);
     }
     mailbox_status(r)?;
@@ -43,7 +46,7 @@ fn read_dll_bandwidth(r: &MchRegisters, delay: &mut impl DelayNs) -> Result<u32,
 /// Each ready phase is bounded to 10,000 samples separated by 10 us.
 /// Caller must serialize all PCODE users; completion errors are fatal.
 pub(crate) fn write_mailbox(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     delay: &mut impl DelayNs,
     command: u16,
     data: u32,
@@ -52,8 +55,8 @@ pub(crate) fn write_mailbox(
         return Err(Error::InvalidPolicy);
     }
     mailbox_ready(r, delay)?;
-    r.mailbox_data.set(data);
-    r.mailbox_interface.write(
+    r.mailbox_data().set(data);
+    r.mailbox_interface().write(
         MailboxInterface::COMMAND_STATUS.val(u32::from(command & 0xff))
             + MailboxInterface::EPG_OVERHEAD_INDEX.val(u32::from(command >> 8))
             + MailboxInterface::RUN_BUSY::SET,
@@ -75,7 +78,7 @@ pub enum PreSpdOutcome {
 /// A successful write/read-back requests reset even if PCODE returns stale
 /// data, as in the source; the next boot must re-evaluate the settings.
 pub fn pre_spd(
-    r: &MchRegisters,
+    r: mch_registers::Real,
     delay: &mut impl DelayNs,
     capid_a: u32,
     dll_bw_en: [u8; 4],
@@ -106,23 +109,23 @@ register_bitfields![u32,
         END OFFSET(16) NUMBITS(16) []
     ]
 ];
-register_structs! {
-    pub GdxcRegisters {
-        (0x00 => _reserved0),
-        (0x18 => mot: MmioReadOnly<u32,GdxcRegion::Register>),
-        (0x1c => _reserved1),
-        (0x28 => ocla: MmioReadOnly<u32,GdxcRegion::Register>),
-        (0x2c => @END),
-    }
+register_map! {
+    #![bus(MmioBus)]
+    pub gdxc_registers {
+        0x00 => _,
+        0x18 => mot: GdxcRegion::Register { Read },
+        0x1c => _,
+        0x28 => ocla: GdxcRegion::Register { Read },
+    },
 }
-impl GdxcRegisters {
-    /// # Safety
-    /// GDXCBAR must be enabled, mapped for this layout and exclusively owned
-    /// for the borrow. The native default address is 0xfed84000.
-    pub unsafe fn at<'a>(base: usize) -> &'a Self {
-        assert_eq!(base & 3, 0);
-        unsafe { &*(base as *const Self) }
-    }
+use gdxc_registers::Interface as _;
+
+/// # Safety
+/// GDXCBAR must be enabled, mapped for this layout and exclusively owned
+/// for the duration of use. The native default address is 0xfed84000.
+pub unsafe fn gdxc_at(base: usize) -> gdxc_registers::Real {
+    assert_eq!(base & 3, 0);
+    unsafe { gdxc_registers::Real::new(MmioBus::from_addr(base)) }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +143,7 @@ pub struct PostSpdOverrides {
 impl PostSpdOverrides {
     /// meminit_set_overrides, DDR4 branch only. ECC/GDXC enables are policy
     /// inputs, not silently enabled here. Does not reserve a memory map.
-    pub fn apply_ddr4(self, r: &GdxcRegisters) -> Result<Self, Error> {
+    pub fn apply_ddr4(self, r: gdxc_registers::Real) -> Result<Self, Error> {
         fn size(raw: u32, policy: u8) -> Result<u8, Error> {
             let reg = LocalRegisterCopy::<u32, GdxcRegion::Register>::new(raw);
             let end = reg.read(GdxcRegion::END);
@@ -156,8 +159,8 @@ impl PostSpdOverrides {
             enhanced_interleave: true,
             vdd_voltage_done: false,
             lpddr_dram_odt: false,
-            gdxc_mot_size: size(r.mot.get(), self.gdxc_mot_size)?,
-            gdxc_iot_size: size(r.ocla.get(), self.gdxc_iot_size)?,
+            gdxc_mot_size: size(r.mot().get(), self.gdxc_mot_size)?,
+            gdxc_iot_size: size(r.ocla().get(), self.gdxc_iot_size)?,
             ..self
         })
     }

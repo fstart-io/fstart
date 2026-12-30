@@ -10,7 +10,7 @@ use super::{
     energy_perf_gain::{self, Outcome, Profile},
     memory_check::MemoryCheckWorkspace,
     memory_map::ProgrammedMap,
-    registers::MchRegisters,
+    registers::mch_registers,
     reut::{Engine, rank_mask},
     smram::{self, Smram},
     training_cache::Record,
@@ -154,7 +154,8 @@ fn preflight(
     reason = "the register blocks, policies and workspaces of cold training"
 )]
 pub unsafe fn train_and_finalize_cold<'a>(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
+    mch_base: usize,
     pmc: &PmcRegisters,
     sa: &'a EcamDevice,
     map: &'a ProgrammedMap,
@@ -178,7 +179,16 @@ pub unsafe fn train_and_finalize_cold<'a>(
     if let Some(record) = cache.record {
         fstart_log::debug!("DRAM handoff: replay cached DDR4 training");
         unsafe {
-            cold_training::restore_fast(registers, pmc, training_policy, mode, state, record, delay)
+            cold_training::restore_fast(
+                registers,
+                mch_base,
+                pmc,
+                training_policy,
+                mode,
+                state,
+                record,
+                delay,
+            )
         }
         .map_err(ControllerError::Training)?;
         engine
@@ -244,6 +254,7 @@ pub unsafe fn train_and_finalize_cold<'a>(
     unsafe {
         finish_cold(
             &engine,
+            mch_base,
             sa,
             map,
             cpu,
@@ -269,6 +280,7 @@ pub unsafe fn train_and_finalize_cold<'a>(
 )]
 unsafe fn finish_cold<'a>(
     engine: &Engine<'_>,
+    mch_base: usize,
     sa: &'a EcamDevice,
     map: &'a ProgrammedMap,
     cpu: &impl MsrAccess,
@@ -308,8 +320,8 @@ unsafe fn finish_cold<'a>(
     .map_err(ControllerError::Activation)?;
     // Native meminit_save_training(): after mc_activate, before the alias
     // check and memory test touch REUT state.
-    let captured = cache
-        .and_then(|cache| Record::capture(cache.capture, engine.registers, state, cache.identity));
+    let captured =
+        cache.and_then(|cache| Record::capture(cache.capture, mch_base, state, cache.identity));
     unsafe {
         finish(
             engine,

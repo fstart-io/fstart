@@ -6,7 +6,8 @@
 use super::{
     Error,
     phy::{self, PhyPolicy},
-    phy_registers::*,
+    phy_registers::{data_lane_registers::Interface as _, *},
+    registers::mch_registers::Interface as _,
     reut::{Engine, io_reset},
     timings::Timings,
     training::cold_ranks,
@@ -14,7 +15,8 @@ use super::{
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 /// Source warnings retained for later diagnostics. Saturated sense offsets
 /// are permitted by the source and do not by themselves establish a valid eye.
@@ -87,33 +89,34 @@ impl Engine<'_> {
         })
         .clamp(-16, 15);
         let r = self.registers;
-        r.comp_control0
+        r.comp_control0()
             .modify(CompControl0::FIX_ODT_DOWN::CLEAR + CompControl0::DQ_ODT_VREF.val(vref as u32));
         phy::force_rcomp(r, delay)?;
-        let mut up = r.data_comp1.read(DataComp1::ODT_UP);
+        let mut up = r.data_comp1().read(DataComp1::ODT_UP);
         if !(16..=48).contains(&up) {
             let disable = u32::from(up < 16);
-            r.comp_control0
+            r.comp_control0()
                 .modify(CompControl0::DISABLE_STATIC_ODT.val(disable));
             for ch in 0..2 {
                 if super::reut::rank_mask(self.dimms, ch)? != 0 {
-                    r.data_channel[ch]
-                        .control0
+                    r.data_channel()
+                        .at(ch)
+                        .control0()
                         .modify(DataControl0::DISABLE_STATIC_ODT.val(disable));
                 }
             }
             phy::force_rcomp(r, delay)?;
-            up = r.data_comp1.read(DataComp1::ODT_UP);
+            up = r.data_comp1().read(DataComp1::ODT_UP);
         }
-        let down = r.data_comp1.read(DataComp1::ODT_DOWN);
-        r.comp_control0.modify(
+        let down = r.data_comp1().read(DataComp1::ODT_DOWN);
+        r.comp_control0().modify(
             CompControl0::ODT_UP_DOWN.val(down.wrapping_sub(up)) + CompControl0::FIX_ODT_DOWN::SET,
         );
         Ok(())
     }
 
     fn senseamp_test_ctl(&self, ch: usize, rank: usize, enable: bool) {
-        let ctl = &self.registers.data_channel[ch].control0;
+        let ctl = self.registers.data_channel().at(ch).control0();
         if enable {
             ctl.modify(
                 DataControl0::SENSE_AMP_TRAIN::SET
@@ -148,20 +151,21 @@ impl Engine<'_> {
         let mut ctl2 = [[0; 8]; 2];
         let mut vdq = [[[0; 4]; 8]; 2];
         let mut first = [0; 2];
-        let saved_comp = r.comp_control2.get();
+        let saved_comp = r.comp_control2().get();
         for ch in 0..2 {
             if ranks[ch] == 0 {
                 continue;
             }
             first[ch] = ranks[ch].trailing_zeros() as usize;
-            ctl0[ch] = r.data_channel[ch].control0.get()
+            ctl0[ch] = r.data_channel().at(ch).control0().get()
                 & !(DataControl0::READ_RF_READ::SET.value
                     | DataControl0::READ_RF_WRITE::SET.value
                     | DataControl0::READ_RF_RANK.mask << DataControl0::READ_RF_RANK.shift);
             for lane in 0..8 {
-                ctl2[ch][lane] = r.data_lane[lane][ch].control2.get();
+                ctl2[ch][lane] = r.data_lane().at(lane).at(ch).control2().get();
                 for rank in 0..4 {
-                    vdq[ch][lane][rank] = r.data_lane[lane][ch].rx_offset_vdq[rank].get();
+                    vdq[ch][lane][rank] =
+                        r.data_lane().at(lane).at(ch).rx_offset_vdq().at(rank).get();
                 }
             }
         }
@@ -189,7 +193,12 @@ impl Engine<'_> {
                         delay,
                     )?;
                     for lane in 0..8 {
-                        r.data_lane[lane][ch].rx_train[rank].modify(RxTrain::VREF.val(0));
+                        r.data_lane()
+                            .at(lane)
+                            .at(ch)
+                            .rx_train()
+                            .at(rank)
+                            .modify(RxTrain::VREF.val(0));
                     }
                 }
                 for rank in 0..4 {
@@ -198,7 +207,7 @@ impl Engine<'_> {
                     }
                 }
                 for lane in 0..8 {
-                    r.data_lane[lane][ch].control2.set(
+                    r.data_lane().at(lane).at(ch).control2().set(
                         (ctl2[ch][lane]
                             | DataControl2::FORCE_BIAS::SET.value
                             | DataControl2::FORCE_RX::SET.value)
@@ -208,7 +217,7 @@ impl Engine<'_> {
                     );
                 }
             }
-            r.comp_control2
+            r.comp_control2()
                 .modify(CompControl2::VDDQ_ODT::CLEAR + CompControl2::VTT_ODT::CLEAR);
             self.update_rdodt_target(p, delay)?;
             for ch in 0..2 {
@@ -216,13 +225,13 @@ impl Engine<'_> {
                     continue;
                 }
                 ctl0[ch] = (ctl0[ch] & !DataControl0::DISABLE_STATIC_ODT::SET.value)
-                    | (r.data_channel[ch].control0.get()
+                    | (r.data_channel().at(ch).control0().get()
                         & DataControl0::DISABLE_STATIC_ODT::SET.value);
             }
             let mut search = [[VrefSearch::EMPTY; 8]; 2];
             for vref in -31i8..=31 {
-                r.data_multicast
-                    .offset_train
+                r.data_multicast()
+                    .offset_train()
                     .write(DataOffsetTrain::VREF.val((vref as u8 & 0x7f).into()));
                 for ch in 0..2 {
                     if ranks[ch] != 0 {
@@ -236,7 +245,12 @@ impl Engine<'_> {
                             continue;
                         }
                         for lane in 0..8 {
-                            r.data_lane[lane][ch].rx_offset_vdq[first[ch]].set(sample * 0x11111111);
+                            r.data_lane()
+                                .at(lane)
+                                .at(ch)
+                                .rx_offset_vdq()
+                                .at(first[ch])
+                                .set(sample * 0x11111111);
                         }
                     }
                     delay.delay_us(1);
@@ -256,7 +270,7 @@ impl Engine<'_> {
                             continue;
                         }
                         for lane in 0..8 {
-                            let fb = r.data_lane[lane][ch].feedback.get() as u8;
+                            let fb = r.data_lane().at(lane).at(ch).feedback().get() as u8;
                             if high {
                                 plus[ch][lane] = fb;
                             } else {
@@ -266,7 +280,7 @@ impl Engine<'_> {
                     }
                 }
             }
-            r.data_multicast.offset_train.set(0);
+            r.data_multicast().offset_train().set(0);
             for ch in 0..2 {
                 if ranks[ch] == 0 {
                     continue;
@@ -278,7 +292,11 @@ impl Engine<'_> {
                     state.training.ch[ch].rd_vref[lane] = vref;
                     for rank in 0..4 {
                         if ranks[ch] & (1 << rank) != 0 {
-                            r.data_lane[lane][ch].rx_train[rank]
+                            r.data_lane()
+                                .at(lane)
+                                .at(ch)
+                                .rx_train()
+                                .at(rank)
                                 .modify(RxTrain::VREF.val(vref as u32));
                         }
                     }
@@ -292,10 +310,12 @@ impl Engine<'_> {
                         continue;
                     }
                     for lane in 0..8 {
-                        let l = &r.data_lane[lane][ch];
-                        l.rx_offset_vdq[first[ch]].set(u32::from(sample) * 0x11111111);
-                        l.control2.set(ctl2[ch][lane]);
-                        l.control2.modify(
+                        let l = r.data_lane().at(lane).at(ch);
+                        l.rx_offset_vdq()
+                            .at(first[ch])
+                            .set(u32::from(sample) * 0x11111111);
+                        l.control2().set(ctl2[ch][lane]);
+                        l.control2().modify(
                             DataControl2::RX_DQS_AMP.val(sample.into())
                                 + DataControl2::FORCE_BIAS::SET
                                 + DataControl2::FORCE_RX::SET
@@ -322,7 +342,7 @@ impl Engine<'_> {
                         continue;
                     }
                     for lane in 0..8 {
-                        let fb = r.data_lane[lane][ch].feedback.get();
+                        let fb = r.data_lane().at(lane).at(ch).feedback().get();
                         for bit in 0..9 {
                             if fb & (1 << bit) != 0 {
                                 last_one[ch][lane][bit] = sample;
@@ -356,7 +376,7 @@ impl Engine<'_> {
                         }
                     }
                     // Apply final DQS amp before downloading DQ offsets.
-                    r.data_lane[lane][ch].control2.set(
+                    r.data_lane().at(lane).at(ch).control2().set(
                         (ctl2[ch][lane]
                             | DataControl2::FORCE_BIAS::SET.value
                             | DataControl2::FORCE_RX::SET.value)
@@ -366,7 +386,12 @@ impl Engine<'_> {
                     );
                     for rank in 0..4 {
                         if ranks[ch] & (1 << rank) != 0 {
-                            r.data_lane[lane][ch].rx_offset_vdq[rank].set(offsets);
+                            r.data_lane()
+                                .at(lane)
+                                .at(ch)
+                                .rx_offset_vdq()
+                                .at(rank)
+                                .set(offsets);
                         }
                     }
                 }
@@ -380,27 +405,33 @@ impl Engine<'_> {
             Ok(())
         })();
         // Never leave CTT/training modes active, including command failures.
-        r.data_multicast.offset_train.set(0);
+        r.data_multicast().offset_train().set(0);
         for ch in 0..2 {
             if ranks[ch] == 0 {
                 continue;
             }
             // A failed compensation attempt may already have toggled static legs.
             ctl0[ch] = (ctl0[ch] & !DataControl0::DISABLE_STATIC_ODT::SET.value)
-                | (r.data_channel[ch].control0.get() & DataControl0::DISABLE_STATIC_ODT::SET.value);
-            r.data_channel[ch].control0.set(ctl0[ch]);
+                | (r.data_channel().at(ch).control0().get()
+                    & DataControl0::DISABLE_STATIC_ODT::SET.value);
+            r.data_channel().at(ch).control0().set(ctl0[ch]);
             for lane in 0..8 {
-                r.data_lane[lane][ch].control2.set(ctl2[ch][lane]);
+                r.data_lane().at(lane).at(ch).control2().set(ctl2[ch][lane]);
                 if !calibrated {
                     for rank in 0..4 {
                         if ranks[ch] & (1 << rank) != 0 {
-                            r.data_lane[lane][ch].rx_offset_vdq[rank].set(vdq[ch][lane][rank]);
+                            r.data_lane()
+                                .at(lane)
+                                .at(ch)
+                                .rx_offset_vdq()
+                                .at(rank)
+                                .set(vdq[ch][lane][rank]);
                         }
                     }
                 }
             }
         }
-        r.comp_control2.set(saved_comp);
+        r.comp_control2().set(saved_comp);
         let mut cleanup = self.update_rdodt_target(p, delay);
         for ch in 0..2 {
             for rank in 0..4 {

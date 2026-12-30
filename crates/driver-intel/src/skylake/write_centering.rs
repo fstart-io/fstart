@@ -11,13 +11,13 @@ use super::{
     io_test::{DqPattern, StopOnError},
     jedec::vref_code,
     opt_param::sweep::TestSnapshot,
-    phy_registers::{DataControl2, DataOffsetTrain, TxTrain},
+    phy_registers::{DataControl2, DataOffsetTrain, TxTrain, data_lane_registers::Interface as _},
     power_model::{LimitKind, MarginKind, TrainingMode, margin_limit},
     read_centering::{
         EH_WEIGHTS, EW_WEIGHTS, PerBitParameter, ReadCenteringWorkspace, ReadTiming2d, VREF_POINTS,
         rounded,
     },
-    registers::ReutControl,
+    registers::{ReutControl, channel_registers::Interface as _, mch_registers::Interface as _},
     reut::{DownloadTarget, Engine, RankLane, RegisterFile, io_reset},
     timings::{Clock, FrequencyBin},
     training::{channels, cold_ranks},
@@ -25,7 +25,8 @@ use super::{
     vref_training::{vref_bounds, vref_dq_to_offset},
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WriteTiming2d {
@@ -234,24 +235,24 @@ impl Engine<'_> {
         saved: &mut WriteSnapshot,
     ) -> Result<(), Error> {
         for ch in 0..2 {
-            let c = &self.registers.channel[ch];
+            let c = self.registers.channel().at(ch);
             saved.tests[ch] = TestSnapshot::load(self, ch)?;
-            saved.channel_controls[ch] = self.registers.data_channel[ch].control0.get();
+            saved.channel_controls[ch] = self.registers.data_channel().at(ch).control0().get();
             for i in 0..3 {
-                saved.seeds[ch][i] = c.wdb_read_seed[i].get();
-                saved.seeds[ch][i + 3] = c.wdb_write_seed[i].get();
-                saved.seeds[ch][i + 6] = c.cadb_seed[i].get();
+                saved.seeds[ch][i] = c.wdb_read_seed().at(i).get();
+                saved.seeds[ch][i + 3] = c.wdb_write_seed().at(i).get();
+                saved.seeds[ch][i + 6] = c.cadb_seed().at(i).get();
             }
-            saved.seeds[ch][9] = c.wdb_lmn.get();
-            saved.seeds[ch][10] = c.cadb_lmn.get();
+            saved.seeds[ch][9] = c.wdb_lmn().get();
+            saved.seeds[ch][10] = c.cadb_lmn().get();
             for b in 0..9 {
-                let l = &self.registers.data_lane[b][ch];
-                saved.offsets[ch][b] = l.offset_train.get();
-                saved.controls[ch][b] = l.control0.get();
-                saved.control2[ch][b] = l.control2.get();
+                let l = self.registers.data_lane().at(b).at(ch);
+                saved.offsets[ch][b] = l.offset_train().get();
+                saved.controls[ch][b] = l.control0().get();
+                saved.control2[ch][b] = l.control2().get();
                 for r in 0..4 {
-                    saved.tx[ch][r][b] = l.tx_train[r].get();
-                    saved.bits[ch][r][b] = l.tx_per_bit[r].get();
+                    saved.tx[ch][r][b] = l.tx_train().at(r).get();
+                    saved.bits[ch][r][b] = l.tx_per_bit().at(r).get();
                     saved.host_tx[ch][r][b] = s.training.ch[ch].rank[r].tx_dq_dly[b];
                     saved.margins[ch][r][b].copy_from_slice(&s.margin_results[ch][r][b][4..8]);
                 }
@@ -263,8 +264,8 @@ impl Engine<'_> {
         }
         saved.pda = s.ddr4_pda_mr6;
         saved.pda_enable = s.ddr4_pda_enable;
-        saved.init = self.registers.init_state.get();
-        saved.global = self.registers.reut_global_control.get();
+        saved.init = self.registers.init_state().get();
+        saved.global = self.registers.reut_global_control().get();
         saved.dummy = s.en_dummy_reads;
         Ok(())
     }
@@ -279,7 +280,7 @@ impl Engine<'_> {
     ) -> Result<(), Error> {
         self.stop(delay);
         let mut result = io_reset(self.registers, delay, 10_000, 1);
-        self.registers.init_state.set(saved.init);
+        self.registers.init_state().set(saved.init);
         if rollback {
             s.ddr4_pda_mr6 = saved.pda;
             s.ddr4_pda_enable = saved.pda_enable;
@@ -318,24 +319,26 @@ impl Engine<'_> {
         for ch in 0..2 {
             // This aperture broadcasts into each real lane. Restore it BEFORE
             // the independent unicast words, never overwrite them afterwards.
-            self.registers.data_channel[ch]
-                .control0
+            self.registers
+                .data_channel()
+                .at(ch)
+                .control0()
                 .set(saved.channel_controls[ch]);
             for b in 0..9 {
-                let l = &self.registers.data_lane[b][ch];
-                l.offset_train
+                let l = self.registers.data_lane().at(b).at(ch);
+                l.offset_train()
                     .set(if rollback || b == 8 || mask & (1 << ch) == 0 {
                         saved.offsets[ch][b]
                     } else {
                         0
                     });
                 if rollback {
-                    l.control2.set(saved.control2[ch][b]);
+                    l.control2().set(saved.control2[ch][b]);
                 }
                 for r in 0..4 {
                     if rollback {
-                        l.tx_train[r].set(saved.tx[ch][r][b]);
-                        l.tx_per_bit[r].set(saved.bits[ch][r][b]);
+                        l.tx_train().at(r).set(saved.tx[ch][r][b]);
+                        l.tx_per_bit().at(r).set(saved.bits[ch][r][b]);
                     }
                     if mask & (1 << ch) != 0 && ranks[ch] & (1 << r) != 0 {
                         let download = self.download(
@@ -355,7 +358,7 @@ impl Engine<'_> {
                         s.margin_results[ch][r][b][4..8].copy_from_slice(&saved.margins[ch][r][b]);
                     }
                 }
-                l.control0.set(saved.controls[ch][b]);
+                l.control0().set(saved.controls[ch][b]);
             }
             if rollback {
                 for r in 0..4 {
@@ -363,19 +366,19 @@ impl Engine<'_> {
                 }
             }
             saved.tests[ch].restore(self, ch);
-            let c = &self.registers.channel[ch];
+            let c = self.registers.channel().at(ch);
             for i in 0..3 {
-                c.wdb_read_seed[i].set(saved.seeds[ch][i]);
-                c.wdb_write_seed[i].set(saved.seeds[ch][i + 3]);
-                c.cadb_seed[i].set(saved.seeds[ch][i + 6]);
+                c.wdb_read_seed().at(i).set(saved.seeds[ch][i]);
+                c.wdb_write_seed().at(i).set(saved.seeds[ch][i + 3]);
+                c.cadb_seed().at(i).set(saved.seeds[ch][i + 6]);
             }
-            c.wdb_lmn.set(saved.seeds[ch][9]);
-            c.cadb_lmn.set(saved.seeds[ch][10]);
+            c.wdb_lmn().set(saved.seeds[ch][9]);
+            c.cadb_lmn().set(saved.seeds[ch][10]);
         }
         s.en_dummy_reads = saved.dummy;
         s.dq_pat = None;
         s.dq_pat_lc = 0;
-        self.registers.reut_global_control.set(
+        self.registers.reut_global_control().set(
             ReutControl::STOP::SET.value
                 | (saved.global & ReutControl::STOP_ON_ANY_ERROR::SET.mask()),
         );
@@ -485,8 +488,11 @@ impl Engine<'_> {
         if !(-32..=31).contains(&offset) {
             return Err(Error::InvalidTiming);
         }
-        self.registers.data_lane[b][ch]
-            .offset_train
+        self.registers
+            .data_lane()
+            .at(b)
+            .at(ch)
+            .offset_train()
             .write(DataOffsetTrain::TX_DQ.val(offset as u32 & 63));
         self.download(
             DownloadTarget::Lane {
@@ -596,8 +602,14 @@ impl Engine<'_> {
                 if mask & (1 << ch) != 0 {
                     for b in 0..8 {
                         let shift = rounded(w.byte_sum[ch][b], 20 * divisors[ch][b])?;
-                        let old =
-                            self.registers.data_lane[b][ch].tx_train[rank].read(TxTrain::DQ) as i16;
+                        let old = self
+                            .registers
+                            .data_lane()
+                            .at(b)
+                            .at(ch)
+                            .tx_train()
+                            .at(rank)
+                            .read(TxTrain::DQ) as i16;
                         let value = old + shift;
                         if !(0..=511).contains(&value) {
                             return Err(failed(ch, rank, b));
@@ -929,7 +941,13 @@ impl Engine<'_> {
                                     0,
                                     true,
                                 )?;
-                                let value = self.registers.data_lane[b][ch].tx_train[rank]
+                                let value = self
+                                    .registers
+                                    .data_lane()
+                                    .at(b)
+                                    .at(ch)
+                                    .tx_train()
+                                    .at(rank)
                                     .read(TxTrain::DQ)
                                     .min(0x1f7) as u16
                                     + 8;
@@ -944,8 +962,11 @@ impl Engine<'_> {
                                 s.training.ch[ch].rank[rank].tx_dq_dly[b] = value;
                             }
                         }
-                        self.registers.data_lane[b][ch]
-                            .control2
+                        self.registers
+                            .data_lane()
+                            .at(b)
+                            .at(ch)
+                            .control2()
                             .modify(DataControl2::TX_DESKEW_DISABLE::SET);
                     }
                 }

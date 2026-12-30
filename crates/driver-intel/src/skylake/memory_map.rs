@@ -9,17 +9,18 @@ use super::{
     capabilities::{Capabilities, CapidA},
     cse::UmaRequest,
     early_sa::{self, EcamConfig, GDXC_BASE},
-    registers::{GdxcOclaHigh, GdxcRegisters, MCHBAR_BASE, MchRegisters},
+    registers::{
+        GdxcOclaHigh, MCHBAR_BASE,
+        gdxc_registers::{self, Interface as _},
+        mch_registers::{self, Interface as _},
+    },
     sa_registers::*,
     spd::Dimms,
     uncore_prmrr,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use fstart_pci::EcamDevice;
-use tock_registers::{
-    LocalRegisterCopy,
-    interfaces::{Readable, Writeable},
-};
+use tock_registers::{LocalRegisterCopy, Read, Write, interfaces::Writeable};
 
 const MIB: u64 = 1 << 20;
 const FOUR_GIB: u64 = 1 << 32;
@@ -430,8 +431,8 @@ impl MapWord {
 )]
 pub unsafe fn program_cold(
     sa: &EcamDevice,
-    mch: &MchRegisters,
-    gdxc: &GdxcRegisters,
+    mch: mch_registers::Real,
+    gdxc: gdxc_registers::Real,
     ecam: EcamConfig,
     mode: MemoryBootMode,
     dimms: &Dimms<'_>,
@@ -447,8 +448,8 @@ pub unsafe fn program_cold(
     early_sa::require_ecam(sa, ecam)?;
     if sa.read32(0x48) != MCHBAR_BASE as u32 | 1
         || sa.read32(0x4c) != 0
-        || mch.gdxc_bar.get() != GDXC_BASE | 1
-        || mch.gdxc_bar_high.get() != 0
+        || mch.gdxc_bar().get() != GDXC_BASE | 1
+        || mch.gdxc_bar_high().get() != 0
     {
         return Err(Error::Early(early_sa::Error::ConflictingDecode));
     }
@@ -462,7 +463,7 @@ pub unsafe fn program_cold(
     // Coreboot's unused-GDXC path programs only OCLA_ADDRESS_HI. The
     // other words are not evidence of an active reservation or required to
     // read zero. An already-locked incompatible value cannot be replaced.
-    let ocla_high = gdxc.ocla_address_high.extract();
+    let ocla_high = gdxc.ocla_address_high().extract();
     if ocla_high.is_set(GdxcOclaHigh::LOCK) && ocla_high.get() != GdxcOclaHigh::LOCK::SET.value {
         return Err(Error::GdxcInUse);
     }
@@ -584,9 +585,9 @@ pub unsafe fn program_cold(
         word.program(sa)?;
     }
     if !ocla_high.is_set(GdxcOclaHigh::LOCK) {
-        gdxc.ocla_address_high.write(GdxcOclaHigh::LOCK::SET);
+        gdxc.ocla_address_high().write(GdxcOclaHigh::LOCK::SET);
     }
-    if gdxc.ocla_address_high.get() != GdxcOclaHigh::LOCK::SET.value {
+    if gdxc.ocla_address_high().get() != GdxcOclaHigh::LOCK::SET.value {
         return Err(Error::Readback(0x24));
     }
     for word in words {

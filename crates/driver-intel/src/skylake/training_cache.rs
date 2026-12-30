@@ -8,7 +8,7 @@
 //! re-resolves the same policy every boot, and `identity` binds the record to
 //! those inputs. The platform journal separately binds it to the firmware image.
 
-use super::{registers::MchRegisters, training_state::CalibrationState};
+use super::training_state::CalibrationState;
 use fstart_core::mmio::MmioRegister;
 use sha2::{Digest, Sha256};
 use tock_registers::interfaces::{Readable, Writeable};
@@ -165,10 +165,9 @@ fn flat(ranges: Ranges) -> impl Iterator<Item = u32> {
         .flat_map(|&(start, end)| (start..=end).step_by(4))
 }
 
-fn register(registers: &MchRegisters, offset: u32) -> MmioRegister<u32> {
-    let base = registers as *const MchRegisters as usize;
+fn register(base: usize, offset: u32) -> MmioRegister<u32> {
     // SAFETY: every table offset is a dword inside the whole 32-KiB MCHBAR
-    // that `MchRegisters::at` requires to be mapped for this borrow.
+    // that `mch_at` requires to be mapped for the duration of use.
     unsafe { MmioRegister::new(base + offset as usize) }
 }
 
@@ -211,7 +210,7 @@ impl Record {
     /// Call exactly where native saves: after mc_activate, before alias check.
     pub fn capture(
         out: &mut [u8],
-        registers: &MchRegisters,
+        mch_base: usize,
         state: &CalibrationState,
         identity: [u8; 32],
     ) -> Option<usize> {
@@ -228,10 +227,10 @@ impl Record {
         record.pda_enable = u8::from(state.ddr4_pda_enable);
         record.pda_mr6 = state.ddr4_pda_mr6;
         for (slot, offset) in record.common.iter_mut().zip(common_offsets()) {
-            *slot = register(registers, offset).get().into();
+            *slot = register(mch_base, offset).get().into();
         }
         for (slot, offset) in record.sagv.iter_mut().zip(sagv_offsets()) {
-            *slot = register(registers, offset).get().into();
+            *slot = register(mch_base, offset).get().into();
         }
         Some(RECORD_SIZE)
     }
@@ -258,12 +257,12 @@ impl Record {
     }
 
     /// meminit_restore_training's register part (SA GV off: the LOW copy).
-    pub fn restore_registers(&self, registers: &MchRegisters) {
+    pub fn restore_registers(&self, mch_base: usize) {
         for (value, offset) in self.common.iter().zip(common_offsets()) {
-            register(registers, offset).set(value.get());
+            register(mch_base, offset).set(value.get());
         }
         for (value, offset) in self.sagv.iter().zip(sagv_offsets()) {
-            register(registers, offset).set(value.get());
+            register(mch_base, offset).set(value.get());
         }
     }
 }
@@ -301,8 +300,9 @@ mod tests {
             [[Some(&[1, 2][..]), None], [None, None]],
         );
         let mut out = std::vec![0; RECORD_SIZE + 7];
+        let source_base = source.0.as_ptr() as usize;
         assert_eq!(
-            Record::capture(&mut out, source.registers(), &state, key),
+            Record::capture(&mut out, source_base, &state, key),
             Some(RECORD_SIZE)
         );
         let record = Record::parse(&out[..RECORD_SIZE], &key).unwrap();
@@ -310,7 +310,8 @@ mod tests {
         assert!(Record::parse(&out[..RECORD_SIZE - 1], &key).is_none());
 
         let target = image();
-        record.restore_registers(target.registers());
+        let target_base = target.0.as_ptr() as usize;
+        record.restore_registers(target_base);
         let mut restored = CalibrationState::INITIAL;
         record.restore_state(&mut restored);
         assert_eq!(restored.saved_mr, state.saved_mr);
@@ -318,8 +319,8 @@ mod tests {
         assert_eq!(restored.ddr4_pda_mr6, state.ddr4_pda_mr6);
         for offset in common_offsets().chain(sagv_offsets()) {
             assert_eq!(
-                register(target.registers(), offset).get(),
-                register(source.registers(), offset).get()
+                register(target_base, offset).get(),
+                register(source_base, offset).get()
             );
         }
     }

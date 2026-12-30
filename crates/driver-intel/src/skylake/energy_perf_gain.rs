@@ -3,7 +3,9 @@
 //! These are SA-policy estimates, not SPD currents or measured DRAM power.
 //! This callable seam does not train/activate memory or certify usable RAM.
 
-use super::{Error, overrides::write_mailbox, phy::PhyPolicy, registers::MchRegisters, spd::Dimms};
+use super::{
+    Error, overrides::write_mailbox, phy::PhyPolicy, registers::mch_registers, spd::Dimms,
+};
 use embedded_hal::delay::DelayNs;
 
 // native_init.h:992–993; bit8 selects the IDD3P overhead, not a new opcode.
@@ -77,7 +79,7 @@ fn power_overhead(idd_ma: u16, vdd_mv: u16, dimm_count: u8) -> Result<u16, Error
 /// A timeout can leave PCODE busy/its publication unknown: caller must not
 /// continue the cold flow as if publication succeeded.
 pub fn meminit_energy_perf_gain(
-    registers: &MchRegisters,
+    registers: mch_registers::Real,
     dimms: &Dimms<'_>,
     phy: &PhyPolicy,
     policy: Policy,

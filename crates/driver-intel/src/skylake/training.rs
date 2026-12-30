@@ -4,13 +4,15 @@
 
 use super::{
     Error,
-    phy_registers::DataControl0,
+    phy_registers::{DataControl0, data_lane_registers::Interface as _},
+    registers::mch_registers::Interface as _,
     reut::{CadbCommand, Command, DownloadTarget, Engine, RankLane, RegisterFile, rank_mask},
     training_state::CalibrationState,
 };
 use crate::sunrise_point::pmc::MemoryBootMode;
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::ReadWriteable;
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::Write;
 
 /// Populated ranks on one memory channel (4-bit mask, bits 0..4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -105,8 +107,10 @@ impl Engine<'_> {
     ) -> Result<(), Error> {
         self.download(DownloadTarget::Channel(ch), rank, RegisterFile::Read)?;
         delay.delay_us(2);
-        self.registers.data_channel[ch]
-            .control0
+        self.registers
+            .data_channel()
+            .at(ch)
+            .control0()
             .modify(DataControl0::READ_RF_READ::CLEAR);
         Ok(())
     }

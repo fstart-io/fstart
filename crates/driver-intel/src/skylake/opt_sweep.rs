@@ -15,10 +15,15 @@ use crate::skylake::{
         CompSelection, LimitKind, MarginKind, Power, PowerCandidate, PowerModel, get_comp_code,
         margin_limit, normalize_power_to_margins,
     },
+    registers::{
+        channel_registers::Interface as _, read_dword_pair, reut_subsequences::Interface as _,
+        write_dword_pair,
+    },
     reut::{DownloadTarget, RegisterFile},
     reut_registers::CadbControl,
     training::cold_ranks,
 };
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy)]
 pub struct OptSweep<'a> {
@@ -91,80 +96,79 @@ impl TestSnapshot {
     };
     pub(crate) fn load(e: &Engine<'_>, ch: usize) -> Result<Self, Error> {
         let r = e.registers;
-        let c = &r.channel[ch];
+        let c = r.channel().at(ch);
+        let sub = r.reut_subsequences().at(ch).entry();
         Ok(Self {
-            sequence: core::array::from_fn(|i| r.reut_sequence[ch][i].get()),
-            subsequence: core::array::from_fn(|i| {
-                if ch == 0 {
-                    r.reut_subsequence0[i].get()
-                } else {
-                    r.reut_subsequence1[i].get()
-                }
-            }),
-            start: r.reut_address_start[ch].get(),
-            wrap: r.reut_address_wrap[ch].get(),
-            order: r.reut_address_order[ch].get(),
-            increment: r.reut_address_increment[ch].get(),
-            rank_map: r.reut_rank_map[ch].get(),
-            loops: r.reut_loop_count[ch].get(),
-            dummy_mask: r.reut_dummy_mask[ch].get(),
-            dummy_control: r.reut_dummy_control[ch].get(),
-            error_control: c.error_control.get(),
-            ecc_mask: c.error_ecc_mask.get(),
-            data_mask: c.error_data_mask.get(),
-            counters: core::array::from_fn(|b| c.error_counter_control[b].get()),
-            wdb: [c.wdb_control.get(), c.wdb_mux.get(), c.wdb_invert.get()],
-            cadb: [
-                c.cadb_control.get(),
-                c.cadb_mrs.get(),
-                c.cadb_loop_count.get(),
-                c.cadb_write_pointer.get(),
-                c.cadb_mux.get(),
+            sequence: core::array::from_fn(|i| r.reut_sequence().at(ch).at(i).get()),
+            subsequence: core::array::from_fn(|i| sub.at(i).get()),
+            start: read_dword_pair(r.reut_address_start().at(ch)),
+            wrap: read_dword_pair(r.reut_address_wrap().at(ch)),
+            order: r.reut_address_order().at(ch).get(),
+            increment: read_dword_pair(r.reut_address_increment().at(ch)),
+            rank_map: r.reut_rank_map().at(ch).get(),
+            loops: r.reut_loop_count().at(ch).get(),
+            dummy_mask: r.reut_dummy_mask().at(ch).get(),
+            dummy_control: r.reut_dummy_control().at(ch).get(),
+            error_control: c.error_control().get(),
+            ecc_mask: c.error_ecc_mask().get(),
+            data_mask: read_dword_pair(c.error_data_mask()),
+            counters: core::array::from_fn(|b| c.error_counter_control().at(b).get()),
+            wdb: [
+                c.wdb_control().get(),
+                c.wdb_mux().get(),
+                c.wdb_invert().get(),
             ],
-            cke: c.cke.get(),
-            odt: c.odt.get(),
+            cadb: [
+                c.cadb_control().get(),
+                c.cadb_mrs().get(),
+                c.cadb_loop_count().get(),
+                c.cadb_write_pointer().get(),
+                c.cadb_mux().get(),
+            ],
+            cke: c.cke().get(),
+            odt: c.odt().get(),
         })
     }
     pub(crate) fn restore(&self, e: &Engine<'_>, ch: usize) {
         let r = e.registers;
-        let c = &r.channel[ch];
+        let c = r.channel().at(ch);
         for i in 0..8 {
-            if ch == 0 {
-                r.reut_subsequence0[i].set(self.subsequence[i]);
-            } else {
-                r.reut_subsequence1[i].set(self.subsequence[i]);
-            }
+            r.reut_subsequences()
+                .at(ch)
+                .entry()
+                .at(i)
+                .set(self.subsequence[i]);
         }
-        r.reut_address_start[ch].set(self.start);
-        r.reut_address_wrap[ch].set(self.wrap);
-        r.reut_address_order[ch].set(self.order);
-        r.reut_address_increment[ch].set(self.increment);
-        r.reut_rank_map[ch].set(self.rank_map);
-        r.reut_loop_count[ch].set(self.loops);
-        r.reut_dummy_mask[ch].set(self.dummy_mask);
-        r.reut_dummy_control[ch].set(self.dummy_control);
-        c.error_control.set(self.error_control);
-        c.error_ecc_mask.set(self.ecc_mask);
-        c.error_data_mask.set(self.data_mask);
+        write_dword_pair(r.reut_address_start().at(ch), self.start);
+        write_dword_pair(r.reut_address_wrap().at(ch), self.wrap);
+        r.reut_address_order().at(ch).set(self.order);
+        write_dword_pair(r.reut_address_increment().at(ch), self.increment);
+        r.reut_rank_map().at(ch).set(self.rank_map);
+        r.reut_loop_count().at(ch).set(self.loops);
+        r.reut_dummy_mask().at(ch).set(self.dummy_mask);
+        r.reut_dummy_control().at(ch).set(self.dummy_control);
+        c.error_control().set(self.error_control);
+        c.error_ecc_mask().set(self.ecc_mask);
+        write_dword_pair(c.error_data_mask(), self.data_mask);
         for b in 0..9 {
-            c.error_counter_control[b].set(self.counters[b]);
+            c.error_counter_control().at(b).set(self.counters[b]);
         }
-        c.wdb_control.set(self.wdb[0]);
-        c.wdb_mux.set(self.wdb[1]);
-        c.wdb_invert.set(self.wdb[2]);
+        c.wdb_control().set(self.wdb[0]);
+        c.wdb_mux().set(self.wdb[1]);
+        c.wdb_invert().set(self.wdb[2]);
         // MRS invalidates the write-only pattern FIFO. Do not replay its
         // pointer/loop metadata as if the former pattern remained owned.
-        c.cadb_control
+        c.cadb_control()
             .set(self.cadb[0] & !CadbControl::DESELECT::SET.value);
-        c.cadb_mrs.set(0);
-        c.cadb_loop_count.set(0);
-        c.cadb_write_pointer.set(0);
-        c.cadb_mux.set(self.cadb[4]);
-        r.reut_control[ch].set(0);
-        c.cke.set(self.cke);
-        c.odt.set(self.odt);
+        c.cadb_mrs().set(0);
+        c.cadb_loop_count().set(0);
+        c.cadb_write_pointer().set(0);
+        c.cadb_mux().set(self.cadb[4]);
+        r.reut_control().at(ch).set(0);
+        c.cke().set(self.cke);
+        c.odt().set(self.odt);
         for i in 0..2 {
-            r.reut_sequence[ch][i].set(self.sequence[i]);
+            r.reut_sequence().at(ch).at(i).set(self.sequence[i]);
         }
     }
 }
@@ -205,23 +209,23 @@ impl OuterSnapshot {
     ) -> Result<(), Error> {
         for ch in 0..2 {
             self.tests[ch] = TestSnapshot::load(e, ch)?;
-            let c = &e.registers.channel[ch];
+            let c = e.registers.channel().at(ch);
             for i in 0..3 {
-                self.seeds[ch][i] = c.wdb_read_seed[i].get();
-                self.seeds[ch][i + 3] = c.wdb_write_seed[i].get();
-                self.seeds[ch][i + 6] = c.cadb_seed[i].get();
+                self.seeds[ch][i] = c.wdb_read_seed().at(i).get();
+                self.seeds[ch][i + 3] = c.wdb_write_seed().at(i).get();
+                self.seeds[ch][i + 6] = c.cadb_seed().at(i).get();
             }
-            self.seeds[ch][9] = c.wdb_lmn.get();
-            self.seeds[ch][10] = c.cadb_lmn.get();
-            self.channel_controls[ch] = e.registers.data_channel[ch].control0.get();
+            self.seeds[ch][9] = c.wdb_lmn().get();
+            self.seeds[ch][10] = c.cadb_lmn().get();
+            self.channel_controls[ch] = e.registers.data_channel().at(ch).control0().get();
             for b in 0..9 {
-                let lane = &e.registers.data_lane[b][ch];
-                self.controls[ch][b] = lane.control0.get();
-                self.offsets[ch][b] = lane.offset_train.get();
+                let lane = e.registers.data_lane().at(b).at(ch);
+                self.controls[ch][b] = lane.control0().get();
+                self.offsets[ch][b] = lane.offset_train().get();
                 self.host_comp[ch][b] = s.training.ch[ch].data_comp_offset[b];
                 for rank in 0..4 {
-                    self.rx[ch][rank][b] = lane.rx_train[rank].get();
-                    self.tx[ch][rank][b] = lane.tx_train[rank].get();
+                    self.rx[ch][rank][b] = lane.rx_train().at(rank).get();
+                    self.tx[ch][rank][b] = lane.tx_train().at(rank).get();
                     for (i, p) in tests.iter().enumerate() {
                         self.margins[ch][rank][b][i * 2..i * 2 + 2].copy_from_slice(
                             &s.margin_results[ch][rank][b]
@@ -231,9 +235,9 @@ impl OuterSnapshot {
                 }
             }
         }
-        self.misc = e.registers.ddr_misc.get();
-        self.comp2 = e.registers.comp_control2.get();
-        self.init = e.registers.init_state.get();
+        self.misc = e.registers.ddr_misc().get();
+        self.comp2 = e.registers.comp_control2().get();
+        self.init = e.registers.init_state().get();
         Ok(())
     }
 }
@@ -342,9 +346,12 @@ impl Engine<'_> {
                     )?;
                     // Compose fields within a candidate, never across grid
                     // points. Two controls may share one hardware register.
-                    candidate.comp[ch][b] = self.registers.data_lane[b][ch].offset_comp.get();
-                    candidate.control1[ch][b] = self.registers.data_lane[b][ch].control1.get();
-                    candidate.control2[ch][b] = self.registers.data_lane[b][ch].control2.get();
+                    candidate.comp[ch][b] =
+                        self.registers.data_lane().at(b).at(ch).offset_comp().get();
+                    candidate.control1[ch][b] =
+                        self.registers.data_lane().at(b).at(ch).control1().get();
+                    candidate.control2[ch][b] =
+                        self.registers.data_lane().at(b).at(ch).control2().get();
                 }
                 if p.channel_global() {
                     candidate.mr.rank[ch] = opt_mr_images(
@@ -457,28 +464,31 @@ impl Engine<'_> {
                     }
                 }
             }
-            r.comp_control0.set(original.comp_control0);
-            r.comp_control1.set(original.comp_control1);
-            r.comp_control2.set(snap.comp2);
+            r.comp_control0().set(original.comp_control0);
+            r.comp_control1().set(original.comp_control1);
+            r.comp_control2().set(snap.comp2);
         }
         for ch in 0..2 {
             if rank_mask(self.dimms, ch)? == 0 {
                 continue;
             }
             // Restore channel alias before the real lane register words.
-            r.data_channel[ch].control0.set(snap.channel_controls[ch]);
+            r.data_channel()
+                .at(ch)
+                .control0()
+                .set(snap.channel_controls[ch]);
             for b in 0..9 {
-                let lane = &r.data_lane[b][ch];
+                let lane = r.data_lane().at(b).at(ch);
                 if rollback {
-                    lane.offset_comp.set(original.comp[ch][b]);
-                    lane.control1.set(original.control1[ch][b]);
-                    lane.control2.set(original.control2[ch][b]);
+                    lane.offset_comp().set(original.comp[ch][b]);
+                    lane.control1().set(original.control1[ch][b]);
+                    lane.control2().set(original.control2[ch][b]);
                     for rank in 0..4 {
                         if rank_mask(self.dimms, ch)? & (1 << rank) == 0 {
                             continue;
                         }
-                        lane.rx_train[rank].set(snap.rx[ch][rank][b]);
-                        lane.tx_train[rank].set(snap.tx[ch][rank][b]);
+                        lane.rx_train().at(rank).set(snap.rx[ch][rank][b]);
+                        lane.tx_train().at(rank).set(snap.tx[ch][rank][b]);
                         let restore = self.download(
                             DownloadTarget::Lane {
                                 channel: ch,
@@ -492,12 +502,12 @@ impl Engine<'_> {
                         }
                     }
                 }
-                lane.offset_train.set(snap.offsets[ch][b]);
-                lane.control0.set(snap.controls[ch][b]);
+                lane.offset_train().set(snap.offsets[ch][b]);
+                lane.control0().set(snap.controls[ch][b]);
             }
         }
         if rollback && comp_touched {
-            r.ddr_misc
+            r.ddr_misc()
                 .modify(DdrMisc::DATA_CLOCK_GATE_DISABLE::SET + DdrMisc::FORCE_COMP_UPDATE::SET);
             let restore = force_rcomp(r, delay);
             if result.is_ok() {
@@ -505,18 +515,18 @@ impl Engine<'_> {
             }
         }
         // Never replay START; all exits leave traffic stopped.
-        r.ddr_misc.set(snap.misc);
-        r.init_state.set(snap.init);
+        r.ddr_misc().set(snap.misc);
+        r.init_state().set(snap.init);
         for ch in 0..2 {
             snap.tests[ch].restore(self, ch);
-            let c = &r.channel[ch];
+            let c = r.channel().at(ch);
             for i in 0..3 {
-                c.wdb_read_seed[i].set(snap.seeds[ch][i]);
-                c.wdb_write_seed[i].set(snap.seeds[ch][i + 3]);
-                c.cadb_seed[i].set(snap.seeds[ch][i + 6]);
+                c.wdb_read_seed().at(i).set(snap.seeds[ch][i]);
+                c.wdb_write_seed().at(i).set(snap.seeds[ch][i + 3]);
+                c.cadb_seed().at(i).set(snap.seeds[ch][i + 6]);
             }
-            c.wdb_lmn.set(snap.seeds[ch][9]);
-            c.cadb_lmn.set(snap.seeds[ch][10]);
+            c.wdb_lmn().set(snap.seeds[ch][9]);
+            c.cadb_lmn().set(snap.seeds[ch][10]);
         }
         s.dq_pat = None;
         s.dq_pat_lc = 0;

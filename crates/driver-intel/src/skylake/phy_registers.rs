@@ -4,8 +4,8 @@
 //! channel-broadcast apertures are distinct hardware operations.
 
 use super::reut_registers::TrainingFeedback;
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u32,
     pub DataOffsetComp [
@@ -227,63 +227,59 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    pub DataLaneRegisters {
-        (0x00 => pub rx_train: [MmioReadWrite<u32,RxTrain::Register>;4]),
-        (0x10 => pub rx_per_bit: [MmioReadWrite<u32>;4]),
-        (0x20 => pub tx_train: [MmioReadWrite<u32,TxTrain::Register>;4]),
-        (0x30 => pub tx_per_bit: [MmioReadWrite<u32>;4]),
-        (0x40 => _reserved0),
-        (0x48 => pub tx_crosstalk: MmioReadWrite<u32>),
-        (0x4c => _reserved1),
-        (0x50 => pub rx_offset_vdq: [MmioReadWrite<u32>;4]),
-        (0x60 => pub feedback: MmioReadWrite<u32,TrainingFeedback::Register>),
-        (0x64 => pub dll_pi: MmioReadWrite<u32,DataDllPi::Register>),
-        (0x68 => pub offset_comp: MmioReadWrite<u32,DataOffsetComp::Register>),
-        (0x6c => pub control1: MmioReadWrite<u32,DataControl1::Register>),
-        (0x70 => pub control2: MmioReadWrite<u32,DataControl2::Register>),
-        (0x74 => pub vref_control: MmioReadWrite<u32,VrefControl::Register>),
-        (0x78 => pub vsshi_control: MmioReadWrite<u32,VsshiControl::Register>),
-        (0x7c => pub offset_train: MmioReadWrite<u32,DataOffsetTrain::Register>),
-        (0x80 => pub control0: MmioReadWrite<u32,DataControl0::Register>),
-        (0x84 => pub vref_adjust: MmioReadWrite<u32,VrefAdjust::Register>),
-        (0x88 => _reserved3),
-        (0x8c => pub vtt_gen: MmioReadWrite<u32,VttGen::Register>),
-        (0x90 => _reserved4),
-        (0x100 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    pub data_lane_registers {
+        0x00 => rx_train: [RxTrain::Register; 4] { Read, Write },
+        0x10 => rx_per_bit: [u32; 4] { Read, Write },
+        0x20 => tx_train: [TxTrain::Register; 4] { Read, Write },
+        0x30 => tx_per_bit: [u32; 4] { Read, Write },
+        0x40 => _,
+        0x48 => tx_crosstalk: u32 { Read, Write },
+        0x4c => _,
+        0x50 => rx_offset_vdq: [u32; 4] { Read, Write },
+        0x60 => feedback: TrainingFeedback::Register { Read, Write },
+        0x64 => dll_pi: DataDllPi::Register { Read, Write },
+        0x68 => offset_comp: DataOffsetComp::Register { Read, Write },
+        0x6c => control1: DataControl1::Register { Read, Write },
+        0x70 => control2: DataControl2::Register { Read, Write },
+        0x74 => vref_control: VrefControl::Register { Read, Write },
+        0x78 => vsshi_control: VsshiControl::Register { Read, Write },
+        0x7c => offset_train: DataOffsetTrain::Register { Read, Write },
+        0x80 => control0: DataControl0::Register { Read, Write },
+        0x84 => vref_adjust: VrefAdjust::Register { Read, Write },
+        0x88 => _,
+        0x8c => vtt_gen: VttGen::Register { Read, Write },
+        0x90 => _: 0x70,
     },
-    pub CkeChannelRegisters {
-        (0x00 => _reserved0),
-        (0x08 => pub cmd_pi: MmioReadWrite<u32,RankPi::Register>),
-        (0x0c => _reserved1),
-        (0x18 => pub control_pi: MmioReadWrite<u32,RankPi::Register>),
-        (0x1c => pub control: MmioReadWrite<u32,FubControl::Register>),
-        (0x20 => pub ranks_used: MmioReadWrite<u32>),
-        (0x24 => _reserved2),
-        (0x100 => @END),
+    pub cke_channel_registers {
+        0x00 => _,
+        0x08 => cmd_pi: RankPi::Register { Read, Write },
+        0x0c => _,
+        0x18 => control_pi: RankPi::Register { Read, Write },
+        0x1c => control: FubControl::Register { Read, Write },
+        0x20 => ranks_used: u32 { Read, Write },
+        0x24 => _: 0xdc,
     },
-    pub ClockChannelRegisters {
-        (0x00 => pub ranks_used: MmioReadWrite<u32>),
-        (0x04 => _reserved0),
-        (0x08 => pub comp_offset: MmioReadWrite<u32,ClockCompOffset::Register>),
-        (0x0c => pub rank_pi: MmioReadWrite<u32,RankPi::Register>),
-        (0x10 => pub control: MmioReadWrite<u32,FubControl::Register>),
-        (0x14 => _reserved1),
-        (0x100 => @END),
+    pub clock_channel_registers {
+        0x00 => ranks_used: u32 { Read, Write },
+        0x04 => _,
+        0x08 => comp_offset: ClockCompOffset::Register { Read, Write },
+        0x0c => rank_pi: RankPi::Register { Read, Write },
+        0x10 => control: FubControl::Register { Read, Write },
+        0x14 => _: 0xec,
     },
-    pub CommandChannelRegisters {
-        (0x00 => _reserved0),
-        (0x04 => pub comp_offset: MmioReadWrite<u32,CommandCompOffset::Register>),
-        (0x08 => pub cmd_pi: MmioReadWrite<u32,RankPi::Register>),
-        (0x0c => pub control: MmioReadWrite<u32,FubControl::Register>),
-        (0x10 => _reserved1),
-        (0x100 => @END),
+    pub command_channel_registers {
+        0x00 => _,
+        0x04 => comp_offset: CommandCompOffset::Register { Read, Write },
+        0x08 => cmd_pi: RankPi::Register { Read, Write },
+        0x0c => control: FubControl::Register { Read, Write },
+        0x10 => _: 0xf0,
     },
-    pub CkeControlChannelRegisters {
-        (0x00 => _reserved0),
-        (0x14 => pub comp_offset: MmioReadWrite<u32>),
-        (0x18 => pub rank_pi: MmioReadWrite<u32,RankPi::Register>),
-        (0x1c => _reserved1),
-        (0x100 => @END),
-    }
+    pub cke_control_channel_registers {
+        0x00 => _,
+        0x14 => comp_offset: u32 { Read, Write },
+        0x18 => rank_pi: RankPi::Register { Read, Write },
+        0x1c => _: 0xe4,
+    },
 }

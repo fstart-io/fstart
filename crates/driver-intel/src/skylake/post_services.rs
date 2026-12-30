@@ -8,12 +8,13 @@ use super::{
     command_training::CommandContext,
     io_test::{DqPattern, StopOnError},
     memory_check::stopped,
+    phy_registers::data_lane_registers::Interface as _,
     power_model::{
         LimitKind, MarginKind, TrainingMode, initialize_margin_limits, margin_limit,
         working_margin_limit,
     },
     read_centering::ReadSnapshot,
-    registers::MadIntra,
+    registers::{MadIntra, channel_registers::Interface as _, mch_registers::Interface as _},
     reut::{Engine, RankLane},
     timings::Clock,
     training::{channels, cold_ranks},
@@ -21,7 +22,8 @@ use super::{
     write_centering::{GlobalMr6Encoding, WriteSnapshot},
 };
 use embedded_hal::delay::DelayNs;
-use tock_registers::interfaces::{Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 /// Independent outer images survive nested BER/MR/PDA/reset helpers. Reuses
 /// canonical RX/TX rollback; not the much larger optimization workspace.
@@ -101,12 +103,7 @@ impl Engine<'_> {
         let ranks = cold_ranks(self, ctx.mode)?;
         self.validate_write_centering_encoding(s, ctx, channels(ranks), global_encoding)?;
         stopped(self)?;
-        if self
-            .registers
-            .mad_intra
-            .iter()
-            .any(|word| word.read(MadIntra::ECC) != 0)
-        {
+        if (0..2).any(|ch| self.registers.mad_intra().at(ch).read(MadIntra::ECC) != 0) {
             return Err(Error::EccRequired);
         }
         for ch in 0..2 {
@@ -453,14 +450,23 @@ impl Engine<'_> {
                     continue;
                 }
                 let mr = s.saved_mr.rank[ch][rank];
-                self.registers.data_lane[rank][ch]
-                    .feedback
+                self.registers
+                    .data_lane()
+                    .at(rank)
+                    .at(ch)
+                    .feedback()
                     .set(u32::from(mr[0]) | u32::from(mr[1]) << 16);
                 for half in 0..2 {
                     let value = (0..4).fold(0, |v, b| {
                         v | u32::from(s.ddr4_pda_mr6[ch][rank][half * 4 + b] & 127) << (8 * b)
                     });
-                    self.registers.channel[ch].mr6_vref[rank][half].set(value);
+                    self.registers
+                        .channel()
+                        .at(ch)
+                        .mr6_vref()
+                        .at(rank)
+                        .at(half)
+                        .set(value);
                 }
             }
             for d in 0..2 {
@@ -468,7 +474,7 @@ impl Engine<'_> {
                     continue;
                 }
                 for (index, mr) in [(4 + d, 2), (6 + d, 5)] {
-                    self.registers.data_lane[index][ch].feedback.set(
+                    self.registers.data_lane().at(index).at(ch).feedback().set(
                         u32::from(s.saved_mr.rank[ch][2 * d][mr])
                             | u32::from(s.saved_mr.rank[ch][2 * d + 1][mr]) << 16,
                     );
@@ -477,7 +483,7 @@ impl Engine<'_> {
             if ranks[ch] != 0 {
                 let mr = s.saved_mr.rank[ch][ranks[ch].trailing_zeros() as usize];
                 for i in 0..4 {
-                    self.registers.channel[ch].mr_content[i].set(
+                    self.registers.channel().at(ch).mr_content().at(i).set(
                         u32::from(mr[i * 2])
                             | if i == 3 {
                                 0
