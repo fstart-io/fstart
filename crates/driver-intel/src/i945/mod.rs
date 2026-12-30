@@ -493,7 +493,7 @@ impl IntelI945 {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    fn enable_ecam(&self) {
+    pub fn enable_ecam(&self) {
         let value = (self.config.ecam_base as u32) | self.pciexbar_length_bits() | 1;
         // SAFETY: one-time legacy PCI config write to enable ECAM before the
         // ECAM MMIO accessor can be used.
@@ -511,7 +511,7 @@ impl IntelI945 {
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    fn enable_ecam(&self) {
+    pub fn enable_ecam(&self) {
         ecam::init(self.config.ecam_base as usize);
         fstart_log::info!("i945: ECAM enable (stub, non-x86)");
     }
@@ -943,7 +943,7 @@ impl IntelI945 {
         r.misc_2010.set(r.misc_2010.get() | (1 << 10));
     }
 
-    fn late_initialization(&self) {
+    pub fn late_initialization(&self) {
         // coreboot applies the GM errata right after raminit, ahead of the
         // egress/DMI/PEG link setup.
         if self.config.variant == I945Variant::Mobile {
@@ -1279,10 +1279,9 @@ impl crate::IntelNorthbridgeDriver for IntelI945 {
 }
 
 impl IntelI945 {
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.early_initialization();
         fstart_log::info!("intel-i945: early init complete");
-        Ok(())
     }
 
     pub fn detect_warm_reset(&self) -> bool {
@@ -1297,17 +1296,7 @@ impl IntelI945 {
         self.memory_info
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.late_initialization();
-        Ok(())
-    }
-
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        Ok(())
-    }
-
-    pub fn post_verify_init(
+    pub fn init_display(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -1331,7 +1320,7 @@ impl IntelI945 {
         self.display.framebuffer_info()
     }
 
-    pub fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(e820);
     }
 }

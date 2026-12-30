@@ -306,7 +306,7 @@ impl BaytrailNorth {
         self.memory_info
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn read_memory_limits(&mut self) {
         let rid = super::lpc::device().read8(0x08);
         fstart_log::info!(
             "baytrail: cpuid {:#x} rid {:#04x} stepping {} bclk {} kHz",
@@ -316,34 +316,36 @@ impl BaytrailNorth {
             fstart_arch::x86::cpu::intel::silvermont::bus_freq_khz()
         );
         (self.tolm, self.high_end) = (self.tolm(), self.bmbound_hi());
+    }
+
+    pub fn set_refresh_rate(&self) {
         if self.config.ddr_2x_refresh {
             self.iosf().modify(iosf::DUNIT_CH0, 0x08, 0x7000, 0x2000);
         }
-        Ok(())
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        // Dirty lines written in SMM may be evicted outside it; without the
-        // untrusted agent in SMRWAC those writes are silently dropped.
+    /// Dirty lines written in SMM may be evicted outside it; without the
+    /// untrusted agent in SMRWAC those writes are silently dropped. Before SMM
+    /// is installed.
+    pub fn allow_smm_evictions(&self) {
         let iosf = self.iosf();
         let wac = iosf.reg(bunit::SMRWAC);
         wac.set(wac.get() | iosf::SAI_IA_UNTRUSTED);
-        gfx::init(&self.config.gfx, &iosf)
     }
 
-    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    /// Graphics power wells, PM and panel, once the BARs are assigned.
+    pub fn init_graphics(&self) -> Result<(), ServiceError> {
+        gfx::init(&self.config.gfx, &self.iosf())
+    }
+
+    pub fn restore_opregion(&mut self, opregion: Option<u32>) {
         if let Some(address) = opregion {
             gfx::restore_opregion(address);
         }
-        Ok(())
     }
 
-    pub fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn publish_opregion(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         gfx::publish_opregion(&self.config.gfx, opregion);
-        Ok(())
     }
 }
 

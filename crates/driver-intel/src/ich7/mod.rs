@@ -681,7 +681,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
 }
 
 impl IntelIch7 {
-    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_console_init(&mut self) {
         let lpc = self.lpc_regs();
 
         // Coreboot's bootblock_early_southbridge_init() order:
@@ -727,11 +727,9 @@ impl IntelIch7 {
         // bootblock): board hooks sample them before the console, e.g. dock
         // presence gating the dock-side SuperIO UART.
         self.setup_gpios();
-
-        Ok(())
     }
 
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         let smbus = I801SmBus::enable_on_i801(ich7::SMBUS, self.config.smbus_base);
         self.smbus = Some(smbus);
 
@@ -781,11 +779,6 @@ impl IntelIch7 {
         self.enable_hpet(&rcba);
 
         fstart_log::info!("intel-ich7: early init complete (fd_mask={:#x})", fd.bits());
-        Ok(())
-    }
-
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        IntelIch7::ramstage_init(self)
     }
 
     pub fn training_identity(&self) -> Option<[u8; 5]> {
@@ -802,7 +795,7 @@ impl IntelIch7 {
         self.resume = resume;
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn route_interrupts(&mut self) {
         let lpc = self.lpc_regs();
         let pirq_low = u32::from_le_bytes([
             self.config.pirq_routing[0],
@@ -821,12 +814,6 @@ impl IntelIch7 {
         let rcba = Rcba::new((self.config.rcba & 0xFFFF_C000) as usize);
         self.setup_interrupt_routing(&rcba);
         fstart_log::info!("intel-ich7: PIRQ routing configured after DRAM init");
-        Ok(())
-    }
-
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
-        IntelIch7::finalize(self);
-        Ok(())
     }
 }
 
@@ -888,7 +875,7 @@ impl IntelIch7 {
         );
     }
 
-    pub fn ramstage_init(&self) -> Result<(), ServiceError> {
+    pub fn init_devices(&self) {
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
 
         self.pci_bridge_init();
@@ -971,7 +958,6 @@ impl IntelIch7 {
             .modify(FD_REG::PERFORMANCE_COUNTER_DISABLE::SET);
 
         fstart_log::info!("intel-ich7: ramstage init complete");
-        Ok(())
     }
 
     fn sata_init(&self, sata: &SataConfig) {
@@ -1308,7 +1294,7 @@ impl IntelIch7 {
     ///
     /// ICH7 and NM10 have none of the PCH locks: no TCLOCKDN (RCBA 0x50 is part
     /// of the VC1 port arbitration table), FDSW, GEN_PMCON_LOCK or ETR3.
-    pub fn finalize(&self) {
+    pub fn lock(&self) {
         self.lockdown();
 
         // The acceptable L0s/L1 latencies are write-once: write them back.

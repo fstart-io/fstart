@@ -602,7 +602,7 @@ impl IntelSandybridge {
         }
     }
 
-    fn northbridge_init(&self) {
+    pub fn northbridge_init(&self) {
         self.northbridge_dmi_init();
         let mch = self.mch();
         let bridge_type = match self.generation() {
@@ -880,7 +880,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
 impl IntelSandybridge {
     /// Bring up the DMI link before DRAM training, after the PCH prepared its
     /// side (coreboot trains DMI from inside raminit, before the controller).
-    pub fn dram_link_init(&mut self) -> Result<(), ServiceError> {
+    pub fn train_dmi(&mut self) -> Result<(), ServiceError> {
         if self.dram_ready {
             fstart_log::info!("sandybridge: keeping initialized DMI/ME links after CPU reset");
             return Ok(());
@@ -940,7 +940,7 @@ impl IntelSandybridge {
     }
 
     /// Wait for the DMI virtual channels once the PCH set up its own.
-    pub fn finish_dram_link_init(&mut self) -> Result<(), ServiceError> {
+    pub fn finish_dmi(&mut self) -> Result<(), ServiceError> {
         let d = self.dmi();
         for vc in &d.vc {
             let done = fstart_arch::x86::wait_us(100_000, || {
@@ -983,22 +983,20 @@ impl IntelSandybridge {
     }
 
     /// Ramstage: recover the DRAM decode without re-running early init.
-    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) {
         self.enable_ecam();
         self.dram_ready = self.raminit_done() && self.memory_map().is_ok();
-        Ok(())
     }
 
     pub fn set_boot_path(&mut self, boot_path: BootPath) {
         self.boot_path = boot_path;
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn mark_memory_trained(&mut self) {
         // coreboot `northbridge_romstage_finalize`.
         self.mch()
             .sskpd_hi
             .modify(SSKPD_HI::RAMINIT_MARKER.val(RAMINIT_DONE));
-        Ok(())
     }
 
     pub fn training_identity(&self) -> Option<[u8; 32]> {
@@ -1029,27 +1027,18 @@ impl IntelSandybridge {
         self.memory
     }
 
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.memory_map()?;
         self.dram_ready = true;
         self.igd_func0_init();
         Ok(())
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.northbridge_init();
-        Ok(())
-    }
-
-    pub fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         self.igd_publish_and_modeset(opregion);
-        Ok(())
     }
 
-    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.memory_map()?;
         self.dram_ready = true;
         // coreboot runs gma_func0_init on resume, without the modeset.
@@ -1058,7 +1047,7 @@ impl IntelSandybridge {
         Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let hb = self.host();
         hb.ggc.modify(GGC::LOCK::SET);
         // 16-bit lock write to PAVPC.
@@ -1093,10 +1082,9 @@ impl IntelSandybridge {
             reg.set(reg.get());
         }
         model_206ax::finalize();
-        Ok(())
     }
 
-    pub fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(state);
     }
 

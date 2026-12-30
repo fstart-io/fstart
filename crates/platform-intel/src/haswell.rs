@@ -221,7 +221,7 @@ mod stage {
             if resume {
                 self.system_agent.prepare_resume_reset();
             }
-            self.pch.system_reset(true)
+            self.pch.system_reset()
         }
     }
 
@@ -235,7 +235,8 @@ mod stage {
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
             self.system_agent.early_init()?;
-            self.pch.early_init()
+            self.pch.early_init();
+            Ok(())
         }
 
         fn boot_path(&mut self) -> BootPath {
@@ -253,7 +254,7 @@ mod stage {
             self.system_agent
                 .set_bootstrap_windows(windows.postcar, windows.ramstage);
             self.system_agent.prepare_training()?;
-            self.pch.pre_raminit_init()
+            self.pch.early_pch_init()
         }
 
         unsafe fn train_memory(
@@ -289,7 +290,8 @@ mod stage {
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
             self.system_agent.ramstage_early_init()?;
-            self.pch.early_init()
+            self.pch.early_init();
+            Ok(())
         }
 
         /// On a resume the board must have the root ports it had when the OS
@@ -304,8 +306,8 @@ mod stage {
             if self.resume && !self.pch.matches_acpi_population(cold) {
                 return Err(ServiceError::HardwareError);
             }
-            self.system_agent.chip_init()?;
-            self.pch.chip_init()
+            self.system_agent.hide_unused();
+            self.pch.enable_devices()
         }
 
         fn set_s3(&mut self, enabled: bool) {
@@ -349,8 +351,8 @@ mod stage {
                 self.set_s3(false);
             }
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            self.system_agent.post_dram_init()?;
-            self.pch.post_dram_init()
+            self.system_agent.prepare_cpus()?;
+            self.pch.init_devices()
         }
 
         /// The system agent releases the package power limits once every core
@@ -369,15 +371,15 @@ mod stage {
                 relocation: Relocation::BeforeSetup,
             }
             .run::<HaswellLynxPoint<LP>, _>(&self.system_agent, &self.pch, &cpu)?;
-            self.system_agent.post_mp_init()?;
-            self.pch.post_mp_init()
+            self.system_agent.complete_reset()?;
+            self.pch.init_power_management()
         }
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.system_agent.resume_init(opregion)
+                self.system_agent.resume_graphics(opregion)
             } else {
-                self.system_agent.stage_local_init()
+                self.system_agent.init_graphics()
             }
         }
 
@@ -385,16 +387,17 @@ mod stage {
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.system_agent.post_verify_init(memory)?;
+            self.system_agent.init_display(memory)?;
             Ok(self.system_agent.framebuffer_info())
         }
 
         fn lock_memory(&mut self) -> Result<(), ServiceError> {
-            self.system_agent.finalize_init()
+            self.system_agent.lock();
+            Ok(())
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.pch.finalize_init()
+            self.pch.lock()
         }
     }
 

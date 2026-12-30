@@ -219,17 +219,16 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
 }
 
 impl BaytrailSouth {
-    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_console_init(&mut self) {
         lpc::program_bases(&GlobalEcam);
         lpc::tco_disable();
         if self.config.com1 {
             lpc::enable_com1(&GlobalEcam);
         }
         lpc::spi_init();
-        Ok(())
     }
 
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         if self.smbus.is_none() {
             let (dev, func) = Function::Smbus.devfn();
             self.smbus = Some(I801SmBus::enable_on_i801(
@@ -239,7 +238,6 @@ impl BaytrailSouth {
             gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_CLK, 1);
             gpio::Bank::Score.select_function(gpio::score_pad::PCU_SMB_DATA, 1);
         }
-        Ok(())
     }
 
     pub fn training_identity(&self) -> Option<[u8; 5]> {
@@ -286,7 +284,7 @@ impl BaytrailSouth {
         self.resume = resume;
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn enable_devices(&mut self) {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         devices::modphy::init(&iosf);
@@ -307,10 +305,9 @@ impl BaytrailSouth {
         }
         self.pcie = devices::pcie::enable(&pcie);
         devices::pcie::wait_for_links(&self.pcie);
-        Ok(())
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) -> Result<(), ServiceError> {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         self.sc_init();
@@ -333,7 +330,7 @@ impl BaytrailSouth {
         Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         // SAFETY: the driver hooks run in the BSP's single-threaded flow.
         let iosf = unsafe { iosf::ecam() };
         fstart_log::debug!("baytrail: perf/power settings");
@@ -345,14 +342,13 @@ impl BaytrailSouth {
         regs.gen_pmcon2
             .modify(pmc::GEN_PMCON2::SLPSX_STR_POL_LOCK::SET + pmc::GEN_PMCON2::SMI_LOCK::SET);
         regs.etr.modify(pmc::ETR::CF9LOCK::SET);
-        Ok(())
     }
 
-    pub fn system_reset(&self, hard: bool) -> ! {
+    pub fn system_reset(&self) -> ! {
         pmc::regs()
             .etr
             .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
-        fstart_arch::x86::boot::system_reset(hard)
+        fstart_arch::x86::boot::system_reset(true)
     }
 }
 

@@ -462,13 +462,14 @@ mod stage {
         fn open(config: &'static IronlakeIbexPeakPlatform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.north.pre_console_init()?;
-            this.pch.pre_console_init()?;
+            this.pch.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.north.early_init()?;
-            self.pch.early_init()
+            self.north.early_init();
+            self.pch.early_init();
+            Ok(())
         }
 
         /// Nothing tells whether DRAM kept its content over a warm reset.
@@ -480,7 +481,8 @@ mod stage {
         }
 
         fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
-            self.pch.pre_raminit_init()
+            self.pch.early_pch_init();
+            Ok(())
         }
 
         unsafe fn train_memory(
@@ -514,13 +516,14 @@ mod stage {
             this.resume = resume;
             this.pch.set_resume(resume);
             this.north.pre_console_init()?;
-            this.pch.pre_console_init()?;
+            this.pch.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.north.ramstage_early_init()?;
-            self.pch.early_init()
+            self.north.ramstage_early_init();
+            self.pch.early_init();
+            Ok(())
         }
 
         unsafe fn detect_memory(
@@ -529,9 +532,10 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(IronlakeIbexPeak::NAME, &self.north, e820)?;
-            self.north.memory_detected(e820);
-            self.north.chip_init()?;
-            self.pch.chip_init()
+            self.north.bound_pci_memory(e820);
+            self.north.hide_unused();
+            self.pch.enable_devices();
+            Ok(())
         }
 
         fn set_s3(&mut self, enabled: bool) {
@@ -548,8 +552,9 @@ mod stage {
                 fstart_driver_intel::southbridge::set_subsystem,
             );
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            self.north.post_dram_init()?;
-            self.pch.post_dram_init()
+            self.north.tune_dmi();
+            self.pch.init_devices();
+            Ok(())
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -570,9 +575,9 @@ mod stage {
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.north.resume_init(opregion)
+                self.north.resume_graphics(opregion)
             } else {
-                self.north.stage_local_init()
+                self.north.init_graphics()
             }
         }
 
@@ -580,7 +585,7 @@ mod stage {
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.north.post_verify_init(memory)?;
+            self.north.init_display(memory);
             Ok(self.north.framebuffer_info())
         }
 
@@ -589,7 +594,8 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.pch.finalize_init()
+            self.pch.lock();
+            Ok(())
         }
     }
 

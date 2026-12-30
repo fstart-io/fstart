@@ -63,7 +63,7 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
         let hb = bootblock.hostbridge_regs();
         hb.ggc.set(0);
         hb.deven.set(0);
-        bootblock.early_init().unwrap();
+        bootblock.early_init();
         assert_eq!(bootblock.peg_display, discrete);
         assert!(bootblock.igd_visible());
         assert!(!bootblock.igd_enabled());
@@ -81,7 +81,7 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
         // an OS-owned GPU can have no visible slot presence while asleep.
         peg.write16(0xba, 0);
         let mut ramstage = IntelGm965::new_from_config(config).unwrap();
-        ramstage.ramstage_early_init().unwrap();
+        ramstage.ramstage_early_init();
         assert_eq!(hb.deven.get(), selected);
         assert_eq!(hb.ggc.get(), ggc);
         assert_eq!(ramstage.tseg_base(), tseg);
@@ -92,12 +92,12 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
             assert_eq!(selected, hostbridge::DEVEN_D0F0 | hostbridge::DEVEN_D1F0);
             assert_eq!(tseg, 0x7ff0_0000);
             ramstage
-                .post_verify_init(&mut |_| panic!("PEG must not allocate an IGD OpRegion"))
+                .init_display(&mut |_| panic!("PEG must not allocate an IGD OpRegion"))
                 .unwrap();
             hb.deven
                 .set(selected | hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1);
             assert!(!ramstage.igd_enabled());
-            ramstage.ramstage_early_init().unwrap();
+            ramstage.ramstage_early_init();
             assert_eq!(hb.deven.get(), selected);
         }
     }

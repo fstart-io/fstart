@@ -450,7 +450,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
 }
 
 impl IntelGm45 {
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.enable_ecam();
         self.setup_early_decode();
         let hb = self.hostbridge();
@@ -459,25 +459,23 @@ impl IntelGm45 {
         hb.deven.set(
             (hb.deven.get() & !gfx_mask) | Deven::HOST::SET.value | self.graphics.deven_bits(),
         );
-        Ok(())
     }
 
-    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) {
         self.enable_ecam();
         self.setup_early_decode();
         // Preserve the selection that sized GGC/stolen memory and trained
         // RAM. Both PCI enumeration and the training-cache commit precede
-        // stage_local_init(), so recover it here without rewriting DEVEN.
+        // init_graphics(), so recover it here without rewriting DEVEN.
         self.graphics = Gm45GraphicsPolicy::from_deven(self.hostbridge().deven.get());
         self.dram = if self.raminit_completed() && self.memory_map().is_ok() {
             DramState::Recovered
         } else {
             DramState::Unavailable
         };
-        Ok(())
     }
 
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         // Mainstage is authenticated and reached only after bootblock's RAM
         // probes. Recover decode from hardware, never retrain or test live RAM.
@@ -487,7 +485,7 @@ impl IntelGm45 {
         Ok(())
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn hide_me_functions(&mut self) {
         // Coreboot gm45_init(): hide the ME functions disabled in devicetree
         // (DEVEN bit 6 + n), then D4F0 once no ME function remains. Only the
         // mainstage runs this, after raminit sized the ME memory from 03.0.
@@ -499,22 +497,16 @@ impl IntelGm45 {
             deven.modify(Deven::D4F0::CLEAR);
         }
         hb.deven.set(deven.get());
-        Ok(())
     }
 
-    pub fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         self.igd_publish_and_modeset(opregion);
-        Ok(())
     }
 
-    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) {
         self.enable_ecam();
         self.igd_func0_init();
         self.igd_restore_opregion(opregion);
-        Ok(())
     }
 
     pub fn framebuffer_info(&self) -> Option<fstart_core::services::FramebufferInfo> {
@@ -548,7 +540,7 @@ impl IntelGm45 {
         ))
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn negotiate_dmi(&mut self) -> Result<(), ServiceError> {
         let stepping = self
             .dram
             .trained_stepping()
@@ -556,7 +548,7 @@ impl IntelGm45 {
         self.post_dram_pcie(stepping)
     }
 
-    pub fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_iommu(&mut self) -> Result<(), ServiceError> {
         let stepping = self
             .dram
             .trained_stepping()
@@ -588,7 +580,7 @@ impl IntelGm45 {
         Ok(())
     }
 
-    pub fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(state);
     }
 }

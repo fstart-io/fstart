@@ -241,7 +241,7 @@ impl IntelPineview {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    fn enable_ecam(&self) {
+    pub fn enable_ecam(&self) {
         // PCIEXBAR value: base address | length encoding | enable.
         // Length encoding 0 selects 256 buses, matching PCI_BUS_END and the
         // 256 MiB ECAM resource published to later stages.
@@ -256,7 +256,7 @@ impl IntelPineview {
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    fn enable_ecam(&self) {
+    pub fn enable_ecam(&self) {
         ecam::init(self.config.ecam_base as usize);
         fstart_log::info!("pineview: ECAM enable (stub, non-x86)");
     }
@@ -427,7 +427,7 @@ impl IntelPineview {
         Ok(())
     }
 
-    fn early_phase(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         // Each stage has its own BSS, so the global ECAM accessor must be
         // rebound whenever this phase runs. The hardware PCIEXBAR programming
         // is idempotent and matches coreboot's repeated hostbridge setup.
@@ -446,7 +446,6 @@ impl IntelPineview {
         rcba.write32(0x2010, rcba.read32(0x2010) | (1 << 10));
 
         fstart_log::info!("intel-pineview: early init complete");
-        Ok(())
     }
 }
 
@@ -550,10 +549,6 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
 }
 
 impl IntelPineview {
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
-        self.early_phase()
-    }
-
     pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
         self.boot_path = boot_path;
     }
@@ -589,32 +584,25 @@ impl IntelPineview {
         }
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn configure_vc0(&mut self) {
         let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
         // SAFETY: RCBA is enabled in LPC config for a 16 KiB window.
         let rcba = unsafe { Rcba::new((lpc.read32(ich7::RCBA_REG) & 0xFFFF_C000) as usize) };
         rcba.write32(0x0014, 0x8000_0001);
         rcba.write32(0x001C, 0x0312_8010);
         fstart_log::info!("pineview: VC0 configured after DRAM init");
-        Ok(())
-    }
-
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        Ok(())
     }
 
     /// Point the IGD back at the OpRegion of the cold boot; the OS restores
     /// the display.
-    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn restore_opregion(&mut self, opregion: Option<u32>) {
         self.enable_ecam();
         if let Some(address) = opregion.filter(|_| self.igd_present()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsmisci, address);
         }
-        Ok(())
     }
 
-    pub fn post_verify_init(
+    pub fn init_display(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {

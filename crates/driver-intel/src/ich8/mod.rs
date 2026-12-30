@@ -509,7 +509,7 @@ impl IntelIch8 {
         ));
     }
 
-    fn setup_dmi(&self) {
+    pub fn setup_dmi(&self) {
         let rcba = self.rcba();
         rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
         rcba.regs().cir1.set(0x0010_9000);
@@ -549,7 +549,7 @@ impl IntelIch8 {
         rcba.regs().lctl.modify(LCTL_REG::ASPM_CONTROL.val(3));
     }
 
-    fn poll_vc1(&self) -> Result<(), ServiceError> {
+    pub fn poll_vc1(&self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         let mut timeout = 0x7ffff;
         while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
@@ -1219,7 +1219,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch8 {
 }
 
 impl IntelIch8 {
-    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_console_init(&mut self) {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
@@ -1228,12 +1228,11 @@ impl IntelIch8 {
         lpc.decode
             .program(&self.config.lpc_decode, ich::LpcEnable::Ich8);
         self.setup_gpios();
-        Ok(())
     }
 
     /// Raminit-era southbridge init: SMBus, PIRQ routes, function disable,
     /// early chipset settings and HPET. DMI follows DRAM initialization.
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.enable_smbus();
         self.write_pirq_routes();
         self.clear_disabled_device_commands();
@@ -1252,7 +1251,6 @@ impl IntelIch8 {
             self.sata_enable(sata);
         }
         fstart_log::info!("intel-ich8: early init complete (fd_mask={:#x})", fd.bits());
-        Ok(())
     }
 
     pub fn set_resume(&mut self, resume: bool) {
@@ -1265,16 +1263,7 @@ impl IntelIch8 {
         Some(crate::southbridge::lpc::training_identity(header))
     }
 
-    pub fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.setup_dmi();
-        Ok(())
-    }
-
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.poll_vc1()
-    }
-
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) {
         self.early_chipset_settings();
         self.pcie_init();
         ich::init_pci_bridge();
@@ -1295,14 +1284,12 @@ impl IntelIch8 {
         self.configure_default_intmap();
         self.configure_io_traps();
         fstart_log::info!("intel-ich8: ramstage init complete");
-        Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
         rcba.regs().map.set(rcba.regs().map.get());
-        Ok(())
     }
 }
 

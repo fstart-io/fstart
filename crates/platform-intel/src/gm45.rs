@@ -511,12 +511,12 @@ mod stage {
         fn open(config: &'static Gm45Ich9Platform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.gmch.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.gmch.early_init()?;
+            self.gmch.early_init();
             self.ich.early_init()
         }
 
@@ -543,10 +543,10 @@ mod stage {
 
         /// The two ends of DMI wait for each other.
         fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.ich.prepare_early_post_dram_init()?;
-            self.gmch.early_post_dram_init()?;
-            self.ich.early_post_dram_init()?;
-            self.gmch.finish_early_post_dram_init()
+            self.ich.setup_dmi();
+            self.gmch.negotiate_dmi()?;
+            self.ich.poll_vc1()?;
+            self.gmch.init_iommu()
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -564,12 +564,12 @@ mod stage {
             this.resume = resume;
             this.ich.set_resume(resume);
             this.gmch.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.gmch.ramstage_early_init()?;
+            self.gmch.ramstage_early_init();
             self.ich.early_init()
         }
 
@@ -579,8 +579,9 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(Gm45Ich9::<C>::NAME, &self.gmch, e820)?;
-            self.gmch.memory_detected(e820);
-            self.gmch.chip_init()
+            self.gmch.bound_pci_memory(e820);
+            self.gmch.hide_me_functions();
+            Ok(())
         }
 
         fn set_s3(&mut self, enabled: bool) {
@@ -596,7 +597,8 @@ mod stage {
                 self.config.pci_subsystem_ids,
                 fstart_driver_intel::southbridge::set_subsystem,
             );
-            self.ich.post_dram_init()
+            self.ich.init_devices();
+            Ok(())
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -620,9 +622,10 @@ mod stage {
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.gmch.resume_init(opregion)
+                self.gmch.resume_graphics(opregion);
+                Ok(())
             } else {
-                self.gmch.stage_local_init()
+                self.gmch.init_graphics()
             }
         }
 
@@ -630,7 +633,7 @@ mod stage {
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.gmch.post_verify_init(memory)?;
+            self.gmch.init_display(memory);
             Ok(self.gmch.framebuffer_info())
         }
 
@@ -639,7 +642,8 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.ich.finalize_init()
+            self.ich.lock();
+            Ok(())
         }
     }
 

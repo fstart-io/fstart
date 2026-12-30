@@ -379,13 +379,14 @@ mod stage {
         fn open(config: &'static Gm965Ich8Platform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.gmch.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.gmch.early_init()?;
-            self.ich.early_init()
+            self.gmch.early_init();
+            self.ich.early_init();
+            Ok(())
         }
 
         /// Nothing tells whether DRAM kept its content over a warm reset.
@@ -410,10 +411,11 @@ mod stage {
 
         /// The two ends of DMI wait for each other.
         fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.ich.prepare_early_post_dram_init()?;
-            self.gmch.early_post_dram_init()?;
-            self.ich.early_post_dram_init()?;
-            self.gmch.finish_early_post_dram_init()
+            self.ich.setup_dmi();
+            self.gmch.negotiate_dmi()?;
+            self.ich.poll_vc1()?;
+            self.gmch.init_pm_and_igd();
+            Ok(())
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -431,13 +433,14 @@ mod stage {
             this.resume = resume;
             this.ich.set_resume(resume);
             this.gmch.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.gmch.ramstage_early_init()?;
-            self.ich.early_init()
+            self.gmch.ramstage_early_init();
+            self.ich.early_init();
+            Ok(())
         }
 
         unsafe fn detect_memory(
@@ -446,7 +449,7 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(Gm965Ich8::<C>::NAME, &self.gmch, e820)?;
-            self.gmch.memory_detected(e820);
+            self.gmch.bound_pci_memory(e820);
             Ok(())
         }
 
@@ -460,8 +463,9 @@ mod stage {
         }
 
         fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
-            self.gmch.post_dram_init()?;
-            self.ich.post_dram_init()
+            self.gmch.init_dma_remap_and_peg();
+            self.ich.init_devices();
+            Ok(())
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -481,17 +485,18 @@ mod stage {
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.gmch.resume_init(opregion)
+                self.gmch.restore_opregion(opregion);
             } else {
-                self.gmch.stage_local_init()
+                self.gmch.init_graphics();
             }
+            Ok(())
         }
 
         fn init_display(
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.gmch.post_verify_init(memory)?;
+            self.gmch.init_display(memory)?;
             Ok(self.gmch.framebuffer_info())
         }
 
@@ -500,7 +505,8 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.ich.finalize_init()
+            self.ich.lock();
+            Ok(())
         }
     }
 

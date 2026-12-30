@@ -495,20 +495,18 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
 }
 
 impl IntelIronlake {
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.enable_ecam();
         self.early_initialization();
         // The mainstage repeats early init after the bootblock trained.
         self.dram_ready = self.raminit_completed() && self.read_memory_map().is_ok();
-        Ok(())
     }
 
-    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) {
         self.enable_ecam();
         self.setup_bars();
         // Preserve bootblock's DEVEN selection (e.g. Lenovo hybrid graphics).
         self.dram_ready = self.raminit_completed() && self.read_memory_map().is_ok();
-        Ok(())
     }
 
     pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
@@ -532,7 +530,7 @@ impl IntelIronlake {
         ))
     }
 
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.read_memory_map()?;
         self.dram_ready = true;
@@ -541,7 +539,7 @@ impl IntelIronlake {
     }
 
     /// coreboot `ironlake_init()`: hide PEG10 and the IGD per devicetree.
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn hide_unused(&mut self) {
         let hb = self.hostbridge();
         let mut deven = hb.deven.extract();
         if !self.config.peg {
@@ -553,11 +551,10 @@ impl IntelIronlake {
             deven.modify(DEVEN::IGD::CLEAR);
         }
         hb.deven.set(deven.get());
-        Ok(())
     }
 
     /// coreboot `northbridge_init()`: clear DMI errors, DMI link tuning.
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn tune_dmi(&mut self) {
         const DMIUESTS: u32 = 0x1c4;
         const DMICESTS: u32 = 0x1d0;
         const DMILLTC: u32 = 0x238;
@@ -568,18 +565,13 @@ impl IntelIronlake {
         dmi.setbits32(DMILLTC, 1 << 29);
         dmi.setbits32(0x1f8, 1 << 16);
         dmi.setbits32(DMILCTL, (1 << 1) | (1 << 0));
-        Ok(())
     }
 
-    pub fn post_verify_init(
-        &mut self,
-        opregion: crate::igd::OpRegionMemory<'_>,
-    ) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         self.igd_publish_and_modeset(opregion);
-        Ok(())
     }
 
-    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
         self.enable_ecam();
         self.read_memory_map()?;
         self.dram_ready = true;
@@ -591,7 +583,7 @@ impl IntelIronlake {
         self.display.framebuffer_info()
     }
 
-    pub fn memory_detected(&mut self, state: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, state: &fstart_core::services::memory_detect::E820State) {
         let _ = state;
         self.low_dram_end = self.read_memory_map().ok().map(|map| u64::from(map.tolud));
     }

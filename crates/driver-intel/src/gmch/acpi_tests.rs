@@ -142,7 +142,7 @@ fn i945_root_covers_low_ram_bars_and_describes_pcie_config_space() {
     check_low_memory_root(
         "i945",
         IntelI945::new_from_config(&CONFIG).unwrap(),
-        IntelI945::memory_detected,
+        IntelI945::bound_pci_memory,
     );
 }
 
@@ -156,7 +156,7 @@ fn gm965_root_covers_low_ram_bars_and_matches_ecam_topology() {
     check_low_memory_root(
         "gm965",
         IntelGm965::new_from_config(&CONFIG).unwrap(),
-        IntelGm965::memory_detected,
+        IntelGm965::bound_pci_memory,
     );
 }
 

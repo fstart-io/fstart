@@ -304,13 +304,14 @@ mod stage {
         fn open(config: &'static PineviewIch7Platform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.north.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.north.early_init()?;
-            self.ich.early_init()
+            self.north.early_init();
+            self.ich.early_init();
+            Ok(())
         }
 
         fn boot_path(&mut self) -> BootPath {
@@ -335,8 +336,9 @@ mod stage {
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.north.early_post_dram_init()?;
-            self.ich.early_post_dram_init()
+            self.north.configure_vc0();
+            self.ich.route_interrupts();
+            Ok(())
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -354,13 +356,14 @@ mod stage {
             this.resume = resume;
             this.ich.set_resume(resume);
             this.north.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.north.early_init()?;
-            self.ich.early_init()
+            self.north.early_init();
+            self.ich.early_init();
+            Ok(())
         }
 
         unsafe fn detect_memory(
@@ -382,7 +385,8 @@ mod stage {
 
         fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            self.ich.post_dram_init()
+            self.ich.init_devices();
+            Ok(())
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -402,17 +406,18 @@ mod stage {
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.north.resume_init(opregion)
+                self.north.restore_opregion(opregion);
             } else {
-                self.north.stage_local_init()
+                self.north.enable_ecam();
             }
+            Ok(())
         }
 
         fn init_display(
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.north.post_verify_init(memory)?;
+            self.north.init_display(memory)?;
             Ok(self.north.framebuffer_info())
         }
 
@@ -421,7 +426,8 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.ich.finalize_init()
+            self.ich.lock();
+            Ok(())
         }
     }
 

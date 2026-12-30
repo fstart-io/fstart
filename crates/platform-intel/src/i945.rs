@@ -335,13 +335,14 @@ mod stage {
         fn open(config: &'static I945Ich7Platform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.gmch.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.gmch.early_init()?;
-            self.ich.early_init()
+            self.gmch.early_init();
+            self.ich.early_init();
+            Ok(())
         }
 
         fn boot_path(&mut self) -> BootPath {
@@ -366,8 +367,9 @@ mod stage {
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.gmch.early_post_dram_init()?;
-            self.ich.early_post_dram_init()
+            self.gmch.late_initialization();
+            self.ich.route_interrupts();
+            Ok(())
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -385,13 +387,14 @@ mod stage {
             this.resume = resume;
             this.ich.set_resume(resume);
             this.gmch.pre_console_init()?;
-            this.ich.pre_console_init()?;
+            this.ich.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.gmch.early_init()?;
-            self.ich.early_init()
+            self.gmch.early_init();
+            self.ich.early_init();
+            Ok(())
         }
 
         unsafe fn detect_memory(
@@ -400,7 +403,7 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(I945Ich7::<C>::NAME, &self.gmch, e820)?;
-            self.gmch.memory_detected(e820);
+            self.gmch.bound_pci_memory(e820);
             Ok(())
         }
 
@@ -414,7 +417,8 @@ mod stage {
 
         fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            self.ich.post_dram_init()
+            self.ich.init_devices();
+            Ok(())
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -433,14 +437,15 @@ mod stage {
         }
 
         fn init_graphics(&mut self, _opregion: Option<u32>) -> Result<(), ServiceError> {
-            self.gmch.stage_local_init()
+            self.gmch.enable_ecam();
+            Ok(())
         }
 
         fn init_display(
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.gmch.post_verify_init(memory)?;
+            self.gmch.init_display(memory)?;
             Ok(self.gmch.framebuffer_info())
         }
 
@@ -449,7 +454,8 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.ich.finalize_init()
+            self.ich.lock();
+            Ok(())
         }
     }
 

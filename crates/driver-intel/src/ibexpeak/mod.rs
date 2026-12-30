@@ -468,30 +468,27 @@ impl crate::IntelSouthbridgeDriver for IntelIbexPeak {
 }
 
 impl IntelIbexPeak {
-    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_console_init(&mut self) {
         self.bootblock_init();
         self.setup_bars();
         self.default_disable();
         self.early_usb_init();
-        Ok(())
     }
 
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.smbus = Some(I801SmBus::enable_on_i801(
             regs::dev::SMBUS,
             self.config.smbus_base,
         ));
-        Ok(())
     }
 
     /// coreboot `early_pch_init()` remainder and `early_thermal_init()`:
     /// raminit-time setup that the mainstage must not repeat.
-    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_pch_init(&mut self) {
         self.gpio().setup(&self.config.gpio);
         self.setup_cir();
         self.configure_default_intmap();
         self.early_thermal_init();
-        Ok(())
     }
 
     pub fn detect_s3_resume(&self) -> bool {
@@ -512,15 +509,14 @@ impl IntelIbexPeak {
         Some(crate::southbridge::lpc::training_identity(header))
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn enable_devices(&mut self) {
         self.enable_functions();
         if let Some(sata) = self.sata() {
             self.sata_enable(&sata);
         }
-        Ok(())
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) {
         self.me_init();
         if self.config.enabled(PchFunction::Ehci2) {
             self.ehci_init(regs::dev::EHCI2);
@@ -542,13 +538,11 @@ impl IntelIbexPeak {
         }
         self.pirq_init();
         fstart_log::info!("ibexpeak: ramstage init complete");
-        Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         self.spi_finalize();
         self.finalize();
-        Ok(())
     }
 }
 

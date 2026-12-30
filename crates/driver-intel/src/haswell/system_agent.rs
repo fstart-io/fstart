@@ -527,7 +527,7 @@ impl Haswell {
         self.recover_map()
     }
 
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
         self.ramstage_early_init()?;
         if self.config.igd_enabled && gfx().is_present() {
             let igd = gfx();
@@ -552,7 +552,7 @@ impl Haswell {
         Ok(())
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn hide_unused(&mut self) {
         if !self.config.memory.ult {
             super::peg::setup(&self.config.peg);
         }
@@ -562,7 +562,6 @@ impl Haswell {
                 | (u32::from(!self.config.device7) << 14)
                 | (u32::from(!self.config.minihd) << 5)),
         );
-        Ok(())
     }
 
     pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
@@ -620,7 +619,7 @@ impl Haswell {
         self.info
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_cpus(&mut self) -> Result<(), ServiceError> {
         let rcba_base = self.config.pch.resources.rcba_base;
         // Coreboot `pre_mp_init`: VR configuration, ULT C9/C10 voltage, 24 MHz
         // BCLK calibration, and PCH power sharing must run before MP init,
@@ -638,7 +637,7 @@ impl Haswell {
 
     /// What waits for the C-state setup of every core: topology, clock gating,
     /// `BIOS_RESET_CPL` and the power limits after it.
-    pub fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    pub fn complete_reset(&mut self) -> Result<(), ServiceError> {
         // Coreboot `northbridge_init`: runs strictly after `mp_init_cpus` has
         // programmed per-core C-state MSRs/IRTLs and SMM, and strictly before
         // PCH PM_SYNC / dynamic clock gating and IGD GT PM.
@@ -662,7 +661,7 @@ impl Haswell {
         Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let h = host();
         // SAFETY: Haswell memory-configuration lock MSR exists.
         unsafe { fstart_arch::x86::cpu::intel::haswell::lock_memory_config() };
@@ -689,10 +688,9 @@ impl Haswell {
         ] {
             m.setbits32(off, set);
         }
-        Ok(())
     }
 
-    pub fn post_verify_init(&mut self, mem: igd::OpRegionMemory<'_>) -> Result<(), ServiceError> {
+    pub fn init_display(&mut self, mem: igd::OpRegionMemory<'_>) -> Result<(), ServiceError> {
         if !self.config.igd_enabled || !gfx().is_present() {
             return Ok(());
         }
@@ -750,8 +748,8 @@ impl Haswell {
         Ok(())
     }
 
-    pub fn resume_init(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
-        self.stage_local_init()?;
+    pub fn resume_graphics(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
+        self.init_graphics()?;
         if self.config.minihd && self.igd_bars.is_some() {
             super::igd::minihd();
         }

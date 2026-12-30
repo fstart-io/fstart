@@ -806,7 +806,7 @@ impl IntelGm965 {
         dmi.clrbits32(0x0208, 3 << 20);
     }
 
-    fn gm965_dmi_init(&self) -> Result<(), ServiceError> {
+    pub fn negotiate_dmi(&self) -> Result<(), ServiceError> {
         self.init_egress()?;
         self.init_dmi()?;
         self.setup_rcrb();
@@ -1340,7 +1340,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
 }
 
 impl IntelGm965 {
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.setup_bars_and_pam();
         self.enable_bootblock_devices();
         self.early_mch_dmi_tweaks();
@@ -1352,17 +1352,15 @@ impl IntelGm965 {
             }
         }
         fstart_log::info!("intel-gm965: early init complete");
-        Ok(())
     }
 
-    pub fn ramstage_early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn ramstage_early_init(&mut self) {
         self.setup_bars_and_pam();
         self.early_mch_dmi_tweaks();
         // DEVEN/GGC already describe the selection used by the memory map.
         // In particular, never re-probe PEG or re-enable a no-stolen-memory IGD.
         self.peg_display = self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0;
         self.hide_unused_igd();
-        Ok(())
     }
 
     pub fn set_boot_path(&mut self, boot: crate::BootPath) {
@@ -1408,37 +1406,30 @@ impl IntelGm965 {
         }
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.gm965_dmi_init()
-    }
-
-    pub fn finish_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_pm_and_igd(&mut self) {
         self.gm965_pm_init();
         self.gm965_igd_init();
         // Only now hide the unused IGD: raminit and PM setup use its clocks.
         self.hide_unused_igd();
         self.write_coreboot_scratchpad_marker();
-        Ok(())
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_dma_remap_and_peg(&mut self) {
         // PCI-facing DMA-remap setup stays in ramstage, not DMI/DRAM PM.
         self.init_dma_remap_bars();
         if self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0 {
             peg::init();
         }
-        Ok(())
     }
 
-    pub fn resume_init(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+    pub fn restore_opregion(&mut self, opregion: Option<u32>) {
         self.enable_ecam();
         if let Some(address) = opregion.filter(|_| self.igd_enabled()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsci, address);
         }
-        Ok(())
     }
 
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_graphics(&mut self) {
         self.enable_ecam();
         if self.config.igd.display.is_some() && self.igd_enabled() {
             self.igd_bars = super::igd::assigned_bars(&self.igd(), false);
@@ -1450,10 +1441,9 @@ impl IntelGm965 {
                 None => fstart_log::error!("intel-gm965: IGD windows unassigned, skipping display"),
             }
         }
-        Ok(())
     }
 
-    pub fn post_verify_init(
+    pub fn init_display(
         &mut self,
         opregion: super::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -1476,7 +1466,7 @@ impl IntelGm965 {
         self.display.framebuffer_info()
     }
 
-    pub fn memory_detected(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn bound_pci_memory(&mut self, e820: &fstart_core::services::memory_detect::E820State) {
         self.low_dram_end = crate::host_bridge::low_dram_end(e820);
     }
 }

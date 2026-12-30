@@ -301,11 +301,11 @@ impl IntelSkylake {
         early_sa::require_ecam(sa, self.config.ecam).map_err(|_| ServiceError::HardwareError)
     }
 
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn check_memory_map(&mut self) -> Result<(), ServiceError> {
         self.memory_table().map(drop)
     }
 
-    pub fn memory_detected(&mut self, _e820: &fstart_core::services::memory_detect::E820State) {
+    pub fn observe_memory(&mut self) {
         if self.state == State::New
             && let Ok((map, _)) = self.observe()
         {
@@ -314,7 +314,7 @@ impl IntelSkylake {
         }
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn hide_unused(&mut self) -> Result<(), ServiceError> {
         if self.state != State::Observed || self.sa_phase != SaPhase::Fresh {
             return Err(ServiceError::NotSupported);
         }
@@ -337,7 +337,7 @@ impl IntelSkylake {
         result
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_post_memory(&mut self) -> Result<(), ServiceError> {
         if self.state != State::Observed || self.sa_phase != SaPhase::Devices {
             return Err(ServiceError::NotSupported);
         }
@@ -355,7 +355,7 @@ impl IntelSkylake {
         }
     }
 
-    pub fn post_verify_init(
+    pub fn init_display(
         &mut self,
         memory: crate::igd::OpRegionMemory<'_>,
     ) -> Result<(), ServiceError> {
@@ -409,8 +409,7 @@ impl IntelSkylake {
         let _ = crate::pch::pmc::clear_dram_initialized(&EcamDevice::new(0, 0x1f, 2));
     }
 
-    pub fn resume_init(&mut self, address: Option<u32>) -> Result<(), ServiceError> {
-        self.stage_local_init()?;
+    pub fn restore_opregion(&self, address: Option<u32>) {
         if let Some(opregion) = address
             && self.config.graphics.igd_enabled
         {
@@ -419,10 +418,9 @@ impl IntelSkylake {
                 crate::igd::register_opregion(&device, crate::igd::OpRegionSci::Swsci, opregion);
             }
         }
-        Ok(())
     }
 
-    pub fn stage_local_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) -> Result<(), ServiceError> {
         if self.state != State::Observed || self.sa_phase != SaPhase::PostMemory {
             return Err(ServiceError::NotSupported);
         }

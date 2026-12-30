@@ -491,13 +491,14 @@ mod stage {
         fn open(config: &'static SandybridgeBd82x6xPlatform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.system_agent.pre_console_init()?;
-            this.pch.bootblock_pre_console_init()?;
+            this.pch.bootblock_pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
             self.system_agent.early_init()?;
-            self.pch.early_init()
+            self.pch.early_init();
+            Ok(())
         }
 
         fn boot_path(&mut self) -> BootPath {
@@ -512,11 +513,11 @@ mod stage {
         /// DMI trains before DRAM, and each side of the link waits for the other
         /// (coreboot `early_init_dmi`).
         fn prepare_memory(&mut self, _windows: BootstrapWindows) -> Result<(), ServiceError> {
-            self.pch.pre_raminit_init()?;
-            self.pch.prepare_dram_link_init()?;
-            self.system_agent.dram_link_init()?;
-            self.pch.finish_dram_link_init()?;
-            self.system_agent.finish_dram_link_init()
+            self.pch.setup_pads();
+            self.pch.prepare_dmi();
+            self.system_agent.train_dmi()?;
+            self.pch.finish_dmi()?;
+            self.system_agent.finish_dmi()
         }
 
         unsafe fn train_memory(
@@ -528,8 +529,9 @@ mod stage {
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.pch.prepare_early_post_dram_init()?;
-            self.system_agent.early_post_dram_init()
+            self.pch.init_after_memory();
+            self.system_agent.mark_memory_trained();
+            Ok(())
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -550,13 +552,14 @@ mod stage {
             this.resume = resume;
             this.pch.set_resume(resume);
             this.system_agent.pre_console_init()?;
-            this.pch.pre_console_init()?;
+            this.pch.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.system_agent.ramstage_early_init()?;
-            self.pch.early_init()
+            self.system_agent.ramstage_early_init();
+            self.pch.early_init();
+            Ok(())
         }
 
         unsafe fn detect_memory(
@@ -565,8 +568,9 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(SandybridgeBd82x6x::NAME, &self.system_agent, e820)?;
-            self.system_agent.memory_detected(e820);
-            self.pch.chip_init()
+            self.system_agent.bound_pci_memory(e820);
+            self.pch.enable_devices();
+            Ok(())
         }
 
         fn set_s3(&mut self, enabled: bool) {
@@ -583,8 +587,8 @@ mod stage {
                 fstart_driver_intel::southbridge::set_subsystem,
             );
             fstart_arch::x86::lapic::Lapic::from_msr().setup_virtual_wire(false);
-            self.system_agent.post_dram_init()?;
-            self.pch.post_dram_init()
+            self.system_agent.northbridge_init();
+            self.pch.init_devices()
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -603,9 +607,9 @@ mod stage {
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.system_agent.resume_init(opregion)
+                self.system_agent.resume_graphics(opregion)
             } else {
-                self.system_agent.stage_local_init()
+                self.system_agent.init_graphics()
             }
         }
 
@@ -613,16 +617,18 @@ mod stage {
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.system_agent.post_verify_init(memory)?;
+            self.system_agent.init_display(memory);
             Ok(self.system_agent.framebuffer_info())
         }
 
         fn lock_memory(&mut self) -> Result<(), ServiceError> {
-            self.system_agent.finalize_init()
+            self.system_agent.lock();
+            Ok(())
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.pch.finalize_init()
+            self.pch.lock();
+            Ok(())
         }
     }
 

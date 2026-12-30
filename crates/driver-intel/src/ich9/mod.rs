@@ -536,7 +536,7 @@ impl IntelIch9 {
         )
     }
 
-    fn setup_dmi(&self) {
+    pub fn setup_dmi(&self) {
         let rcba = self.rcba();
         rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
         rcba.regs().cir1.set(0x0010_9000);
@@ -579,7 +579,7 @@ impl IntelIch9 {
             .modify(LCTL_REG::ASPM_CONTROL.val(if mobile { 3 } else { 1 }));
     }
 
-    fn poll_vc1(&self) -> Result<(), ServiceError> {
+    pub fn poll_vc1(&self) -> Result<(), ServiceError> {
         let rcba = self.rcba();
         let mut timeout = 0x7ffff;
         while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
@@ -1350,7 +1350,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
 }
 
 impl IntelIch9 {
-    pub fn pre_console_init(&mut self) -> Result<(), ServiceError> {
+    pub fn pre_console_init(&mut self) {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
         self.reset_watchdog_and_cmos();
@@ -1359,7 +1359,6 @@ impl IntelIch9 {
         lpc.decode
             .program(&self.config.lpc_decode, ich::LpcEnable::Ich9);
         self.setup_gpios();
-        Ok(())
     }
 
     pub fn early_init(&mut self) -> Result<(), ServiceError> {
@@ -1402,18 +1401,7 @@ impl IntelIch9 {
         ))
     }
 
-    pub fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        // Coreboot romstage: after init_pm, before gm45_late_init.
-        self.setup_dmi();
-        Ok(())
-    }
-
-    pub fn early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        // The MCH has now enabled VC1; poll after both peers are configured.
-        self.poll_vc1()
-    }
-
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) {
         self.early_chipset_settings();
         self.pcie_init();
         ich::init_pci_bridge();
@@ -1432,14 +1420,12 @@ impl IntelIch9 {
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         self.pm().tco().write16(pmio::TCO_RLD, 0);
         fstart_log::info!("intel-ich9: ramstage init complete");
-        Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) {
         let rcba = self.rcba();
         rcba.regs().fdsw.modify(FDSW::FUNCTION_DISABLE_LOCK::SET);
         rcba.regs().map.set(rcba.regs().map.get());
-        Ok(())
     }
 }
 

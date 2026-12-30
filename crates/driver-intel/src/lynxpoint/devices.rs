@@ -174,7 +174,7 @@ impl LynxPoint {
         }
     }
 
-    pub(super) fn enable_devices(&mut self) -> Result<(), ServiceError> {
+    pub(super) fn enable_functions(&mut self) -> Result<(), ServiceError> {
         let c = self.config;
         let lp = c.gpio.lp();
         let r = rcba_regs();
@@ -448,7 +448,7 @@ impl LynxPoint {
         }
     }
 
-    pub(super) fn init_devices(&mut self) -> Result<(), ServiceError> {
+    pub(super) fn init_functions(&mut self) -> Result<(), ServiceError> {
         let c = self.config;
         let l = lpc_regs();
         let lp = c.gpio.lp();
@@ -520,7 +520,7 @@ impl LynxPoint {
         }
         // Enable pre-MP power options and SCI only after all board event masks
         // are installed; PM_SYNC, dynamic clock gating, and DRAM_INIT run in
-        // `post_mp_init()` strictly after CPU C-state init and `BIOS_RESET_CPL`.
+        // `init_power_management()` strictly after CPU C-state init and `BIOS_RESET_CPL`.
         self.power_options();
         // PIRQ routes are disabled in legacy mode (0x80); program the same line
         // on every present onboard INTx function before SATA sets 0x0a and

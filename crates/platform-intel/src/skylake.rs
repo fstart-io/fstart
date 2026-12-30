@@ -194,7 +194,7 @@ mod stage {
             if resume {
                 self.system_agent.prepare_resume_reset();
             }
-            self.pch.system_reset(true)
+            sb::IntelSunrisePoint::reset_failed_resume()
         }
     }
 
@@ -236,7 +236,7 @@ mod stage {
         }
 
         fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.system_agent.early_post_dram_init()
+            self.system_agent.check_memory_map()
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -272,9 +272,9 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(SkylakeSunrisePoint::NAME, &self.system_agent, e820)?;
-            self.system_agent.memory_detected(e820);
-            self.system_agent.chip_init()?;
-            self.pch.chip_init()
+            self.system_agent.observe_memory();
+            self.system_agent.hide_unused()?;
+            self.pch.prepare_devices()
         }
 
         fn set_s3(&mut self, enabled: bool) {
@@ -296,7 +296,7 @@ mod stage {
             if self.resume {
                 self.system_agent.set_boot_path(BootPath::S3Resume);
             }
-            self.system_agent.post_dram_init()?;
+            self.system_agent.init_post_memory()?;
             self.system_agent.bind_scanout(pci);
             self.pch.post_pci_init(pci)?;
             let display_audio = self.system_agent.display_audio()?;
@@ -319,19 +319,20 @@ mod stage {
             .run::<SkylakeSunrisePoint, _>(&self.system_agent, &self.pch, &cpu)
         }
 
+        /// The system agent locks its memory map before the display is set up.
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
+            self.system_agent.lock()?;
             if self.resume {
-                self.system_agent.resume_init(opregion)
-            } else {
-                self.system_agent.stage_local_init()
+                self.system_agent.restore_opregion(opregion);
             }
+            Ok(())
         }
 
         fn init_display(
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.system_agent.post_verify_init(memory)?;
+            self.system_agent.init_display(memory)?;
             Ok(self.system_agent.framebuffer_info())
         }
 
@@ -340,7 +341,7 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.pch.finalize_init()
+            self.pch.lock()
         }
     }
 

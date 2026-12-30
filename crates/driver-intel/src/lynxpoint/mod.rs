@@ -359,7 +359,7 @@ impl LynxPoint {
         }
     }
 
-    /// Before `chip_init`, suppress physical ports for optional, unpopulated
+    /// Before `enable_devices`, suppress physical ports for optional, unpopulated
     /// slots. Neither board wiring nor lane ownership can be expanded here.
     pub fn disable_root_ports(&mut self, mask: u8) {
         self.requested_ports &= !mask;
@@ -684,9 +684,8 @@ impl LynxPoint {
         Ok(())
     }
 
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) {
         self.bus = I801SmBus::enable_on_i801(dev::SMBUS, 0x400);
-        Ok(())
     }
 
     pub fn detect_s3_resume(&self) -> bool {
@@ -707,7 +706,7 @@ impl LynxPoint {
         self.ehci_debug = Some((devfn, bar));
     }
 
-    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_pch_init(&mut self) -> Result<(), ServiceError> {
         let r_win = rcba_window();
         let r = rcba_regs();
         let c = self.config;
@@ -807,16 +806,16 @@ impl LynxPoint {
         Ok(())
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn enable_devices(&mut self) -> Result<(), ServiceError> {
         self.pch_gen = PchGen::from_lpc_did(lpc::device().device_id());
         if self.resume && (self.options.me_disable || me::is_disabled_mode()) {
             me::hide();
         }
-        self.enable_devices()
+        self.enable_functions()
     }
 
-    pub fn post_dram_init(&mut self) -> Result<(), ServiceError> {
-        self.init_devices()?;
+    pub fn init_devices(&mut self) -> Result<(), ServiceError> {
+        self.init_functions()?;
         if !self.resume {
             self.me_mbp = me::mbp(self.config.icc_clock_disable, self.pch_gen);
         }
@@ -825,7 +824,7 @@ impl LynxPoint {
 
     /// Power management that waits for the C-state setup of every core and the
     /// system agent's `BIOS_RESET_CPL`: PM_SYNC, clock gating, `DRAM_INIT`.
-    pub fn post_mp_init(&mut self) -> Result<(), ServiceError> {
+    pub fn init_power_management(&mut self) -> Result<(), ServiceError> {
         self.power_management()?;
         lpc_regs()
             .gen_pmcon_2
@@ -834,7 +833,7 @@ impl LynxPoint {
         Ok(())
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) -> Result<(), ServiceError> {
         if !self.resume {
             me::finalize(self.options.me_disable, self.pch_gen, self.me_mbp);
         }
@@ -887,7 +886,7 @@ impl LynxPoint {
     }
 
     /// Whether the requested ports are those of the `cold` ACPI snapshot. Ask
-    /// before [`Self::chip_init`], which can disable or renumber ports.
+    /// before [`Self::enable_devices`], which can disable or renumber ports.
     pub fn matches_acpi_population(&self, cold: &[u8]) -> bool {
         cold.first() == Some(&self.requested_ports)
     }
@@ -934,13 +933,9 @@ impl LynxPoint {
         crate::southbridge::set_subsystem(device, id)
     }
 
-    pub fn system_reset(&self, hard: bool) -> ! {
+    pub fn system_reset(&self) -> ! {
         lpc_regs().etr3.modify(ETR3::CF9GR::CLEAR);
-        if hard {
-            fstart_arch::x86::boot::full_reset()
-        } else {
-            fstart_arch::x86::boot::system_reset(false)
-        }
+        fstart_arch::x86::boot::full_reset()
     }
 }
 

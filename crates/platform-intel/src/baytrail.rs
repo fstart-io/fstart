@@ -309,7 +309,7 @@ mod stage {
         }
 
         fn reset(&self, _resume: bool) -> ! {
-            self.south.system_reset(true)
+            self.south.system_reset()
         }
     }
 
@@ -317,12 +317,13 @@ mod stage {
         fn open(config: &'static BaytrailPlatform) -> Result<Self, ServiceError> {
             let mut this = Self::bind(config)?;
             this.north.pre_console_init()?;
-            this.south.pre_console_init()?;
+            this.south.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.south.early_init()
+            self.south.early_init();
+            Ok(())
         }
 
         fn boot_path(&mut self) -> BootPath {
@@ -365,12 +366,13 @@ mod stage {
             this.resume = resume;
             this.south.set_resume(resume);
             this.north.pre_console_init()?;
-            this.south.pre_console_init()?;
+            this.south.pre_console_init();
             Ok(this)
         }
 
         fn early_init(&mut self) -> Result<(), ServiceError> {
-            self.south.early_init()
+            self.south.early_init();
+            Ok(())
         }
 
         unsafe fn detect_memory(
@@ -379,8 +381,10 @@ mod stage {
             _store: &mut Store,
         ) -> Result<(), ServiceError> {
             detect_dram(Baytrail::NAME, &self.north, e820)?;
-            self.north.chip_init()?;
-            self.south.chip_init()
+            self.north.read_memory_limits();
+            self.north.set_refresh_rate();
+            self.south.enable_devices();
+            Ok(())
         }
 
         fn set_s3(&mut self, enabled: bool) {
@@ -392,8 +396,9 @@ mod stage {
         }
 
         fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
-            self.north.post_dram_init()?;
-            self.south.post_dram_init()
+            self.north.allow_smm_evictions();
+            self.north.init_graphics()?;
+            self.south.init_devices()
         }
 
         fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError> {
@@ -409,7 +414,7 @@ mod stage {
 
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
-                self.north.resume_init(opregion)?;
+                self.north.restore_opregion(opregion);
             }
             Ok(())
         }
@@ -418,7 +423,7 @@ mod stage {
             &mut self,
             memory: OpRegionMemory<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.north.post_verify_init(memory)?;
+            self.north.publish_opregion(memory);
             Ok(None)
         }
 
@@ -427,7 +432,8 @@ mod stage {
         }
 
         fn lock(&mut self) -> Result<(), ServiceError> {
-            self.south.finalize_init()
+            self.south.lock();
+            Ok(())
         }
     }
 

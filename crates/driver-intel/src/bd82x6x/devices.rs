@@ -257,7 +257,7 @@ impl IntelBd82x6x {
         };
     }
 
-    pub(super) fn enable_devices(&mut self) {
+    pub fn enable_devices(&mut self) {
         let r = self.rcba();
         r.dispbdf.set(0x0010);
         r.fd2.modify(FD2::DBDF::SET);

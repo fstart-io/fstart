@@ -61,7 +61,7 @@ pub struct Config {
     pub s5_delay_ms: u16,
     /// Selects Mobile vs Desktop FADT PM profile.
     pub laptop: bool,
-    /// Board GPIO pad table applied at the start of ramstage `chip_init`,
+    /// Board GPIO pad table applied at the start of ramstage `prepare_devices`,
     /// before the PCH's own pin and CLKREQ programming.
     pub pads: &'static [gpio::PadConfig],
 }
@@ -868,7 +868,7 @@ impl IntelSunrisePoint {
     }
 
     /// Before PCI enumeration: board GPIO pads, HSIO, ME, root ports and function visibility.
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_devices(&mut self) -> Result<(), ServiceError> {
         if self.phase != Phase::LateImported {
             return self.reject();
         }
@@ -989,7 +989,7 @@ impl IntelSunrisePoint {
         )
     }
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+    pub fn lock(&mut self) -> Result<(), ServiceError> {
         if self.phase != Phase::Initialized {
             return self.reject();
         }
@@ -1061,12 +1061,5 @@ impl IntelSunrisePoint {
             }),
             Phase::Finalized,
         )
-    }
-
-    pub fn system_reset(&self, hard: bool) -> ! {
-        if hard {
-            Self::reset_failed_resume()
-        }
-        fstart_arch::x86::boot::system_reset(false)
     }
 }
