@@ -1,10 +1,14 @@
 //! Allwinner D1/T113 (sun20i) Clock Control Unit driver.
 
-use crate::ccu_regs::{D1_CPUX_AXI_CFG, D1_PLL_CPUX, D1_PLL_PERIPH0, SunxiD1CcuRegs};
+use crate::ccu_regs::{
+    D1_CPUX_AXI_CFG, D1_PLL_CPUX, D1_PLL_PERIPH0, d1_pll_periph0_freq,
+    sunxi_d1_ccu_regs::{self, Interface as _},
+};
 use crate::pio::{PORT_B, PioGen, Pull, SunxiPio};
 use fstart_arch::udelay;
+use fstart_core::mmio::MmioBus;
 use fstart_core::{mmio, mmio32};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 pub const D1_CCU_BASE: u64 = 0x0200_1000;
 pub const D1_PIO_BASE: u64 = 0x0200_0000;
@@ -32,7 +36,7 @@ impl D1CcuConfig {
 }
 
 pub struct D1Ccu {
-    ccu: &'static SunxiD1CcuRegs,
+    ccu: sunxi_d1_ccu_regs::Real,
     uart_index: u8,
 }
 
@@ -41,7 +45,7 @@ impl D1Ccu {
     pub fn new_from_config(config: &D1CcuConfig) -> Self {
         Self {
             // SAFETY: the CCU register block is at its fixed hardware address.
-            ccu: unsafe { &*(D1_CCU_BASE as usize as *const SunxiD1CcuRegs) },
+            ccu: unsafe { sunxi_d1_ccu_regs::Real::new(MmioBus::from_addr(D1_CCU_BASE as usize)) },
             uart_index: config.uart_index,
         }
     }
@@ -68,7 +72,7 @@ impl D1Ccu {
     fn clock_init_pre_dram(&self) {
         // PLL_CPUX: 24 MHz * (42 + 1) = 1032 MHz.
         self.ccu
-            .pll_cpux
+            .pll_cpux()
             .modify(D1_PLL_CPUX::EN::SET + D1_PLL_CPUX::N.val(42));
 
         // DMA_BGR (CCU + 0x70C): deassert reset (bit 16), enable gate (bit 0).
@@ -82,15 +86,15 @@ impl D1Ccu {
         }
 
         self.ccu
-            .cpux_axi_cfg
+            .cpux_axi_cfg()
             .modify(D1_CPUX_AXI_CFG::CLK_SRC::PllPeriph0_2x + D1_CPUX_AXI_CFG::FACTOR_N.val(1));
 
         for _ in 0..1000 {
             core::hint::spin_loop();
         }
 
-        self.ccu.pll_periph0.modify(D1_PLL_PERIPH0::LOCK_EN::SET);
-        self.ccu.pll_periph0.modify(D1_PLL_PERIPH0::EN::SET);
+        self.ccu.pll_periph0().modify(D1_PLL_PERIPH0::LOCK_EN::SET);
+        self.ccu.pll_periph0().modify(D1_PLL_PERIPH0::EN::SET);
 
         // RISCV_CFG_BGR (CCU + 0xD0C): gate + deassert reset.
         self.ccu_write(0xD0C, 0x0001_0001);
@@ -111,17 +115,17 @@ impl D1Ccu {
         let uart_gate_bit = 1u32 << self.uart_index;
         let uart_rst_bit = 1u32 << (16 + self.uart_index);
 
-        let val = self.ccu.uart_bgr.get();
-        self.ccu.uart_bgr.set(val & !uart_rst_bit);
+        let val = self.ccu.uart_bgr().get();
+        self.ccu.uart_bgr().set(val & !uart_rst_bit);
 
-        let val = self.ccu.uart_bgr.get();
-        self.ccu.uart_bgr.set(val & !uart_gate_bit);
+        let val = self.ccu.uart_bgr().get();
+        self.ccu.uart_bgr().set(val & !uart_gate_bit);
 
-        let val = self.ccu.uart_bgr.get();
-        self.ccu.uart_bgr.set(val | uart_rst_bit);
+        let val = self.ccu.uart_bgr().get();
+        self.ccu.uart_bgr().set(val | uart_rst_bit);
 
-        let val = self.ccu.uart_bgr.get();
-        self.ccu.uart_bgr.set(val | uart_gate_bit);
+        let val = self.ccu.uart_bgr().get();
+        self.ccu.uart_bgr().set(val | uart_gate_bit);
     }
 
     fn gpio_init_uart(&self) {
@@ -143,6 +147,6 @@ impl D1Ccu {
     /// PLL_PERIPH0 frequency in Hz (MMC clock source).
     #[must_use]
     pub fn pll_periph0_freq(&self) -> u32 {
-        self.ccu.pll_periph0_freq()
+        d1_pll_periph0_freq(self.ccu)
     }
 }

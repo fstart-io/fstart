@@ -2,16 +2,17 @@
 
 use core::cell::Cell;
 
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::register_bitfields;
-use tock_registers::register_structs;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 use fstart_core::description::Range;
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::{MemoryInit, ServiceError};
 
 use crate::a20_ccu::{A20_CCU_BASE, A20_DRAMC_BASE};
-use crate::ccu_regs::{MBUS_CLK, PLL5_CFG, SunxiA20CcuRegs};
+use crate::ccu_regs::{
+    MBUS_CLK, PLL5_CFG, a20_pll5p_freq, a20_pll6_freq,
+    sunxi_a20_ccu_regs::{self, Interface as _},
+};
 
 use fstart_arch::udelay;
 
@@ -106,64 +107,60 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Allwinner A20 DRAM controller register block at `0x01C0_1000`.
-    SunxiDramcRegs {
-        (0x00 => pub ccr: MmioReadWrite<u32, CCR::Register>),
-        (0x04 => pub dcr: MmioReadWrite<u32, DCR::Register>),
-        (0x08 => pub iocr: MmioReadWrite<u32>),
-        (0x0C => pub csr: MmioReadWrite<u32, CSR::Register>),
-        (0x10 => pub drr: MmioReadWrite<u32>),
-        (0x14 => pub tpr0: MmioReadWrite<u32>),
-        (0x18 => pub tpr1: MmioReadWrite<u32>),
-        (0x1C => pub tpr2: MmioReadWrite<u32>),
-        (0x20 => pub gdllcr: MmioReadWrite<u32>),
-        (0x24 => _res0: [u8; 0x28]),
-        (0x4C => pub rslr0: MmioReadWrite<u32>),
-        (0x50 => pub rslr1: MmioReadWrite<u32>),
-        (0x54 => _res1: [u8; 0x08]),
-        (0x5C => pub rdgr0: MmioReadWrite<u32>),
-        (0x60 => pub rdgr1: MmioReadWrite<u32>),
-        (0x64 => _res2: [u8; 0x34]),
-        (0x98 => pub odtcr: MmioReadWrite<u32>),
-        (0x9C => pub dtr0: MmioReadWrite<u32>),
-        (0xA0 => pub dtr1: MmioReadWrite<u32>),
-        (0xA4 => pub dtar: MmioReadWrite<u32>),
-        (0xA8 => pub zqcr0: MmioReadWrite<u32, ZQCR0::Register>),
-        (0xAC => pub zqcr1: MmioReadWrite<u32>),
-        (0xB0 => pub zqsr: MmioReadOnly<u32, ZQSR::Register>),
-        (0xB4 => pub idcr: MmioReadWrite<u32>),
-        (0xB8 => _res3: [u8; 0x138]),
-        (0x1F0 => pub mr: MmioReadWrite<u32, MR::Register>),
-        (0x1F4 => pub emr: MmioReadWrite<u32>),
-        (0x1F8 => pub emr2: MmioReadWrite<u32>),
-        (0x1FC => pub emr3: MmioReadWrite<u32>),
-        (0x200 => pub dllctr: MmioReadWrite<u32>),
-        (0x204 => pub dllcr0: MmioReadWrite<u32, DLLCR::Register>),
-        (0x208 => pub dllcr1: MmioReadWrite<u32, DLLCR::Register>),
-        (0x20C => pub dllcr2: MmioReadWrite<u32, DLLCR::Register>),
-        (0x210 => pub dllcr3: MmioReadWrite<u32, DLLCR::Register>),
-        (0x214 => pub dllcr4: MmioReadWrite<u32, DLLCR::Register>),
-        (0x218 => pub dqtr0: MmioReadWrite<u32>),
-        (0x21C => pub dqtr1: MmioReadWrite<u32>),
-        (0x220 => pub dqtr2: MmioReadWrite<u32>),
-        (0x224 => pub dqtr3: MmioReadWrite<u32>),
-        (0x228 => pub dqstr: MmioReadWrite<u32>),
-        (0x22C => pub dqsbtr: MmioReadWrite<u32>),
-        (0x230 => pub mcr: MmioReadWrite<u32, MCR::Register>),
-        (0x234 => _res4: [u8; 0x08]),
-        (0x23C => pub ppwrsctl: MmioReadWrite<u32>),
-        (0x240 => pub apr: MmioReadWrite<u32>),
-        (0x244 => pub pldtr: MmioReadWrite<u32>),
-        (0x248 => _res5: [u8; 0x08]),
-        /// HPCR[0..31] — host port configuration registers.
-        /// Accessed via `write_hpcr()` helper (32 × u32, no bitfields).
-        (0x250 => _hpcr: [u8; 0x80]),
-        (0x2D0 => _res6: [u8; 0x10]),
-        (0x2E0 => pub csel: MmioReadWrite<u32>),
-        (0x2E4 => @END),
+    sunxi_dramc_regs {
+        0x00 => ccr: CCR::Register { Read, Write },
+        0x04 => dcr: DCR::Register { Read, Write },
+        0x08 => iocr: u32 { Read, Write },
+        0x0C => csr: CSR::Register { Read, Write },
+        0x10 => drr: u32 { Read, Write },
+        0x14 => tpr0: u32 { Read, Write },
+        0x18 => tpr1: u32 { Read, Write },
+        0x1C => tpr2: u32 { Read, Write },
+        0x20 => gdllcr: u32 { Read, Write },
+        0x24 => _,
+        0x4C => rslr0: u32 { Read, Write },
+        0x50 => rslr1: u32 { Read, Write },
+        0x54 => _,
+        0x5C => rdgr0: u32 { Read, Write },
+        0x60 => rdgr1: u32 { Read, Write },
+        0x64 => _,
+        0x98 => odtcr: u32 { Read, Write },
+        0x9C => dtr0: u32 { Read, Write },
+        0xA0 => dtr1: u32 { Read, Write },
+        0xA4 => dtar: u32 { Read, Write },
+        0xA8 => zqcr0: ZQCR0::Register { Read, Write },
+        0xAC => zqcr1: u32 { Read, Write },
+        0xB0 => zqsr: ZQSR::Register { Read },
+        0xB4 => idcr: u32 { Read, Write },
+        0xB8 => _,
+        0x1F0 => mr: MR::Register { Read, Write },
+        0x1F4 => emr: u32 { Read, Write },
+        0x1F8 => emr2: u32 { Read, Write },
+        0x1FC => emr3: u32 { Read, Write },
+        0x200 => dllctr: u32 { Read, Write },
+        0x204 => dllcr: [DLLCR::Register; 5] { Read, Write },
+        0x218 => dqtr0: u32 { Read, Write },
+        0x21C => dqtr1: u32 { Read, Write },
+        0x220 => dqtr2: u32 { Read, Write },
+        0x224 => dqtr3: u32 { Read, Write },
+        0x228 => dqstr: u32 { Read, Write },
+        0x22C => dqsbtr: u32 { Read, Write },
+        0x230 => mcr: MCR::Register { Read, Write },
+        0x234 => _,
+        0x23C => ppwrsctl: u32 { Read, Write },
+        0x240 => apr: u32 { Read, Write },
+        0x244 => pldtr: u32 { Read, Write },
+        0x248 => _,
+        // HPCR[0..31] — host port configuration registers.
+        // Accessed via `write_hpcr()` helper (32 × u32, no bitfields).
+        0x250 => _,
+        0x2E0 => csel: u32 { Read, Write },
     }
 }
+use sunxi_dramc_regs::Interface as _;
 
 const DRAM_BASE: usize = 0x4000_0000;
 
@@ -219,8 +216,8 @@ pub struct A20DramcConfig {
 }
 
 pub struct A20Dramc {
-    regs: &'static SunxiDramcRegs,
-    ccu: &'static SunxiA20CcuRegs,
+    regs: sunxi_dramc_regs::Real,
+    ccu: sunxi_a20_ccu_regs::Real,
     config: &'static A20DramcConfig,
     density: Cell<u32>,
     io_width: Cell<u32>,
@@ -237,8 +234,12 @@ impl A20Dramc {
     pub fn new_from_config(config: &'static A20DramcConfig) -> Self {
         Self {
             // SAFETY: A20 DRAMC and CCU have fixed physical MMIO mappings.
-            regs: unsafe { &*(A20_DRAMC_BASE as *const SunxiDramcRegs) },
-            ccu: unsafe { &*(A20_CCU_BASE as *const SunxiA20CcuRegs) },
+            regs: unsafe {
+                sunxi_dramc_regs::Real::new(MmioBus::from_addr(A20_DRAMC_BASE as usize))
+            },
+            ccu: unsafe {
+                sunxi_a20_ccu_regs::Real::new(MmioBus::from_addr(A20_CCU_BASE as usize))
+            },
             config,
             density: Cell::new(0),
             io_width: Cell::new(0),
@@ -297,7 +298,7 @@ impl A20Dramc {
         self.mctl_enable_dll0(self.config.tpr3);
 
         let density_enc = self.density_to_encoding(self.density.get());
-        self.regs.dcr.write(
+        self.regs.dcr().write(
             DCR::TYPE::Ddr3
                 + DCR::IO_WIDTH.val(self.io_width.get() / 8)
                 + DCR::CHIP_DENSITY.val(density_enc)
@@ -317,28 +318,28 @@ impl A20Dramc {
         self.mctl_enable_dllx(self.config.tpr3);
         self.dramc_set_autorefresh_cycle(density_enc);
 
-        self.regs.tpr0.set(self.config.tpr0);
-        self.regs.tpr1.set(self.config.tpr1);
-        self.regs.tpr2.set(self.config.tpr2);
+        self.regs.tpr0().set(self.config.tpr0);
+        self.regs.tpr1().set(self.config.tpr1);
+        self.regs.tpr2().set(self.config.tpr2);
 
-        self.regs.mr.write(
+        self.regs.mr().write(
             MR::BURST_LENGTH.val(0)
                 + MR::POWER_DOWN::SET // sun7i: active power-down
                 + MR::CAS_LAT.val(self.config.cas - 4)
                 + MR::WRITE_RECOVERY.val(self.ddr3_write_recovery()),
         );
 
-        self.regs.emr.set(self.config.emr1);
-        self.regs.emr2.set(self.config.emr2);
-        self.regs.emr3.set(self.config.emr3);
+        self.regs.emr().set(self.config.emr1);
+        self.regs.emr2().set(self.config.emr2);
+        self.regs.emr3().set(self.config.emr3);
 
         self.regs
-            .ccr
+            .ccr()
             .modify(CCR::DQS_DRIFT_COMP::CLEAR + CCR::DQS_GATE::SET);
 
         // sun7i: optional 1T command rate.
         if self.config.tpr4 & 0x1 != 0 {
-            self.regs.ccr.modify(CCR::COMMAND_RATE_1T::SET);
+            self.regs.ccr().modify(CCR::COMMAND_RATE_1T::SET);
         }
 
         self.mctl_ddr3_initialize();
@@ -353,9 +354,9 @@ impl A20Dramc {
         }
 
         if self.config.active_windowing {
-            self.regs.ccr.modify(CCR::DQS_GATE::CLEAR);
+            self.regs.ccr().modify(CCR::DQS_GATE::CLEAR);
         } else {
-            self.regs.ccr.modify(CCR::DQS_GATE::SET);
+            self.regs.ccr().modify(CCR::DQS_GATE::SET);
         }
 
         self.mctl_itm_reset();
@@ -367,7 +368,7 @@ impl A20Dramc {
 impl A20Dramc {
     fn await_ccr_clear(&self, field: tock_registers::fields::Field<u32, CCR::Register>) {
         for _ in 0..POLL_TIMEOUT {
-            if self.regs.ccr.read(field) == 0 {
+            if self.regs.ccr().read(field) == 0 {
                 return;
             }
             core::hint::spin_loop();
@@ -376,29 +377,20 @@ impl A20Dramc {
 
     fn await_zqsr_done(&self) {
         for _ in 0..POLL_TIMEOUT {
-            if self.regs.zqsr.is_set(ZQSR::ZDONE) {
+            if self.regs.zqsr().is_set(ZQSR::ZDONE) {
                 return;
             }
             core::hint::spin_loop();
         }
     }
 
-    fn dllcr(&self, i: usize) -> &MmioReadWrite<u32, DLLCR::Register> {
-        match i {
-            0 => &self.regs.dllcr0,
-            1 => &self.regs.dllcr1,
-            2 => &self.regs.dllcr2,
-            3 => &self.regs.dllcr3,
-            4 => &self.regs.dllcr4,
-            _ => &self.regs.dllcr0,
-        }
-    }
-
     fn write_hpcr(&self, index: usize, value: u32) {
         // SAFETY: HPCR[0..31] at offset 0x250 within the DRAMC register block.
-        let base = self.regs as *const SunxiDramcRegs as usize;
         unsafe {
-            fstart_core::mmio::write32((base + 0x250 + index * 4) as *mut u32, value);
+            fstart_core::mmio::write32(
+                (A20_DRAMC_BASE as usize + 0x250 + index * 4) as *mut u32,
+                value,
+            );
         }
     }
 
@@ -420,7 +412,7 @@ impl A20Dramc {
         };
 
         // Read-modify-write preserves LDO/BIAS/BW defaults.
-        self.ccu.pll5_cfg.modify(
+        self.ccu.pll5_cfg().modify(
             PLL5_CFG::M.val(m_x - 1)
                 + PLL5_CFG::K.val(k_x - 1)
                 + PLL5_CFG::N.val(n_x)
@@ -430,17 +422,17 @@ impl A20Dramc {
         );
         udelay(5500);
 
-        self.ccu.pll5_cfg.modify(PLL5_CFG::DDR_CLK::SET);
+        self.ccu.pll5_cfg().modify(PLL5_CFG::DDR_CLK::SET);
 
         // sun7i: reset GPS module (required for DRAM).
-        let gps = self.ccu.gps_clk_cfg.get();
+        let gps = self.ccu.gps_clk_cfg().get();
         self.ccu
-            .gps_clk_cfg
+            .gps_clk_cfg()
             .set(gps & !(GPS_CTRL_RESET | GPS_CTRL_GATE));
-        let ahb = self.ccu.ahb_gate0.get();
-        self.ccu.ahb_gate0.set(ahb | AHB_GATE_GPS);
+        let ahb = self.ccu.ahb_gate0().get();
+        self.ccu.ahb_gate0().set(ahb | AHB_GATE_GPS);
         udelay(1);
-        self.ccu.ahb_gate0.set(ahb & !AHB_GATE_GPS);
+        self.ccu.ahb_gate0().set(ahb & !AHB_GATE_GPS);
 
         let mbus_clk = if self.config.mbus_clock == 0 {
             300
@@ -459,14 +451,14 @@ impl A20Dramc {
         let pll5p_rate = pll5p_clk.checked_div(pll5p_div).unwrap_or(0);
 
         if pll6x_div <= 16 && pll6x_rate > pll5p_rate {
-            self.ccu.mbus_clk_cfg.write(
+            self.ccu.mbus_clk_cfg().write(
                 MBUS_CLK::GATE::SET
                     + MBUS_CLK::CLK_SRC.val(MBUS_CLK_SRC_PLL6)
                     + MBUS_CLK::N.val(0)
                     + MBUS_CLK::M.val(pll6x_div - 1),
             );
         } else {
-            self.ccu.mbus_clk_cfg.write(
+            self.ccu.mbus_clk_cfg().write(
                 MBUS_CLK::GATE::SET
                     + MBUS_CLK::CLK_SRC.val(MBUS_CLK_SRC_PLL5)
                     + MBUS_CLK::N.val(0)
@@ -475,49 +467,51 @@ impl A20Dramc {
         }
 
         // Cycle DRAMC and DLL AHB gates closed then open.
-        let ahb = self.ccu.ahb_gate0.get();
+        let ahb = self.ccu.ahb_gate0().get();
         self.ccu
-            .ahb_gate0
+            .ahb_gate0()
             .set(ahb & !(AHB_GATE_SDRAM | AHB_GATE_DLL));
         udelay(22);
-        self.ccu.ahb_gate0.set(ahb | AHB_GATE_SDRAM | AHB_GATE_DLL);
+        self.ccu
+            .ahb_gate0()
+            .set(ahb | AHB_GATE_SDRAM | AHB_GATE_DLL);
         udelay(22);
     }
 
     fn get_pll5p_freq(&self) -> u32 {
-        self.ccu.pll5p_freq()
+        a20_pll5p_freq(self.ccu)
     }
 
     fn get_pll6_freq(&self) -> u32 {
-        self.ccu.pll6_freq()
+        a20_pll6_freq(self.ccu)
     }
 
     /// Clear self-refresh state. Sun7i requires magic value 0x1651_0000.
     fn mctl_disable_power_save(&self) {
-        self.regs.ppwrsctl.set(0x1651_0000);
+        self.regs.ppwrsctl().set(0x1651_0000);
     }
 
     fn mctl_set_drive(&self) {
-        let mcr = self.regs.mcr.get();
+        let mcr = self.regs.mcr().get();
         // sun7i: clear MODE_NORM[1:0] and bits [29:28], set MODE_EN[14:13] and bits [11:2].
         let mcr = (mcr & !(0x3 | (0x3 << 28))) | ((0x3 << 13) | 0xffc);
-        self.regs.mcr.set(mcr);
+        self.regs.mcr().set(mcr);
     }
 
     fn dramc_clock_output_en(&self, on: bool) {
         if on {
-            self.regs.mcr.modify(MCR::DCLK_OUT::SET);
+            self.regs.mcr().modify(MCR::DCLK_OUT::SET);
         } else {
-            self.regs.mcr.modify(MCR::DCLK_OUT::CLEAR);
+            self.regs.mcr().modify(MCR::DCLK_OUT::CLEAR);
         }
     }
 
     fn mctl_itm_disable(&self) {
-        self.regs.ccr.modify(CCR::INIT::CLEAR + CCR::ITM_OFF::SET);
+        self.regs.ccr().modify(CCR::INIT::CLEAR + CCR::ITM_OFF::SET);
     }
 
     fn mctl_itm_enable(&self) {
-        self.regs.ccr.modify(CCR::ITM_OFF::CLEAR);
+        self.regs.ccr().modify(CCR::ITM_OFF::CLEAR);
     }
 
     fn mctl_itm_reset(&self) {
@@ -529,7 +523,7 @@ impl A20Dramc {
 
     fn mctl_get_number_of_lanes(&self) -> u32 {
         // DCR BUS_WIDTH: 3 = 32-bit (4 lanes), 1 = 16-bit (2 lanes).
-        if self.regs.dcr.read(DCR::BUS_WIDTH) == 3 {
+        if self.regs.dcr().read(DCR::BUS_WIDTH) == 3 {
             4
         } else {
             2
@@ -538,7 +532,7 @@ impl A20Dramc {
 
     /// Phase bits in DLLCR[0] are at [11:6] (6 bits from tpr3[21:16]).
     fn mctl_enable_dll0(&self, phase: u32) {
-        let dll = self.dllcr(0);
+        let dll = self.regs.dllcr().at(0);
         let val = dll.get();
         dll.set((val & !(0x3f << 6)) | (((phase >> 16) & 0x3f) << 6));
 
@@ -562,26 +556,29 @@ impl A20Dramc {
         let mut ph = phase;
 
         for i in 1..=n_lanes {
-            let dll = self.dllcr(i as usize);
-            let val = dll.get();
+            let val = self.regs.dllcr().at(i as usize).get();
             let val = (val & !(0xf << 14)) | ((ph & 0xf) << 14);
             let val = (val & !(1 << 30)) | (1 << 31);
-            dll.set(val);
+            self.regs.dllcr().at(i as usize).set(val);
             ph >>= 4;
         }
         udelay(2);
 
         for i in 1..=n_lanes {
-            let dll = self.dllcr(i as usize);
-            let val = dll.get();
-            dll.set(val & !((1 << 30) | (1 << 31)));
+            let val = self.regs.dllcr().at(i as usize).get();
+            self.regs
+                .dllcr()
+                .at(i as usize)
+                .set(val & !((1 << 30) | (1 << 31)));
         }
         udelay(22);
 
         for i in 1..=n_lanes {
-            let dll = self.dllcr(i as usize);
-            let val = dll.get();
-            dll.set((val & !(1 << 31)) | (1 << 30));
+            let val = self.regs.dllcr().at(i as usize).get();
+            self.regs
+                .dllcr()
+                .at(i as usize)
+                .set((val & !(1 << 31)) | (1 << 30));
         }
         udelay(22);
     }
@@ -595,43 +592,43 @@ impl A20Dramc {
         }
 
         // sun7i magic: required to avoid deadlock when enabling ODT in IOCR.
-        self.regs.zqcr1.set((1 << 24) | (1 << 1));
+        self.regs.zqcr1().set((1 << 24) | (1 << 1));
 
-        self.regs.zqcr0.modify(ZQCR0::ZCAL::CLEAR);
+        self.regs.zqcr0().modify(ZQCR0::ZCAL::CLEAR);
 
         if zdata != 0 {
             self.regs
-                .zqcr0
+                .zqcr0()
                 .write(ZQCR0::ZDEN::SET + ZQCR0::IMP_DIV.val(0));
-            let val = self.regs.zqcr0.get() | zdata;
-            self.regs.zqcr0.set(val);
+            let val = self.regs.zqcr0().get() | zdata;
+            self.regs.zqcr0().set(val);
         } else {
             self.regs
-                .zqcr0
+                .zqcr0()
                 .write(ZQCR0::ZCAL::SET + ZQCR0::IMP_DIV.val(zprog));
             self.await_zqsr_done();
         }
 
-        self.regs.zqcr0.modify(ZQCR0::ZCAL::CLEAR);
-        self.regs.iocr.set(IOCR_ODT_EN);
+        self.regs.zqcr0().modify(ZQCR0::ZCAL::CLEAR);
+        self.regs.iocr().set(IOCR_ODT_EN);
     }
 
     /// Set CKE delay to maximum (0x1ffff) per Allwinner boot0.
     fn mctl_set_cke_delay(&self) {
-        let val = self.regs.idcr.get();
-        self.regs.idcr.set(val | 0x1_ffff);
+        let val = self.regs.idcr().get();
+        self.regs.idcr().set(val | 0x1_ffff);
     }
 
     fn mctl_ddr3_reset(&self) {
-        self.regs.mcr.modify(MCR::RESET::CLEAR);
+        self.regs.mcr().modify(MCR::RESET::CLEAR);
         udelay(200);
-        self.regs.mcr.modify(MCR::RESET::SET);
+        self.regs.mcr().modify(MCR::RESET::SET);
         // DDR3 spec: wait 500 us after RESET de-assert before CKE goes high.
         udelay(500);
     }
 
     fn mctl_ddr3_initialize(&self) {
-        self.regs.ccr.modify(CCR::INIT::SET);
+        self.regs.ccr().modify(CCR::INIT::SET);
         self.await_ccr_clear(CCR::INIT);
     }
 
@@ -641,7 +638,7 @@ impl A20Dramc {
         let trfc = (TRFC_DDR3[density_idx] as u32 * clk).div_ceil(1000);
         let trefi = (7987 * clk) >> 10; // <= 7.8 us
         // DRR: tRFC in [7:0], tREFI in [23:8].
-        self.regs.drr.set((trefi << 8) | (trfc & 0xFF));
+        self.regs.drr().set((trefi << 8) | (trfc & 0xFF));
     }
 
     fn ddr3_write_recovery(&self) -> u32 {
@@ -658,33 +655,24 @@ impl A20Dramc {
     }
 
     fn dramc_scan_readpipe(&self) -> bool {
-        self.regs.csr.modify(CSR::DTERR::CLEAR + CSR::DTIERR::CLEAR);
-        self.regs.ccr.modify(CCR::DATA_TRAINING::SET);
+        self.regs
+            .csr()
+            .modify(CSR::DTERR::CLEAR + CSR::DTIERR::CLEAR);
+        self.regs.ccr().modify(CCR::DATA_TRAINING::SET);
         self.await_ccr_clear(CCR::DATA_TRAINING);
 
-        let failed = self.regs.csr.is_set(CSR::DTERR) || self.regs.csr.is_set(CSR::DTIERR);
+        let failed = self.regs.csr().is_set(CSR::DTERR) || self.regs.csr().is_set(CSR::DTIERR);
         !failed
     }
 
     /// Each byte in `delay` encodes one lane: bits [7:2] = system latency, bits [1:0] = phase select.
     fn mctl_set_dqs_gating_delay(&self, rank: u32, delay: u32) {
         let n_lanes = self.mctl_get_number_of_lanes();
-        let (slr_reg, dgr_reg) = if rank == 0 {
-            (&self.regs.rslr0, &self.regs.rdgr0)
+        if rank == 0 {
+            set_dqs_gating_delay_regs(self.regs.rslr0(), self.regs.rdgr0(), n_lanes, delay);
         } else {
-            (&self.regs.rslr1, &self.regs.rdgr1)
-        };
-        let mut slr = slr_reg.get();
-        let mut dgr = dgr_reg.get();
-        for lane in 0..n_lanes {
-            let tmp = delay >> (lane * 8);
-            slr &= !(7 << (lane * 3));
-            slr |= ((tmp >> 2) & 7) << (lane * 3);
-            dgr &= !(3 << (lane * 2));
-            dgr |= (tmp & 3) << (lane * 2);
+            set_dqs_gating_delay_regs(self.regs.rslr1(), self.regs.rdgr1(), n_lanes, delay);
         }
-        slr_reg.set(slr);
-        dgr_reg.set(dgr);
     }
 
     fn mctl_configure_hostport(&self) {
@@ -741,4 +729,23 @@ impl A20Dramc {
 
         DRAM_MAX_SIZE as u64
     }
+}
+
+fn set_dqs_gating_delay_regs(
+    slr_reg: impl Read<DataType = u32> + Write + Copy,
+    dgr_reg: impl Read<DataType = u32> + Write + Copy,
+    n_lanes: u32,
+    delay: u32,
+) {
+    let mut slr = slr_reg.get();
+    let mut dgr = dgr_reg.get();
+    for lane in 0..n_lanes {
+        let tmp = delay >> (lane * 8);
+        slr &= !(7 << (lane * 3));
+        slr |= ((tmp >> 2) & 7) << (lane * 3);
+        dgr &= !(3 << (lane * 2));
+        dgr |= (tmp & 3) << (lane * 2);
+    }
+    slr_reg.set(slr);
+    dgr_reg.set(dgr);
 }

@@ -1,10 +1,9 @@
 //! Allwinner H3/H5 USB host PHY & controller glue (U-Boot `phy-sun4i-usb.c`).
 
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
-use crate::ccu_regs::SunxiH3CcuRegs;
+use crate::ccu_regs::sunxi_h3_ccu_regs::{self, Interface as _};
 use crate::h3_ccu::H3_CCU_BASE;
 
 /// H3/H5 USB host controller MMIO base addresses (ports 1..=3).
@@ -63,46 +62,48 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Per-port USB HCI PMU register block (base `0x01c1_a800 + port * 0x1000`).
-    SunxiUsbPmuRegs {
-        (0x00 => pmu_irq_enable: MmioReadWrite<u32, PMU_IRQ_ENABLE::Register>),
-        (0x04 => _res0: [u8; 0x0c]),
-        (0x10 => hci_phy_ctl: MmioReadWrite<u32, HCI_PHY_CTL::Register>),
-        (0x14 => @END),
+    sunxi_usb_pmu_regs {
+        0x00 => pmu_irq_enable: PMU_IRQ_ENABLE::Register { Read, Write },
+        0x04 => _,
+        0x10 => hci_phy_ctl: HCI_PHY_CTL::Register { Read, Write },
     }
 }
+use sunxi_usb_pmu_regs::Interface as _;
 
 /// Enable H3/H5 USB host ports 1, 2, and 3 (the 3 full-size USB-A ports on
 /// Orange Pi PC2). Port 0 (micro-USB OTG) is left untouched so FEL/OTG isn't
 /// disturbed.
 pub fn init_h3_host_ports() {
     // SAFETY: Fixed H3/H5 CCU MMIO block.
-    let ccu = unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) };
+    let ccu = unsafe { sunxi_h3_ccu_regs::Real::new(MmioBus::from_addr(H3_CCU_BASE as usize)) };
 
     // Ungate & deassert resets for EHCI1..3 (bits 25..27) and OHCI1..3 (bits 29..31).
     const EHCI_OHCI_1_3_MASK: u32 = (0b111 << 25) | (0b111 << 29);
-    ccu.bus_gate0.set(ccu.bus_gate0.get() | EHCI_OHCI_1_3_MASK);
-    ccu.bus_reset0
-        .set(ccu.bus_reset0.get() | EHCI_OHCI_1_3_MASK);
+    ccu.bus_gate0()
+        .set(ccu.bus_gate0().get() | EHCI_OHCI_1_3_MASK);
+    ccu.bus_reset0()
+        .set(ccu.bus_reset0().get() | EHCI_OHCI_1_3_MASK);
 
     // Release USBPHY1..3 resets (bits 1..3), gate USBPHY1..3 (bits 9..11),
     // and gate OHCI1..3 12M/48M clocks (bits 17..19).
     const USB_CLK_1_3_MASK: u32 = (0b111 << 1) | (0b111 << 9) | (0b111 << 17);
-    ccu.usb_clk_cfg
-        .set(ccu.usb_clk_cfg.get() | USB_CLK_1_3_MASK);
+    ccu.usb_clk_cfg()
+        .set(ccu.usb_clk_cfg().get() | USB_CLK_1_3_MASK);
 
     fstart_arch::udelay(100);
 
     for (idx, &pmu_base) in H3_USB_PMU_BASES.iter().enumerate() {
         let phy_id = idx + 1;
         // SAFETY: Fixed H3/H5 per-port USB PMU MMIO block.
-        let pmu = unsafe { &*(pmu_base as *const SunxiUsbPmuRegs) };
-        pmu.hci_phy_ctl.modify(HCI_PHY_CTL::H3_SIDDQ::CLEAR);
+        let pmu = unsafe { sunxi_usb_pmu_regs::Real::new(MmioBus::from_addr(pmu_base as usize)) };
+        pmu.hci_phy_ctl().modify(HCI_PHY_CTL::H3_SIDDQ::CLEAR);
         // Tune TX amplitude (magnitude | rate, 5 bits) and disconnect threshold (3, 2 bits).
         write_h3_phy_reg(phy_id, 0x20, (1 << 4) | (1 << 2), 5);
         write_h3_phy_reg(phy_id, 0x2a, 3, 2);
-        pmu.pmu_irq_enable.modify(
+        pmu.pmu_irq_enable().modify(
             PMU_IRQ_ENABLE::ULPI_BYPASS_EN::SET
                 + PMU_IRQ_ENABLE::AHB_INCRX_ALIGN_EN::SET
                 + PMU_IRQ_ENABLE::AHB_INCR4_BURST_EN::SET

@@ -4,11 +4,10 @@ use core::marker::PhantomData;
 
 use embedded_hal::spi::{ErrorType, SpiBus};
 use fstart_arch::udelay;
-use fstart_core::mmio::{self, MmioReadWrite};
+use fstart_core::mmio::{self, MmioBus};
 use fstart_core::mmio32;
 use fstart_core::services::ServiceError;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 use crate::a20_ccu::{A20_CCU_BASE, A20_PIO_BASE, A20_SPI0_BASE};
 use crate::h3_ccu::{H3_CCU_BASE, H3_PIO_BASE, H3_SPI0_BASE};
@@ -88,29 +87,30 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Sun4i SPI controller register block (only SPL-needed registers).
-    pub Sun4iSpiRegs {
+    pub sun4i_spi_regs {
         /// RX data register (offset 0x00, 32-bit).
-        (0x00 => pub rxdata: MmioReadWrite<u32>),
+        0x00 => rxdata: u32 { Read, Write },
         /// TX data register (offset 0x04, 32-bit).
-        (0x04 => pub txdata: MmioReadWrite<u32>),
+        0x04 => txdata: u32 { Read, Write },
         /// Control register (offset 0x08, 32-bit).
-        (0x08 => pub ctl: MmioReadWrite<u32, SUN4I_CTL::Register>),
-        /// Interrupt/DMA/wait registers (unused).
-        (0x0C => _reserved: [u8; 0x10]),
+        0x08 => ctl: SUN4I_CTL::Register { Read, Write },
+        // Interrupt/DMA/wait registers (unused).
+        0x0C => _,
         /// Clock control (offset 0x1C, 32-bit): bit 12 (DRS) selects CDR2 (bits 7:0);
         /// SPI_CLK = MOD_CLK / (2 * (CDR2 + 1)).
-        (0x1C => pub clk_ctl: MmioReadWrite<u32>),
+        0x1C => clk_ctl: u32 { Read, Write },
         /// Burst count (offset 0x20, 32-bit) — total bytes in the transfer (TX + RX).
-        (0x20 => pub burst_cnt: MmioReadWrite<u32>),
+        0x20 => burst_cnt: u32 { Read, Write },
         /// Transmit count (offset 0x24, 32-bit) — bytes actually transmitted.
-        (0x24 => pub xmit_cnt: MmioReadWrite<u32>),
+        0x24 => xmit_cnt: u32 { Read, Write },
         /// FIFO status register (offset 0x28, 32-bit).
-        (0x28 => pub fifo_sta: MmioReadWrite<u32, SUN4I_FIFO_STA::Register>),
-        (0x2C => @END),
+        0x28 => fifo_sta: SUN4I_FIFO_STA::Register { Read, Write },
     }
 }
+use sun4i_spi_regs::Interface as _;
 
 register_bitfields![u32,
     /// Sun6i Global Control Register (offset 0x04, 32-bit).
@@ -153,38 +153,39 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Sun6i SPI controller register block (only SPL-needed registers).
-    pub Sun6iSpiRegs {
-        (0x000 => _res0: [u8; 0x04]),
+    pub sun6i_spi_regs {
+        0x000 => _,
         /// Global control (offset 0x004, 32-bit): enable, master, soft reset.
-        (0x004 => pub gcr: MmioReadWrite<u32, SUN6I_GCR::Register>),
+        0x004 => gcr: SUN6I_GCR::Register { Read, Write },
         /// Transfer control (offset 0x008, 32-bit): CS, polarity, exchange.
-        (0x008 => pub tcr: MmioReadWrite<u32, SUN6I_TCR::Register>),
-        (0x00C => _res1: [u8; 0x0C]),
+        0x008 => tcr: SUN6I_TCR::Register { Read, Write },
+        0x00C => _,
         /// FIFO control (offset 0x018, 32-bit): FIFO resets.
-        (0x018 => pub fifo_ctl: MmioReadWrite<u32, SUN6I_FIFO_CTL::Register>),
+        0x018 => fifo_ctl: SUN6I_FIFO_CTL::Register { Read, Write },
         /// FIFO status (offset 0x01C, 32-bit): RX count.
-        (0x01C => pub fifo_sta: MmioReadWrite<u32, SUN6I_FIFO_STA::Register>),
-        (0x020 => _res2: [u8; 0x04]),
+        0x01C => fifo_sta: SUN6I_FIFO_STA::Register { Read, Write },
+        0x020 => _,
         /// Clock control (offset 0x024, 32-bit): same CDR format as sun4i.
-        (0x024 => pub clk_ctl: MmioReadWrite<u32>),
-        (0x028 => _res3: [u8; 0x08]),
+        0x024 => clk_ctl: u32 { Read, Write },
+        0x028 => _,
         /// Master burst count (offset 0x030, 32-bit) — total bytes (TX + RX).
-        (0x030 => pub mbc: MmioReadWrite<u32>),
+        0x030 => mbc: u32 { Read, Write },
         /// Master transmit count (offset 0x034, 32-bit) — bytes transmitted.
-        (0x034 => pub mtc: MmioReadWrite<u32>),
+        0x034 => mtc: u32 { Read, Write },
         /// Burst control count (offset 0x038, 32-bit).
-        (0x038 => pub bcc: MmioReadWrite<u32>),
-        (0x03C => _res4: [u8; 0x1C4]),
+        0x038 => bcc: u32 { Read, Write },
+        0x03C => _,
         /// TX data FIFO window (offset 0x200, 32-bit).
-        (0x200 => pub txd: MmioReadWrite<u32>),
-        (0x204 => _res5: [u8; 0xFC]),
+        0x200 => txd: u32 { Read, Write },
+        0x204 => _,
         /// RX data FIFO window (offset 0x300, 32-bit).
-        (0x300 => pub rxd: MmioReadWrite<u32>),
-        (0x304 => @END),
+        0x300 => rxd: u32 { Read, Write },
     }
 }
+use sun6i_spi_regs::Interface as _;
 
 const SPI_FIFO_DEPTH: usize = 64;
 const OSC24M_FREQ: u32 = 24_000_000;
@@ -242,9 +243,9 @@ pub enum A20 {}
 
 impl A20 {
     #[inline(always)]
-    fn regs() -> &'static Sun4iSpiRegs {
+    fn regs() -> sun4i_spi_regs::Real {
         // SAFETY: fixed A20 SPI0 MMIO register block.
-        unsafe { &*(A20_SPI0_BASE as usize as *const Sun4iSpiRegs) }
+        unsafe { sun4i_spi_regs::Real::new(MmioBus::from_addr(A20_SPI0_BASE as usize)) }
     }
 }
 
@@ -257,11 +258,11 @@ impl sealed::Sealed for A20 {
     const HAS_CDR1_PASSTHROUGH: bool = false;
 
     fn set_clk_ctl(clk_ctl: u32) {
-        Self::regs().clk_ctl.set(clk_ctl);
+        Self::regs().clk_ctl().set(clk_ctl);
     }
 
     fn enable_controller(_clk_ctl: u32) -> Result<(), ServiceError> {
-        Self::regs().ctl.write(
+        Self::regs().ctl().write(
             SUN4I_CTL::ENABLE::SET
                 + SUN4I_CTL::MASTER::SET
                 + SUN4I_CTL::TF_RST::SET
@@ -275,34 +276,34 @@ impl sealed::Sealed for A20 {
     }
 
     fn cs_assert() {
-        Self::regs().ctl.modify(SUN4I_CTL::CS_LEVEL::CLEAR);
+        Self::regs().ctl().modify(SUN4I_CTL::CS_LEVEL::CLEAR);
     }
 
     fn cs_deassert() {
-        Self::regs().ctl.modify(SUN4I_CTL::CS_LEVEL::SET);
+        Self::regs().ctl().modify(SUN4I_CTL::CS_LEVEL::SET);
     }
 
     fn reset_fifos() {
         Self::regs()
-            .ctl
+            .ctl()
             .modify(SUN4I_CTL::TF_RST::SET + SUN4I_CTL::RF_RST::SET);
     }
 
     unsafe fn start_burst(tx: &[u8], rx_len: usize) {
         let regs = Self::regs();
-        regs.burst_cnt.set(rx_len as u32);
-        regs.xmit_cnt.set(tx.len() as u32);
+        regs.burst_cnt().set(rx_len as u32);
+        regs.xmit_cnt().set(tx.len() as u32);
         // Byte-width writes: one FIFO byte per write (a 32-bit write would
         // push 4 bytes and corrupt the frame).
         for &byte in tx {
             // SAFETY: fixed A20 SPI0 TX FIFO address.
             unsafe { mmio::write8((A20_SPI0_BASE as usize + 0x04) as *mut u8, byte) };
         }
-        regs.ctl.modify(SUN4I_CTL::XCH::SET);
+        regs.ctl().modify(SUN4I_CTL::XCH::SET);
     }
 
     fn rx_fifo_count() -> u32 {
-        Self::regs().fifo_sta.read(SUN4I_FIFO_STA::RF_CNT)
+        Self::regs().fifo_sta().read(SUN4I_FIFO_STA::RF_CNT)
     }
 
     fn pop_rx_byte() -> u8 {
@@ -318,9 +319,9 @@ pub enum H3 {}
 
 impl H3 {
     #[inline(always)]
-    fn regs() -> &'static Sun6iSpiRegs {
+    fn regs() -> sun6i_spi_regs::Real {
         // SAFETY: fixed H3 SPI0 MMIO register block.
-        unsafe { &*(H3_SPI0_BASE as usize as *const Sun6iSpiRegs) }
+        unsafe { sun6i_spi_regs::Real::new(MmioBus::from_addr(H3_SPI0_BASE as usize)) }
     }
 }
 
@@ -333,16 +334,16 @@ impl sealed::Sealed for H3 {
     const HAS_CDR1_PASSTHROUGH: bool = true;
 
     fn set_clk_ctl(clk_ctl: u32) {
-        Self::regs().clk_ctl.set(clk_ctl);
+        Self::regs().clk_ctl().set(clk_ctl);
     }
 
     fn enable_controller(clk_ctl: u32) -> Result<(), ServiceError> {
         let regs = Self::regs();
-        regs.gcr
+        regs.gcr()
             .write(SUN6I_GCR::ENABLE::SET + SUN6I_GCR::MASTER::SET + SUN6I_GCR::SRST::SET);
         // Wait for the soft reset to self-clear.
         let mut timeout = SPI_POLL_TIMEOUT;
-        while regs.gcr.is_set(SUN6I_GCR::SRST) {
+        while regs.gcr().is_set(SUN6I_GCR::SRST) {
             timeout -= 1;
             if timeout == 0 {
                 fstart_log::error!("spi0: soft reset timeout");
@@ -351,46 +352,46 @@ impl sealed::Sealed for H3 {
             core::hint::spin_loop();
         }
         // Soft reset clears the clock divider; re-apply it.
-        regs.clk_ctl.set(clk_ctl);
+        regs.clk_ctl().set(clk_ctl);
         // Manual CS, active-low, deasserted (pin HIGH).
-        regs.tcr.write(
+        regs.tcr().write(
             SUN6I_TCR::CS_MANUAL::SET + SUN6I_TCR::CS_ACTIVE_LOW::SET + SUN6I_TCR::CS_LEVEL::SET,
         );
         Ok(())
     }
 
     fn cs_assert() {
-        Self::regs().tcr.modify(SUN6I_TCR::CS_LEVEL::CLEAR);
+        Self::regs().tcr().modify(SUN6I_TCR::CS_LEVEL::CLEAR);
     }
 
     fn cs_deassert() {
-        Self::regs().tcr.modify(SUN6I_TCR::CS_LEVEL::SET);
+        Self::regs().tcr().modify(SUN6I_TCR::CS_LEVEL::SET);
     }
 
     fn reset_fifos() {
         // Preserve trigger-level bits; only reset the FIFOs.
         Self::regs()
-            .fifo_ctl
+            .fifo_ctl()
             .modify(SUN6I_FIFO_CTL::TF_RST::SET + SUN6I_FIFO_CTL::RF_RST::SET);
     }
 
     unsafe fn start_burst(tx: &[u8], rx_len: usize) {
         let regs = Self::regs();
-        regs.mbc.set(rx_len as u32);
-        regs.mtc.set(tx.len() as u32);
-        regs.bcc.set(tx.len() as u32);
+        regs.mbc().set(rx_len as u32);
+        regs.mtc().set(tx.len() as u32);
+        regs.bcc().set(tx.len() as u32);
         // Byte-width writes: one FIFO byte per write.
         for &byte in tx {
             // SAFETY: fixed H3 SPI0 TX FIFO window.
             unsafe { mmio::write8((H3_SPI0_BASE as usize + 0x200) as *mut u8, byte) };
         }
-        regs.tcr.modify(SUN6I_TCR::XCH::SET);
+        regs.tcr().modify(SUN6I_TCR::XCH::SET);
     }
 
     fn rx_fifo_count() -> u32 {
         // Mask to 7 bits like U-Boot: only the count matters and bit 7
         // may be a status flag on some sun6i revisions.
-        Self::regs().fifo_sta.read(SUN6I_FIFO_STA::RF_CNT) & 0x7F
+        Self::regs().fifo_sta().read(SUN6I_FIFO_STA::RF_CNT) & 0x7F
     }
 
     fn pop_rx_byte() -> u8 {

@@ -20,16 +20,17 @@
 use core::cell::Cell;
 
 use tock_registers::fields::FieldValue;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::register_bitfields;
-use tock_registers::register_structs;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::MmioBus;
 
 use fstart_core::description::Range;
 use fstart_core::services::{MemoryInit, ServiceError};
 
-use crate::ccu_regs::{H3_DRAM_CLK, H3_PLL5_CFG, SunxiH3CcuRegs};
+use crate::ccu_regs::{
+    H3_DRAM_CLK, H3_PLL5_CFG,
+    sunxi_h3_ccu_regs::{self, Interface as _},
+};
 
 use fstart_arch::udelay;
 
@@ -260,149 +261,127 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// DRAM COM register block (`0x01C6_2000`).
-    pub SunxiH3DramComRegs {
+    pub sunxi_h3_dram_com_regs {
         /// Control register.
-        (0x000 => pub cr: MmioReadWrite<u32, MCTL_CR::Register>),
+        0x000 => cr: MCTL_CR::Register { Read, Write },
         /// Rank 1 control register (R40 only, unused on H3).
-        (0x004 => pub cr_r1: MmioReadWrite<u32>),
-        (0x008 => _res0: [u8; 0x04]),
+        0x004 => cr_r1: u32 { Read, Write },
+        0x008 => _,
         /// Timing mode register.
-        (0x00C => pub tmr: MmioReadWrite<u32>),
-        /// Master configuration registers: mcr[port][0] and mcr[port][1].
-        /// 16 ports × 2 registers = 32 u32 values at 0x10..0x8F.
-        (0x010 => _mcr: [u8; 0x80]),
+        0x00C => tmr: u32 { Read, Write },
+        // Master configuration registers: mcr[port][0] and mcr[port][1].
+        // 16 ports × 2 registers = 32 u32 values at 0x10..0x8F.
+        0x010 => _,
         /// Bandwidth control register.
-        (0x090 => pub bwcr: MmioReadWrite<u32>),
+        0x090 => bwcr: u32 { Read, Write },
         /// Master access enable register.
-        (0x094 => pub maer: MmioReadWrite<u32>),
+        0x094 => maer: u32 { Read, Write },
         /// Master priority register.
-        (0x098 => pub mapr: MmioReadWrite<u32>),
-        (0x09C => _res1: [u8; 0x34]),
+        0x098 => mapr: u32 { Read, Write },
+        0x09C => _,
         /// Credit control register.
-        (0x0D0 => pub cccr: MmioReadWrite<u32, CCCR::Register>),
-        (0x0D4 => _res2: [u8; 0x72C]),
+        0x0D0 => cccr: CCCR::Register { Read, Write },
+        0x0D4 => _,
         /// Protection register.
-        (0x800 => pub protect: MmioReadWrite<u32>),
-        (0x804 => @END),
+        0x800 => protect: u32 { Read, Write },
     }
 }
+use sunxi_h3_dram_com_regs::Interface as _;
 
-impl SunxiH3DramComRegs {
-    /// `mcr[port][0]` at offset `0x10 + port * 8`.
-    fn write_mcr0(&self, port: usize, val: u32) {
-        let addr = (self as *const Self as usize) + 0x10 + port * 8;
-        // SAFETY: within the COM register block, single-threaded boot.
-        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) };
-    }
-
-    /// `mcr[port][1]` at offset `0x14 + port * 8`.
-    fn write_mcr1(&self, port: usize, val: u32) {
-        let addr = (self as *const Self as usize) + 0x14 + port * 8;
-        // SAFETY: within the COM register block, single-threaded boot.
-        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) };
-    }
-}
-
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// DRAM CTL register block (`0x01C6_3000`).
-    pub SunxiH3DramCtlRegs {
+    pub sunxi_h3_dram_ctl_regs {
         /// PHY initialization register.
-        (0x000 => pub pir: MmioReadWrite<u32, PIR::Register>),
+        0x000 => pir: PIR::Register { Read, Write },
         /// Power control.
-        (0x004 => pub pwrctl: MmioReadWrite<u32>),
+        0x004 => pwrctl: u32 { Read, Write },
         /// Mode register control.
-        (0x008 => pub mrctrl: MmioReadWrite<u32>),
+        0x008 => mrctrl: u32 { Read, Write },
         /// Clock enable.
-        (0x00C => pub clken: MmioReadWrite<u32>),
+        0x00C => clken: u32 { Read, Write },
         /// PHY general status registers [0..1].
-        (0x010 => pub pgsr0: MmioReadWrite<u32, PGSR0::Register>),
-        (0x014 => pub pgsr1: MmioReadWrite<u32>),
+        0x010 => pgsr0: PGSR0::Register { Read, Write },
+        0x014 => pgsr1: u32 { Read, Write },
         /// Controller status register.
-        (0x018 => pub statr: MmioReadWrite<u32, STATR::Register>),
-        (0x01C => _res1: [u8; 0x10]),
+        0x018 => statr: STATR::Register { Read, Write },
+        0x01C => _,
         /// LPDDR3 mode register 11.
-        (0x02C => pub lp3mr11: MmioReadWrite<u32>),
+        0x02C => lp3mr11: u32 { Read, Write },
         /// Mode registers [0..3].
-        (0x030 => pub mr0: MmioReadWrite<u32>),
-        (0x034 => pub mr1: MmioReadWrite<u32>),
-        (0x038 => pub mr2: MmioReadWrite<u32>),
-        (0x03C => pub mr3: MmioReadWrite<u32>),
+        0x030 => mr0: u32 { Read, Write },
+        0x034 => mr1: u32 { Read, Write },
+        0x038 => mr2: u32 { Read, Write },
+        0x03C => mr3: u32 { Read, Write },
         /// PLL general configuration.
-        (0x040 => pub pllgcr: MmioReadWrite<u32>),
+        0x040 => pllgcr: u32 { Read, Write },
         /// PHY timing registers [0..4]. ptr[0] at 0x44.
-        (0x044 => pub ptr0: MmioReadWrite<u32>),
-        (0x048 => pub ptr1: MmioReadWrite<u32>),
-        (0x04C => pub ptr2: MmioReadWrite<u32>),
-        (0x050 => pub ptr3: MmioReadWrite<u32, PTR3::Register>),
-        (0x054 => pub ptr4: MmioReadWrite<u32, PTR4::Register>),
+        0x044 => ptr0: u32 { Read, Write },
+        0x048 => ptr1: u32 { Read, Write },
+        0x04C => ptr2: u32 { Read, Write },
+        0x050 => ptr3: PTR3::Register { Read, Write },
+        0x054 => ptr4: PTR4::Register { Read, Write },
         /// DRAM timing registers [0..8].
-        (0x058 => pub dramtmg0: MmioReadWrite<u32, DRAMTMG0::Register>),
-        (0x05C => pub dramtmg1: MmioReadWrite<u32, DRAMTMG1::Register>),
-        (0x060 => pub dramtmg2: MmioReadWrite<u32, DRAMTMG2::Register>),
-        (0x064 => pub dramtmg3: MmioReadWrite<u32, DRAMTMG3::Register>),
-        (0x068 => pub dramtmg4: MmioReadWrite<u32, DRAMTMG4::Register>),
-        (0x06C => pub dramtmg5: MmioReadWrite<u32, DRAMTMG5::Register>),
-        (0x070 => pub dramtmg6: MmioReadWrite<u32>),
-        (0x074 => pub dramtmg7: MmioReadWrite<u32>),
-        (0x078 => pub dramtmg8: MmioReadWrite<u32, DRAMTMG8_REG::Register>),
+        0x058 => dramtmg0: DRAMTMG0::Register { Read, Write },
+        0x05C => dramtmg1: DRAMTMG1::Register { Read, Write },
+        0x060 => dramtmg2: DRAMTMG2::Register { Read, Write },
+        0x064 => dramtmg3: DRAMTMG3::Register { Read, Write },
+        0x068 => dramtmg4: DRAMTMG4::Register { Read, Write },
+        0x06C => dramtmg5: DRAMTMG5::Register { Read, Write },
+        0x070 => dramtmg6: u32 { Read, Write },
+        0x074 => dramtmg7: u32 { Read, Write },
+        0x078 => dramtmg8: DRAMTMG8_REG::Register { Read, Write },
         /// ODT configuration.
-        (0x07C => pub odtcfg: MmioReadWrite<u32>),
+        0x07C => odtcfg: u32 { Read, Write },
         /// PHY interface timing registers [0..1].
-        (0x080 => pub pitmg0: MmioReadWrite<u32, PITMG0::Register>),
-        (0x084 => pub pitmg1: MmioReadWrite<u32>),
-        (0x088 => _res2: [u8; 0x04]),
+        0x080 => pitmg0: PITMG0::Register { Read, Write },
+        0x084 => pitmg1: u32 { Read, Write },
+        0x088 => _,
         /// Refresh control register 0.
-        (0x08C => pub rfshctl0: MmioReadWrite<u32, RFSHCTL0::Register>),
+        0x08C => rfshctl0: RFSHCTL0::Register { Read, Write },
         /// Refresh timing.
-        (0x090 => pub rfshtmg: MmioReadWrite<u32, RFSHTMG::Register>),
-        (0x094 => _res3: [u8; 0x24]),
+        0x090 => rfshtmg: RFSHTMG::Register { Read, Write },
+        0x094 => _,
         /// VTF control register (unused on H3).
-        (0x0B8 => pub vtfcr: MmioReadWrite<u32>),
+        0x0B8 => vtfcr: u32 { Read, Write },
         /// DQS gate mode register.
-        (0x0BC => pub dqsgmr: MmioReadWrite<u32>),
+        0x0BC => dqsgmr: u32 { Read, Write },
         /// Data training configuration register.
-        (0x0C0 => pub dtcr: MmioReadWrite<u32, DTCR::Register>),
-        (0x0C4 => _res4: [u8; 0x3C]),
+        0x0C0 => dtcr: DTCR::Register { Read, Write },
+        0x0C4 => _,
         /// PHY general configuration registers [0..3].
-        (0x100 => pub pgcr0: MmioReadWrite<u32, PGCR0::Register>),
-        (0x104 => pub pgcr1: MmioReadWrite<u32, PGCR1::Register>),
-        (0x108 => pub pgcr2: MmioReadWrite<u32, PGCR2::Register>),
-        (0x10C => pub pgcr3: MmioReadWrite<u32>),
-        (0x110 => _res5: [u8; 0x10]),
+        0x100 => pgcr0: PGCR0::Register { Read, Write },
+        0x104 => pgcr1: PGCR1::Register { Read, Write },
+        0x108 => pgcr2: PGCR2::Register { Read, Write },
+        0x10C => pgcr3: u32 { Read, Write },
+        0x110 => _,
         /// ODT map register.
-        (0x120 => pub odtmap: MmioReadWrite<u32, ODTMAP::Register>),
-        (0x124 => _res6: [u8; 0x1C]),
+        0x120 => odtmap: ODTMAP::Register { Read, Write },
+        0x124 => _,
         /// ZQ calibration control register.
-        (0x140 => pub zqcr: MmioReadWrite<u32, ZQCR::Register>),
+        0x140 => zqcr: ZQCR::Register { Read, Write },
         /// ZQ calibration status register.
-        (0x144 => pub zqsr: MmioReadWrite<u32>),
+        0x144 => zqsr: u32 { Read, Write },
         /// ZQ data registers [0..2].
-        (0x148 => pub zqdr0: MmioReadWrite<u32>),
-        (0x14C => pub zqdr1: MmioReadWrite<u32>),
-        (0x150 => pub zqdr2: MmioReadWrite<u32>),
-        (0x154 => _res7: [u8; 0xB4]),
+        0x148 => zqdr0: u32 { Read, Write },
+        0x14C => zqdr1: u32 { Read, Write },
+        0x150 => zqdr2: u32 { Read, Write },
+        0x154 => _,
         /// AC I/O configuration register.
-        (0x208 => pub aciocr: MmioReadWrite<u32, ACIOCR_REG::Register>),
-        (0x20C => _res8: [u8; 0x04]),
-        /// AC bit delay line registers [0..30] at 0x210..0x288.
-        (0x210 => _acbdlr: [u8; 124]),
-        (0x28C => _res9: [u8; 0x74]),
-        /// DX byte lane 0 (0x300..0x37F).
-        (0x300 => _dx0: [u8; 0x80]),
-        /// DX byte lane 1 (0x380..0x3FF).
-        (0x380 => _dx1: [u8; 0x80]),
-        /// DX byte lane 2 (0x400..0x47F).
-        (0x400 => _dx2: [u8; 0x80]),
-        /// DX byte lane 3 (0x480..0x4FF).
-        (0x480 => _dx3: [u8; 0x80]),
-        (0x500 => _res10: [u8; 0x388]),
+        0x208 => aciocr: ACIOCR_REG::Register { Read, Write },
+        0x20C => _,
+        // AC bit delay line registers [0..30] at 0x210..0x288.
+        0x210 => _,
+        // DX byte lane 0..3 (0x300..0x4FF).
+        0x300 => _,
         /// Update register 2.
-        (0x888 => pub upd2: MmioReadWrite<u32, UPD2::Register>),
-        (0x88C => @END),
+        0x888 => upd2: UPD2::Register { Read, Write },
     }
 }
+use sunxi_h3_dram_ctl_regs::Interface as _;
 
 /// DX byte-lane sub-register offsets within each DX block.
 ///
@@ -413,26 +392,9 @@ mod dx_off {
     pub const GSR0: usize = 0x48; // general status register 0
 }
 
-impl SunxiH3DramCtlRegs {
-    fn dx_read(&self, lane: usize, sub_off: usize) -> u32 {
-        let addr = (self as *const Self as usize) + 0x300 + lane * 0x80 + sub_off;
-        // SAFETY: within the CTL register block, single-threaded boot.
-        unsafe { fstart_core::mmio::read32(addr as *const u32) }
-    }
-
-    fn dx_write(&self, lane: usize, sub_off: usize, val: u32) {
-        let addr = (self as *const Self as usize) + 0x300 + lane * 0x80 + sub_off;
-        // SAFETY: within the CTL register block, single-threaded boot.
-        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) }
-    }
-
-    /// ACBDLR[0..30] at CTL + 0x210 + index * 4.
-    fn write_acbdlr(&self, index: usize, val: u32) {
-        let addr = (self as *const Self as usize) + 0x210 + index * 4;
-        // SAFETY: within the CTL register block, single-threaded boot.
-        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) }
-    }
-}
+const H3_DRAMC_BASE: usize = 0x01c6_2000;
+const H3_DRAMC_CTL_BASE: usize = H3_DRAMC_BASE + 0x1000;
+const H3_CCU_BASE: usize = 0x01c2_0000;
 
 /// PROTECT magic value to unlock register writes.
 const PROTECT_MAGIC: u32 = 0x94be6fa3;
@@ -571,9 +533,9 @@ impl H3DramcConfig {
 }
 
 pub struct H3Dramc {
-    com: &'static SunxiH3DramComRegs,
-    ctl: &'static SunxiH3DramCtlRegs,
-    ccu: &'static SunxiH3CcuRegs,
+    com: sunxi_h3_dram_com_regs::Real,
+    ctl: sunxi_h3_dram_ctl_regs::Real,
+    ccu: sunxi_h3_ccu_regs::Real,
     clock: u32,
     zq: u32,
     odt_en: bool,
@@ -592,12 +554,13 @@ unsafe impl Sync for H3Dramc {}
 impl H3Dramc {
     #[must_use]
     pub fn new_from_config(config: &'static H3DramcConfig) -> Self {
-        const H3_DRAMC_BASE: usize = 0x01c6_2000;
-        const H3_CCU_BASE: usize = 0x01c2_0000;
         Self {
-            com: unsafe { &*(H3_DRAMC_BASE as *const SunxiH3DramComRegs) },
-            ctl: unsafe { &*((H3_DRAMC_BASE + 0x1000) as *const SunxiH3DramCtlRegs) },
-            ccu: unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) },
+            // SAFETY: H3 DRAMC and CCU have fixed physical MMIO mappings.
+            com: unsafe { sunxi_h3_dram_com_regs::Real::new(MmioBus::from_addr(H3_DRAMC_BASE)) },
+            ctl: unsafe {
+                sunxi_h3_dram_ctl_regs::Real::new(MmioBus::from_addr(H3_DRAMC_CTL_BASE))
+            },
+            ccu: unsafe { sunxi_h3_ccu_regs::Real::new(MmioBus::from_addr(H3_CCU_BASE)) },
             clock: config.clock,
             zq: config.zq,
             odt_en: config.odt_en,
@@ -608,6 +571,39 @@ impl H3Dramc {
             row_bits: Cell::new(0),
             bank_bits: Cell::new(0),
         }
+    }
+
+    /// `mcr[port][0]` at COM offset `0x10 + port * 8`.
+    fn write_mcr0(&self, port: usize, val: u32) {
+        let addr = H3_DRAMC_BASE + 0x10 + port * 8;
+        // SAFETY: within the COM register block, single-threaded boot.
+        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) };
+    }
+
+    /// `mcr[port][1]` at COM offset `0x14 + port * 8`.
+    fn write_mcr1(&self, port: usize, val: u32) {
+        let addr = H3_DRAMC_BASE + 0x14 + port * 8;
+        // SAFETY: within the COM register block, single-threaded boot.
+        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) };
+    }
+
+    fn dx_read(&self, lane: usize, sub_off: usize) -> u32 {
+        let addr = H3_DRAMC_CTL_BASE + 0x300 + lane * 0x80 + sub_off;
+        // SAFETY: within the CTL register block, single-threaded boot.
+        unsafe { fstart_core::mmio::read32(addr as *const u32) }
+    }
+
+    fn dx_write(&self, lane: usize, sub_off: usize, val: u32) {
+        let addr = H3_DRAMC_CTL_BASE + 0x300 + lane * 0x80 + sub_off;
+        // SAFETY: within the CTL register block, single-threaded boot.
+        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) }
+    }
+
+    /// ACBDLR[0..30] at CTL + 0x210 + index * 4.
+    fn write_acbdlr(&self, index: usize, val: u32) {
+        let addr = H3_DRAMC_CTL_BASE + 0x210 + index * 4;
+        // SAFETY: within the CTL register block, single-threaded boot.
+        unsafe { fstart_core::mmio::write32(addr as *mut u32, val) }
     }
 }
 
@@ -634,27 +630,27 @@ impl H3Dramc {
 
         if self.dual_rank.get() {
             self.ctl
-                .odtmap
+                .odtmap()
                 .write(ODTMAP::RANK0_WR.val(0x3) + ODTMAP::RANK1_WR.val(0x3));
         } else {
             self.ctl
-                .odtmap
+                .odtmap()
                 .write(ODTMAP::RANK0_WR.val(0x1) + ODTMAP::RANK1_WR.val(0x2));
         }
         udelay(1);
 
         if self.variant == SunxiDramcVariant::H3 {
-            self.ctl.odtcfg.set(0x0c00_0400);
+            self.ctl.odtcfg().set(0x0c00_0400);
         }
 
         if self.variant == SunxiDramcVariant::H5 {
             // Enable VTF (bits [9:8] = 3) and disable DQ hold.
-            let vtfcr = self.ctl.vtfcr.get();
-            self.ctl.vtfcr.set(vtfcr | (3 << 8));
-            self.ctl.pgcr2.modify(PGCR2::DQ_HOLD::CLEAR);
+            let vtfcr = self.ctl.vtfcr().get();
+            self.ctl.vtfcr().set(vtfcr | (3 << 8));
+            self.ctl.pgcr2().modify(PGCR2::DQ_HOLD::CLEAR);
         }
 
-        self.com.cccr.modify(CCCR::CREDIT_CLEAR::SET);
+        self.com.cccr().modify(CCCR::CREDIT_CLEAR::SET);
         udelay(10);
 
         self.mctl_auto_detect_dram_size();
@@ -673,37 +669,37 @@ impl H3Dramc {
 
 impl H3Dramc {
     fn mctl_sys_init(&self) {
-        let mbus_clk = self.ccu.mbus_clk_cfg.get();
-        self.ccu.mbus_clk_cfg.set(mbus_clk & !(1 << 31));
+        let mbus_clk = self.ccu.mbus_clk_cfg().get();
+        self.ccu.mbus_clk_cfg().set(mbus_clk & !(1 << 31));
 
         self.ccu
-            .mbus_reset
-            .set(self.ccu.mbus_reset.get() & !(1 << 31));
+            .mbus_reset()
+            .set(self.ccu.mbus_reset().get() & !(1 << 31));
 
         // MCTL AHB gate & reset (bit 14).
         self.ccu
-            .bus_gate0
-            .set(self.ccu.bus_gate0.get() & !(1 << 14));
+            .bus_gate0()
+            .set(self.ccu.bus_gate0().get() & !(1 << 14));
         self.ccu
-            .bus_reset0
-            .set(self.ccu.bus_reset0.get() & !(1 << 14));
+            .bus_reset0()
+            .set(self.ccu.bus_reset0().get() & !(1 << 14));
 
-        self.ccu.pll5_cfg.modify(H3_PLL5_CFG::EN::CLEAR);
+        self.ccu.pll5_cfg().modify(H3_PLL5_CFG::EN::CLEAR);
         udelay(10);
 
-        self.ccu.dram_clk_cfg.modify(H3_DRAM_CLK::RST::CLEAR);
+        self.ccu.dram_clk_cfg().modify(H3_DRAM_CLK::RST::CLEAR);
         udelay(1000);
 
         // PLL5 tuning (H3/H5: LOCK_TIME=2, INIT_FREQ=16) and PLL5 = clock * 2.
         const PLL5_TUN_MASK: u32 = (0x7 << 24) | (0x7f << 16);
         const PLL5_TUN_VAL: u32 = (2 << 24) | (16 << 16);
-        let tun = self.ccu.pll5_tuning_cfg.get();
+        let tun = self.ccu.pll5_tuning_cfg().get();
         self.ccu
-            .pll5_tuning_cfg
+            .pll5_tuning_cfg()
             .set((tun & !PLL5_TUN_MASK) | PLL5_TUN_VAL);
 
         let (n, k, m) = solve_pll5(self.clock * 2);
-        self.ccu.pll5_cfg.write(
+        self.ccu.pll5_cfg().write(
             H3_PLL5_CFG::EN::SET
                 + H3_PLL5_CFG::UPD::SET
                 + H3_PLL5_CFG::N.val(n - 1)
@@ -714,34 +710,36 @@ impl H3Dramc {
         udelay(5500);
 
         self.ccu
-            .dram_clk_cfg
+            .dram_clk_cfg()
             .write(H3_DRAM_CLK::M.val(0) + H3_DRAM_CLK::CLK_SRC.val(0) + H3_DRAM_CLK::UPD::SET);
 
         for _ in 0..POLL_TIMEOUT {
-            if self.ccu.dram_clk_cfg.read(H3_DRAM_CLK::UPD) == 0 {
+            if self.ccu.dram_clk_cfg().read(H3_DRAM_CLK::UPD) == 0 {
                 break;
             }
             core::hint::spin_loop();
         }
 
         self.ccu
-            .bus_reset0
-            .set(self.ccu.bus_reset0.get() | (1 << 14));
-        self.ccu.bus_gate0.set(self.ccu.bus_gate0.get() | (1 << 14));
+            .bus_reset0()
+            .set(self.ccu.bus_reset0().get() | (1 << 14));
         self.ccu
-            .mbus_reset
-            .set(self.ccu.mbus_reset.get() | (1 << 31));
-        let mbus_clk = self.ccu.mbus_clk_cfg.get();
-        self.ccu.mbus_clk_cfg.set(mbus_clk | (1 << 31));
+            .bus_gate0()
+            .set(self.ccu.bus_gate0().get() | (1 << 14));
+        self.ccu
+            .mbus_reset()
+            .set(self.ccu.mbus_reset().get() | (1 << 31));
+        let mbus_clk = self.ccu.mbus_clk_cfg().get();
+        self.ccu.mbus_clk_cfg().set(mbus_clk | (1 << 31));
 
-        self.ccu.dram_clk_cfg.modify(H3_DRAM_CLK::RST::SET);
+        self.ccu.dram_clk_cfg().modify(H3_DRAM_CLK::RST::SET);
         udelay(10);
 
         let clken = match self.variant {
             SunxiDramcVariant::H3 => 0xc00e,
             SunxiDramcVariant::H5 => 0x8000,
         };
-        self.ctl.clken.set(clken);
+        self.ctl.clken().set(clken);
         udelay(500);
     }
 }
@@ -759,27 +757,27 @@ impl H3Dramc {
         }
 
         self.ctl
-            .pgcr0
+            .pgcr0()
             .modify(PGCR0::VTC::CLEAR + PGCR0::LBCLKSEL.val(0));
 
         match self.variant {
             SunxiDramcVariant::H3 => {
                 self.ctl
-                    .pgcr1
+                    .pgcr1()
                     .modify(PGCR1::WLSTEP::CLEAR + PGCR1::PUBMODE::SET);
             }
             SunxiDramcVariant::H5 => {
                 self.ctl
-                    .pgcr1
+                    .pgcr1()
                     .modify(PGCR1::WLSTEP::SET + PGCR1::PUBMODE::SET);
             }
         }
 
         // Increase DFI_PHY_UPD clock (requires unlock via PROTECT_MAGIC).
-        self.com.protect.set(PROTECT_MAGIC);
+        self.com.protect().set(PROTECT_MAGIC);
         udelay(100);
-        self.ctl.upd2.modify(UPD2::DFI_PHYUPD_CLK.val(0x50));
-        self.com.protect.set(0);
+        self.ctl.upd2().modify(UPD2::DFI_PHYUPD_CLK.val(0x50));
+        self.com.protect().set(0);
         udelay(100);
 
         for i in 0..4 {
@@ -794,47 +792,47 @@ impl H3Dramc {
                 clr |= dx_gcr::H5_DQSG_CLR;
                 set |= dx_gcr::H5_DQSG_SET;
             }
-            let gcr = self.ctl.dx_read(i, dx_off::GCR);
-            self.ctl.dx_write(i, dx_off::GCR, (gcr & !clr) | set);
+            let gcr = self.dx_read(i, dx_off::GCR);
+            self.dx_write(i, dx_off::GCR, (gcr & !clr) | set);
         }
 
         match self.variant {
             SunxiDramcVariant::H3 => {
-                self.ctl.aciocr.modify(ACIOCR_REG::AC_PDR::SET);
+                self.ctl.aciocr().modify(ACIOCR_REG::AC_PDR::SET);
             }
             SunxiDramcVariant::H5 => {
                 self.ctl
-                    .aciocr
+                    .aciocr()
                     .modify(ACIOCR_REG::AC_PDR::SET + ACIOCR_REG::AC_ODT::CLEAR);
             }
         }
 
-        self.ctl.pgcr2.modify(PGCR2::DQS_GATE_PD.val(0x3));
+        self.ctl.pgcr2().modify(PGCR2::DQS_GATE_PD.val(0x3));
 
         match self.variant {
             SunxiDramcVariant::H3 => {
                 self.ctl
-                    .pgcr0
+                    .pgcr0()
                     .modify(PGCR0::DDRCLKSEL.val(0) + PGCR0::HDRCLKSEL.val(0));
                 self.ctl
-                    .pgcr2
+                    .pgcr2()
                     .modify(PGCR2::DPHY_PHASE.val(0x1) + PGCR2::APHY_PHASE.val(0x2));
             }
             SunxiDramcVariant::H5 => {
                 // H5 leaves PGCR0 clock mode bits at default.
                 self.ctl
-                    .pgcr2
+                    .pgcr2()
                     .modify(PGCR2::DPHY_PHASE.val(0x0) + PGCR2::APHY_PHASE.val(0x3));
             }
         }
 
         if !bus_full_width {
-            self.ctl.dx_write(2, dx_off::GCR, 0);
-            self.ctl.dx_write(3, dx_off::GCR, 0);
+            self.dx_write(2, dx_off::GCR, 0);
+            self.dx_write(3, dx_off::GCR, 0);
         }
 
         let rank_mask: u32 = if dual_rank { 0x3 } else { 0x1 };
-        self.ctl.dtcr.modify(DTCR::RANK_MASK.val(rank_mask));
+        self.ctl.dtcr().modify(DTCR::RANK_MASK.val(rank_mask));
 
         self.mctl_set_bit_delays();
         udelay(50);
@@ -852,8 +850,8 @@ impl H3Dramc {
                 );
             }
             SunxiDramcVariant::H5 => {
-                let zqcr_val = self.ctl.zqcr.get();
-                self.ctl.zqcr.set((zqcr_val & !0x00ff_ffff) | self.zq);
+                let zqcr_val = self.ctl.zqcr().get();
+                self.ctl.zqcr().set((zqcr_val & !0x00ff_ffff) | self.zq);
                 self.mctl_phy_init(
                     PIR::ZCAL::SET
                         + PIR::PLLINIT::SET
@@ -866,19 +864,19 @@ impl H3Dramc {
             }
         }
 
-        if self.ctl.pgsr0.read(PGSR0::ERRORS) != 0 {
-            if self.ctl.dx_read(0, dx_off::GSR0) & dx_gsr0::RANK1_QSGATE_ERR != 0
-                || self.ctl.dx_read(1, dx_off::GSR0) & dx_gsr0::RANK1_QSGATE_ERR != 0
+        if self.ctl.pgsr0().read(PGSR0::ERRORS) != 0 {
+            if self.dx_read(0, dx_off::GSR0) & dx_gsr0::RANK1_QSGATE_ERR != 0
+                || self.dx_read(1, dx_off::GSR0) & dx_gsr0::RANK1_QSGATE_ERR != 0
             {
-                self.ctl.dtcr.modify(DTCR::RANK_MASK.val(0x1));
+                self.ctl.dtcr().modify(DTCR::RANK_MASK.val(0x1));
                 dual_rank = false;
             }
 
-            if self.ctl.dx_read(2, dx_off::GSR0) & dx_gsr0::QSGATE_ERR != 0
-                || self.ctl.dx_read(3, dx_off::GSR0) & dx_gsr0::QSGATE_ERR != 0
+            if self.dx_read(2, dx_off::GSR0) & dx_gsr0::QSGATE_ERR != 0
+                || self.dx_read(3, dx_off::GSR0) & dx_gsr0::QSGATE_ERR != 0
             {
-                self.ctl.dx_write(2, dx_off::GCR, 0);
-                self.ctl.dx_write(3, dx_off::GCR, 0);
+                self.dx_write(2, dx_off::GCR, 0);
+                self.dx_write(3, dx_off::GCR, 0);
                 bus_full_width = false;
             }
 
@@ -886,31 +884,31 @@ impl H3Dramc {
             udelay(20);
 
             self.mctl_phy_init(PIR::QSGATE::SET);
-            if self.ctl.pgsr0.read(PGSR0::ERRORS) != 0 {
+            if self.ctl.pgsr0().read(PGSR0::ERRORS) != 0 {
                 return 1;
             }
         }
 
         for _ in 0..POLL_TIMEOUT {
-            if self.ctl.statr.is_set(STATR::OPER_MODE) {
+            if self.ctl.statr().is_set(STATR::OPER_MODE) {
                 break;
             }
             core::hint::spin_loop();
         }
 
-        self.ctl.rfshctl0.modify(RFSHCTL0::REFRESH_TRIGGER::SET);
+        self.ctl.rfshctl0().modify(RFSHCTL0::REFRESH_TRIGGER::SET);
         udelay(10);
-        self.ctl.rfshctl0.modify(RFSHCTL0::REFRESH_TRIGGER::CLEAR);
+        self.ctl.rfshctl0().modify(RFSHCTL0::REFRESH_TRIGGER::CLEAR);
         udelay(10);
 
         let pgcr3 = match self.variant {
             SunxiDramcVariant::H3 => 0x00aa_0060,
             SunxiDramcVariant::H5 => 0xc0aa_0060,
         };
-        self.ctl.pgcr3.set(pgcr3);
+        self.ctl.pgcr3().set(pgcr3);
 
-        self.ctl.zqcr.modify(ZQCR::PWRDOWN::SET);
-        self.com.maer.set(0xffff_ffff);
+        self.ctl.zqcr().modify(ZQCR::PWRDOWN::SET);
+        self.com.maer().set(0xffff_ffff);
 
         self.dual_rank.set(dual_rank);
         self.bus_full_width.set(bus_full_width);
@@ -961,12 +959,12 @@ impl H3Dramc {
         let twr2rd = tcwl + 2 + twtr;
         let trd2wr = tcl + 2 + 1 - tcwl;
 
-        self.ctl.mr0.set(0x1c70); // CL=11, WR=12
-        self.ctl.mr1.set(0x40);
-        self.ctl.mr2.set(0x18); // CWL=8
-        self.ctl.mr3.set(0x0);
+        self.ctl.mr0().set(0x1c70); // CL=11, WR=12
+        self.ctl.mr1().set(0x40);
+        self.ctl.mr2().set(0x18); // CWL=8
+        self.ctl.mr3().set(0x0);
 
-        self.ctl.dramtmg0.write(
+        self.ctl.dramtmg0().write(
             DRAMTMG0::WR2PRE.val(twtp)
                 + DRAMTMG0::TFAW.val(tfaw)
                 + DRAMTMG0::TRASMAX.val(trasmax)
@@ -974,10 +972,10 @@ impl H3Dramc {
         );
 
         self.ctl
-            .dramtmg1
+            .dramtmg1()
             .write(DRAMTMG1::TXP.val(txp) + DRAMTMG1::TRTP.val(trtp) + DRAMTMG1::TRC.val(trc));
 
-        self.ctl.dramtmg2.write(
+        self.ctl.dramtmg2().write(
             DRAMTMG2::TCWL.val(tcwl)
                 + DRAMTMG2::TCL.val(tcl)
                 + DRAMTMG2::TRD2WR.val(trd2wr)
@@ -985,17 +983,17 @@ impl H3Dramc {
         );
 
         self.ctl
-            .dramtmg3
+            .dramtmg3()
             .write(DRAMTMG3::TMRW.val(tmrw) + DRAMTMG3::TMRD.val(tmrd) + DRAMTMG3::TMOD.val(tmod));
 
-        self.ctl.dramtmg4.write(
+        self.ctl.dramtmg4().write(
             DRAMTMG4::TRCD.val(trcd)
                 + DRAMTMG4::TCCD.val(tccd)
                 + DRAMTMG4::TRRD.val(trrd)
                 + DRAMTMG4::TRP.val(trp),
         );
 
-        self.ctl.dramtmg5.write(
+        self.ctl.dramtmg5().write(
             DRAMTMG5::TCKSRX.val(tcksrx)
                 + DRAMTMG5::TCKSRE.val(tcksre)
                 + DRAMTMG5::TCKESR.val(tckesr)
@@ -1006,12 +1004,12 @@ impl H3Dramc {
             SunxiDramcVariant::H3 => 0x66,
             SunxiDramcVariant::H5 => 0x33,
         };
-        self.ctl.dramtmg8.modify(
+        self.ctl.dramtmg8().modify(
             DRAMTMG8_REG::POST_SELFREF_GAP.val(0x10)
                 + DRAMTMG8_REG::POST_SELFREF_GAP_DLY.val(selfref_gap_dly),
         );
 
-        self.ctl.pitmg0.write(
+        self.ctl.pitmg0().write(
             PITMG0::PHYRD_LAT.val(0x2)
                 + PITMG0::T_RDATA_EN.val(t_rdata_en)
                 + PITMG0::PHYWR_LAT.val(0x1)
@@ -1019,24 +1017,24 @@ impl H3Dramc {
         );
 
         self.ctl
-            .ptr3
+            .ptr3()
             .write(PTR3::TDINIT1.val(tdinit1) + PTR3::TDINIT0.val(tdinit0));
         self.ctl
-            .ptr4
+            .ptr4()
             .write(PTR4::TDINIT3.val(tdinit3) + PTR4::TDINIT2.val(tdinit2));
 
         self.ctl
-            .rfshtmg
+            .rfshtmg()
             .write(RFSHTMG::TREFI.val(trefi) + RFSHTMG::TRFC.val(trfc));
     }
 }
 
 impl H3Dramc {
     fn mctl_phy_init(&self, val: FieldValue<u32, PIR::Register>) {
-        self.ctl.pir.write(val + PIR::INIT::SET);
+        self.ctl.pir().write(val + PIR::INIT::SET);
 
         for _ in 0..POLL_TIMEOUT {
-            if self.ctl.pgsr0.is_set(PGSR0::INIT_DONE) {
+            if self.ctl.pgsr0().is_set(PGSR0::INIT_DONE) {
                 return;
             }
             core::hint::spin_loop();
@@ -1056,58 +1054,58 @@ impl H3Dramc {
 
         if (sramc_24 & 0xff) == 0 && (sramc_f0 & 0x1) == 0 {
             // Early silicon: run ZCAL, then patch ZQDR0/1/2.
-            self.ctl.zqcr.modify(ZQCR::ZQ_VAL.val(self.zq & 0xffff));
+            self.ctl.zqcr().modify(ZQCR::ZQ_VAL.val(self.zq & 0xffff));
 
-            self.ctl.pir.write(PIR::CLRSR::SET);
+            self.ctl.pir().write(PIR::CLRSR::SET);
             self.mctl_phy_init(PIR::ZCAL::SET);
 
-            let mut reg_val = self.ctl.zqdr0.get();
+            let mut reg_val = self.ctl.zqdr0().get();
             reg_val &= (0x1f << 16) | 0x1f;
             reg_val |= reg_val << 8;
-            self.ctl.zqdr0.set(reg_val);
+            self.ctl.zqdr0().set(reg_val);
 
-            let mut reg_val = self.ctl.zqdr1.get();
+            let mut reg_val = self.ctl.zqdr1().get();
             reg_val &= (0x1f << 16) | 0x1f;
             reg_val |= reg_val << 8;
-            self.ctl.zqdr1.set(reg_val);
-            self.ctl.zqdr2.set(reg_val);
+            self.ctl.zqdr1().set(reg_val);
+            self.ctl.zqdr2().set(reg_val);
         } else {
             // Later silicon: iterative per-nibble calibration with Modified Gray code.
             let mut zq_val: [u16; 6] = [0; 6];
 
-            self.ctl.zqdr2.set(0x0a0a_0a0a);
+            self.ctl.zqdr2().set(0x0a0a_0a0a);
 
             for i in 0..zq_count {
                 let zq = ((self.zq >> (i as u32 * 4)) & 0xf) as u32;
 
                 self.ctl
-                    .zqcr
+                    .zqcr()
                     .set((zq << 20) | (zq << 16) | (zq << 12) | (zq << 8) | (zq << 4) | zq);
 
-                self.ctl.pir.write(PIR::CLRSR::SET);
+                self.ctl.pir().write(PIR::CLRSR::SET);
                 self.mctl_phy_init(PIR::ZCAL::SET);
 
-                zq_val[i] = (self.ctl.zqdr0.get() & 0xff) as u16;
-                self.ctl.zqdr2.set(repeat_byte(zq_val[i] as u8));
+                zq_val[i] = (self.ctl.zqdr0().get() & 0xff) as u16;
+                self.ctl.zqdr2().set(repeat_byte(zq_val[i] as u8));
 
-                self.ctl.pir.write(PIR::CLRSR::SET);
+                self.ctl.pir().write(PIR::CLRSR::SET);
                 self.mctl_phy_init(PIR::ZCAL::SET);
 
-                let val = (self.ctl.zqdr0.get() >> 24) as u8;
+                let val = (self.ctl.zqdr0().get() >> 24) as u8;
                 let mgray_bin = MGRAY_TO_BIN[(val & 0x1f) as usize];
                 let adjusted = if mgray_bin > 0 { mgray_bin - 1 } else { 0 };
                 zq_val[i] |= (BIN_TO_MGRAY[adjusted as usize] as u16) << 8;
             }
 
             self.ctl
-                .zqdr0
+                .zqdr0()
                 .set(((zq_val[1] as u32) << 16) | (zq_val[0] as u32));
             self.ctl
-                .zqdr1
+                .zqdr1()
                 .set(((zq_val[3] as u32) << 16) | (zq_val[2] as u32));
             if zq_count > 4 {
                 self.ctl
-                    .zqdr2
+                    .zqdr2()
                     .set(((zq_val[5] as u32) << 16) | (zq_val[4] as u32));
             }
         }
@@ -1121,22 +1119,21 @@ impl H3Dramc {
             SunxiDramcVariant::H5 => (&H5_DX_READ_DELAYS, &H5_DX_WRITE_DELAYS, &H5_AC_DELAYS),
         };
 
-        self.ctl.pgcr0.modify(PGCR0::AUTOCAL::CLEAR);
+        self.ctl.pgcr0().modify(PGCR0::AUTOCAL::CLEAR);
 
         for i in 0..4 {
             for j in 0..11 {
                 let wr = dx_write[i][j] as u32;
                 let rd = dx_read[i][j] as u32;
-                self.ctl
-                    .dx_write(i, dx_off::BDLR_BASE + j * 4, (wr << 8) | rd);
+                self.dx_write(i, dx_off::BDLR_BASE + j * 4, (wr << 8) | rd);
             }
         }
 
         for i in 0..31 {
-            self.ctl.write_acbdlr(i, (ac[i] as u32) << 8);
+            self.write_acbdlr(i, (ac[i] as u32) << 8);
         }
 
-        self.ctl.pgcr0.modify(PGCR0::AUTOCAL::SET);
+        self.ctl.pgcr0().modify(PGCR0::AUTOCAL::SET);
     }
 }
 
@@ -1161,14 +1158,14 @@ impl H3Dramc {
             | ((bwl0 as u32) << 16);
         let cfg1: u32 = ((bwl2 as u32) << 16) | (bwl1 as u32);
 
-        self.com.write_mcr0(port, cfg0);
-        self.com.write_mcr1(port, cfg1);
+        self.write_mcr0(port, cfg0);
+        self.write_mcr1(port, cfg1);
     }
 
     fn mctl_set_master_priority_h3(&self) {
         // Enable bandwidth limit windows with 1 us window size.
-        self.com.bwcr.set((1 << 16) | 400);
-        self.com.mapr.set(0x0000_0001);
+        self.com.bwcr().set((1 << 16) | 400);
+        self.com.mapr().set(0x0000_0001);
 
         const HIGHEST: u8 = 3;
         const HIGH: u8 = 2;
@@ -1190,9 +1187,9 @@ impl H3Dramc {
 
     fn mctl_set_master_priority_h5(&self) {
         // H5 uses `tmr` for window size; `bwcr` only has the enable bit.
-        self.com.tmr.set(399);
-        self.com.bwcr.set(1 << 16);
-        self.com.mapr.set(0x0000_0001);
+        self.com.tmr().set(399);
+        self.com.bwcr().set(1 << 16);
+        self.com.mapr().set(0x0000_0001);
 
         const HIGHEST: u8 = 3;
         const HIGH: u8 = 2;
@@ -1222,7 +1219,7 @@ impl H3Dramc {
         row_bits: u8,
         bank_bits: u8,
     ) {
-        self.com.cr.write(
+        self.com.cr().write(
             MCTL_CR::BURST_LEN.val(0x4) // BL8
                 + MCTL_CR::DRAM_TYPE.val(0x3) // DDR3
                 + MCTL_CR::COMMAND_RATE.val(0) // 2T

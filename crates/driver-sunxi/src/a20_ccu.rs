@@ -1,12 +1,15 @@
 //! A20 clock, timer, and UART0 pin setup.
 
 use fstart_arch::{sdelay, set_cntfrq};
-use fstart_core::mmio;
+use fstart_core::mmio::{self, MmioBus};
 use fstart_core::services::ServiceError;
 use fstart_core::{Mmio32, MmioAddr, mmio32};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
-use crate::ccu_regs::{PLL6_CFG, SunxiA20CcuRegs};
+use crate::ccu_regs::{
+    PLL6_CFG,
+    sunxi_a20_ccu_regs::{self, Interface as _},
+};
 
 pub const A20_CCU_BASE: u64 = 0x01c2_0000;
 pub const A20_PIO_BASE: u64 = 0x01c2_0800;
@@ -68,7 +71,7 @@ impl Default for A20CcuConfig {
 }
 
 pub struct A20Ccu {
-    ccu: &'static SunxiA20CcuRegs,
+    ccu: sunxi_a20_ccu_regs::Real,
     _config: &'static A20CcuConfig,
 }
 
@@ -82,7 +85,9 @@ impl A20Ccu {
     pub fn new_from_config(config: &'static A20CcuConfig) -> Self {
         Self {
             // SAFETY: A20 CCU has a fixed physical MMIO mapping.
-            ccu: unsafe { &*(A20_CCU_BASE as *const SunxiA20CcuRegs) },
+            ccu: unsafe {
+                sunxi_a20_ccu_regs::Real::new(MmioBus::from_addr(A20_CCU_BASE as usize))
+            },
             _config: config,
         }
     }
@@ -99,7 +104,7 @@ impl A20Ccu {
     }
 
     #[inline(always)]
-    fn set_bits(&self, register: &fstart_core::mmio::MmioReadWrite<u32>, bits: u32) {
+    fn set_bits(&self, register: impl Read<DataType = u32> + Write + Copy, bits: u32) {
         register.set(register.get() | bits);
     }
 
@@ -113,26 +118,26 @@ impl A20Ccu {
 
     fn clock_init_safe(&self) {
         self.ccu
-            .cpu_ahb_apb0_cfg
+            .cpu_ahb_apb0_cfg()
             .set(AXI_AHB_APB0_DEFAULT | CPU_CLK_SRC_OSC24M);
         sdelay(20);
-        self.ccu.pll1_cfg.set(PLL1_CFG_DEFAULT);
+        self.ccu.pll1_cfg().set(PLL1_CFG_DEFAULT);
         sdelay(200);
         self.ccu
-            .cpu_ahb_apb0_cfg
+            .cpu_ahb_apb0_cfg()
             .set(AXI_AHB_APB0_DEFAULT | CPU_CLK_SRC_PLL1);
         sdelay(20);
 
-        self.set_bits(&self.ccu.ahb_gate0, AHB_GATE_DMA);
-        self.ccu.pll6_cfg.set(PLL6_CFG_DEFAULT);
-        self.set_bits(&self.ccu.ahb_gate0, AHB_GATE_SATA);
-        self.ccu.pll6_cfg.modify(PLL6_CFG::SATA_EN::SET);
+        self.set_bits(self.ccu.ahb_gate0(), AHB_GATE_DMA);
+        self.ccu.pll6_cfg().set(PLL6_CFG_DEFAULT);
+        self.set_bits(self.ccu.ahb_gate0(), AHB_GATE_SATA);
+        self.ccu.pll6_cfg().modify(PLL6_CFG::SATA_EN::SET);
     }
 
     fn clock_init_uart(&self) {
-        self.ccu.apb1_clk_div.set(0);
+        self.ccu.apb1_clk_div().set(0);
         self.set_bits(
-            &self.ccu.apb1_gate,
+            self.ccu.apb1_gate(),
             APB1_GATE_UART0 << self._config.console as u8,
         );
     }

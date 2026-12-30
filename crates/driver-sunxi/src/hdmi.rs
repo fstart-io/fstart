@@ -1,9 +1,10 @@
 //! Allwinner H3/H5 HDMI display pipeline bring-up (DE2 -> TCON -> DW-HDMI -> PHY).
 
+use fstart_core::mmio::MmioBus;
 use fstart_core::services::FramebufferInfo;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
-use crate::ccu_regs::SunxiH3CcuRegs;
+use crate::ccu_regs::sunxi_h3_ccu_regs::{self, Interface as _};
 use crate::de2::SunxiDe2;
 use crate::dw_hdmi::{DisplayTiming, DwHdmi};
 use crate::h3_ccu::H3_CCU_BASE;
@@ -57,11 +58,11 @@ fn solve_pll3(clk_khz: u32) -> (u32, u32, u32) {
 
 const PLL_LOCK_TIMEOUT_US: u32 = 10_000;
 
-fn set_h3_pll3_factors(ccu: &SunxiH3CcuRegs, m: u32, n: u32) -> Option<u32> {
+fn set_h3_pll3_factors(ccu: sunxi_h3_ccu_regs::Real, m: u32, n: u32) -> Option<u32> {
     let val = (1 << 31) | (1 << 24) | (((n - 1) & 0x7f) << 8) | ((m - 1) & 0x0f);
-    ccu.pll3_cfg.set(val);
+    ccu.pll3_cfg().set(val);
     for _ in 0..PLL_LOCK_TIMEOUT_US {
-        if ccu.pll3_cfg.get() & (1 << 28) != 0 {
+        if ccu.pll3_cfg().get() & (1 << 28) != 0 {
             return Some(24_000_000u32.saturating_mul(n) / m);
         }
         fstart_arch::udelay(1);
@@ -69,13 +70,13 @@ fn set_h3_pll3_factors(ccu: &SunxiH3CcuRegs, m: u32, n: u32) -> Option<u32> {
     None
 }
 
-fn set_h3_pll10(ccu: &SunxiH3CcuRegs, freq_hz: u32) -> bool {
+fn set_h3_pll10(ccu: sunxi_h3_ccu_regs::Real, freq_hz: u32) -> bool {
     let m = 2u32;
     let n = (freq_hz / (24_000_000 / m)).clamp(1, 128);
     let val = (1 << 31) | (1 << 24) | (((n - 1) & 0x7f) << 8) | ((m - 1) & 0x0f);
-    ccu.pll10_cfg.set(val);
+    ccu.pll10_cfg().set(val);
     for _ in 0..PLL_LOCK_TIMEOUT_US {
-        if ccu.pll10_cfg.get() & (1 << 28) != 0 {
+        if ccu.pll10_cfg().get() & (1 << 28) != 0 {
             return true;
         }
         fstart_arch::udelay(1);
@@ -98,7 +99,7 @@ fn set_h3_pll10(ccu: &SunxiH3CcuRegs, freq_hz: u32) -> bool {
 /// H3/H5 CCU/HDMI/DE2/LCD0 MMIO blocks must be mapped and exclusively managed.
 pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<FramebufferInfo> {
     // SAFETY: Fixed H3/H5 CCU MMIO block.
-    let ccu = unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) };
+    let ccu = unsafe { sunxi_h3_ccu_regs::Real::new(MmioBus::from_addr(H3_CCU_BASE as usize)) };
 
     // Initial PLL3 = 297 MHz for HPD + EDID.
     if set_h3_pll3_factors(ccu, 8, 99).is_none() {
@@ -106,15 +107,15 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
         return None;
     }
     // HDMI parent = PLL3 (bits [25:24] = 0), gate = bit 31.
-    ccu.hdmi_clk_cfg
-        .set((ccu.hdmi_clk_cfg.get() & !(3 << 24)) | (1 << 31));
+    ccu.hdmi_clk_cfg()
+        .set((ccu.hdmi_clk_cfg().get() & !(3 << 24)) | (1 << 31));
     // HDMI DDC / slow clock gate = bit 31.
-    ccu.hdmi_slow_clk_cfg
-        .set(ccu.hdmi_slow_clk_cfg.get() | (1 << 31));
+    ccu.hdmi_slow_clk_cfg()
+        .set(ccu.hdmi_slow_clk_cfg().get() | (1 << 31));
     // Deassert HDMI PHY (bit 10) and HDMI ctrl (bit 11) resets, ungate AHB HDMI.
-    ccu.bus_reset1
-        .set(ccu.bus_reset1.get() | AHB_HDMI_PHY_RST_BIT | AHB_HDMI_BIT);
-    ccu.bus_gate1.set(ccu.bus_gate1.get() | AHB_HDMI_BIT);
+    ccu.bus_reset1()
+        .set(ccu.bus_reset1().get() | AHB_HDMI_PHY_RST_BIT | AHB_HDMI_BIT);
+    ccu.bus_gate1().set(ccu.bus_gate1().get() | AHB_HDMI_BIT);
 
     // SAFETY: Fixed H3/H5 HDMI controller and PHY MMIO bases.
     let hdmi = unsafe { DwHdmi::new_sunxi(H3_HDMI_BASE) };
@@ -161,10 +162,10 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
         return None;
     }
     // DE clock parent = PLL10 (bits [25:24] = 1), gate = bit 31.
-    ccu.de_clk_cfg
-        .set((ccu.de_clk_cfg.get() & !(3 << 24)) | (1 << 24) | (1 << 31));
-    ccu.bus_reset1.set(ccu.bus_reset1.get() | AHB_DE_BIT);
-    ccu.bus_gate1.set(ccu.bus_gate1.get() | AHB_DE_BIT);
+    ccu.de_clk_cfg()
+        .set((ccu.de_clk_cfg().get() & !(3 << 24)) | (1 << 24) | (1 << 31));
+    ccu.bus_reset1().set(ccu.bus_reset1().get() | AHB_DE_BIT);
+    ccu.bus_gate1().set(ccu.bus_gate1().get() | AHB_DE_BIT);
 
     // SAFETY: Fixed H3/H5 DE2 MMIO base with DE bus clock ungated above.
     let de2 = unsafe { SunxiDe2::new(H3_DE2_BASE, 0, true) };
@@ -180,9 +181,9 @@ pub unsafe fn init_h3_hdmi(fb_addr: u64, fb_max_bytes: usize) -> Option<Framebuf
     hdmi.enable_video_path();
 
     let tcon_div = pll3_hz.div_ceil(timing.pixel_clock_hz).clamp(1, 16);
-    ccu.bus_reset1.set(ccu.bus_reset1.get() | AHB_LCD0_BIT);
-    ccu.bus_gate1.set(ccu.bus_gate1.get() | AHB_LCD0_BIT);
-    ccu.lcd0_clk_cfg.set((1 << 31) | ((tcon_div - 1) & 0x0f));
+    ccu.bus_reset1().set(ccu.bus_reset1().get() | AHB_LCD0_BIT);
+    ccu.bus_gate1().set(ccu.bus_gate1().get() | AHB_LCD0_BIT);
+    ccu.lcd0_clk_cfg().set((1 << 31) | ((tcon_div - 1) & 0x0f));
 
     let tcon = SunxiTcon::new(H3_LCD0_BASE);
     tcon.init();

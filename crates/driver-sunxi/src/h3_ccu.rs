@@ -5,11 +5,15 @@
     reason = "Bit-field shifts like (x << 0) document register layout"
 )]
 
-use crate::ccu_regs::{H3_CCU_SEC_SWITCH, SunxiH3CcuRegs};
+use crate::ccu_regs::{
+    H3_CCU_SEC_SWITCH,
+    sunxi_h3_ccu_regs::{self, Interface as _},
+};
 use fstart_arch::{sdelay, set_cntfrq};
+use fstart_core::mmio::MmioBus;
 use fstart_core::services::ServiceError;
 use fstart_core::{Mmio32, MmioAddr, mmio, mmio32};
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 /// OSC24M frequency (Hz); also the ARM Generic Timer (CNTFRQ) source.
 const OSC24M_FREQ: u32 = 24_000_000;
@@ -99,7 +103,7 @@ pub const H3_UART0_BASE: u64 = 0x01c2_8000;
 pub const H3_SPI0_BASE: u64 = 0x01c6_8000;
 
 pub struct H3Ccu {
-    ccu: &'static SunxiH3CcuRegs,
+    ccu: sunxi_h3_ccu_regs::Real,
 
     uart_index: u8,
 }
@@ -115,7 +119,7 @@ impl H3Ccu {
     }
 
     #[inline(always)]
-    fn set_bits_raw(&self, reg: &fstart_core::mmio::MmioReadWrite<u32>, bits: u32) {
+    fn set_bits_raw(&self, reg: impl Read<DataType = u32> + Write + Copy, bits: u32) {
         let val = reg.get();
         reg.set(val | bits);
     }
@@ -135,39 +139,39 @@ impl H3Ccu {
     fn clock_init_safe(&self) {
         // Switch CPU to OSC24M before reprogramming PLL_CPUX.
         self.ccu
-            .cpu_axi_cfg
+            .cpu_axi_cfg()
             .set(CPU_CLK_SRC_OSC24M | CPU_AXI_APB_DIV);
         sdelay(20);
 
-        self.ccu.pll_cpux.set(PLL_CPUX_408MHZ);
-        while (self.ccu.pll_cpux.get() & PLL6_LOCK_BIT) == 0 {
+        self.ccu.pll_cpux().set(PLL_CPUX_408MHZ);
+        while (self.ccu.pll_cpux().get() & PLL6_LOCK_BIT) == 0 {
             core::hint::spin_loop();
         }
         sdelay(200);
 
         // Switch CPU back to PLL_CPUX before touching PLL6/AHB1.
         self.ccu
-            .cpu_axi_cfg
+            .cpu_axi_cfg()
             .set(CPU_CLK_SRC_PLL_CPUX | CPU_AXI_APB_DIV);
         sdelay(20);
 
-        self.ccu.pll6_cfg.set(PLL6_DEFAULT);
-        while (self.ccu.pll6_cfg.get() & PLL6_LOCK_BIT) == 0 {
+        self.ccu.pll6_cfg().set(PLL6_DEFAULT);
+        while (self.ccu.pll6_cfg().get() & PLL6_LOCK_BIT) == 0 {
             core::hint::spin_loop();
         }
 
-        self.ccu.ahb1_apb1_div.set(AHB1_APB1_DEFAULT);
+        self.ccu.ahb1_apb1_div().set(AHB1_APB1_DEFAULT);
 
-        self.ccu.mbus_clk_cfg.set(MBUS_CLK_DEFAULT);
-        self.ccu.mbus_reset.set(1 << 31);
+        self.ccu.mbus_clk_cfg().set(MBUS_CLK_DEFAULT);
+        self.ccu.mbus_reset().set(1 << 31);
         sdelay(20);
 
-        self.set_bits_raw(&self.ccu.bus_gate0, BUS_GATE0_DMA);
+        self.set_bits_raw(self.ccu.bus_gate0(), BUS_GATE0_DMA);
     }
 
     /// H3 boots in secure mode; open CCU and PRCM switches for non-secure peripheral access.
     fn clock_init_sec(&self) {
-        self.ccu.ccu_sec_switch.write(
+        self.ccu.ccu_sec_switch().write(
             H3_CCU_SEC_SWITCH::MBUS_NONSEC::SET
                 + H3_CCU_SEC_SWITCH::BUS_NONSEC::SET
                 + H3_CCU_SEC_SWITCH::PLL_NONSEC::SET,
@@ -187,13 +191,13 @@ impl H3Ccu {
     }
 
     fn clock_init_uart(&self) {
-        self.ccu.apb2_div.set(APB2_CLK_SRC_OSC24M);
+        self.ccu.apb2_div().set(APB2_CLK_SRC_OSC24M);
 
         let uart_bit = BUS_GATE3_UART0 << self.uart_index;
         let reset_bit = APB2_RST_UART0 << self.uart_index;
 
-        self.set_bits_raw(&self.ccu.bus_gate3, uart_bit);
-        self.set_bits_raw(&self.ccu.apb2_reset, reset_bit);
+        self.set_bits_raw(self.ccu.bus_gate3(), uart_bit);
+        self.set_bits_raw(self.ccu.apb2_reset(), reset_bit);
     }
 
     fn gpio_init_uart(&self) {
@@ -212,7 +216,8 @@ impl H3Ccu {
     #[must_use]
     pub fn new_from_config(config: &'static H3CcuConfig) -> Self {
         Self {
-            ccu: unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) },
+            // SAFETY: H3 CCU has a fixed physical MMIO mapping.
+            ccu: unsafe { sunxi_h3_ccu_regs::Real::new(MmioBus::from_addr(H3_CCU_BASE as usize)) },
             uart_index: config.uart_index,
         }
     }

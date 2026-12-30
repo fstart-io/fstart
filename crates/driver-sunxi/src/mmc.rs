@@ -4,16 +4,20 @@ use core::cell::Cell;
 use core::marker::PhantomData;
 
 use fstart_arch::udelay;
-use fstart_core::mmio::{MmioReadWrite, read32, write32};
+use fstart_core::mmio::{MmioBus, read32, write32};
 use fstart_core::{
     mmio32,
     services::{BlockDevice, ServiceError},
 };
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 use crate::a20_ccu::{A20_CCU_BASE, A20_MMC0_BASE, A20_PIO_BASE};
-use crate::ccu_regs::{D1_MMC_CLK, MMC_CLK, SunxiA20CcuRegs, SunxiD1CcuRegs, SunxiH3CcuRegs};
+use crate::ccu_regs::{
+    D1_MMC_CLK, MMC_CLK,
+    sunxi_a20_ccu_regs::{self, Interface as _},
+    sunxi_d1_ccu_regs::{self, Interface as _},
+    sunxi_h3_ccu_regs::{self, Interface as _},
+};
 use crate::d1_ccu::{D1_CCU_BASE, D1_MMC0_BASE, D1_PIO_BASE};
 use crate::h3_ccu::{H3_CCU_BASE, H3_PIO_BASE};
 use crate::pio::{PORT_F, PioGen, SunxiPio};
@@ -105,28 +109,29 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Allwinner sunxi MMC controller register block.
-    SunxiMmcRegs {
-        (0x00 => pub gctrl: MmioReadWrite<u32, GCTRL::Register>),
-        (0x04 => pub clkcr: MmioReadWrite<u32, CLKCR::Register>),
-        (0x08 => pub timeout: MmioReadWrite<u32>),
-        (0x0C => pub width: MmioReadWrite<u32, WIDTH::Register>),
-        (0x10 => pub blksz: MmioReadWrite<u32>),
-        (0x14 => pub bytecnt: MmioReadWrite<u32>),
-        (0x18 => pub cmd: MmioReadWrite<u32, CMD::Register>),
-        (0x1C => pub arg: MmioReadWrite<u32>),
-        (0x20 => pub resp0: MmioReadWrite<u32>),
-        (0x24 => pub resp1: MmioReadWrite<u32>),
-        (0x28 => pub resp2: MmioReadWrite<u32>),
-        (0x2C => pub resp3: MmioReadWrite<u32>),
-        (0x30 => pub imask: MmioReadWrite<u32>),
-        (0x34 => pub mint: MmioReadWrite<u32>),
-        (0x38 => pub rint: MmioReadWrite<u32, RINT::Register>),
-        (0x3C => pub status: MmioReadWrite<u32, STATUS::Register>),
-        (0x40 => @END),
+    sunxi_mmc_regs {
+        0x00 => gctrl: GCTRL::Register { Read, Write },
+        0x04 => clkcr: CLKCR::Register { Read, Write },
+        0x08 => timeout: u32 { Read, Write },
+        0x0C => width: WIDTH::Register { Read, Write },
+        0x10 => blksz: u32 { Read, Write },
+        0x14 => bytecnt: u32 { Read, Write },
+        0x18 => cmd: CMD::Register { Read, Write },
+        0x1C => arg: u32 { Read, Write },
+        0x20 => resp0: u32 { Read, Write },
+        0x24 => resp1: u32 { Read, Write },
+        0x28 => resp2: u32 { Read, Write },
+        0x2C => resp3: u32 { Read, Write },
+        0x30 => imask: u32 { Read, Write },
+        0x34 => mint: u32 { Read, Write },
+        0x38 => rint: RINT::Register { Read, Write },
+        0x3C => status: STATUS::Register { Read, Write },
     }
 }
+use sunxi_mmc_regs::Interface as _;
 
 /// Error bits in RINT register.
 const RINT_ERROR_MASK: u32 = (1 << 1)  // RESP_ERROR
@@ -192,7 +197,7 @@ pub trait MmcVariant: sealed::Sealed {
 }
 
 /// Shared module-clock divider calculation for sun4i/sun6i (`MMC_CLK` layout).
-fn set_mod_clk_legacy(reg: &MmioReadWrite<u32, MMC_CLK::Register>, target_hz: u32) {
+fn set_mod_clk_legacy(reg: impl Read<DataType = MMC_CLK::Register> + Write, target_hz: u32) {
     assert!(target_hz > 0, "MMC clock target_hz must be non-zero");
     let (src, src_hz) = if target_hz <= 24_000_000 {
         (MMC_CLK::CLK_SRC::Osc24M, 24_000_000u32)
@@ -243,15 +248,17 @@ impl MmcVariant for A20 {
             write32(gate_addr, gate | (1 << 8));
         }
         // SAFETY: fixed A20 CCU MMIO mapping.
-        let ccu = unsafe { &*(A20_CCU_BASE as *const SunxiA20CcuRegs) };
-        ccu.mmc_clk(0)
+        let ccu =
+            unsafe { sunxi_a20_ccu_regs::Real::new(MmioBus::from_addr(A20_CCU_BASE as usize)) };
+        ccu.mmc_clk0()
             .write(MMC_CLK::ENABLE::SET + MMC_CLK::CLK_SRC::Osc24M);
     }
 
     unsafe fn set_mod_clk(target_hz: u32) {
         // SAFETY: fixed A20 CCU MMIO mapping.
-        let ccu = unsafe { &*(A20_CCU_BASE as *const SunxiA20CcuRegs) };
-        set_mod_clk_legacy(ccu.mmc_clk(0), target_hz);
+        let ccu =
+            unsafe { sunxi_a20_ccu_regs::Real::new(MmioBus::from_addr(A20_CCU_BASE as usize)) };
+        set_mod_clk_legacy(ccu.mmc_clk0(), target_hz);
     }
 }
 
@@ -273,15 +280,15 @@ impl MmcVariant for H3 {
             write32(reset_addr, read32(reset_addr) | (1 << 8));
         }
         // SAFETY: fixed H3 CCU MMIO mapping.
-        let ccu = unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) };
-        ccu.mmc_clk(0)
+        let ccu = unsafe { sunxi_h3_ccu_regs::Real::new(MmioBus::from_addr(H3_CCU_BASE as usize)) };
+        ccu.mmc_clk0()
             .write(MMC_CLK::ENABLE::SET + MMC_CLK::CLK_SRC::Osc24M);
     }
 
     unsafe fn set_mod_clk(target_hz: u32) {
         // SAFETY: fixed H3 CCU MMIO mapping.
-        let ccu = unsafe { &*(H3_CCU_BASE as *const SunxiH3CcuRegs) };
-        set_mod_clk_legacy(ccu.mmc_clk(0), target_hz);
+        let ccu = unsafe { sunxi_h3_ccu_regs::Real::new(MmioBus::from_addr(H3_CCU_BASE as usize)) };
+        set_mod_clk_legacy(ccu.mmc_clk0(), target_hz);
     }
 }
 
@@ -301,8 +308,8 @@ impl MmcVariant for D1 {
             write32(bgr_addr, read32(bgr_addr) | (1 << 0) | (1 << 16));
         }
         // SAFETY: fixed D1 CCU MMIO mapping.
-        let ccu = unsafe { &*(D1_CCU_BASE as *const SunxiD1CcuRegs) };
-        ccu.mmc_clk(0)
+        let ccu = unsafe { sunxi_d1_ccu_regs::Real::new(MmioBus::from_addr(D1_CCU_BASE as usize)) };
+        ccu.mmc0_clk()
             .write(D1_MMC_CLK::ENABLE::SET + D1_MMC_CLK::CLK_SRC::Osc24M);
     }
 
@@ -323,8 +330,8 @@ impl MmcVariant for D1 {
         let m = div.max(1);
 
         // SAFETY: fixed D1 CCU MMIO mapping.
-        let ccu = unsafe { &*(D1_CCU_BASE as *const SunxiD1CcuRegs) };
-        ccu.mmc_clk(0)
+        let ccu = unsafe { sunxi_d1_ccu_regs::Real::new(MmioBus::from_addr(D1_CCU_BASE as usize)) };
+        ccu.mmc0_clk()
             .write(D1_MMC_CLK::ENABLE::SET + src + D1_MMC_CLK::N.val(n) + D1_MMC_CLK::M.val(m - 1));
     }
 }
@@ -334,7 +341,7 @@ pub type H3Mmc = SunxiMmc<H3>;
 pub type D1Mmc = SunxiMmc<D1>;
 
 pub struct SunxiMmc<V: MmcVariant> {
-    regs: &'static SunxiMmcRegs,
+    regs: sunxi_mmc_regs::Real,
     fifo: *const u32,
     _config: &'static SunxiMmcConfig,
     rca: Cell<u16>,
@@ -354,7 +361,9 @@ impl<V: MmcVariant> SunxiMmc<V> {
         match config.controller {
             SunxiMmcController::Mmc0 => Self {
                 // SAFETY: MMC0 has a fixed physical MMIO mapping for `V`.
-                regs: unsafe { &*(V::MMC0_BASE as *const SunxiMmcRegs) },
+                regs: unsafe {
+                    sunxi_mmc_regs::Real::new(MmioBus::from_addr(V::MMC0_BASE as usize))
+                },
                 fifo: (V::MMC0_BASE as usize + V::FIFO_OFFSET) as *const u32,
                 _config: config,
                 rca: Cell::new(0),
@@ -458,7 +467,7 @@ impl<V: MmcVariant> SunxiMmc<V> {
 
     fn reset_controller(&self) {
         self.regs
-            .gctrl
+            .gctrl()
             .write(GCTRL::SOFT_RESET::SET + GCTRL::FIFO_RESET::SET + GCTRL::DMA_RESET::SET);
         udelay(1000);
     }
@@ -466,13 +475,13 @@ impl<V: MmcVariant> SunxiMmc<V> {
     /// Update the internal clock divider (required after clock changes).
     fn update_clk(&self) -> Result<(), ServiceError> {
         self.regs
-            .cmd
+            .cmd()
             .write(CMD::START::SET + CMD::UPCLK_ONLY::SET + CMD::WAIT_PRE_OVER::SET);
 
         for _ in 0..200_000u32 {
-            if !self.regs.cmd.is_set(CMD::START) {
-                let rint_val = self.regs.rint.get();
-                self.regs.rint.set(rint_val);
+            if !self.regs.cmd().is_set(CMD::START) {
+                let rint_val = self.regs.rint().get();
+                self.regs.rint().set(rint_val);
                 return Ok(());
             }
             core::hint::spin_loop();
@@ -481,20 +490,20 @@ impl<V: MmcVariant> SunxiMmc<V> {
     }
 
     fn config_clock(&self, target_hz: u32) -> Result<(), ServiceError> {
-        let mut rval = self.regs.clkcr.get();
+        let mut rval = self.regs.clkcr().get();
 
         rval &= !(1 << 16);
-        self.regs.clkcr.set(rval);
+        self.regs.clkcr().set(rval);
         self.update_clk()?;
 
         // SAFETY: `self` owns MMC0 and `target_hz` is non-zero (400 kHz / 25 MHz).
         unsafe { V::set_mod_clk(target_hz) };
 
         rval &= !0xFF;
-        self.regs.clkcr.set(rval);
+        self.regs.clkcr().set(rval);
 
         rval |= 1 << 16;
-        self.regs.clkcr.set(rval);
+        self.regs.clkcr().set(rval);
         self.update_clk()?;
         Ok(())
     }
@@ -524,7 +533,7 @@ impl<V: MmcVariant> SunxiMmc<V> {
 
     fn rint_wait(&self, done_bit: u32, timeout: u32) -> Result<(), ServiceError> {
         for _ in 0..timeout {
-            let rint = self.regs.rint.get();
+            let rint = self.regs.rint().get();
             if rint & RINT_ERROR_MASK != 0 {
                 fstart_log::error!("mmc: rint error={} waiting for bit={}", rint, done_bit);
                 return Err(ServiceError::HardwareError);
@@ -534,7 +543,7 @@ impl<V: MmcVariant> SunxiMmc<V> {
             }
             core::hint::spin_loop();
         }
-        let rint = self.regs.rint.get();
+        let rint = self.regs.rint().get();
         fstart_log::error!(
             "mmc: rint timeout rint={} waiting for bit={}",
             rint,
@@ -550,7 +559,7 @@ impl<V: MmcVariant> SunxiMmc<V> {
         while i < words {
             let mut timeout = 2_000_000u32;
             let in_fifo = loop {
-                let st = self.regs.status.get();
+                let st = self.regs.status().get();
                 // Quirk: when FIFO is completely full, level reads as 0.
                 let level = match ((st >> 17) & 0x3FFF) as usize {
                     0 if st & (1 << 3) != 0 => 32,
@@ -561,7 +570,7 @@ impl<V: MmcVariant> SunxiMmc<V> {
                 }
                 timeout -= 1;
                 if timeout == 0 {
-                    let rint = self.regs.rint.get();
+                    let rint = self.regs.rint().get();
                     fstart_log::error!(
                         "mmc: pio timeout at word {}/{} status={} rint={}",
                         i as u32,
@@ -596,9 +605,9 @@ impl<V: MmcVariant> SunxiMmc<V> {
     ) -> Result<u32, ServiceError> {
         let cmdval = Self::build_cmdval(cmd_index, &resp_type, has_data);
 
-        self.regs.rint.set(0xFFFF_FFFF);
-        self.regs.arg.set(arg);
-        self.regs.cmd.set(cmdval);
+        self.regs.rint().set(0xFFFF_FFFF);
+        self.regs.arg().set(arg);
+        self.regs.cmd().set(cmdval);
 
         if let Err(e) = self.rint_wait(1 << 2, 1_000_000) {
             self.error_recovery();
@@ -607,16 +616,16 @@ impl<V: MmcVariant> SunxiMmc<V> {
 
         if matches!(resp_type, RespType::R1b) {
             for _ in 0..2_000_000u32 {
-                if !self.regs.status.is_set(STATUS::CARD_DATA_BUSY) {
+                if !self.regs.status().is_set(STATUS::CARD_DATA_BUSY) {
                     break;
                 }
                 core::hint::spin_loop();
             }
         }
 
-        let resp = self.regs.resp0.get();
-        self.regs.rint.set(0xFFFF_FFFF);
-        self.regs.gctrl.modify(GCTRL::FIFO_RESET::SET);
+        let resp = self.regs.resp0().get();
+        self.regs.rint().set(0xFFFF_FFFF);
+        self.regs.gctrl().modify(GCTRL::FIFO_RESET::SET);
         Ok(resp)
     }
 
@@ -645,12 +654,12 @@ impl<V: MmcVariant> SunxiMmc<V> {
 
         let total_bytes = num_blocks * BLOCK_SIZE;
 
-        self.regs.blksz.set(BLOCK_SIZE);
-        self.regs.bytecnt.set(total_bytes);
-        self.regs.gctrl.modify(GCTRL::ACCESS_BY_AHB::SET);
-        self.regs.rint.set(0xFFFF_FFFF);
-        self.regs.arg.set(addr);
-        self.regs.cmd.set(cmdval);
+        self.regs.blksz().set(BLOCK_SIZE);
+        self.regs.bytecnt().set(total_bytes);
+        self.regs.gctrl().modify(GCTRL::ACCESS_BY_AHB::SET);
+        self.regs.rint().set(0xFFFF_FFFF);
+        self.regs.arg().set(addr);
+        self.regs.cmd().set(cmdval);
 
         let words = (total_bytes / 4) as usize;
         if let Err(e) = self.pio_read_data(buf, words) {
@@ -685,23 +694,23 @@ impl<V: MmcVariant> SunxiMmc<V> {
             return Err(e);
         }
 
-        self.regs.rint.set(0xFFFF_FFFF);
-        self.regs.gctrl.modify(GCTRL::FIFO_RESET::SET);
+        self.regs.rint().set(0xFFFF_FFFF);
+        self.regs.gctrl().modify(GCTRL::FIFO_RESET::SET);
         Ok(())
     }
 
     fn error_recovery(&self) {
         self.regs
-            .gctrl
+            .gctrl()
             .write(GCTRL::SOFT_RESET::SET + GCTRL::FIFO_RESET::SET + GCTRL::DMA_RESET::SET);
         let _ = self.update_clk();
-        self.regs.rint.set(0xFFFF_FFFF);
-        self.regs.gctrl.modify(GCTRL::FIFO_RESET::SET);
+        self.regs.rint().set(0xFFFF_FFFF);
+        self.regs.gctrl().modify(GCTRL::FIFO_RESET::SET);
     }
 
     fn sd_card_init(&self) -> Result<(), ServiceError> {
         self.config_clock(400_000)?;
-        self.regs.width.write(WIDTH::BUS_WIDTH::Width1);
+        self.regs.width().write(WIDTH::BUS_WIDTH::Width1);
         fstart_log::debug!("mmc: 400kHz clock configured, 1-bit bus");
 
         self.send_cmd(CMD0, 0, RespType::None, false)?;
@@ -751,7 +760,7 @@ impl<V: MmcVariant> SunxiMmc<V> {
 
         self.send_cmd(CMD55, rca32, RespType::R1, false)?;
         self.send_cmd(ACMD6, 2, RespType::R1, false)?;
-        self.regs.width.write(WIDTH::BUS_WIDTH::Width4);
+        self.regs.width().write(WIDTH::BUS_WIDTH::Width4);
         fstart_log::debug!("mmc: 4-bit bus configured");
 
         let cap = if self.sdhc.get() {

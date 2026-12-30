@@ -1,7 +1,7 @@
 //! A20 Clock Control Unit register definitions.
 
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields! [u32,
     pub PLL5_CFG [
@@ -44,61 +44,49 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// A20 CCU subset used by early boot.
-    pub SunxiA20CcuRegs {
-        (0x00 => pub pll1_cfg: MmioReadWrite<u32>),
-        (0x04 => _res0: [u8; 0x1c]),
-        (0x20 => pub pll5_cfg: MmioReadWrite<u32, PLL5_CFG::Register>),
-        (0x24 => _res1: [u8; 0x04]),
-        (0x28 => pub pll6_cfg: MmioReadWrite<u32, PLL6_CFG::Register>),
-        (0x2c => _res2: [u8; 0x28]),
-        (0x54 => pub cpu_ahb_apb0_cfg: MmioReadWrite<u32>),
-        (0x58 => pub apb1_clk_div: MmioReadWrite<u32>),
-        (0x5c => _res3: [u8; 0x04]),
-        (0x60 => pub ahb_gate0: MmioReadWrite<u32>),
-        (0x64 => _res4: [u8; 0x08]),
-        (0x6c => pub apb1_gate: MmioReadWrite<u32>),
-        (0x70 => _res5: [u8; 0x18]),
-        (0x88 => pub mmc_clk0: MmioReadWrite<u32, MMC_CLK::Register>),
-        (0x8c => pub mmc_clk1: MmioReadWrite<u32, MMC_CLK::Register>),
-        (0x90 => pub mmc_clk2: MmioReadWrite<u32, MMC_CLK::Register>),
-        (0x94 => pub mmc_clk3: MmioReadWrite<u32, MMC_CLK::Register>),
-        (0x98 => _res6: [u8; 0x38]),
-        (0xd0 => pub gps_clk_cfg: MmioReadWrite<u32>),
-        (0xd4 => _res7: [u8; 0x88]),
-        (0x15c => pub mbus_clk_cfg: MmioReadWrite<u32, MBUS_CLK::Register>),
-        (0x160 => @END),
+    pub sunxi_a20_ccu_regs {
+        0x00 => pll1_cfg: u32 { Read, Write },
+        0x04 => _,
+        0x20 => pll5_cfg: PLL5_CFG::Register { Read, Write },
+        0x24 => _,
+        0x28 => pll6_cfg: PLL6_CFG::Register { Read, Write },
+        0x2c => _,
+        0x54 => cpu_ahb_apb0_cfg: u32 { Read, Write },
+        0x58 => apb1_clk_div: u32 { Read, Write },
+        0x5c => _,
+        0x60 => ahb_gate0: u32 { Read, Write },
+        0x64 => _,
+        0x6c => apb1_gate: u32 { Read, Write },
+        0x70 => _,
+        0x88 => mmc_clk0: MMC_CLK::Register { Read, Write },
+        0x8c => mmc_clk1: MMC_CLK::Register { Read, Write },
+        0x90 => mmc_clk2: MMC_CLK::Register { Read, Write },
+        0x94 => mmc_clk3: MMC_CLK::Register { Read, Write },
+        0x98 => _,
+        0xd0 => gps_clk_cfg: u32 { Read, Write },
+        0xd4 => _,
+        0x15c => mbus_clk_cfg: MBUS_CLK::Register { Read, Write },
     }
 }
 
-impl SunxiA20CcuRegs {
-    pub fn mmc_clk(&self, index: u8) -> &MmioReadWrite<u32, MMC_CLK::Register> {
-        match index {
-            0 => &self.mmc_clk0,
-            1 => &self.mmc_clk1,
-            2 => &self.mmc_clk2,
-            3 => &self.mmc_clk3,
-            _ => &self.mmc_clk0,
-        }
-    }
+/// Return A20 PLL5P frequency in Hz.
+pub fn a20_pll5p_freq(ccu: sunxi_a20_ccu_regs::Real) -> u32 {
+    use sunxi_a20_ccu_regs::Interface as _;
+    let n = ccu.pll5_cfg().read(PLL5_CFG::N);
+    let k = ccu.pll5_cfg().read(PLL5_CFG::K) + 1;
+    let p = ccu.pll5_cfg().read(PLL5_CFG::P);
+    (24_000_000 * n * k) >> p
+}
 
-    /// Return PLL5P frequency in Hz.
-    pub fn pll5p_freq(&self) -> u32 {
-        use tock_registers::interfaces::Readable;
-        let n = self.pll5_cfg.read(PLL5_CFG::N);
-        let k = self.pll5_cfg.read(PLL5_CFG::K) + 1;
-        let p = self.pll5_cfg.read(PLL5_CFG::P);
-        (24_000_000 * n * k) >> p
-    }
-
-    /// Return PLL6 frequency in Hz.
-    pub fn pll6_freq(&self) -> u32 {
-        use tock_registers::interfaces::Readable;
-        let n = self.pll6_cfg.read(PLL6_CFG::N) + 1;
-        let k = self.pll6_cfg.read(PLL6_CFG::K) + 1;
-        24_000_000 * n * k / 2
-    }
+/// Return A20 PLL6 frequency in Hz.
+pub fn a20_pll6_freq(ccu: sunxi_a20_ccu_regs::Real) -> u32 {
+    use sunxi_a20_ccu_regs::Interface as _;
+    let n = ccu.pll6_cfg().read(PLL6_CFG::N) + 1;
+    let k = ccu.pll6_cfg().read(PLL6_CFG::K) + 1;
+    24_000_000 * n * k / 2
 }
 
 register_bitfields! [u32,
@@ -172,112 +160,101 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Allwinner H3/H2+ CCU register block (base `0x01C2_0000`).
-    pub SunxiH3CcuRegs {
+    pub sunxi_h3_ccu_regs {
         /// PLL_CPUX (CPU PLL) configuration.
-        (0x000 => pub pll_cpux: MmioReadWrite<u32, H3_PLL_CPUX::Register>),
-        (0x004 => _res0a: [u8; 0x0C]),
+        0x000 => pll_cpux: H3_PLL_CPUX::Register { Read, Write },
+        0x004 => _,
         /// PLL_VIDEO (PLL3) configuration (0x010).
-        (0x010 => pub pll3_cfg: MmioReadWrite<u32>),
-        (0x014 => _res0b: [u8; 0x0C]),
+        0x010 => pll3_cfg: u32 { Read, Write },
+        0x014 => _,
         /// PLL_DDR (DRAM PLL, also called PLL5) configuration.
-        (0x020 => pub pll5_cfg: MmioReadWrite<u32, H3_PLL5_CFG::Register>),
-        (0x024 => _res1: [u8; 0x04]),
+        0x020 => pll5_cfg: H3_PLL5_CFG::Register { Read, Write },
+        0x024 => _,
         /// PLL_PERIPH0 (peripheral PLL, also called PLL6) configuration.
-        (0x028 => pub pll6_cfg: MmioReadWrite<u32, H3_PLL6_CFG::Register>),
-        (0x02C => _res2a: [u8; 0x1C]),
+        0x028 => pll6_cfg: H3_PLL6_CFG::Register { Read, Write },
+        0x02C => _,
         /// PLL_DE (PLL10) configuration (0x048).
-        (0x048 => pub pll10_cfg: MmioReadWrite<u32>),
-        (0x04C => _res2b: [u8; 0x04]),
+        0x048 => pll10_cfg: u32 { Read, Write },
+        0x04C => _,
         /// CPU / AXI clock divider configuration.
-        (0x050 => pub cpu_axi_cfg: MmioReadWrite<u32>),
+        0x050 => cpu_axi_cfg: u32 { Read, Write },
         /// AHB1 / APB1 clock divider configuration.
-        (0x054 => pub ahb1_apb1_div: MmioReadWrite<u32>),
+        0x054 => ahb1_apb1_div: u32 { Read, Write },
         /// APB2 clock divider (UART clock source on H3).
-        (0x058 => pub apb2_div: MmioReadWrite<u32>),
-        (0x05C => _res3: [u8; 0x04]),
+        0x058 => apb2_div: u32 { Read, Write },
+        0x05C => _,
         /// Bus clock gating register 0 (AHB1 gates: DMA, MMC, DRAM, etc.).
-        (0x060 => pub bus_gate0: MmioReadWrite<u32>),
+        0x060 => bus_gate0: u32 { Read, Write },
         /// Bus clock gating register 1.
-        (0x064 => pub bus_gate1: MmioReadWrite<u32>),
+        0x064 => bus_gate1: u32 { Read, Write },
         /// Bus clock gating register 2 (APB1 gates).
-        (0x068 => pub bus_gate2: MmioReadWrite<u32>),
+        0x068 => bus_gate2: u32 { Read, Write },
         /// Bus clock gating register 3 (APB2 gates: UART, I2C, etc.).
-        (0x06C => pub bus_gate3: MmioReadWrite<u32>),
-        (0x070 => _res4: [u8; 0x18]),
+        0x06C => bus_gate3: u32 { Read, Write },
+        0x070 => _,
         /// MMC module clock 0.
-        (0x088 => pub mmc_clk0: MmioReadWrite<u32, MMC_CLK::Register>),
+        0x088 => mmc_clk0: MMC_CLK::Register { Read, Write },
         /// MMC module clock 1.
-        (0x08C => pub mmc_clk1: MmioReadWrite<u32, MMC_CLK::Register>),
+        0x08C => mmc_clk1: MMC_CLK::Register { Read, Write },
         /// MMC module clock 2.
-        (0x090 => pub mmc_clk2: MmioReadWrite<u32, MMC_CLK::Register>),
-        (0x094 => _res5: [u8; 0x0C]),
+        0x090 => mmc_clk2: MMC_CLK::Register { Read, Write },
+        0x094 => _,
         /// SPI module clock 0.
-        (0x0A0 => _spi0_clk: MmioReadWrite<u32>),
+        0x0A0 => _spi0_clk: u32 { Read, Write },
         /// SPI module clock 1.
-        (0x0A4 => _spi1_clk: MmioReadWrite<u32>),
-        (0x0A8 => _res6a: [u8; 0x24]),
+        0x0A4 => _spi1_clk: u32 { Read, Write },
+        0x0A8 => _,
         /// USB PHY clock & reset configuration (0x0CC).
-        (0x0CC => pub usb_clk_cfg: MmioReadWrite<u32>),
-        (0x0D0 => _res6b: [u8; 0x24]),
+        0x0CC => usb_clk_cfg: u32 { Read, Write },
+        0x0D0 => _,
         /// DRAM clock configuration (clock source, divider, reset).
-        (0x0F4 => pub dram_clk_cfg: MmioReadWrite<u32, H3_DRAM_CLK::Register>),
-        (0x0F8 => _res7: [u8; 0x04]),
+        0x0F4 => dram_clk_cfg: H3_DRAM_CLK::Register { Read, Write },
+        0x0F8 => _,
         /// MBUS reset register.
-        (0x0FC => pub mbus_reset: MmioReadWrite<u32>),
+        0x0FC => mbus_reset: u32 { Read, Write },
         /// DRAM gate register.
-        (0x100 => pub dram_gate: MmioReadWrite<u32>),
+        0x100 => dram_gate: u32 { Read, Write },
         /// DE2 module clock configuration (0x104).
-        (0x104 => pub de_clk_cfg: MmioReadWrite<u32>),
-        (0x108 => _res8a: [u8; 0x10]),
+        0x104 => de_clk_cfg: u32 { Read, Write },
+        0x108 => _,
         /// TCON0 / LCD0 module clock configuration (0x118).
-        (0x118 => pub lcd0_clk_cfg: MmioReadWrite<u32>),
+        0x118 => lcd0_clk_cfg: u32 { Read, Write },
         /// TCON1 / LCD1 module clock configuration (0x11C).
-        (0x11C => pub lcd1_clk_cfg: MmioReadWrite<u32>),
-        (0x120 => _res8b: [u8; 0x30]),
+        0x11C => lcd1_clk_cfg: u32 { Read, Write },
+        0x120 => _,
         /// HDMI module clock configuration (0x150).
-        (0x150 => pub hdmi_clk_cfg: MmioReadWrite<u32>),
+        0x150 => hdmi_clk_cfg: u32 { Read, Write },
         /// HDMI slow / DDC module clock configuration (0x154).
-        (0x154 => pub hdmi_slow_clk_cfg: MmioReadWrite<u32>),
-        (0x158 => _res8c: [u8; 0x04]),
+        0x154 => hdmi_slow_clk_cfg: u32 { Read, Write },
+        0x158 => _,
         /// MBUS module clock configuration (0x15C).
-        (0x15C => pub mbus_clk_cfg: MmioReadWrite<u32, MBUS_CLK::Register>),
-        (0x160 => _res8d: [u8; 0x100]),
+        0x15C => mbus_clk_cfg: MBUS_CLK::Register { Read, Write },
+        0x160 => _,
         /// PLL5 (DDR PLL) tuning configuration (0x260, H3/H5).
-        (0x260 => pub pll5_tuning_cfg: MmioReadWrite<u32>),
-        (0x264 => _res8e: [u8; 0x5C]),
+        0x260 => pll5_tuning_cfg: u32 { Read, Write },
+        0x264 => _,
         /// Bus soft-reset register 0 (AHB1 resets: DMA, MMC, DRAM, etc.).
-        (0x2C0 => pub bus_reset0: MmioReadWrite<u32>),
+        0x2C0 => bus_reset0: u32 { Read, Write },
         /// Bus soft-reset register 1.
-        (0x2C4 => pub bus_reset1: MmioReadWrite<u32>),
-        (0x2C8 => _res9: [u8; 0x10]),
+        0x2C4 => bus_reset1: u32 { Read, Write },
+        0x2C8 => _,
         /// APB2 bus soft-reset register (UART, I2C resets).
-        (0x2D8 => pub apb2_reset: MmioReadWrite<u32>),
-        (0x2DC => _res10: [u8; 0x14]),
+        0x2D8 => apb2_reset: u32 { Read, Write },
+        0x2DC => _,
         /// CCU security switch register.
-        (0x2F0 => pub ccu_sec_switch: MmioReadWrite<u32, H3_CCU_SEC_SWITCH::Register>),
-        (0x2F4 => @END),
+        0x2F0 => ccu_sec_switch: H3_CCU_SEC_SWITCH::Register { Read, Write },
     }
 }
 
-impl SunxiH3CcuRegs {
-    pub fn mmc_clk(&self, index: u8) -> &MmioReadWrite<u32, MMC_CLK::Register> {
-        match index {
-            0 => &self.mmc_clk0,
-            1 => &self.mmc_clk1,
-            2 => &self.mmc_clk2,
-            _ => &self.mmc_clk0,
-        }
-    }
-
-    /// PLL6 (PERIPH0) frequency in Hz (`24 MHz * N * K / 2`).
-    pub fn pll6_freq(&self) -> u32 {
-        use tock_registers::interfaces::Readable;
-        let n = self.pll6_cfg.read(H3_PLL6_CFG::N) + 1;
-        let k = self.pll6_cfg.read(H3_PLL6_CFG::K) + 1;
-        24_000_000 * n * k / 2
-    }
+/// H3 PLL6 (PERIPH0) frequency in Hz (`24 MHz * N * K / 2`).
+pub fn h3_pll6_freq(ccu: sunxi_h3_ccu_regs::Real) -> u32 {
+    use sunxi_h3_ccu_regs::Interface as _;
+    let n = ccu.pll6_cfg().read(H3_PLL6_CFG::N) + 1;
+    let k = ccu.pll6_cfg().read(H3_PLL6_CFG::K) + 1;
+    24_000_000 * n * k / 2
 }
 
 register_bitfields! [u32,
@@ -509,71 +486,60 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Allwinner D1/T113 CCU register block (base `0x0200_1000`).
-    pub SunxiD1CcuRegs {
+    pub sunxi_d1_ccu_regs {
         /// PLL_CPUX configuration.
-        (0x000 => pub pll_cpux: MmioReadWrite<u32, D1_PLL_CPUX::Register>),
-        (0x004 => _res0: [u8; 0x0C]),
+        0x000 => pll_cpux: D1_PLL_CPUX::Register { Read, Write },
+        0x004 => _,
         /// PLL_DDR0 configuration.
-        (0x010 => pub pll_ddr0: MmioReadWrite<u32, D1_PLL_DDR0::Register>),
-        (0x014 => _res1: [u8; 0x0C]),
+        0x010 => pll_ddr0: D1_PLL_DDR0::Register { Read, Write },
+        0x014 => _,
         /// PLL_PERIPH0 configuration.
-        (0x020 => pub pll_periph0: MmioReadWrite<u32, D1_PLL_PERIPH0::Register>),
-        (0x024 => _res2: [u8; 0x4DC]),
+        0x020 => pll_periph0: D1_PLL_PERIPH0::Register { Read, Write },
+        0x024 => _,
         /// CPU/AXI clock configuration.
-        (0x500 => pub cpux_axi_cfg: MmioReadWrite<u32, D1_CPUX_AXI_CFG::Register>),
-        (0x504 => _res3: [u8; 0x0C]),
+        0x500 => cpux_axi_cfg: D1_CPUX_AXI_CFG::Register { Read, Write },
+        0x504 => _,
         /// PSI/AHB1/AHB2 clock configuration.
-        (0x510 => pub psi_clk: MmioReadWrite<u32, D1_PSI_CLK::Register>),
-        (0x514 => _res4: [u8; 0x0C]),
+        0x510 => psi_clk: D1_PSI_CLK::Register { Read, Write },
+        0x514 => _,
         /// APB0 clock configuration.
-        (0x520 => pub apb0_clk: MmioReadWrite<u32, D1_APB0_CLK::Register>),
+        0x520 => apb0_clk: D1_APB0_CLK::Register { Read, Write },
         /// APB1 clock configuration (UART/I2C source on D1).
-        (0x524 => pub apb1_clk: MmioReadWrite<u32, D1_APB1_CLK::Register>),
-        (0x528 => _res5: [u8; 0x18]),
+        0x524 => apb1_clk: D1_APB1_CLK::Register { Read, Write },
+        0x528 => _,
         /// MBUS clock configuration.
-        (0x540 => pub mbus_clk: MmioReadWrite<u32, D1_MBUS_CLK::Register>),
-        (0x544 => _res6: [u8; 0x2EC]),
+        0x540 => mbus_clk: D1_MBUS_CLK::Register { Read, Write },
+        0x544 => _,
         /// MMC0 module clock.
-        (0x830 => pub mmc0_clk: MmioReadWrite<u32, D1_MMC_CLK::Register>),
+        0x830 => mmc0_clk: D1_MMC_CLK::Register { Read, Write },
         /// MMC1 module clock.
-        (0x834 => pub mmc1_clk: MmioReadWrite<u32, D1_MMC_CLK::Register>),
+        0x834 => mmc1_clk: D1_MMC_CLK::Register { Read, Write },
         /// MMC2 module clock.
-        (0x838 => pub mmc2_clk: MmioReadWrite<u32, D1_MMC_CLK::Register>),
-        (0x83C => _res7: [u8; 0x10]),
+        0x838 => mmc2_clk: D1_MMC_CLK::Register { Read, Write },
+        0x83C => _,
         /// MMC bus gating + reset register.
-        (0x84C => pub mmc_bgr: MmioReadWrite<u32, D1_MMC_BGR::Register>),
+        0x84C => mmc_bgr: D1_MMC_BGR::Register { Read, Write },
         // Note: DRAM_CLK is at offset 0x800 which falls inside this gap.
         // The DRAM driver accesses it via raw pointer from ccu_base instead,
-        // since register_structs! requires monotonic offsets.
-        (0x850 => _res8: [u8; 0xBC]),
+        // since register_map! requires monotonic offsets.
+        0x850 => _,
         /// UART bus gating + reset register.
-        (0x90C => pub uart_bgr: MmioReadWrite<u32, D1_UART_BGR::Register>),
-        (0x910 => _res9: [u8; 0x3F0]),
+        0x90C => uart_bgr: D1_UART_BGR::Register { Read, Write },
+        0x910 => _,
         /// RISC-V clock configuration.
-        (0xD00 => pub riscv_clk: MmioReadWrite<u32, D1_RISCV_CLK::Register>),
+        0xD00 => riscv_clk: D1_RISCV_CLK::Register { Read, Write },
         /// RISC-V gating + reset.
-        (0xD04 => pub riscv_gate: MmioReadWrite<u32, D1_RISCV_GATE::Register>),
-        (0xD08 => @END),
+        0xD04 => riscv_gate: D1_RISCV_GATE::Register { Read, Write },
     }
 }
 
-impl SunxiD1CcuRegs {
-    pub fn mmc_clk(&self, index: u8) -> &MmioReadWrite<u32, D1_MMC_CLK::Register> {
-        match index {
-            0 => &self.mmc0_clk,
-            1 => &self.mmc1_clk,
-            2 => &self.mmc2_clk,
-            _ => &self.mmc0_clk,
-        }
-    }
-
-    /// PLL_PERIPH0 frequency in Hz (`24 MHz * N / P0 / 2`).
-    pub fn pll_periph0_freq(&self) -> u32 {
-        use tock_registers::interfaces::Readable;
-        let n = self.pll_periph0.read(D1_PLL_PERIPH0::N) + 1;
-        let p0 = self.pll_periph0.read(D1_PLL_PERIPH0::P0) + 1;
-        24_000_000 * n / p0 / 2
-    }
+/// D1 PLL_PERIPH0 frequency in Hz (`24 MHz * N / P0 / 2`).
+pub fn d1_pll_periph0_freq(ccu: sunxi_d1_ccu_regs::Real) -> u32 {
+    use sunxi_d1_ccu_regs::Interface as _;
+    let n = ccu.pll_periph0().read(D1_PLL_PERIPH0::N) + 1;
+    let p0 = ccu.pll_periph0().read(D1_PLL_PERIPH0::P0) + 1;
+    24_000_000 * n / p0 / 2
 }
