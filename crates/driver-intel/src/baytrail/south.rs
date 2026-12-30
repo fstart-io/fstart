@@ -5,17 +5,20 @@ use super::devices::scc::SccConfig;
 use super::devices::usb::UsbConfig;
 use super::devices::{self, AcpiModeDevice, Function, Functions};
 use super::gpio::{self, GpioConfig};
-use super::lpc::{self, SpiLockdown};
-use super::pmc::{self, PowerState};
+use super::lpc::{self, SpiLockdown, ilb_regs::Interface as _};
+use super::pmc::{self, PowerState, pmc_regs::Interface as _};
 use super::smi::BaytrailSmi;
 use super::{SMBUS_BASE, iosf};
 use crate::southbridge::pirq::PirqRouting;
 use crate::southbridge::pmio_ich as pmio;
 use crate::southbridge::smbus::I801SmBus;
-use fstart_core::services::ServiceError;
+use fstart_core::{
+    mmio::{MmioBus, RegisterArrayExt as _},
+    services::ServiceError,
+};
 use fstart_pci::ecam::GlobalEcam;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars};
-use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::Write;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SouthConfig {
@@ -111,8 +114,8 @@ impl BaytrailSouth {
         if pbase & lpc::BASE::ENABLE::SET.value != 0 {
             let base = (pbase & 0xffff_fe00) as usize;
             // SAFETY: PBASE was enabled by the bootblock and points to PMC MMIO.
-            let regs = unsafe { &*(base as *const pmc::PmcRegs) };
-            regs.etr
+            let regs = unsafe { pmc::pmc_regs::Real::new(MmioBus::from_addr(base)) };
+            regs.etr()
                 .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
         }
         fstart_arch::x86::boot::system_reset(true)
@@ -120,11 +123,11 @@ impl BaytrailSouth {
 
     fn sc_init(&self) {
         let ilb = lpc::ilb();
-        for (pirq, irq) in ilb.pirq.iter().zip(self.config.pic_routes) {
-            pirq.set(irq);
+        for (index, irq) in self.config.pic_routes.into_iter().enumerate() {
+            ilb.pirq().at(index).set(irq);
         }
-        for (slot, ir) in ilb.ir.iter().enumerate() {
-            ir.set(self.config.pirq.ir_value(slot as u8));
+        for slot in 0..32 {
+            ilb.ir().at(slot).set(self.config.pirq.ir_value(slot as u8));
         }
         lpc::route_sci_irq9();
         // The MADT describes the IOAPIC by this ID.
@@ -135,7 +138,7 @@ impl BaytrailSouth {
         if !self.resume {
             fstart_driver_rtc::init_clock("baytrail", PowerState::read().rtc_failed());
         }
-        let pmcon1 = &pmc::regs().gen_pmcon1;
+        let pmcon1 = pmc::regs().gen_pmcon1();
         if self.config.disable_slp_x_stretch_sus_fail {
             fstart_log::debug!("baytrail: SLP_X stretching off");
             pmcon1.modify(pmc::GEN_PMCON1::DIS_SLP_X_STRCH_SUS_UP::SET);
@@ -342,15 +345,15 @@ impl crate::IntelSouthbridgeDriver for BaytrailSouth {
         }
         lpc::lock_spi(self.config.spi_lockdown.as_ref());
         let regs = pmc::regs();
-        regs.gen_pmcon2
+        regs.gen_pmcon2()
             .modify(pmc::GEN_PMCON2::SLPSX_STR_POL_LOCK::SET + pmc::GEN_PMCON2::SMI_LOCK::SET);
-        regs.etr.modify(pmc::ETR::CF9LOCK::SET);
+        regs.etr().modify(pmc::ETR::CF9LOCK::SET);
         Ok(())
     }
 
     fn system_reset(&self, hard: bool) -> ! {
         pmc::regs()
-            .etr
+            .etr()
             .modify(pmc::ETR::CWORWRE::CLEAR + pmc::ETR::CF9GR::CLEAR);
         fstart_arch::x86::boot::system_reset(hard)
     }

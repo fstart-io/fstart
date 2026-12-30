@@ -251,9 +251,10 @@ impl CacheSpi {
             .is_ok();
         let bios_cntl = match silvermont_sbase {
             Some(sbase) => {
+                use crate::baytrail::lpc::spi_regs::{self, Interface as _};
                 // SAFETY: SBASE was verified enabled and mapped above.
-                unsafe { &*(sbase as *const crate::baytrail::lpc::SpiRegs) }
-                    .bcr
+                unsafe { spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(sbase)) }
+                    .bcr()
                     .get()
             }
             None => u32::from(lpc.bios_control().get()),
@@ -371,9 +372,10 @@ impl CacheSpi {
         }
         let bios_cntl = match self.silvermont_sbase {
             Some(sbase) => {
+                use crate::baytrail::lpc::spi_regs::{self, Interface as _};
                 // SAFETY: construction established the live SBASE mapping.
-                unsafe { &*(sbase as *const crate::baytrail::lpc::SpiRegs) }
-                    .bcr
+                unsafe { spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(sbase)) }
+                    .bcr()
                     .get()
             }
             // SAFETY: construction established the live ECAM mapping for
@@ -455,9 +457,11 @@ impl CacheSpi {
             return Err(ServiceError::NotSupported);
         }
         if let Some(sbase) = self.silvermont_sbase {
-            use crate::baytrail::lpc::{BCR, SpiRegs};
+            use crate::baytrail::lpc::{BCR, spi_regs, spi_regs::Interface as _};
+            use tock_registers::Write;
             // SAFETY: construction established the live SBASE mapping; operations run from RAM.
-            let bcr = &unsafe { &*(sbase as *const SpiRegs) }.bcr;
+            let bcr =
+                unsafe { spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(sbase)) }.bcr();
             let before = bcr.extract();
             if !bios_cntl_allows_write(before.get()) {
                 return Err(ServiceError::HardwareError);

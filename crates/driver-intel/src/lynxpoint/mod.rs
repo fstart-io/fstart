@@ -28,14 +28,19 @@ use crate::{
     },
 };
 use core::sync::atomic::{AtomicBool, Ordering};
-use fstart_core::{mmio::MmioWindow, services::ServiceError};
+use fstart_core::{
+    mmio::{MmioBus, MmioWindow, RegisterArrayExt as _},
+    services::ServiceError,
+};
 use fstart_pci::{PciFixedBar, PciFixedBarType, PciFixedBars, ecam::EcamDevice};
 use regs::{
     ACPI_CNTL, ETR3, FD, FD2, FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, GPIO_CNTL, HSFS,
-    LPC_FINAL_LOCK, LynxPointLpcConfig, OIC, PMSYNC_CONFIG, PRSTS, RC, RCBA as RCBA_REG, RcbaRegs,
-    TCLOCKDN, ThermalMmio, dev,
+    LPC_FINAL_LOCK, OIC, PMSYNC_CONFIG, PRSTS, RC, RCBA as RCBA_REG, TCLOCKDN, dev,
+    lynx_point_lpc_config::{self, Interface as _},
+    rcba_regs::{self, Interface as _},
+    thermal_mmio::{self, Interface as _},
 };
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 pub use crate::southbridge::ehci_debug::EhciController;
 use crate::southbridge::spibar::{self, SwseqConfig, spi_regs};
@@ -51,14 +56,14 @@ pub(crate) fn rcba_window() -> MmioWindow {
     unsafe { crate::southbridge::rcba_window(RCBA) }
 }
 
-pub(crate) fn rcba_regs() -> &'static RcbaRegs {
+pub(crate) fn rcba_regs() -> rcba_regs::Real {
     // SAFETY: RCBA is programmed and enabled at `RCBA` in `pre_console_init`.
-    unsafe { &*(RCBA as *const RcbaRegs) }
+    unsafe { rcba_regs::Real::new(MmioBus::from_addr(RCBA)) }
 }
 
-pub(crate) fn lpc_regs() -> &'static LynxPointLpcConfig {
+pub(crate) fn lpc_regs() -> lynx_point_lpc_config::Real {
     // SAFETY: ECAM is bound by the northbridge before southbridge access.
-    unsafe { lpc::device().regs::<LynxPointLpcConfig>() }
+    unsafe { lpc::device().reg_map::<lynx_point_lpc_config::Real>() }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -415,30 +420,32 @@ pub(crate) fn finalize_lpc_menu(rcba: MmioWindow) {
 
 /// Set the PCH lockdown bits at payload handoff, including `GEN_PMCON_1.SMI_LOCK`
 /// unconditionally (matching coreboot `southbridge/intel/common/finalize.c`).
-pub(crate) fn apply_chipset_locks(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) {
-    rcba.hsfs.modify(HSFS::FLOCKDN::SET);
-    rcba.tclockdn.modify(TCLOCKDN::LOCK::SET);
-    rcba.gcs.modify(GCS::BILD::SET);
-    rcba.fdsw.modify(FDSW::LOCK::SET);
-    lpc.gen_pmcon_1.modify(GEN_PMCON_1::SMI_LOCK::SET);
-    lpc.gen_pmcon_lock
+pub(crate) fn apply_chipset_locks(rcba: rcba_regs::Real, lpc: lynx_point_lpc_config::Real) {
+    rcba.hsfs().modify(HSFS::FLOCKDN::SET);
+    rcba.tclockdn().modify(TCLOCKDN::LOCK::SET);
+    rcba.gcs().modify(GCS::BILD::SET);
+    rcba.fdsw().modify(FDSW::LOCK::SET);
+    lpc.gen_pmcon_1().modify(GEN_PMCON_1::SMI_LOCK::SET);
+    lpc.gen_pmcon_lock()
         .modify(GEN_PMCON_LOCK::ACPI_BASE_LOCK::SET + GEN_PMCON_LOCK::SLP_STR_POL_LOCK::SET);
-    lpc.etr3.modify(ETR3::CF9GR::CLEAR + ETR3::CF9LOCK::SET);
-    rcba.pmsync_config.modify(PMSYNC_CONFIG::LOCK::SET);
+    lpc.etr3().modify(ETR3::CF9GR::CLEAR + ETR3::CF9LOCK::SET);
+    rcba.pmsync_config().modify(PMSYNC_CONFIG::LOCK::SET);
 }
 
-pub(crate) fn chipset_locks_held(rcba: &RcbaRegs, lpc: &LynxPointLpcConfig) -> bool {
-    rcba.hsfs.is_set(HSFS::FLOCKDN)
-        && rcba.lpc_final_lock.is_set(LPC_FINAL_LOCK::LOCK)
-        && rcba.fdsw.is_set(FDSW::LOCK)
-        && rcba.gcs.is_set(GCS::BILD)
-        && rcba.pmsync_config.is_set(PMSYNC_CONFIG::LOCK)
-        && rcba.tclockdn.is_set(TCLOCKDN::LOCK)
-        && lpc.gen_pmcon_1.is_set(GEN_PMCON_1::SMI_LOCK)
-        && lpc.gen_pmcon_lock.is_set(GEN_PMCON_LOCK::ACPI_BASE_LOCK)
-        && lpc.gen_pmcon_lock.is_set(GEN_PMCON_LOCK::SLP_STR_POL_LOCK)
-        && lpc.etr3.is_set(ETR3::CF9LOCK)
-        && !lpc.etr3.is_set(ETR3::CF9GR)
+pub(crate) fn chipset_locks_held(rcba: rcba_regs::Real, lpc: lynx_point_lpc_config::Real) -> bool {
+    rcba.hsfs().is_set(HSFS::FLOCKDN)
+        && rcba.lpc_final_lock().is_set(LPC_FINAL_LOCK::LOCK)
+        && rcba.fdsw().is_set(FDSW::LOCK)
+        && rcba.gcs().is_set(GCS::BILD)
+        && rcba.pmsync_config().is_set(PMSYNC_CONFIG::LOCK)
+        && rcba.tclockdn().is_set(TCLOCKDN::LOCK)
+        && lpc.gen_pmcon_1().is_set(GEN_PMCON_1::SMI_LOCK)
+        && lpc.gen_pmcon_lock().is_set(GEN_PMCON_LOCK::ACPI_BASE_LOCK)
+        && lpc
+            .gen_pmcon_lock()
+            .is_set(GEN_PMCON_LOCK::SLP_STR_POL_LOCK)
+        && lpc.etr3().is_set(ETR3::CF9LOCK)
+        && !lpc.etr3().is_set(ETR3::CF9GR)
 }
 
 fn onboard_subsystem(board: u32, silicon: u32) -> u32 {
@@ -610,7 +617,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
         self.pch_gen = PchGen::from_lpc_did(did);
         let l_regs = lpc_regs();
         l_regs
-            .rcba
+            .rcba()
             .write(RCBA_REG::BASE.val((RCBA as u32) >> 14) + RCBA_REG::ENABLE::SET);
         let flash = unsafe { lpc::flash_config() };
         lpc::enable_prefetching_and_caching(flash);
@@ -618,25 +625,25 @@ impl IntelSouthbridgeDriver for LynxPoint {
         // flash before finalize() restores BIOS write protection.
         lpc::prepare_firmware_writes(flash);
         let r = rcba_regs();
-        r.gcs.modify(GCS::RPR::CLEAR);
-        r.fdoc.set(0x1000);
-        let opt = (r.fdod.get() >> 24) as u8 & 7;
-        r.spi_opt.set((r.spi_opt.get() & !7) | opt);
-        r.rc.write(RC::UPPER_128_ENABLE::SET);
-        l_regs.lpc_io_dec.set(0x10);
-        l_regs.lpc_en.set(0x3d01);
-        for (n, reg) in l_regs.gen_dec.iter().enumerate() {
-            reg.set(
+        r.gcs().modify(GCS::RPR::CLEAR);
+        r.fdoc().set(0x1000);
+        let opt = (r.fdod().get() >> 24) as u8 & 7;
+        r.spi_opt().set((r.spi_opt().get() & !7) | opt);
+        r.rc().write(RC::UPPER_128_ENABLE::SET);
+        l_regs.lpc_io_dec().set(0x10);
+        l_regs.lpc_en().set(0x3d01);
+        for n in 0..4 {
+            l_regs.gen_dec().at(n).set(
                 c.lpc_generic_io
                     .get(n)
                     .and_then(|d| d.encode())
                     .unwrap_or(0),
             );
         }
-        l_regs.pmbase.set(u32::from(c.pm_base()) | 1);
-        l_regs.acpi_cntl.write(ACPI_CNTL::ACPI_EN::SET);
-        l_regs.gpiobase.set(u32::from(c.gpio_base()) | 1);
-        l_regs.gpio_cntl.write(GPIO_CNTL::GPIO_EN::SET);
+        l_regs.pmbase().set(u32::from(c.pm_base()) | 1);
+        l_regs.acpi_cntl().write(ACPI_CNTL::ACPI_EN::SET);
+        l_regs.gpiobase().set(u32::from(c.gpio_base()) | 1);
+        l_regs.gpio_cntl().write(GPIO_CNTL::GPIO_EN::SET);
         if let Some((devfn, _)) = self.ehci_debug {
             usb::prepare_ehci_debug(devfn, r, EcamDevice::from_devfn(0, dev::XHCI));
         }
@@ -647,13 +654,13 @@ impl IntelSouthbridgeDriver for LynxPoint {
         self.pre_console_init()?;
         let r = rcba_regs();
         let c = self.config;
-        r.gcs.modify(GCS::NO_REBOOT::SET);
+        r.gcs().modify(GCS::NO_REBOOT::SET);
         self.pm().tco().halt_and_clear_timeouts();
         if let Some(ratio) = unsafe { fstart_arch::x86::cpu::intel::haswell::nominal_flex_ratio() }
         {
-            r.soft_reset_data
-                .set((r.soft_reset_data.get() & !(63 << 6)) | (u32::from(ratio & 63) << 6));
-            r.soft_reset_ctrl.set(r.soft_reset_ctrl.get() | 1);
+            r.soft_reset_data()
+                .set((r.soft_reset_data().get() & !(63 << 6)) | (u32::from(ratio & 63) << 6));
+            r.soft_reset_ctrl().set(r.soft_reset_ctrl().get() | 1);
             fstart_arch::x86::udelay(30_000);
             me::reset(false, false);
         }
@@ -693,8 +700,8 @@ impl IntelSouthbridgeDriver for LynxPoint {
         let l_regs = lpc_regs();
         let lp = c.gpio.lp();
         let mobile = lp || l.device_id() & 1 != 0;
-        r.oic.write(OIC::AEN::SET);
-        let _ = r.oic.get();
+        r.oic().write(OIC::AEN::SET);
+        let _ = r.oic().get();
         for route in c.irq {
             let (ip, ir) = route.offsets().ok_or(ServiceError::InvalidParam)?;
             if let (Some(o), Some(v)) = (ip, route.pins) {
@@ -704,17 +711,17 @@ impl IntelSouthbridgeDriver for LynxPoint {
                 r_win.write16(ir, v);
             }
         }
-        r.fd.modify(FD::BIOS_MUST_WRITE::SET);
-        r.dmi_2088.set(0x0010_9000);
-        r.dmi_20ac.set(r.dmi_20ac.get() | (1 << 30));
+        r.fd().modify(FD::BIOS_MUST_WRITE::SET);
+        r.dmi_2088().set(0x0010_9000);
+        r.dmi_20ac().set(r.dmi_20ac().get() | (1 << 30));
         if !lp {
-            r.dmi_2340
-                .set((r.dmi_2340.get() & !0x00ff_00ff) | 0x003a_001b);
-            r.dmi_2324.set(0x0085_4c74);
+            r.dmi_2340()
+                .set((r.dmi_2340().get() & !0x00ff_00ff) | 0x003a_001b);
+            r.dmi_2324().set(0x0085_4c74);
         }
-        r.dispbdf.set(16);
-        r.fd2.modify(FD2::DBDF::SET);
-        r.prsts.write(PRSTS::ME_HOST_POWERDOWN::SET);
+        r.dispbdf().set(16);
+        r.fd2().modify(FD2::DBDF::SET);
+        r.prsts().write(PRSTS::ME_HOST_POWERDOWN::SET);
         let rev = l.read8(8);
         let recipe = hsio_supported(lp, l.device_id(), rev);
         if !recipe {
@@ -744,9 +751,9 @@ impl IntelSouthbridgeDriver for LynxPoint {
             },
         );
         l_regs
-            .gen_pmcon_lock
+            .gen_pmcon_lock()
             .modify(GEN_PMCON_LOCK::ACPI_BASE_LOCK::SET);
-        l_regs.etr3.modify(ETR3::CF9GR::CLEAR);
+        l_regs.etr3().modify(ETR3::CF9GR::CLEAR);
         for i in 0..if lp { 6 } else { 8 } {
             EcamDevice::new(0, dev::PCIE, i).and32(0x338, !(1 << 26));
         }
@@ -765,13 +772,13 @@ impl IntelSouthbridgeDriver for LynxPoint {
             th.write32(0x44, 0);
             th.or32(0x40, 1);
             // SAFETY: temporary 256-byte thermal TBARB enabled above in pre-RAM init.
-            let t = unsafe { &*(TEMP_TBARB as usize as *const ThermalMmio) };
-            t.ctt.set(0x154);
-            t.tss.set(0xff);
-            t.tas.set(0xff);
-            t.tsgpen.set(0);
-            t.tspien.set(0);
-            t.tsrel.set(u8::from(c.ec_present));
+            let t = unsafe { thermal_mmio::Real::new(MmioBus::from_addr(TEMP_TBARB as usize)) };
+            t.ctt().set(0x154);
+            t.tss().set(0xff);
+            t.tas().set(0xff);
+            t.tsgpen().set(0);
+            t.tspien().set(0);
+            t.tsrel().set(u8::from(c.ec_present));
             th.and32(0x40, !1);
             th.write32(0x40, 0);
         }
@@ -804,7 +811,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
     fn post_mp_init(&mut self) -> Result<(), ServiceError> {
         self.power_management()?;
         lpc_regs()
-            .gen_pmcon_2
+            .gen_pmcon_2()
             .modify(regs::GEN_PMCON_2::DRAM_INIT::SET);
         fstart_log::info!("LPT: PM_SYNC and dynamic clock gating enabled");
         Ok(())
@@ -841,16 +848,16 @@ impl IntelSouthbridgeDriver for LynxPoint {
         {
             fstart_log::error!(
                 "LPT lockdown: BIOS_CNTL={:#x} HSFS={:#x} LPC={:#x} TC={:#x} GCS={:#x} FDSW={:#x} PMCON1={:#x} PMLOCK={:#x} ETR3={:#x} PMSYNC={:#x} TCO={:#x}",
-                l_regs.bios_cntl.get(),
-                r_regs.hsfs.get(),
-                r_regs.lpc_final_lock.get(),
-                r_regs.tclockdn.get(),
-                r_regs.gcs.get(),
-                r_regs.fdsw.get(),
-                l_regs.gen_pmcon_1.get(),
-                l_regs.gen_pmcon_lock.get(),
-                l_regs.etr3.get(),
-                r_regs.pmsync_config.get(),
+                l_regs.bios_cntl().get(),
+                r_regs.hsfs().get(),
+                r_regs.lpc_final_lock().get(),
+                r_regs.tclockdn().get(),
+                r_regs.gcs().get(),
+                r_regs.fdsw().get(),
+                l_regs.gen_pmcon_1().get(),
+                l_regs.gen_pmcon_lock().get(),
+                l_regs.etr3().get(),
+                r_regs.pmsync_config().get(),
                 tco.read16(pmio::TCO1_CNT)
             );
             return Err(ServiceError::HardwareError);
@@ -931,7 +938,7 @@ impl IntelSouthbridgeDriver for LynxPoint {
     }
 
     fn system_reset(&self, hard: bool) -> ! {
-        lpc_regs().etr3.modify(ETR3::CF9GR::CLEAR);
+        lpc_regs().etr3().modify(ETR3::CF9GR::CLEAR);
         if hard {
             fstart_arch::x86::boot::full_reset()
         } else {

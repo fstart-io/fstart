@@ -15,7 +15,7 @@ use crate::southbridge::smbus::I801SmBus;
 use fstart_core::ConstVec;
 use fstart_core::services::ServiceError;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars, ecam};
-use regs::{IbexPeakLpcConfig, RcbaRegs};
+use regs::{ibex_peak_lpc_config, rcba_regs, rcba_regs::Interface as _};
 
 pub const DEFAULT_RCBA: u64 = 0xfed1_c000;
 pub const DEFAULT_PMBASE: u16 = 0x0500;
@@ -258,24 +258,23 @@ impl IntelIbexPeak {
         ecam::EcamDevice::from_devfn(0, regs::dev::LPC)
     }
 
-    pub(crate) fn lpc_regs(&self) -> &'static IbexPeakLpcConfig {
+    pub(crate) fn lpc_regs(&self) -> ibex_peak_lpc_config::Real {
         // SAFETY: the PCH LPC bridge is the fixed function 00:1f.0 and ECAM
         // is enabled by the northbridge before any southbridge access.
-        unsafe { self.lpc().regs::<IbexPeakLpcConfig>() }
+        unsafe { self.lpc().reg_map::<ibex_peak_lpc_config::Real>() }
     }
 
-    pub(crate) fn rcba(&self) -> &'static RcbaRegs {
+    pub(crate) fn rcba(&self) -> rcba_regs::Real {
         // SAFETY: RCBA is enabled at this validated base in pre-console init.
-        unsafe { &*(self.config.rcba as usize as *const RcbaRegs) }
+        unsafe {
+            rcba_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(
+                self.config.rcba as usize,
+            ))
+        }
     }
 
     pub(crate) fn spi(&self) -> crate::southbridge::spibar::spi_regs::Real {
-        // SAFETY: RCBA is enabled at this validated base and SPI sits at +0x3800.
-        unsafe {
-            crate::southbridge::spibar::spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(
-                self.config.rcba as usize + 0x3800,
-            ))
-        }
+        self.rcba().spi()
     }
 
     pub(crate) fn rcba_raw(&self) -> fstart_core::mmio::MmioWindow {

@@ -1,7 +1,6 @@
 use super::{GPIO_BASE, IO_BASE};
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u32,
     /// `PadRegs` + 0x00 (32 bits).
@@ -42,16 +41,17 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// One pad's registers, 16 bytes apart.
-    pub PadRegs {
-        (0x00 => pub conf0: MmioReadWrite<u32, PAD_CONF0::Register>),
-        (0x04 => pub conf1: MmioReadWrite<u32>),
-        (0x08 => pub val: MmioReadWrite<u32, PAD_VAL::Register>),
-        (0x0c => _reserved),
-        (0x10 => @END),
+    pub pad_regs {
+        0x00 => conf0: PAD_CONF0::Register { Read, Write },
+        0x04 => conf1: u32 { Read, Write },
+        0x08 => val: PAD_VAL::Register { Read, Write },
+        0x0c => _: 0x4,
     }
 }
+use pad_regs::Interface as _;
 
 pub const CONF0_DEFAULT: u32 = PAD_CONF0::MASK2_DISABLE::SET.value
     | PAD_CONF0::SLOW_GLITCH_FILTER::SET.value
@@ -267,13 +267,13 @@ impl Bank {
     }
 
     /// The registers of pad `pad` (a pad number, not a GPIO number).
-    pub fn pad(self, pad: usize) -> &'static PadRegs {
+    pub fn pad(self, pad: usize) -> pad_regs::Real {
         // SAFETY: IOBASE is decoded once the south cluster programmed its
         // base; every pad of the community has 16 bytes of registers.
-        unsafe { &*((self.pad_base() + 16 * pad) as *const PadRegs) }
+        unsafe { pad_regs::Real::new(MmioBus::from_addr(self.pad_base() + 16 * pad)) }
     }
 
-    pub fn gpio(self, gpio: usize) -> &'static PadRegs {
+    pub fn gpio(self, gpio: usize) -> pad_regs::Real {
         self.pad(usize::from(self.to_pad()[gpio]))
     }
 
@@ -302,9 +302,9 @@ impl Bank {
                 conf0 |= u32::from(self.function1(gpio));
             }
             let regs = self.gpio(gpio);
-            regs.conf0.set(conf0);
-            regs.conf1.set(cfg.conf1);
-            regs.val.set(cfg.val);
+            regs.conf0().set(conf0);
+            regs.conf1().set(cfg.conf1);
+            regs.val().set(cfg.val);
         }
         if let Some(base) = self.legacy_base() {
             let sets = (self.to_pad().len() - 1) / 32 + 1;
@@ -338,19 +338,19 @@ impl Bank {
     }
 
     pub fn select_function(self, pad: usize, func: u32) {
-        self.pad(pad).conf0.modify(PAD_CONF0::FUNC.val(func));
+        self.pad(pad).conf0().modify(PAD_CONF0::FUNC.val(func));
     }
 
     pub fn strap_input(self, pad: usize) {
         let regs = self.pad(pad);
-        regs.conf0.modify(
+        regs.conf0().modify(
             PAD_CONF0::FUNC.val(0) + PAD_CONF0::PULL_ASSIGN::None + PAD_CONF0::PULL_STRENGTH::K2,
         );
-        regs.val.set(VAL_INPUT);
+        regs.val().set(VAL_INPUT);
     }
 
     pub fn level(self, pad: usize) -> bool {
-        self.pad(pad).val.is_set(PAD_VAL::VALUE)
+        self.pad(pad).val().is_set(PAD_VAL::VALUE)
     }
 }
 

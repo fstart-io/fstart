@@ -1,9 +1,8 @@
 use super::*;
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{ConfigRegionAccess, PciAddress};
-use tock_registers::interfaces::{ReadWriteable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 pub fn address() -> PciAddress {
     PciAddress::new(0, 0, dev::PCU, 0)
@@ -104,57 +103,52 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// The Intel legacy block at [`ILB_BASE`].
-    pub IlbRegs {
-        (0x00 => pub actl: MmioReadWrite<u32, ACTL::Register>),
-        (0x04 => _reserved0),
+    pub ilb_regs {
+        0x00 => actl: ACTL::Register { Read, Write },
+        0x04 => _,
         /// PIRQA-H PIC routing.
-        (0x08 => pub pirq: [MmioReadWrite<u8>; 8]),
-        (0x10 => _reserved1),
+        0x08 => pirq: [u8; 8] { Read, Write },
+        0x10 => _,
         /// Per-device INTA-D to PIRQ routing, indexed by PCI device.
-        (0x20 => pub ir: [MmioReadWrite<u16>; 32]),
-        (0x60 => @END),
-    }
-}
-
-register_structs! {
+        0x20 => ir: [u16; 32] { Read, Write },
+    },
     /// The SPI controller at [`SPI_BASE`].
-    pub SpiRegs {
-        (0x00 => _reserved0),
-        (0x04 => pub hsfsts: MmioReadWrite<u16, HSFSTS::Register>),
-        (0x06 => _reserved1),
-        (0x94 => pub preop: MmioReadWrite<u16>),
-        (0x96 => pub optype: MmioReadWrite<u16>),
-        (0x98 => pub opmenu: [MmioReadWrite<u32>; 2]),
-        (0xa0 => _reserved2),
-        (0xc4 => pub lvscc: MmioReadWrite<u32, LVSCC::Register>),
-        (0xc8 => pub uvscc: MmioReadWrite<u32>),
-        (0xcc => _reserved3),
-        (0xf8 => pub scs: MmioReadWrite<u32, SCS::Register>),
-        (0xfc => pub bcr: MmioReadWrite<u32, BCR::Register>),
-        (0x100 => @END),
-    }
-}
-
-register_structs! {
+    pub spi_regs {
+        0x00 => _,
+        0x04 => hsfsts: HSFSTS::Register { Read, Write },
+        0x06 => _,
+        0x94 => preop: u16 { Read, Write },
+        0x96 => optype: u16 { Read, Write },
+        0x98 => opmenu: [u32; 2] { Read, Write },
+        0xa0 => _,
+        0xc4 => lvscc: LVSCC::Register { Read, Write },
+        0xc8 => uvscc: u32 { Read, Write },
+        0xcc => _,
+        0xf8 => scs: SCS::Register { Read, Write },
+        0xfc => bcr: BCR::Register { Read, Write },
+    },
     /// Root complex registers at [`RCBA_BASE`].
-    pub RcbaRegs {
-        (0x000 => pub gcs: MmioReadWrite<u32, GCS::Register>),
-        (0x004 => _reserved0),
-        (0x200 => pub usb: [MmioReadWrite<u32>; 3]),
-        (0x20c => _reserved1),
-        (0x220 => pub func_dis: MmioReadWrite<u32>),
-        (0x224 => _reserved2),
-        (0x240 => pub usb_240: MmioReadWrite<u32>),
-        (0x244 => _reserved3),
-        (0x284 => pub usb_284: MmioReadWrite<u32>),
-        (0x288 => _reserved4),
-        (0x318 => pub usb_318: MmioReadWrite<u32>),
-        (0x31c => pub usb_31c: MmioReadWrite<u32>),
-        (0x320 => @END),
-    }
+    pub rcba_regs {
+        0x000 => gcs: GCS::Register { Read, Write },
+        0x004 => _,
+        0x200 => usb: [u32; 3] { Read, Write },
+        0x20c => _,
+        0x220 => func_dis: u32 { Read, Write },
+        0x224 => _,
+        0x240 => usb_240: u32 { Read, Write },
+        0x244 => _,
+        0x284 => usb_284: u32 { Read, Write },
+        0x288 => _,
+        0x318 => usb_318: u32 { Read, Write },
+        0x31c => usb_31c: u32 { Read, Write },
+    },
 }
+use ilb_regs::Interface as _;
+use rcba_regs::Interface as _;
+use spi_regs::Interface as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpiLockdown {
@@ -169,19 +163,19 @@ pub fn device() -> EcamDevice {
     EcamDevice::new_address(address())
 }
 
-pub fn ilb() -> &'static IlbRegs {
+pub fn ilb() -> ilb_regs::Real {
     // SAFETY: IBASE is programmed by `program_bases` and never moves.
-    unsafe { &*(ILB_BASE as *const IlbRegs) }
+    unsafe { ilb_regs::Real::new(MmioBus::from_addr(ILB_BASE as usize)) }
 }
 
-pub fn spi() -> &'static SpiRegs {
+pub fn spi() -> spi_regs::Real {
     // SAFETY: SBASE is programmed by `program_bases` and never moves.
-    unsafe { &*(SPI_BASE as *const SpiRegs) }
+    unsafe { spi_regs::Real::new(MmioBus::from_addr(SPI_BASE as usize)) }
 }
 
-pub fn rcba() -> &'static RcbaRegs {
+pub fn rcba() -> rcba_regs::Real {
     // SAFETY: RCBA is programmed by `program_bases` and never moves.
-    unsafe { &*(RCBA_BASE as *const RcbaRegs) }
+    unsafe { rcba_regs::Real::new(MmioBus::from_addr(RCBA_BASE as usize)) }
 }
 
 pub fn program_bases<P: ConfigRegionAccess>(pci: &P) {
@@ -218,23 +212,23 @@ pub fn tco_disable() {
 
 pub fn spi_init() {
     let spi = spi();
-    spi.scs.modify(SCS::SMIWPEN::CLEAR);
-    spi.bcr
+    spi.scs().modify(SCS::SMIWPEN::CLEAR);
+    spi.bcr()
         .modify(BCR::SRC::CachePrefetch + BCR::WPD::SET + BCR::EISS::CLEAR);
 }
 
 pub fn lock_spi(lockdown: Option<&SpiLockdown>) {
     let spi = spi();
-    spi.bcr.modify(BCR::LE::SET);
-    rcba().gcs.modify(GCS::BILD::SET);
+    spi.bcr().modify(BCR::LE::SET);
+    rcba().gcs().modify(GCS::BILD::SET);
     if let Some(cfg) = lockdown {
-        spi.preop.set(cfg.preop);
-        spi.optype.set(cfg.optype);
-        spi.opmenu[0].set(cfg.opmenu[0]);
-        spi.opmenu[1].set(cfg.opmenu[1]);
-        spi.hsfsts.modify(HSFSTS::FLOCKDN::SET);
-        spi.uvscc.set(cfg.uvscc);
-        spi.lvscc.set(cfg.lvscc | LVSCC::VCL::SET.value);
+        spi.preop().set(cfg.preop);
+        spi.optype().set(cfg.optype);
+        spi.opmenu().at(0).set(cfg.opmenu[0]);
+        spi.opmenu().at(1).set(cfg.opmenu[1]);
+        spi.hsfsts().modify(HSFSTS::FLOCKDN::SET);
+        spi.uvscc().set(cfg.uvscc);
+        spi.lvscc().set(cfg.lvscc | LVSCC::VCL::SET.value);
     }
 }
 
@@ -243,7 +237,7 @@ pub fn com1_enabled() -> bool {
 }
 
 pub fn route_sci_irq9() {
-    ilb().actl.modify(ACTL::SCIS::Irq9);
+    ilb().actl().modify(ACTL::SCIS::Irq9);
 }
 
 pub fn acpi_base() -> u16 {

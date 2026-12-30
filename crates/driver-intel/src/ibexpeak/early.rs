@@ -1,10 +1,12 @@
 use super::regs::{
     ACPI_CNTL, DIP, DIR, ETR3, FD, FD2, GCS, GEN_PMCON_2, GEN_PMCON_3, GPIO_CNTL, HPTC, LPC_EN,
-    OIC, RC, RCBA, cir, pm,
+    OIC, RC, RCBA, cir, ibex_peak_lpc_config::Interface as _, pm, rcba_regs::Interface as _,
 };
 use super::{IntelIbexPeak, PchFunction};
 use crate::southbridge::pmio_ich as pmio;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use fstart_pci::type0_header::Interface as _;
+use tock_registers::{Read, Write};
 
 /// GEN_PMCON_3, accessed bytewise where coreboot does.
 const GEN_PMCON_3_OFFSET: u16 = 0xa4;
@@ -30,12 +32,12 @@ impl IntelIbexPeak {
         // policy coreboot's spi_init() does before the first flash operation.
         crate::southbridge::lpc::prepare_firmware_writes(flash);
         let lpc = self.lpc_regs();
-        lpc.rcba
+        lpc.rcba()
             .write(RCBA::BASE.val(self.config.rcba as u32 >> 14) + RCBA::ENABLE::SET);
         let rcba = self.rcba();
-        rcba.gcs.modify(GCS::RPR::CLEAR);
+        rcba.gcs().modify(GCS::RPR::CLEAR);
         self.set_spi_speed();
-        rcba.rc.write(RC::UPPER_128_ENABLE::SET);
+        rcba.rc().write(RC::UPPER_128_ENABLE::SET);
         self.early_lpc_init();
     }
 
@@ -51,7 +53,7 @@ impl IntelIbexPeak {
 
     fn early_lpc_init(&self) {
         let lpc = self.lpc_regs();
-        lpc.lpc_en.write(
+        lpc.lpc_en().write(
             LPC_EN::CNF2::SET
                 + LPC_EN::CNF1::SET
                 + LPC_EN::MC::SET
@@ -64,7 +66,7 @@ impl IntelIbexPeak {
                 + LPC_EN::COMA::SET,
         );
         // COMA 0x3f8, COMB 0x2f8.
-        lpc.lpc_io_dec.set(0x10);
+        lpc.lpc_io_dec().set(0x10);
         // coreboot's byte write: PWR_FLR written 0, S5 after power failure
         // until the ramstage applies the board policy.
         let pmcon3 = self.lpc().read8(GEN_PMCON_3_OFFSET);
@@ -73,10 +75,10 @@ impl IntelIbexPeak {
             (pmcon3 & !(GEN_PMCON_3::PWR_FLR::SET.value as u8))
                 | GEN_PMCON_3::AFTER_G3::SET.value as u8,
         );
-        lpc.etr3.modify(ETR3::CF9GR::CLEAR);
+        lpc.etr3().modify(ETR3::CF9GR::CLEAR);
         let decodes = self.config.lpc_generic_io.as_slice();
-        for (index, register) in lpc.gen_dec.iter().enumerate() {
-            register.set(
+        for index in 0..4 {
+            lpc.gen_dec().at(index).set(
                 decodes
                     .get(index)
                     .and_then(|window| window.encode())
@@ -87,17 +89,17 @@ impl IntelIbexPeak {
 
     pub(super) fn setup_bars(&self) {
         let lpc = self.lpc_regs();
-        lpc.pmbase.set(u32::from(self.config.pmbase) | 1);
-        lpc.acpi_cntl.write(ACPI_CNTL::ACPI_EN::SET);
-        self.rcba().gcs.modify(GCS::NO_REBOOT::SET);
+        lpc.pmbase().set(u32::from(self.config.pmbase) | 1);
+        lpc.acpi_cntl().write(ACPI_CNTL::ACPI_EN::SET);
+        self.rcba().gcs().modify(GCS::NO_REBOOT::SET);
         let tco = self.pm().tco();
         tco.write16(pmio::TCO1_CNT, 1 << 11);
         tco.write16(pmio::TCO2_STS, tco.read16(pmio::TCO2_STS) | 2);
         let heci = fstart_pci::ecam::EcamDevice::new(0, 0x16, 0);
         heci.write32(0x10, super::DEFAULT_HECIBAR);
         heci.write32(0x04, 0x6); // memory decode and bus master
-        lpc.gpiobase.set(u32::from(self.config.gpiobase) | 1);
-        lpc.gpio_cntl.write(GPIO_CNTL::GPIO_EN::SET);
+        lpc.gpiobase().set(u32::from(self.config.gpiobase) | 1);
+        lpc.gpio_cntl().write(GPIO_CNTL::GPIO_EN::SET);
     }
 
     /// coreboot `pch_default_disable()`: hide the performance counters and
@@ -105,24 +107,26 @@ impl IntelIbexPeak {
     /// the mainstage's repeat keeps later function disables.
     pub(super) fn default_disable(&self) {
         let rcba = self.rcba();
-        rcba.fd
+        rcba.fd()
             .modify(FD::PERF::SET + FD::UHCI.val(0xff) + FD::BIOS_MUST_WRITE::SET);
         // Reserved bit, set to 1.
-        rcba.fd2.modify(FD2::DBDF::SET);
+        rcba.fd2().modify(FD2::DBDF::SET);
     }
 
     pub(super) fn early_usb_init(&self) {
         let pm = self.pm();
         let rcba = self.rcba();
         pm.write16(pm::UPRWC, pm.read16(pm::UPRWC) | pm::UPRWC_WR_EN);
-        for (register, port) in rcba.usbir.iter().zip(self.config.usb_ports.iter()) {
-            register.modify(super::regs::USBIR::CURRENT.val(port.current.setting()));
+        for (index, port) in self.config.usb_ports.iter().enumerate() {
+            rcba.usbir()
+                .at(index)
+                .modify(super::regs::USBIR::CURRENT.val(port.current.setting()));
         }
-        rcba.usbirc.set(rcba.usbirc.get() & !(1 << 8));
-        rcba.usbira
-            .set(rcba.usbira.get() | (7 << 12) | (7 << 8) | (7 << 4) | 2);
-        rcba.usbirb.set(
-            (rcba.usbirb.get() & !0x617f0)
+        rcba.usbirc().set(rcba.usbirc().get() & !(1 << 8));
+        rcba.usbira()
+            .set(rcba.usbira().get() | (7 << 12) | (7 << 8) | (7 << 4) | 2);
+        rcba.usbirb().set(
+            (rcba.usbirb().get() & !0x617f0)
                 | (3 << 17)
                 | (1 << 12)
                 | (1 << 10)
@@ -130,9 +134,9 @@ impl IntelIbexPeak {
                 | (4 << 4),
         );
         // Rate-matching hub mode makes the EHCI functions appear at .0.
-        rcba.rmh_mode.set(0);
+        rcba.rmh_mode().set(0);
         let ports = &self.config.usb_ports;
-        rcba.usbpdo.set(
+        rcba.usbpdo().set(
             ports
                 .iter()
                 .enumerate()
@@ -152,8 +156,8 @@ impl IntelIbexPeak {
             })
         };
         // OC0..3 map ports 0..7, OC4..7 map ports 8..13.
-        rcba.usbocm1.set(oc_map(0..8, 0));
-        rcba.usbocm2.set(oc_map(8..14, 4));
+        rcba.usbocm1().set(oc_map(0..8, 0));
+        rcba.usbocm2().set(oc_map(8..14, 4));
         pm.write16(pm::UPRWC, 0);
     }
 
@@ -165,12 +169,12 @@ impl IntelIbexPeak {
         // for rtc_init().
         let pmcon3 = self.lpc().read8(GEN_PMCON_3_OFFSET);
         self.lpc().write8(GEN_PMCON_3_OFFSET, pmcon3 | 0xfb);
-        rcba.gcs.modify(GCS::FERR_MUX::SET);
+        rcba.gcs().modify(GCS::FERR_MUX::SET);
         raw.setbits8(0x3430, 0xfc);
         raw.write32(cir::CIR7, 0xf);
         raw.write32(cir::CIR9, 0);
         if matches!(
-            lpc.device_id.get(),
+            lpc.header().device_id().get(),
             0x3b01 | 0x3b03 | 0x3b05 | 0x3b07 | 0x3b09 | 0x3b0b | 0x3b0d | 0x3b0f
         ) {
             raw.modify32(cir::CIR6, 0xff1f_ff7f, 0x0060_0000);
@@ -178,12 +182,12 @@ impl IntelIbexPeak {
         raw.setbits32(0x3310, 0x31);
         // EDS 13.8.1.1.
         if self.config.desktop {
-            lpc.gen_pmcon_1
+            lpc.gen_pmcon_1()
                 .modify(super::regs::GEN_PMCON_1::PSEUDO_CLKRUN::SET);
         }
-        lpc.cir4.set(0x45);
+        lpc.cir4().set(0x45);
         raw.write32(cir::CIR8, 0x0400_0000);
-        lpc.etr3.set(0xc000_0300);
+        lpc.etr3().set(0xc000_0300);
         raw.write32(0x3318, 0x0102_0000);
         let model = fstart_arch::x86::mp::CpuIdentity::current().model();
         let cir22 = if model == 0x1e {
@@ -218,10 +222,10 @@ impl IntelIbexPeak {
         let route = |a: u16, b: u16, c: u16, d: u16| {
             DIR::IAR.val(a) + DIR::IBR.val(b) + DIR::ICR.val(c) + DIR::IDR.val(d)
         };
-        rcba.d31ip
+        rcba.d31ip()
             .write(DIP::F6.val(INTD) + DIP::F5.val(INTC) + DIP::F3.val(INTB) + DIP::F2.val(INTA));
-        rcba.d29ip.write(DIP::F0.val(INTA));
-        rcba.d28ip.write(
+        rcba.d29ip().write(DIP::F0.val(INTA));
+        rcba.d28ip().write(
             DIP::F7.val(INTD)
                 + DIP::F6.val(INTC)
                 + DIP::F5.val(INTB)
@@ -231,22 +235,22 @@ impl IntelIbexPeak {
                 + DIP::F1.val(INTB)
                 + DIP::F0.val(INTA),
         );
-        rcba.d27ip.write(DIP::F0.val(INTA));
-        rcba.d26ip.write(DIP::F0.val(INTA));
-        rcba.d25ip.write(DIP::F0.val(INTA));
-        rcba.d22ip.write(DIP::F0.val(INTA));
-        rcba.d20ip.write(DIP::F0.val(INTA));
-        rcba.d31ir.write(route(PIRQA, PIRQA, PIRQB, PIRQB));
-        rcba.d29ir.write(route(PIRQC, 0, 0, 0));
-        rcba.d28ir.write(route(PIRQA, PIRQB, PIRQC, PIRQD));
-        rcba.d27ir.write(route(PIRQD, 0, 0, 0));
-        rcba.d26ir.write(route(PIRQD, 0, 0, 0));
-        rcba.d25ir.write(route(PIRQB, 0, 0, 0));
-        rcba.d22ir.write(route(PIRQA, 0, 0, 0));
-        rcba.d20ir.write(route(PIRQB, 0, 0, 0));
+        rcba.d27ip().write(DIP::F0.val(INTA));
+        rcba.d26ip().write(DIP::F0.val(INTA));
+        rcba.d25ip().write(DIP::F0.val(INTA));
+        rcba.d22ip().write(DIP::F0.val(INTA));
+        rcba.d20ip().write(DIP::F0.val(INTA));
+        rcba.d31ir().write(route(PIRQA, PIRQA, PIRQB, PIRQB));
+        rcba.d29ir().write(route(PIRQC, 0, 0, 0));
+        rcba.d28ir().write(route(PIRQA, PIRQB, PIRQC, PIRQD));
+        rcba.d27ir().write(route(PIRQD, 0, 0, 0));
+        rcba.d26ir().write(route(PIRQD, 0, 0, 0));
+        rcba.d25ir().write(route(PIRQB, 0, 0, 0));
+        rcba.d22ir().write(route(PIRQA, 0, 0, 0));
+        rcba.d20ir().write(route(PIRQB, 0, 0, 0));
         // Enable the I/O APIC; the BWG asks for a read back.
-        rcba.oic.write(OIC::AEN::SET);
-        let _ = rcba.oic.get();
+        rcba.oic().write(OIC::AEN::SET);
+        let _ = rcba.oic().get();
     }
 
     pub(super) fn early_thermal_init(&self) {
@@ -261,6 +265,7 @@ impl IntelIbexPeak {
                 TEMPERATURE_TARGET, TemperatureTarget,
             };
             use fstart_arch::x86::cpu::msr::{MsrAccess, NativeMsr};
+            use tock_registers::interfaces::Readable;
             NativeMsr::new()
                 .reg(TEMPERATURE_TARGET)
                 .read(TemperatureTarget::TJ_MAX)
@@ -290,7 +295,7 @@ impl IntelIbexPeak {
             return false;
         }
         pm.write32(pmio::PM1_CNT, pm1_cnt & !pmio::SLP_TYP_MASK);
-        if !lpc.gen_pmcon_2.is_set(GEN_PMCON_2::MEM_SR) {
+        if !lpc.gen_pmcon_2().is_set(GEN_PMCON_2::MEM_SR) {
             fstart_log::error!("ibexpeak: bad resume from S3 detected");
             return false;
         }
@@ -299,8 +304,8 @@ impl IntelIbexPeak {
 
     pub(super) fn enable_functions(&self) {
         let rcba = self.rcba();
-        rcba.dispbdf.set(0x0010);
-        rcba.fd2.modify(FD2::DBDF::SET);
+        rcba.dispbdf().set(0x0010);
+        rcba.fd2().modify(FD2::DBDF::SET);
         for (dev, func) in PRESENT_FUNCTIONS {
             let device = fstart_pci::ecam::EcamDevice::new(0, *dev, *func);
             let function = function_of(*dev, *func);
@@ -318,30 +323,30 @@ impl IntelIbexPeak {
     fn disable_function(&self, function: PchFunction) {
         let rcba = self.rcba();
         match function {
-            PchFunction::Mei1 => rcba.fd2.modify(FD2::MEI1::SET),
-            PchFunction::Mei2 => rcba.fd2.modify(FD2::MEI2::SET),
-            PchFunction::Ider => rcba.fd2.modify(FD2::IDER::SET),
-            PchFunction::Kt => rcba.fd2.modify(FD2::KT::SET),
-            PchFunction::Gbe => rcba.buc.modify(super::regs::BUC::GBE_DISABLE::SET),
-            PchFunction::Ehci2 => rcba.fd.modify(FD::EHCI2::SET),
-            PchFunction::Hda => rcba.fd.modify(FD::HDA::SET),
-            PchFunction::PcieRootPort(port) => {
-                rcba.fd.set(rcba.fd.get() | FD::PCIE.val(1 << port).value)
-            }
-            PchFunction::Ehci1 => rcba.fd.modify(FD::EHCI1::SET),
-            PchFunction::Lpc => rcba.fd.modify(FD::LPC::SET),
-            PchFunction::Sata1 => rcba.fd.modify(FD::SATA1::SET),
-            PchFunction::Smbus => rcba.fd.modify(FD::SMBUS::SET),
-            PchFunction::Sata2 => rcba.fd.modify(FD::SATA2::SET),
-            PchFunction::Thermal => rcba.fd.modify(FD::THERMAL::SET),
+            PchFunction::Mei1 => rcba.fd2().modify(FD2::MEI1::SET),
+            PchFunction::Mei2 => rcba.fd2().modify(FD2::MEI2::SET),
+            PchFunction::Ider => rcba.fd2().modify(FD2::IDER::SET),
+            PchFunction::Kt => rcba.fd2().modify(FD2::KT::SET),
+            PchFunction::Gbe => rcba.buc().modify(super::regs::BUC::GBE_DISABLE::SET),
+            PchFunction::Ehci2 => rcba.fd().modify(FD::EHCI2::SET),
+            PchFunction::Hda => rcba.fd().modify(FD::HDA::SET),
+            PchFunction::PcieRootPort(port) => rcba
+                .fd()
+                .set(rcba.fd().get() | FD::PCIE.val(1 << port).value),
+            PchFunction::Ehci1 => rcba.fd().modify(FD::EHCI1::SET),
+            PchFunction::Lpc => rcba.fd().modify(FD::LPC::SET),
+            PchFunction::Sata1 => rcba.fd().modify(FD::SATA1::SET),
+            PchFunction::Smbus => rcba.fd().modify(FD::SMBUS::SET),
+            PchFunction::Sata2 => rcba.fd().modify(FD::SATA2::SET),
+            PchFunction::Thermal => rcba.fd().modify(FD::THERMAL::SET),
         }
     }
 
     pub(super) fn enable_hpet(&self) {
         let rcba = self.rcba();
-        rcba.hptc
+        rcba.hptc()
             .modify(HPTC::ENABLE::SET + HPTC::ADDRESS_SELECT.val(0));
-        let _ = rcba.hptc.get();
+        let _ = rcba.hptc().get();
         // SAFETY: HPET register block mapped at HPET_BASE for 1 KiB.
         let hpet = unsafe { fstart_core::mmio::MmioWindow::new(super::HPET_BASE, 0x400) };
         hpet.setbits32(0x10, 1);

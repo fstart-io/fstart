@@ -1,8 +1,9 @@
 use super::{AcpiModeDevice, Function, bar0};
 use crate::baytrail::iosf::{Iosf, LPE};
-use crate::baytrail::pmc::{self, PLT_CLK_CTL};
+use crate::baytrail::pmc::{self, PLT_CLK_CTL, pmc_regs::Interface as _};
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_pci::ConfigRegionAccess;
-use tock_registers::interfaces::ReadWriteable;
+use tock_registers::Write;
 
 /// LPE firmware memory: 1 MiB aligned to 512 MiB.
 pub const FIRMWARE_BASE: u64 = 512 << 20;
@@ -57,7 +58,10 @@ pub fn init<P: ConfigRegionAccess>(
                 CodecClock::Mhz19p2 => PLT_CLK_CTL::FREQ::Mhz19p2,
                 CodecClock::Mhz25 => PLT_CLK_CTL::FREQ::Mhz25,
             };
-            pmc::regs().plt_clk_ctl[usize::from(pin)].modify(freq + PLT_CLK_CTL::CLK_CTL::On);
+            pmc::regs()
+                .plt_clk_ctl()
+                .at(usize::from(pin))
+                .modify(freq + PLT_CLK_CTL::CLK_CTL::On);
         }
         Some(_) => fstart_log::warn!("baytrail: invalid LPE codec clock pin"),
         None => fstart_log::debug!("baytrail: LPE codec clock not required"),

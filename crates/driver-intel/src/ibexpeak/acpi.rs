@@ -66,18 +66,19 @@ impl X86PlatformProvider for IntelIbexPeak {
 /// coreboot `map_pirq()`: PCH devices route through their DxxIR register,
 /// everything else (CPU-integrated functions) maps INTx 1:1 to PIRQ A..D.
 #[cfg(target_os = "none")]
-fn dxx_ir(rcba: &super::regs::RcbaRegs, slot: u8) -> Option<u16> {
-    use tock_registers::interfaces::Readable;
+fn dxx_ir(rcba: super::regs::rcba_regs::Real, slot: u8) -> Option<u16> {
+    use super::regs::rcba_regs::Interface as _;
+    use tock_registers::Read;
     Some(match slot {
-        20 => rcba.d20ir.get(),
-        22 => rcba.d22ir.get(),
-        25 => rcba.d25ir.get(),
-        26 => rcba.d26ir.get(),
-        27 => rcba.d27ir.get(),
-        28 => rcba.d28ir.get(),
-        29 => rcba.d29ir.get(),
-        30 => rcba.d30ir.get(),
-        31 => rcba.d31ir.get(),
+        20 => rcba.d20ir().get(),
+        22 => rcba.d22ir().get(),
+        25 => rcba.d25ir().get(),
+        26 => rcba.d26ir().get(),
+        27 => rcba.d27ir().get(),
+        28 => rcba.d28ir().get(),
+        29 => rcba.d29ir().get(),
+        30 => rcba.d30ir().get(),
+        31 => rcba.d31ir().get(),
         _ => return None,
     })
 }

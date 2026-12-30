@@ -3,7 +3,7 @@ use crate::me::boot::DidAction;
 use crate::me::status::{HFS, PCI_ME_GMES, PCI_ME_HFS, PCI_ME_UMA};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::ReadWriteable;
+use tock_registers::Write;
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
 register_bitfields![u32,
@@ -79,8 +79,8 @@ pub fn uma_size_mb(enabled: bool) -> u32 {
 }
 
 fn set_global_reset(enable: bool) {
-    use pmc::ETR;
-    let etr = &pmc::regs().etr;
+    use pmc::{ETR, pmc_regs::Interface as _};
+    let etr = pmc::regs().etr();
     etr.modify(ETR::CWORWRE::CLEAR);
     etr.modify(if enable {
         ETR::CF9GR::SET

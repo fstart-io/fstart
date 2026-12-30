@@ -1,11 +1,15 @@
 use super::{Function, bar0, poll_bar};
 use crate::baytrail::iosf::{Iosf, USBPHY, USHPHY};
-use crate::baytrail::{Stepping, lpc, pmc};
-use fstart_core::mmio::MmioWindow;
+use crate::baytrail::{
+    Stepping,
+    lpc::{self, rcba_regs::Interface as _},
+    pmc,
+};
+use fstart_core::mmio::{MmioWindow, RegisterArrayExt as _};
 use fstart_core::services::ServiceError;
 use fstart_pci::ConfigRegionAccess;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usb2Phy {
@@ -121,21 +125,21 @@ pub fn ehci_init<P: ConfigRegionAccess>(
             bar.clrbits32(USB2CMD, USB2CMD_ASE | USB2CMD_PSE);
         }
         ehci.and32(EHCI_SBRN_FLA_PWC, !(PORTWKIMP | PORTWKCAPMASK));
-        rcba.func_dis.set(rcba.func_dis.get() | RCBA_EHCI_DIS);
+        rcba.func_dis().set(rcba.func_dis().get() | RCBA_EHCI_DIS);
         super::set_enabled(Function::Ehci, false);
     } else {
         ehci.or16(0x7a, 0x14de);
         ehci.or32(0x7c, 0x0000_000c);
         ehci.or32(0x8c, 0x0000_0001);
         iosf.modify(USBPHY, 0x4001, !0xffff_ff00, 0xce);
-        rcba.usb[0].set(1);
-        rcba.usb[1].set(2);
-        rcba.usb[2].set(0);
-        rcba.usb_240.set(rcba.usb_240.get() & !0x1f);
-        rcba.usb_318.set((rcba.usb_318.get() & !0x378) | 0x7);
-        rcba.usb_31c.set((rcba.usb_31c.get() & !0xc) | 0x3);
+        rcba.usb().at(0).set(1);
+        rcba.usb().at(1).set(2);
+        rcba.usb().at(2).set(0);
+        rcba.usb_240().set(rcba.usb_240().get() & !0x1f);
+        rcba.usb_318().set((rcba.usb_318().get() & !0x378) | 0x7);
+        rcba.usb_31c().set((rcba.usb_31c().get() & !0xc) | 0x3);
         ehci.or32(0x7c, 0x0000_4000);
-        rcba.usb_284.set(0xbe);
+        rcba.usb_284().set(0xbe);
         with_port_disable_override(|| {
             ehci.write8(EHCI_USB2PDO, config.usb2_port_disable_mask as u8)
         });

@@ -50,26 +50,35 @@ fn menu_programs_spi_opcodes_and_latches_lpc_lock_and_rwo_registers() {
 #[test]
 fn finalize_locks_set_smi_lock_unconditionally_and_verify_all_bits() {
     let mut rcba_buf = alloc::vec![0u32; 0x4000 / 4];
-    let mut lpc_buf = alloc::vec![0u32; core::mem::size_of::<LynxPointLpcConfig>() / 4];
-    // SAFETY: aligned backing buffers matching RcbaRegs and LynxPointLpcConfig.
+    let mut lpc_buf =
+        alloc::vec![0u32; <lynx_point_lpc_config::Real as tock_registers::Span>::SIZE / 4];
+    // SAFETY: aligned backing buffers matching rcba_regs and lynx_point_lpc_config.
     let rcba_win = unsafe { crate::southbridge::rcba_window(rcba_buf.as_mut_ptr() as usize) };
-    let rcba = unsafe { &*rcba_buf.as_mut_ptr().cast::<RcbaRegs>() };
-    let lpc = unsafe { &*lpc_buf.as_mut_ptr().cast::<LynxPointLpcConfig>() };
+    let rcba = unsafe {
+        rcba_regs::Real::new(MmioBus::new(
+            core::ptr::NonNull::from(rcba_buf.as_mut_slice()).cast(),
+        ))
+    };
+    let lpc = unsafe {
+        lynx_point_lpc_config::Real::new(MmioBus::new(
+            core::ptr::NonNull::from(lpc_buf.as_mut_slice()).cast(),
+        ))
+    };
 
     // Simulate CF9GR still set prior to finalize and SMI_LOCK clear (no SMM).
-    lpc.etr3.modify(ETR3::CF9GR::SET);
+    lpc.etr3().modify(ETR3::CF9GR::SET);
     assert!(!chipset_locks_held(rcba, lpc));
 
     finalize_lpc_menu(rcba_win);
     apply_chipset_locks(rcba, lpc);
 
     // Bug 3b regression check: GEN_PMCON_1.SMI_LOCK is set unconditionally.
-    assert!(lpc.gen_pmcon_1.is_set(GEN_PMCON_1::SMI_LOCK));
-    assert!(lpc.etr3.is_set(ETR3::CF9LOCK));
-    assert!(!lpc.etr3.is_set(ETR3::CF9GR));
+    assert!(lpc.gen_pmcon_1().is_set(GEN_PMCON_1::SMI_LOCK));
+    assert!(lpc.etr3().is_set(ETR3::CF9LOCK));
+    assert!(!lpc.etr3().is_set(ETR3::CF9GR));
     assert!(chipset_locks_held(rcba, lpc));
 
     // Clearing SMI_LOCK must fail the lockdown verification check.
-    lpc.gen_pmcon_1.modify(GEN_PMCON_1::SMI_LOCK::CLEAR);
+    lpc.gen_pmcon_1().modify(GEN_PMCON_1::SMI_LOCK::CLEAR);
     assert!(!chipset_locks_held(rcba, lpc));
 }

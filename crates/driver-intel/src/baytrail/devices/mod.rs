@@ -10,14 +10,14 @@ pub mod scc;
 pub mod usb;
 
 use super::iosf::{Iosf, IosfPort};
-use super::pmc::{self, FUNC_DIS, FUNC_DIS2};
+use super::pmc::{self, FUNC_DIS, FUNC_DIS2, pmc_regs::Interface as _};
 use super::{TEMP_BASE, dev};
 use fstart_core::mmio::MmioWindow;
 use fstart_core::services::ServiceError;
 use fstart_pci::ConfigRegionAccess;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::fields::FieldValue;
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::{Read, Write};
 
 /// Read BAR0 of `device` as a bounded [`MmioWindow`] of `size` bytes.
 ///
@@ -382,12 +382,12 @@ pub fn set_enabled(function: Function, enabled: bool) {
     let (dis, dis2) = function.disable_bits();
     let regs = pmc::regs();
     if dis.mask() != 0 {
-        regs.func_dis.modify(dis);
+        regs.func_dis().modify(dis);
         // Flush the posted write.
-        let _ = regs.func_dis.get();
+        let _ = regs.func_dis().get();
     }
     if dis2.mask() != 0 {
-        regs.func_dis2.modify(dis2);
-        let _ = regs.func_dis2.get();
+        regs.func_dis2().modify(dis2);
+        let _ = regs.func_dis2().get();
     }
 }

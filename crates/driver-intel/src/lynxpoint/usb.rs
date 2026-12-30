@@ -3,11 +3,11 @@
 
 use super::{
     hsio, rcba_regs,
-    regs::{FD, RcbaRegs, dev},
+    regs::{FD, dev, rcba_regs::Interface as _},
 };
 use fstart_core::{mmio::MmioWindow, services::ServiceError};
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
@@ -144,10 +144,14 @@ const fn debug_hs_port_mask(debug_devfn: Option<u8>) -> u32 {
 /// port is routed to EHCI (not xHCI) before `fstart-driver-usbdebug` probes it.
 /// On a warm reboot from an OS with xHCI routing active, `XUSB2PR` may still
 /// point USB2 Port 1 (or Port 9) at xHCI.
-pub(super) fn prepare_ehci_debug(debug_devfn: u8, rcba: &RcbaRegs, xhci: EcamDevice) {
+pub(super) fn prepare_ehci_debug(
+    debug_devfn: u8,
+    rcba: super::regs::rcba_regs::Real,
+    xhci: EcamDevice,
+) {
     match debug_devfn {
-        dev::EHCI1 => rcba.fd.modify(FD::EHCI1::CLEAR),
-        dev::EHCI2 => rcba.fd.modify(FD::EHCI2::CLEAR),
+        dev::EHCI1 => rcba.fd().modify(FD::EHCI1::CLEAR),
+        dev::EHCI2 => rcba.fd().modify(FD::EHCI2::CLEAR),
         _ => return,
     }
     let mask = debug_hs_port_mask(Some(debug_devfn));
@@ -443,7 +447,7 @@ fn init_post_dram_ehci(
     ehci_enabled: bool,
     lp: bool,
     debug_devfn: Option<u8>,
-    rcba: &RcbaRegs,
+    rcba: super::regs::rcba_regs::Real,
     device: impl Fn(u8) -> EcamDevice,
 ) {
     if !ehci_enabled && debug_devfn.is_none() {
@@ -471,7 +475,7 @@ fn init_post_dram_ehci(
         active = true;
     }
     if active {
-        rcba.rmhwkctl.set(rcba.rmhwkctl.get() | 0x22);
+        rcba.rmhwkctl().set(rcba.rmhwkctl().get() | 0x22);
     }
 }
 
@@ -486,10 +490,10 @@ fn route_all_to_xhci(
     xhci: EcamDevice,
     lp: bool,
     debug_devfn: Option<u8>,
-    rcba: &RcbaRegs,
+    rcba: super::regs::rcba_regs::Real,
     device: impl Fn(u8) -> EcamDevice,
 ) {
-    if debug_devfn.is_none() && rcba.fd.is_set(FD::EHCI1) {
+    if debug_devfn.is_none() && rcba.fd().is_set(FD::EHCI1) {
         return;
     }
     let debug_hs_mask = debug_hs_port_mask(debug_devfn);
@@ -512,7 +516,7 @@ fn route_all_to_xhci(
             ehci.and16(4, !7);
             ehci.write32(0x10, 0);
         }
-        rcba.fd.modify(bit);
+        rcba.fd().modify(bit);
     }
 }
 
@@ -527,7 +531,7 @@ struct XhciHandoff {
 fn finish_post_dram_xhci(
     xhci: EcamDevice,
     handoff: XhciHandoff,
-    rcba: &RcbaRegs,
+    rcba: super::regs::rcba_regs::Real,
     device: impl Fn(u8) -> EcamDevice,
     read_port: impl Fn(u32) -> u32,
     write_port: impl Fn(u32, u32),
@@ -735,8 +739,12 @@ mod tests {
         // EHCI2 stays 0xffff (absent).
 
         let mut rcba_buf = alloc::vec![0u32; 0x4000 / 4];
-        // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
-        let rcba = unsafe { &*rcba_buf.as_mut_ptr().cast::<RcbaRegs>() };
+        // SAFETY: aligned 16 KiB buffer matching rcba_regs.
+        let rcba = unsafe {
+            crate::lynxpoint::regs::rcba_regs::Real::new(fstart_core::mmio::MmioBus::new(
+                core::ptr::NonNull::from(rcba_buf.as_mut_slice()).cast(),
+            ))
+        };
 
         // Disabled in config: neither EHCI nor RCBA+0x35b0 is touched.
         init_post_dram_ehci(false, false, None, rcba, |devfn| {
@@ -745,7 +753,7 @@ mod tests {
         });
         assert_eq!(ehci1.read32(0xdc), 0);
         assert_eq!(ehci1.read32(0x78), 0);
-        assert_eq!(rcba.rmhwkctl.get(), 0);
+        assert_eq!(rcba.rmhwkctl().get(), 0);
 
         // Enabled in config: present EHCI1 is updated; absent EHCI2 is left untouched.
         init_post_dram_ehci(true, false, None, rcba, |devfn| {
@@ -755,7 +763,7 @@ mod tests {
         assert_eq!(ehci1.read32(0xdc), 0x26);
         assert_eq!(ehci1.read32(0x78), 3);
         assert_eq!(ehci2.read32(0xdc), 0xffff_ffff);
-        assert_eq!(rcba.rmhwkctl.get(), 0x22);
+        assert_eq!(rcba.rmhwkctl().get(), 0x22);
     }
 
     #[test]
@@ -768,10 +776,14 @@ mod tests {
         xhci.write32(0xe8, !0b0111u32);
 
         let mut rcba_buf = alloc::vec![0u32; 0x4000 / 4];
-        // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
-        let rcba = unsafe { &*rcba_buf.as_mut_ptr().cast::<RcbaRegs>() };
+        // SAFETY: aligned 16 KiB buffer matching rcba_regs.
+        let rcba = unsafe {
+            crate::lynxpoint::regs::rcba_regs::Real::new(fstart_core::mmio::MmioBus::new(
+                core::ptr::NonNull::from(rcba_buf.as_mut_slice()).cast(),
+            ))
+        };
         // Simulate ehci_enabled == false: enable_devices() already set FD.EHCI1.
-        rcba.fd.modify(FD::EHCI1::SET);
+        rcba.fd().modify(FD::EHCI1::SET);
 
         let resets = Cell::new(0u32);
         finish_post_dram_xhci(
@@ -835,12 +847,16 @@ mod tests {
         xhci.write32(0xd4, 0xff);
 
         let mut rcba_buf = alloc::vec![0u32; 0x4000 / 4];
-        // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
-        let rcba = unsafe { &*rcba_buf.as_mut_ptr().cast::<RcbaRegs>() };
-        rcba.fd.modify(FD::EHCI1::SET);
+        // SAFETY: aligned 16 KiB buffer matching rcba_regs.
+        let rcba = unsafe {
+            crate::lynxpoint::regs::rcba_regs::Real::new(fstart_core::mmio::MmioBus::new(
+                core::ptr::NonNull::from(rcba_buf.as_mut_slice()).cast(),
+            ))
+        };
+        rcba.fd().modify(FD::EHCI1::SET);
 
         prepare_ehci_debug(dev::EHCI1, rcba, xhci);
-        assert!(!rcba.fd.is_set(FD::EHCI1));
+        assert!(!rcba.fd().is_set(FD::EHCI1));
         assert_eq!(xhci.read32(0xd0), 0xfd);
         assert_eq!(xhci.read32(0xd4), 0xfd);
 
@@ -876,7 +892,7 @@ mod tests {
             pci.device(PciAddress::new(0, 0, devfn >> 3, devfn & 7))
                 .unwrap()
         });
-        assert!(!rcba.fd.is_set(FD::EHCI1));
+        assert!(!rcba.fd().is_set(FD::EHCI1));
         assert_eq!(ehci1.read16(4), 0x0006);
         assert_eq!(ehci1.read32(0x10), 0xfef0_0000);
         assert_eq!(ehci1.read32(0xdc), 0x26);

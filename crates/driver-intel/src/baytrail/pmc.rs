@@ -1,8 +1,7 @@
 use super::{ACPI_BASE, PMC_BASE};
 use crate::southbridge::pmio_ich::PmIo;
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
-use tock_registers::register_bitfields;
-use tock_registers::register_structs;
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u32,
     /// `PmcRegs` + 0x00 (32 bits).
@@ -117,38 +116,39 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// The PMC MMIO block at [`PMC_BASE`].
-    pub PmcRegs {
-        (0x00 => pub prsts: MmioReadWrite<u32, PRSTS::Register>),
-        (0x04 => _reserved0),
-        (0x08 => pub pmc_cfg: MmioReadWrite<u32, PMC_CFG::Register>),
-        (0x0c => pub vlv_pm_sts: MmioReadOnly<u32>),
-        (0x10 => _reserved1),
-        (0x20 => pub gen_pmcon1: MmioReadWrite<u32, GEN_PMCON1::Register>),
-        (0x24 => pub gen_pmcon2: MmioReadWrite<u32, GEN_PMCON2::Register>),
-        (0x28 => _reserved2),
-        (0x34 => pub func_dis: MmioReadWrite<u32, FUNC_DIS::Register>),
-        (0x38 => pub func_dis2: MmioReadWrite<u32, FUNC_DIS2::Register>),
-        (0x3c => _reserved3),
-        (0x48 => pub etr: MmioReadWrite<u32, ETR::Register>),
-        (0x4c => _reserved4),
-        (0x58 => pub gpio_rout: MmioReadWrite<u32, GPIO_ROUT::Register>),
-        (0x5c => _reserved5),
-        (0x60 => pub plt_clk_ctl: [MmioReadWrite<u32, PLT_CLK_CTL::Register>; 6]),
-        (0x78 => _reserved6),
-        (0xc0 => pub pme_sts: MmioReadWrite<u32>),
-        (0xc4 => pub gpe_level_edge: MmioReadWrite<u32>),
-        (0xc8 => pub gpe_polarity: MmioReadWrite<u32>),
-        (0xcc => pub lock: MmioReadWrite<u32>),
-        (0xd0 => @END),
+    pub pmc_regs {
+        0x00 => prsts: PRSTS::Register { Read, Write },
+        0x04 => _,
+        0x08 => pmc_cfg: PMC_CFG::Register { Read, Write },
+        0x0c => vlv_pm_sts: u32 { Read },
+        0x10 => _,
+        0x20 => gen_pmcon1: GEN_PMCON1::Register { Read, Write },
+        0x24 => gen_pmcon2: GEN_PMCON2::Register { Read, Write },
+        0x28 => _,
+        0x34 => func_dis: FUNC_DIS::Register { Read, Write },
+        0x38 => func_dis2: FUNC_DIS2::Register { Read, Write },
+        0x3c => _,
+        0x48 => etr: ETR::Register { Read, Write },
+        0x4c => _,
+        0x58 => gpio_rout: GPIO_ROUT::Register { Read, Write },
+        0x5c => _,
+        0x60 => plt_clk_ctl: [PLT_CLK_CTL::Register; 6] { Read, Write },
+        0x78 => _,
+        0xc0 => pme_sts: u32 { Read, Write },
+        0xc4 => gpe_level_edge: u32 { Read, Write },
+        0xc8 => gpe_polarity: u32 { Read, Write },
+        0xcc => lock: u32 { Read, Write },
     }
 }
+use pmc_regs::Interface as _;
 
-pub fn regs() -> &'static PmcRegs {
+pub fn regs() -> pmc_regs::Real {
     // SAFETY: the south cluster programs PBASE before anything reads it
     // and the block is never remapped.
-    unsafe { &*(PMC_BASE as *const PmcRegs) }
+    unsafe { pmc_regs::Real::new(MmioBus::from_addr(PMC_BASE as usize)) }
 }
 
 pub const GPE0_STS: u16 = 0x20;
@@ -197,7 +197,6 @@ pub struct PowerState {
 impl PowerState {
     pub fn read() -> Self {
         use crate::southbridge::pmio_ich as pmio;
-        use tock_registers::interfaces::Readable;
         let pm = pm();
         let pmc = regs();
         Self {
@@ -207,9 +206,9 @@ impl PowerState {
             gpe0_sts: pm.read32(GPE0_STS),
             gpe0_en: pm.read32(GPE0_EN),
             tco_sts: pm.tco().read32(pmio::TCO1_STS),
-            prsts: pmc.prsts.get(),
-            gen_pmcon1: pmc.gen_pmcon1.get(),
-            gen_pmcon2: pmc.gen_pmcon2.get(),
+            prsts: pmc.prsts().get(),
+            gen_pmcon1: pmc.gen_pmcon1().get(),
+            gen_pmcon2: pmc.gen_pmcon2().get(),
         }
     }
 

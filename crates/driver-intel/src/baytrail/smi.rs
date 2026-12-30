@@ -1,7 +1,7 @@
-use super::{ACPI_BASE, pmc};
+use super::{ACPI_BASE, pmc, pmc::pmc_regs::Interface as _};
 use crate::southbridge::pmio_ich as pmio;
 use crate::southbridge::smi::{BAYTRAIL_GPE0, IchSmi, IchSmmConfig, SmiControl, SmiEnableState};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 #[derive(Debug, Clone, Copy)]
 pub struct BaytrailSmi {
@@ -23,14 +23,14 @@ impl BaytrailSmi {
 
     fn clear_pmc_status(&self) {
         let regs = pmc::regs();
-        let prsts = regs.prsts.get();
+        let prsts = regs.prsts().get();
         // RPS clears on a 0 write.
-        regs.gen_pmcon1.modify(pmc::GEN_PMCON1::RPS::CLEAR);
-        regs.prsts.set(prsts);
+        regs.gen_pmcon1().modify(pmc::GEN_PMCON1::RPS::CLEAR);
+        regs.prsts().set(prsts);
     }
 
     fn route_gpios(&self) {
-        pmc::regs().gpio_rout.set(self.gpio_route);
+        pmc::regs().gpio_rout().set(self.gpio_route);
         let smi = (0..16).fold(0u32, |acc, gpio| {
             if (self.gpio_route >> (2 * gpio)) & 3 == 1 {
                 acc | 1 << gpio
@@ -83,8 +83,8 @@ impl SmiControl for BaytrailSmi {
 
     fn lock_permanent_smi(&self) -> bool {
         let regs = pmc::regs();
-        regs.gen_pmcon2.modify(pmc::GEN_PMCON2::SMI_LOCK::SET);
-        regs.gen_pmcon2.is_set(pmc::GEN_PMCON2::SMI_LOCK)
+        regs.gen_pmcon2().modify(pmc::GEN_PMCON2::SMI_LOCK::SET);
+        regs.gen_pmcon2().is_set(pmc::GEN_PMCON2::SMI_LOCK)
             && pmc::pm().read32(pmio::SMI_EN) & pmio::GBL_SMI_EN != 0
     }
 }

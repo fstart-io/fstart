@@ -374,7 +374,11 @@ pub fn compute_memory_map(tom_mb: u32, stolen: Stolen, txe_mb: u32, tseg_mb: u32
 pub fn clear_self_refresh<P: ConfigRegionAccess>(iosf: &Iosf<P>) {
     let pmsts = iosf.reg(PMSTS_REG);
     let before = pmsts.get();
-    let pmcon1 = crate::baytrail::pmc::regs().gen_pmcon1.get();
+    let pmcon1 = {
+        use crate::baytrail::pmc::pmc_regs::Interface as _;
+        use tock_registers::Read;
+        crate::baytrail::pmc::regs().gen_pmcon1().get()
+    };
     if pmsts.is_set(PMSTS::SELF_REFRESH) {
         // PMSTS.SR is RW/1C on Valleyview; fall back to clearing if RW.
         pmsts.modify(PMSTS::SELF_REFRESH::SET);

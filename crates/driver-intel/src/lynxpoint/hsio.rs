@@ -6,11 +6,11 @@
 use super::{
     hsio_tables::*,
     rcba_regs,
-    regs::{IOBP_STATUS, dev},
+    regs::{IOBP_STATUS, dev, rcba_regs::Interface as _},
 };
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 fn transaction(addr: u32, data: Option<u32>) -> Result<u32, ServiceError> {
     exec(
@@ -33,27 +33,27 @@ fn exec(
 ) -> Result<u32, ServiceError> {
     let r = rcba_regs();
     let wait = || {
-        if fstart_arch::x86::wait_us(10_000, || !r.iobp_stat.is_set(IOBP_STATUS::BUSY)) {
+        if fstart_arch::x86::wait_us(10_000, || !r.iobp_stat().is_set(IOBP_STATUS::BUSY)) {
             Ok(())
         } else {
             Err(ServiceError::Timeout)
         }
     };
     wait()?;
-    r.iobp_addr.set(addr);
-    r.iobp_stat.modify(opcode);
+    r.iobp_addr().set(addr);
+    r.iobp_stat().modify(opcode);
     if let Some(v) = data {
-        r.iobp_data.set(v);
+        r.iobp_data().set(v);
     }
-    r.iobp_be.set(0xf000 | u16::from(route_id));
-    r.iobp_stat.modify(IOBP_STATUS::BUSY::SET);
+    r.iobp_be().set(0xf000 | u16::from(route_id));
+    r.iobp_stat().modify(IOBP_STATUS::BUSY::SET);
     wait()?;
-    let status = r.iobp_stat.extract();
+    let status = r.iobp_stat().extract();
     if status.read(IOBP_STATUS::RESPONSE) != 0 {
         fstart_log::warn!("IOBP {:#x} status {:#x}", addr, status.get());
         return Err(ServiceError::HardwareError);
     }
-    Ok(r.iobp_data.get())
+    Ok(r.iobp_data().get())
 }
 
 /// Read-modify-write a sideband PCI config register via IOBP (`PCICFG_READ`/`PCICFG_WRITE`).

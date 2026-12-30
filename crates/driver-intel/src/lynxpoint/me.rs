@@ -1,6 +1,6 @@
 use super::{
     PchGen, lpc_regs, rcba_regs,
-    regs::{ETR3, FD2},
+    regs::{ETR3, FD2, lynx_point_lpc_config::Interface as _, rcba_regs::Interface as _},
 };
 use crate::heci::{Budgets, MmioTransport};
 use crate::me::{
@@ -15,13 +15,13 @@ use crate::me::{
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::{Read, Write};
 
 const H_GS2: u16 = 0x70;
 const MBP_GIVE_UP: u32 = 1;
 
 fn set_global_reset(global: bool) {
-    lpc_regs().etr3.modify(ETR3::CF9GR.val(u32::from(global)));
+    lpc_regs().etr3().modify(ETR3::CF9GR.val(u32::from(global)));
 }
 
 pub fn uma() -> Result<u32, ServiceError> {
@@ -266,8 +266,8 @@ fn finalize_wpt(t: &mut MmioTransport, mode: WptMode, delay: &mut impl DelayNs) 
 pub(super) fn hide() {
     disable_pci_decode(heci1());
     let rcba = rcba_regs();
-    rcba.fd2.modify(FD2::MEI1::SET);
-    if !rcba.fd2.is_set(FD2::MEI1) {
+    rcba.fd2().modify(FD2::MEI1::SET);
+    if !rcba.fd2().is_set(FD2::MEI1) {
         fstart_log::warn!("ME9: FD2.MEI1 did not latch");
     }
 }

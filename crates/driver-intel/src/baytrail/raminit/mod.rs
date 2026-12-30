@@ -8,13 +8,13 @@ pub mod mc;
 pub mod training;
 
 use crate::baytrail::iosf::Iosf;
-use crate::baytrail::pmc;
+use crate::baytrail::pmc::{self, pmc_regs::Interface as _};
 use fstart_core::memory_info::MemoryInfo;
 use fstart_core::mmio::{read32, write32};
 use fstart_core::services::ServiceError;
 use fstart_driver_spd::ddr3::{self, Ddr3DimmInfo, Ddr3ModuleType};
 use fstart_pci::ConfigRegionAccess;
-use tock_registers::interfaces::ReadWriteable;
+use tock_registers::Write;
 
 pub use cache::{CACHE_BYTES, TrainingCache};
 pub use mc::{MemoryMap, Stolen};
@@ -202,7 +202,9 @@ pub fn sdram_initialize<P: ConfigRegionAccess>(
 
     fstart_timestamp::add(fstart_timestamp::id::RAMINIT_FINALIZE);
     let map = mc::finalize(iosf, &p, stolen, txe_mb, crate::baytrail::TSEG_MB)?;
-    pmc::regs().gen_pmcon1.modify(pmc::GEN_PMCON1::DISB::CLEAR);
+    pmc::regs()
+        .gen_pmcon1()
+        .modify(pmc::GEN_PMCON1::DISB::CLEAR);
     mc::lock(iosf);
 
     fstart_timestamp::add(fstart_timestamp::id::RAMINIT_MEMORY_TEST);
@@ -256,7 +258,9 @@ pub fn sdram_resume<P: ConfigRegionAccess>(
     ddrio::init_s3(iosf, &p)?;
     fstart_timestamp::add(fstart_timestamp::id::RAMINIT_FINALIZE);
     let map = mc::finalize_s3(iosf, &p, stolen, txe_mb, crate::baytrail::TSEG_MB)?;
-    pmc::regs().gen_pmcon1.modify(pmc::GEN_PMCON1::DISB::CLEAR);
+    pmc::regs()
+        .gen_pmcon1()
+        .modify(pmc::GEN_PMCON1::DISB::CLEAR);
     mc::lock(iosf);
 
     let memory_info = memory_info(&p, spd);

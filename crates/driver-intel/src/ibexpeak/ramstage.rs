@@ -1,12 +1,19 @@
-use super::regs::{FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, PRSTS, SERIRQ_CNTL, TCLOCKDN};
+use super::regs::{
+    FDSW, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, PRSTS, SERIRQ_CNTL, TCLOCKDN,
+    ibex_peak_lpc_config::Interface as _, rcba_regs::Interface as _,
+};
 use super::{IntelIbexPeak, SataConfig, SataMode};
 use crate::southbridge::hda::{CodecMask, HdaConfig, HdaController};
 use crate::southbridge::pmio_ich as pmio;
 use crate::southbridge::spibar::SwseqConfig;
 use fstart_arch::x86::Udelay;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_pci::ecam::EcamDevice;
-use fstart_pci::{PCI_COMMAND_BITS, PciType0Config, PciType1Config};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_pci::{
+    PCI_COMMAND_BITS, type0_header, type0_header::Interface as _, type1_header,
+    type1_header::Interface as _,
+};
+use tock_registers::{Read, Write};
 
 /// The PIRQ every PCH interrupt is routed to in PIC mode (coreboot
 /// `pch_pirq_init()`: IRQ11 is never used by a legacy device).
@@ -119,14 +126,15 @@ impl IntelIbexPeak {
     fn enable_serial_irqs(&self) {
         let lpc = self.lpc_regs();
         let quiet = SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::FRAME_SIZE.val(21 - 17);
-        lpc.serirq_cntl.write(quiet + SERIRQ_CNTL::CONTINUOUS::SET);
-        lpc.serirq_cntl.write(quiet);
+        lpc.serirq_cntl()
+            .write(quiet + SERIRQ_CNTL::CONTINUOUS::SET);
+        lpc.serirq_cntl().write(quiet);
     }
 
     fn power_options(&self) {
         use super::regs::GEN_PMCON_3 as P3;
         let lpc = self.lpc_regs();
-        let mut pmcon3 = lpc.gen_pmcon_3.extract();
+        let mut pmcon3 = lpc.gen_pmcon_3().extract();
         pmcon3.modify(P3::AFTER_G3.val(u16::from(self.options.power_on_after_fail == 0)));
         // SLP_S4# assertion stretch 4 s, SLP_S3# 50 ms, no stretch after SUS.
         pmcon3.modify(
@@ -135,7 +143,7 @@ impl IntelIbexPeak {
                 + P3::SLP_S3_MIN.val(2)
                 + P3::SLP_STRETCH_SUS_DIS::SET,
         );
-        lpc.gen_pmcon_3.set(pmcon3.get());
+        lpc.gen_pmcon_3().set(pmcon3.get());
         fstart_log::info!(
             "ibexpeak: power {} after power failure",
             match self.options.power_on_after_fail {
@@ -156,9 +164,9 @@ impl IntelIbexPeak {
         );
 
         // CPU_SLP# and SpeedStep stay, SMI# rate 1 minute, native PME.
-        lpc.gen_pmcon_1
+        lpc.gen_pmcon_1()
             .modify(GEN_PMCON_1::SMI_RATE.val(0) + GEN_PMCON_1::BIOS_PCI_EXP_EN::CLEAR);
-        lpc.gpio_rout
+        lpc.gpio_rout()
             .set(crate::southbridge::gpio_ich::encode_gpi_routes(
                 &self.config.gpi_routing,
             ));
@@ -171,7 +179,7 @@ impl IntelIbexPeak {
         pm.write32(pmio::PM1_CNT, pm1);
         // Clear the ME wake status bits that would cause an unexpected wake.
         self.rcba()
-            .prsts
+            .prsts()
             .modify(PRSTS::ME_HRST_COLD::SET + PRSTS::ME_HOST_POWERDOWN::SET + PRSTS::ME_WAKE::SET);
         // coreboot clears this undocumented nibble too.
         let raw = self.rcba_raw();
@@ -179,7 +187,7 @@ impl IntelIbexPeak {
     }
 
     fn mobile5_pm_init(&self) {
-        self.lpc_regs().cir4.set(0x47);
+        self.lpc_regs().cir4().set(0x47);
         let raw = self.rcba_raw();
         for (base, values) in MOBILE5_PM {
             for (index, value) in values.iter().enumerate() {
@@ -193,10 +201,10 @@ impl IntelIbexPeak {
     fn rtc_init(&self) {
         let lpc = self.lpc_regs();
         let failed = lpc
-            .gen_pmcon_3
+            .gen_pmcon_3()
             .is_set(super::regs::GEN_PMCON_3::RTC_BATTERY_DEAD);
         if failed {
-            lpc.gen_pmcon_3
+            lpc.gen_pmcon_3()
                 .modify(super::regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
         }
         fstart_driver_rtc::init_clock("ibexpeak", failed);
@@ -206,17 +214,17 @@ impl IntelIbexPeak {
         let raw = self.rcba_raw();
         raw.setbits32(0x2234, 0xf);
         self.lpc_regs()
-            .gen_pmcon_1
+            .gen_pmcon_1()
             .modify(GEN_PMCON_1::CLKRUN_EN::SET + GEN_PMCON_1::PWRBTN_LVL::SET);
         let rcba = self.rcba();
-        let mut cg = rcba.cg.get();
+        let mut cg = rcba.cg().get();
         cg |= (1 << 31) | (1 << 29) | (1 << 28);
         cg |= (1 << 27) | (1 << 26) | (1 << 25) | (1 << 24);
         cg |= (1 << 16) | (1 << 17) | (1 << 18) | (1 << 22) | (1 << 23);
         cg &= !(1 << 20);
         cg |= 1 << 19;
         cg |= 1 | (0xf << 1);
-        rcba.cg.set(cg);
+        rcba.cg().set(cg);
         raw.setbits32(0x38c0, 0x7);
         raw.setbits32(0x36d4, 0x6680_c004);
         raw.setbits32(0x3564, 0x3);
@@ -235,8 +243,11 @@ impl IntelIbexPeak {
 
     pub(super) fn pirq_init(&self) {
         let lpc = self.lpc_regs();
-        for route in lpc.pirq_a_d.iter().chain(lpc.pirq_e_h.iter()) {
-            route.set(PIRQ_PIC_IRQ);
+        for i in 0..4 {
+            lpc.pirq_a_d().at(i).set(PIRQ_PIC_IRQ);
+        }
+        for i in 0..4 {
+            lpc.pirq_e_h().at(i).set(PIRQ_PIC_IRQ);
         }
         let functions =
             |bus: u8| (0u8..32).flat_map(move |dev| (0u8..8).map(move |func| (bus, dev, func)));
@@ -263,7 +274,7 @@ impl IntelIbexPeak {
             return;
         }
         let rcba = self.rcba();
-        rcba.rmhwkctl.set(rcba.rmhwkctl.get() | 0x22);
+        rcba.rmhwkctl().set(rcba.rmhwkctl().get() | 0x22);
         ehci.write32(0x84, 0x130c_8911);
         ehci.write32(0x88, 0xa0);
         ehci.write32(0xf4, 0x8080_8588);
@@ -271,8 +282,8 @@ impl IntelIbexPeak {
         ehci.write32(0xf4, 0x0080_8588);
         ehci.write32(0xfc, 0x301b_1728);
         // SAFETY: a present type-0 PCH function.
-        let header = unsafe { ehci.regs::<PciType0Config>() };
-        header.command.modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
+        let header = unsafe { ehci.reg_map::<type0_header::Real>() };
+        header.command().modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
         crate::southbridge::with_ehci_unlocked(ehci, || {
             if let Some(bar) = ehci.memory_bar(0x10) {
                 // HCSPARAMS: port count and companion controllers (1 KiB EHCI BAR).
@@ -308,8 +319,8 @@ impl IntelIbexPeak {
         hda.or8(0x43, 1 << 6);
         hda.and32(0xd0, !(1 << 31));
         // SAFETY: a present type-0 PCH function.
-        let header = unsafe { hda.regs::<PciType0Config>() };
-        header.command.modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
+        let header = unsafe { hda.reg_map::<type0_header::Real>() };
+        header.command().modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
         hda.write8(0x3c, 0x0a);
         // SAFETY: BAR0 as PCI enumeration assigned it. Enumeration enabled
         // its memory decode too.
@@ -350,18 +361,18 @@ impl IntelIbexPeak {
             return;
         }
         // SAFETY: a present type-1 PCH function.
-        let header = unsafe { bridge.regs::<PciType1Config>() };
-        header.command.modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
-        header.interrupt_line.set(0xff);
+        let header = unsafe { bridge.reg_map::<type1_header::Real>() };
+        header.command().modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
+        header.interrupt_line().set(0xff);
         header
-            .bridge_control
-            .set(header.bridge_control.get() & !0x3);
+            .bridge_control()
+            .set(header.bridge_control().get() & !0x3);
         // Master latency count must be 4.
         bridge.and8_or8(0x1b, 0x07, 0x04 << 3);
-        header.status_raw.set(header.status_raw.get());
+        header.status_raw().set(header.status_raw().get());
         header
-            .secondary_status_raw
-            .set(header.secondary_status_raw.get());
+            .secondary_status_raw()
+            .set(header.secondary_status_raw().get());
     }
 
     pub(super) fn sata_enable(&self, config: &SataConfig) {
@@ -381,8 +392,8 @@ impl IntelIbexPeak {
             return;
         }
         // SAFETY: a present type-0 PCH function.
-        let header = unsafe { sata.regs::<PciType0Config>() };
-        header.command.set(
+        let header = unsafe { sata.reg_map::<type0_header::Real>() };
+        header.command().set(
             (PCI_COMMAND_BITS::BUS_MASTER::SET
                 + PCI_COMMAND_BITS::MEMORY_SPACE::SET
                 + PCI_COMMAND_BITS::IO_SPACE::SET)
@@ -392,7 +403,7 @@ impl IntelIbexPeak {
         match config.mode {
             SataMode::Ahci => {
                 fstart_log::info!("ibexpeak: SATA in AHCI mode");
-                header.interrupt_line.set(0x0b);
+                header.interrupt_line().set(0x0b);
                 sata.write16(0x40, IDE_DECODE_ENABLE);
                 sata.write16(0x42, IDE_DECODE_ENABLE);
                 // 6-port SKU and OOB retry; ports enabled in ABAR.
@@ -406,10 +417,12 @@ impl IntelIbexPeak {
             }
             SataMode::Ide => {
                 fstart_log::info!("ibexpeak: SATA in IDE mode");
-                header.bar[5].set(0);
-                header.command.modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR);
+                header.bar().at(5).set(0);
+                header
+                    .command()
+                    .modify(PCI_COMMAND_BITS::MEMORY_SPACE::CLEAR);
                 sata.write8(0x09, 0x8f);
-                header.interrupt_line.set(0xff);
+                header.interrupt_line().set(0xff);
                 sata.write16(0x40, IDE_DECODE_ENABLE);
                 sata.write16(0x42, IDE_DECODE_ENABLE);
                 sata.write16(0x92, (sata.read16(0x92) & !0x3f) | ports as u16);
@@ -485,14 +498,14 @@ impl IntelIbexPeak {
         let raw = self.rcba_raw();
         let rcba = self.rcba();
         crate::southbridge::spibar::lock(self.spi());
-        rcba.tclockdn.modify(TCLOCKDN::LOCK::SET);
-        rcba.gcs.modify(GCS::BILD::SET);
-        rcba.fdsw.modify(FDSW::LOCK::SET);
+        rcba.tclockdn().modify(TCLOCKDN::LOCK::SET);
+        rcba.gcs().modify(GCS::BILD::SET);
+        rcba.fdsw().modify(FDSW::LOCK::SET);
         let lpc = self.lpc_regs();
-        lpc.gen_pmcon_1.modify(GEN_PMCON_1::SMI_LOCK::SET);
-        lpc.gen_pmcon_lock
+        lpc.gen_pmcon_1().modify(GEN_PMCON_1::SMI_LOCK::SET);
+        lpc.gen_pmcon_lock()
             .modify(GEN_PMCON_LOCK::ACPI_BASE_LOCK::SET + GEN_PMCON_LOCK::SLP_STR_POL_LOCK::SET);
-        lpc.etr3
+        lpc.etr3()
             .modify(super::regs::ETR3::CF9GR::CLEAR + super::regs::ETR3::CF9LOCK::SET);
         // R/WO registers.
         raw.write32(0x21a4, raw.read32(0x21a4));
@@ -520,7 +533,6 @@ fn ahci_init(abar: usize, config: &SataConfig) {
         CAP, CAP2, ahci_host::Interface as _, ahci_regs_6, ahci_regs_6::Interface as _,
     };
     use fstart_core::mmio::MmioBus;
-    use tock_registers::{Read, Write};
     // SAFETY: ABAR is the controller's assigned and decoded MMIO window.
     let hba = unsafe { ahci_regs_6::Real::new(MmioBus::from_addr(abar)) }.host();
     let mut cap = hba.cap().extract();

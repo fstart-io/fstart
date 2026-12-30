@@ -2,11 +2,11 @@
 
 use super::{
     LynxPoint, gpio, hsio, rcba_regs,
-    regs::{FD, dev},
+    regs::{FD, dev, rcba_regs::Interface as _},
 };
 use crate::southbridge::lpc;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 fn grant(straps: u32) -> u16 {
     [0, 2, 0x22, 2][((straps >> 14) & 3) as usize]
@@ -109,7 +109,7 @@ impl LynxPoint {
                 == Some(fstart_arch::x86::cpu::intel::haswell::CpuGen::Broadwell);
         let r = rcba_regs();
         let r_win = super::rcba_window();
-        let rpfn = r.rpfn.get();
+        let rpfn = r.rpfn().get();
         let port = |n: u8| EcamDevice::new(0, dev::PCIE, ((rpfn >> (4 * n)) & 7) as u8);
         if wpt && port(0).is_present() {
             port(0).and8_or8(0xf5, !0xf, 0x5);
@@ -242,7 +242,7 @@ impl LynxPoint {
         if lp && present & 1 != 0 && mask == 0 {
             port(0).or8(0xe1, 1 << 6);
         }
-        r.rpc.set(grant(f1) | if lp { 0 } else { grant(f5) << 8 });
+        r.rpc().set(grant(f1) | if lp { 0 } else { grant(f5) << 8 });
         for n in 0..count {
             if present & !mask & (1 << n) == 0 {
                 continue;
@@ -258,10 +258,10 @@ impl LynxPoint {
                 );
             }
             d.or32(0x408, 1 << 27);
-            let pcie_disabled = r.fd.read(FD::PCIE) | (1 << n);
-            r.fd.modify(FD::PCIE.val(pcie_disabled));
+            let pcie_disabled = r.fd().read(FD::PCIE) | (1 << n);
+            r.fd().modify(FD::PCIE.val(pcie_disabled));
         }
-        r.rpfn.set(next);
+        r.rpfn().set(next);
         self.root_functions = visible;
     }
 

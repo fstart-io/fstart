@@ -1,4 +1,4 @@
-use super::regs::{FD2, VCTL};
+use super::regs::{FD2, VCTL, rcba_regs::Interface as _};
 use super::{IntelIbexPeak, PchFunction};
 use crate::heci::{Budgets, MmioTransport};
 use crate::me::{
@@ -7,9 +7,10 @@ use crate::me::{
     disable_pci_decode, heci1, mkhi,
     status::{self, PCI_ME_GMES, PCI_ME_HFS, extend_valid, log_status},
 };
+use fstart_core::mmio::MmioBus;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 const MKHI_SET_UMA: u8 = 0x08;
 
@@ -77,23 +78,23 @@ pub fn setup_uma(
         // SAFETY: DMIBAR is a 4 KiB mapped chipset MMIO register block.
         let dmi = unsafe { fstart_core::mmio::MmioWindow::new(channels.dmibar, 0x1000) };
         // SAFETY: RCBA is enabled at this base by the southbridge.
-        let rcba = unsafe { &*(channels.rcba as *const super::regs::RcbaRegs) };
+        let rcba = unsafe { super::regs::rcba_regs::Real::new(MmioBus::from_addr(channels.rcba)) };
         dmi.clrbits32(DMIVC0RCTL, 1 << 7);
-        rcba.v0ctl
-            .modify(VCTL::TC_MAP.val(rcba.v0ctl.read(VCTL::TC_MAP) & !0x80));
+        rcba.v0ctl()
+            .modify(VCTL::TC_MAP.val(rcba.v0ctl().read(VCTL::TC_MAP) & !0x80));
         dmi.clrbits32(DMIVC1RCTL, 1 << 7);
-        rcba.v1ctl
-            .modify(VCTL::TC_MAP.val(rcba.v1ctl.read(VCTL::TC_MAP) & !0x80));
+        rcba.v1ctl()
+            .modify(VCTL::TC_MAP.val(rcba.v1ctl().read(VCTL::TC_MAP) & !0x80));
         dmi.clrbits32(DMIVCPRCTL, 1 << 7);
-        rcba.vcpctl
-            .modify(VCTL::TC_MAP.val(rcba.vcpctl.read(VCTL::TC_MAP) & !0x80));
+        rcba.vcpctl()
+            .modify(VCTL::TC_MAP.val(rcba.vcpctl().read(VCTL::TC_MAP) & !0x80));
         dmi.clrbits32(DMIVCMRCTL, 1 << 7);
-        rcba.vcmctl
-            .modify(VCTL::TC_MAP.val(rcba.vcmctl.read(VCTL::TC_MAP) & !0x80));
-        rcba.vcmctl.set(0x8700_0080);
+        rcba.vcmctl()
+            .modify(VCTL::TC_MAP.val(rcba.vcmctl().read(VCTL::TC_MAP) & !0x80));
+        rcba.vcmctl().set(0x8700_0080);
         dmi.write32(DMIVCMRCTL, 0x8700_0080);
         let negotiated = fstart_arch::wait_us(boot::LEGACY_POLL_US, || {
-            !(rcba.vcmsts.is_set(super::regs::VSTS::NEGOTIATION_PENDING)
+            !(rcba.vcmsts().is_set(super::regs::VSTS::NEGOTIATION_PENDING)
                 && dmi.read16(DMIVCMRSTS) & (1 << 1) != 0)
         });
         if !negotiated {
@@ -171,7 +172,7 @@ impl IntelIbexPeak {
         fstart_log::info!("ME: BIOS path {}", path.name());
         if should_hide_mei(path, self.config.hide_mei_on_error) {
             disable_pci_decode(me);
-            self.rcba().fd2.modify(FD2::MEI1::SET);
+            self.rcba().fd2().modify(FD2::MEI1::SET);
             return;
         }
         if path != BiosPath::Normal {

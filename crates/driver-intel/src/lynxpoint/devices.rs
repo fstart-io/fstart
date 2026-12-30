@@ -4,8 +4,14 @@
 use super::{
     LynxPoint, LynxPointConfig, hsio, lpc_regs, rcba_regs,
     regs::{
-        BUC, FD, FD2, GEN_PMCON_3, HPET_GC, HPTC, HpetMmio, RcbaRegs, SERIAL_IO_GENERAL,
-        SERIAL_IO_RESET, SERIRQ_CNTL, SdioMmio, SerialIoMmio, dev, lp_gpio,
+        BUC, FD, FD2, GEN_PMCON_3, HPET_GC, HPTC, SERIAL_IO_GENERAL, SERIAL_IO_RESET, SERIRQ_CNTL,
+        dev,
+        hpet_mmio::{self, Interface as _},
+        lp_gpio,
+        lynx_point_lpc_config::Interface as _,
+        rcba_regs::Interface as _,
+        sdio_mmio::{self, Interface as _},
+        serial_io_mmio::{self, Interface as _},
     },
     usb,
 };
@@ -16,9 +22,12 @@ use crate::southbridge::{
     pmio_ich::PmIo,
 };
 use fstart_arch::x86::Udelay;
-use fstart_core::{mmio::MmioWindow, services::ServiceError};
+use fstart_core::{
+    mmio::{MmioBus, MmioWindow, RegisterArrayExt as _},
+    services::ServiceError,
+};
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 tock_registers::register_bitfields![u32,
     /// SATA SIR 0x60 (32 bits), Power Optimizer, BWG programming steps 3-5.
@@ -48,8 +57,6 @@ fn setup_abar(a: ahci::ahci_regs_6::Real, c: &LynxPointConfig) {
         CAP, CAP2, GHC, PXCMD, ahci_host::Interface as _, ahci_port::Interface as _,
         ahci_regs_6::Interface as _,
     };
-    use fstart_core::mmio::RegisterArrayExt as _;
-    use tock_registers::{Read, Write};
     let lp = c.gpio.lp();
     let host = a.host();
     host.ghc().modify(GHC::AE::SET);
@@ -92,7 +99,7 @@ fn disable_unused_functions(
     c: &LynxPointConfig,
     wpt: bool,
     debug_devfn: Option<u8>,
-    rcba: &RcbaRegs,
+    rcba: super::regs::rcba_regs::Real,
     device: impl Fn(u8) -> EcamDevice,
 ) {
     let lp = c.gpio.lp();
@@ -130,7 +137,7 @@ fn disable_unused_functions(
             if d.is_present() {
                 d.and16(4, !7);
             }
-            rcba.fd.modify(field);
+            rcba.fd().modify(field);
         }
     }
     for (i, (devfn, field)) in [
@@ -146,7 +153,7 @@ fn disable_unused_functions(
             if d.is_present() {
                 d.and16(4, !7);
             }
-            rcba.fd2.modify(field);
+            rcba.fd2().modify(field);
         }
     }
     if !c.gbe {
@@ -154,7 +161,7 @@ fn disable_unused_functions(
         if d.is_present() {
             d.and16(4, !7);
         }
-        rcba.buc.modify(BUC::GBE_DISABLE::SET);
+        rcba.buc().modify(BUC::GBE_DISABLE::SET);
     }
 }
 
@@ -275,6 +282,7 @@ impl LynxPoint {
             }
         }
         // The three optimizer enables are separate hardware programming steps.
+        use tock_registers::interfaces::{ReadWriteable, Writeable};
         // SAFETY: `d` is the present, exclusively owned PCH SATA function.
         let sir = |idx| unsafe { ahci::sir::<()>(d, idx) };
         sir(0x64).set(if lp { 0x883c_9003 } else { 0x883c_9001 });
@@ -289,7 +297,8 @@ impl LynxPoint {
                 sir(idx).set(v);
             }
             let r = rcba_regs();
-            r.pm_333c.set((r.pm_333c.get() & 0xffcf_ffff) | 0x00c0_0000);
+            r.pm_333c()
+                .set((r.pm_333c().get() & 0xffcf_ffff) | 0x00c0_0000);
         }
         d.or32(0x300, 0xe003_0000);
         Ok(())
@@ -299,7 +308,7 @@ impl LynxPoint {
         let c = self.config;
         if c.sio_acpi_mode && c.serialio_enable != 0 {
             let r = rcba_regs();
-            r.sio_irq_ctrl.set(r.sio_irq_ctrl.get() | 0x20e0);
+            r.sio_irq_ctrl().set(r.sio_irq_ctrl().get() | 0x20e0);
         }
         for i in 0..8u8 {
             if c.serialio_enable & (1 << i) == 0 {
@@ -348,30 +357,30 @@ impl LynxPoint {
                 hsio::update(0xcb00_0180, 63, 63);
             } else if i < 7 {
                 // SAFETY: Serial IO BAR0 is assigned and memory-enabled above.
-                let regs = unsafe { &*(a as usize as *const SerialIoMmio) };
+                let regs = unsafe { serial_io_mmio::Real::new(MmioBus::from_addr(a as usize)) };
                 if !c.sio_acpi_mode {
-                    regs.clocks.set(regs.clocks.get() | 1);
+                    regs.clocks().set(regs.clocks().get() | 1);
                 }
-                regs.general.modify(SERIAL_IO_GENERAL::LTR_MODE::CLEAR);
-                regs.resets.modify(SERIAL_IO_RESET::FUNC_RESET.val(0));
-                regs.resets.modify(SERIAL_IO_RESET::FUNC_RESET.val(3));
-                regs.ltr_ctrl.set(0);
+                regs.general().modify(SERIAL_IO_GENERAL::LTR_MODE::CLEAR);
+                regs.resets().modify(SERIAL_IO_RESET::FUNC_RESET.val(0));
+                regs.resets().modify(SERIAL_IO_RESET::FUNC_RESET.val(3));
+                regs.ltr_ctrl().set(0);
                 if i <= 2 {
-                    regs.general.modify(
+                    regs.general().modify(
                         SERIAL_IO_GENERAL::VOLT_1V8
                             .val(u32::from(c.sio_i2c_1v8[usize::from(i - 1)])),
                     );
                 }
             } else {
                 // SAFETY: SDIO BAR0 is assigned and memory-enabled above.
-                let regs = unsafe { &*(a as usize as *const SdioMmio) };
+                let regs = unsafe { sdio_mmio::Real::new(MmioBus::from_addr(a as usize)) };
                 if !c.sio_acpi_mode {
                     let win = unsafe { MmioWindow::new(a as usize, 0x1000) };
                     win.setbits32(0x800, 1);
                 }
-                regs.cap_bypass_ctrl.set(regs.cap_bypass_ctrl.get() | 4);
-                regs.cap_bypass_reg1.set(0);
-                regs.host_ctrl2.set(regs.host_ctrl2.get() | (1 << 30));
+                regs.cap_bypass_ctrl().set(regs.cap_bypass_ctrl().get() | 4);
+                regs.cap_bypass_reg1().set(0);
+                regs.host_ctrl2().set(regs.host_ctrl2().get() | (1 << 30));
             }
             let routed = if i < 7 {
                 hsio::update(
@@ -413,7 +422,7 @@ impl LynxPoint {
             if let Some(base) = d.memory_bar(0x10) {
                 let lp = self.config.gpio.lp();
                 d.or16(4, 6);
-                let vc = rcba_regs().vcpctl.get();
+                let vc = rcba_regs().vcpctl().get();
                 if vc >> 31 != 0 {
                     d.modify32(0x120, 0xf8ff_ff01, (1 << 25) | (vc & 0xfe));
                     if !lp {
@@ -463,7 +472,7 @@ impl LynxPoint {
         let l = lpc_regs();
         let lp = c.gpio.lp();
         let r = rcba_regs();
-        self.d28ir = r.d28ir.get();
+        self.d28ir = r.d28ir().get();
         self.init_bridge_resources();
         let io = unsafe { fstart_arch::x86::ioapic::IoApic::new(0xfec0_0000) };
         if lp {
@@ -474,25 +483,25 @@ impl LynxPoint {
             io.lock_redirection_entries();
         }
         io.setup_gsi0(2, (fstart_arch::x86::cpuid(1).1 >> 24) as u8);
-        l.serirq_cntl.write(
+        l.serirq_cntl().write(
             SERIRQ_CNTL::ENABLE::SET
                 + SERIRQ_CNTL::CONTINUOUS::SET
                 + SERIRQ_CNTL::FRAME_SIZE.val(4),
         );
-        l.serirq_cntl
+        l.serirq_cntl()
             .write(SERIRQ_CNTL::ENABLE::SET + SERIRQ_CNTL::FRAME_SIZE.val(4));
-        for reg in &l.pirq_a_d {
-            reg.set(0x80);
+        for i in 0..4 {
+            l.pirq_a_d().at(i).set(0x80);
         }
-        for reg in &l.pirq_e_h {
-            reg.set(0x80);
+        for i in 0..4 {
+            l.pirq_e_h().at(i).set(0x80);
         }
         if c.smbus_enabled {
             self.bus.pch_ramstage(EcamDevice::from_devfn(0, dev::SMBUS));
         }
-        let rtc_failed = l.gen_pmcon_3.is_set(GEN_PMCON_3::RTC_BATTERY_DEAD);
+        let rtc_failed = l.gen_pmcon_3().is_set(GEN_PMCON_3::RTC_BATTERY_DEAD);
         if rtc_failed {
-            l.gen_pmcon_3.modify(GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
+            l.gen_pmcon_3().modify(GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
             fstart_log::warn!("LPT RTC battery dead");
         }
         if !self.resume {
@@ -500,17 +509,17 @@ impl LynxPoint {
         }
         ich::init_isa_dma();
         ich::init_i8259_sci_irq9();
-        l.ibdf.set(0xfaf8);
-        for (i, reg) in l.hbdf.iter().enumerate() {
-            reg.set(0xfa78 + i as u16);
+        l.ibdf().set(0xfaf8);
+        for i in 0..8 {
+            l.hbdf().at(i).set(0xfa78 + i as u16);
         }
-        r.hptc
+        r.hptc()
             .modify(HPTC::ADDRESS_SELECT.val(0) + HPTC::ENABLE::SET);
-        let _ = r.hptc.get();
+        let _ = r.hptc().get();
         // SAFETY: HPET decode at 0xfed0_0000 was enabled by HPTC above.
-        let hpet = unsafe { &*(0xfed0_0000usize as *const HpetMmio) };
-        hpet.gcfg.modify(HPET_GC::ENABLE::SET);
-        self.hpet_id = hpet.gcid.get();
+        let hpet = unsafe { hpet_mmio::Real::new(MmioBus::from_addr(0xfed0_0000usize)) };
+        hpet.gcfg().modify(HPET_GC::ENABLE::SET);
+        self.hpet_id = hpet.gcid().get();
         let pm = self.pm();
         for (i, enable) in c.gpe0_en.iter().enumerate().take(if lp { 4 } else { 2 }) {
             pm.write32((if lp { 0x90 } else { 0x28 }) + 4 * i as u16, *enable);
@@ -583,8 +592,6 @@ mod tests {
             use ahci::{
                 ahci_host::Interface as _, ahci_port::Interface as _, ahci_regs_6::Interface as _,
             };
-            use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
-            use tock_registers::Read;
             let mut buf = [0u32; 0x400 / 4];
             buf[0x24 / 4] = 8;
             // SAFETY: aligned ABAR buffer covering the shared AHCI layout.
@@ -614,25 +621,33 @@ mod tests {
         sata2.write16(4, 0x0007);
 
         let mut rcba_h = alloc::vec![0u32; 0x4000 / 4];
-        // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
-        let r_h = unsafe { &*rcba_h.as_mut_ptr().cast::<RcbaRegs>() };
+        // SAFETY: aligned 16 KiB buffer matching rcba_regs.
+        let r_h = unsafe {
+            crate::lynxpoint::regs::rcba_regs::Real::new(MmioBus::new(
+                core::ptr::NonNull::from(rcba_h.as_mut_slice()).cast(),
+            ))
+        };
         let cfg_h = LynxPointConfig::new(Gpios::Traditional(&H_GPIO));
         disable_unused_functions(&cfg_h, false, None, r_h, |devfn| {
             pci.device(PciAddress::new(0, 0, devfn >> 3, devfn & 7))
                 .unwrap()
         });
-        assert!(r_h.fd.is_set(FD::SATA2));
+        assert!(r_h.fd().is_set(FD::SATA2));
         assert_eq!(sata2.read16(4), 0);
 
         let mut rcba_lp = alloc::vec![0u32; 0x4000 / 4];
-        // SAFETY: aligned 16 KiB buffer matching RcbaRegs.
-        let r_lp = unsafe { &*rcba_lp.as_mut_ptr().cast::<RcbaRegs>() };
+        // SAFETY: aligned 16 KiB buffer matching rcba_regs.
+        let r_lp = unsafe {
+            crate::lynxpoint::regs::rcba_regs::Real::new(MmioBus::new(
+                core::ptr::NonNull::from(rcba_lp.as_mut_slice()).cast(),
+            ))
+        };
         let cfg_lp = LynxPointConfig::new(Gpios::Lp(&LP_PADS));
         disable_unused_functions(&cfg_lp, false, None, r_lp, |devfn| {
             pci.device(PciAddress::new(0, 0, devfn >> 3, devfn & 7))
                 .unwrap()
         });
-        assert!(!r_lp.fd.is_set(FD::SATA2));
+        assert!(!r_lp.fd().is_set(FD::SATA2));
     }
 
     #[test]
