@@ -866,7 +866,7 @@ fn both_slots_corrupt_boots_ro_without_advancing_tpm_floor() {
     let mut load_fail = Board::factory(&key, &v1, &v1_digest, 1);
     for slot in [Slot::A, Slot::B] {
         let ext = LAYOUT.extent(slot).unwrap();
-        load_fail.flash.data[ext.offset as usize + ROOT_SIZE] ^= 0xff;
+        load_fail.flash.data[ext.offset as usize + SECTOR_SIZE] ^= 0xff;
     }
     let ro = expect_ro(
         load_fail
@@ -893,7 +893,7 @@ fn ro_a_corrupt_slot_a_boots_ro() {
 
     // Corrupt Slot A's stage payload first (Root valid, load fails, no Slot B).
     let ext = RO_A_LAYOUT.extent(Slot::A).unwrap();
-    board.flash.data[ext.offset as usize + ROOT_SIZE] ^= 0xff;
+    board.flash.data[ext.offset as usize + SECTOR_SIZE] ^= 0xff;
     let ro = expect_ro(
         board
             .ro()
@@ -1020,7 +1020,7 @@ fn failed_fallback_persist_boots_ro_without_booting_fallback() {
     // Corrupt Slot A's mainstage payload so its Root verifies, its stage load
     // fails, and RO loads Slot B as the journal fallback.
     let ext_a = LAYOUT.extent(Slot::A).unwrap();
-    board.flash.data[ext_a.offset as usize + ROOT_SIZE] ^= 0xff;
+    board.flash.data[ext_a.offset as usize + SECTOR_SIZE] ^= 0xff;
 
     // Fail the very first flash program (persisting the fallback switch to Slot B).
     board.flash.ops = 0;
@@ -1049,7 +1049,7 @@ fn blank_journal_stage_corruption_falls_back_to_slot_b_and_then_ro() {
 
     // Corrupt Slot A's stage bytes while leaving its Root intact.
     let ext_a = LAYOUT.extent(Slot::A).unwrap();
-    board.flash.data[ext_a.offset as usize + ROOT_SIZE] ^= 0xff;
+    board.flash.data[ext_a.offset as usize + SECTOR_SIZE] ^= 0xff;
     let boot = expect_rw(
         board
             .ro()
@@ -1060,7 +1060,7 @@ fn blank_journal_stage_corruption_falls_back_to_slot_b_and_then_ro() {
 
     // Corrupt Slot B's stage bytes too: RO falls back to itself.
     let ext_b = LAYOUT.extent(Slot::B).unwrap();
-    board.flash.data[ext_b.offset as usize + ROOT_SIZE] ^= 0xff;
+    board.flash.data[ext_b.offset as usize + SECTOR_SIZE] ^= 0xff;
     let ro = expect_ro(
         board
             .ro()
@@ -1108,7 +1108,7 @@ fn ro_a_repair_survives_each_flash_cut_and_a_damaged_trial() {
             assert!(board.install(&ctx, &candidate, &digest, GOALS[0]).unwrap());
         }
         let a = RO_A_LAYOUT.extent(Slot::A).unwrap().offset as usize;
-        for damage in [a, a + ROOT_SIZE] {
+        for damage in [a, a + SECTOR_SIZE] {
             board.flash.data[damage] ^= 1;
             board.reboot();
             let ro = expect_ro(board.ro_with_tpm(false).unwrap());

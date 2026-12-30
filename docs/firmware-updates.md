@@ -57,6 +57,10 @@ Persistent data (EFI variable store, MRC/APOB cache)
 ```
 
 - Slot geometry is RO-owned. `RW_A` and `RW_B` take the same signed bytes.
+- The first 4 KiB of a slot belong to its `Root` and, in the last 256 bytes,
+  to the marks of a slot that has booted well (`crates/ffs/src/mark.rs`). The image
+  builder keeps them erased and no digest covers them. Nothing writes or reads
+  a mark yet.
 - Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
   stay in RO.
 - RO is never updated in the field, so newer RW builds must remain backward-compatible
