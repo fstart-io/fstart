@@ -7,8 +7,15 @@ use super::lpc::LpcGenericIoDecode;
 use alloc::vec::Vec;
 use fstart_acpi::aml::{AddressSpace, EISAName, IO, Name, ResourceTemplate};
 use fstart_acpi::pci_root::adr;
+use fstart_acpi::platform::x86::{IsoConfig, IsoFlags, pc_isos};
 use fstart_acpi::{AcpiPath, Aml, RawAml};
 use fstart_acpi_macros::acpi_dsl;
+
+/// Standard Intel PC MADT interrupt source overrides: ISA IRQ 0 -> GSI 2
+/// (edge/active-high) and, when `sci_irq < 16`, SCI (level/active-high).
+pub(crate) fn intel_pc_isos(sci_irq: u8) -> Vec<IsoConfig> {
+    pc_isos(sci_irq, IsoFlags::EDGE_HIGH, IsoFlags::LEVEL_HIGH)
+}
 
 /// Chipset-specific `LDRC` (PNP0C02) I/O resource windows behind LPC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

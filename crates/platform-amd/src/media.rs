@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 use fstart_amdfw_format::directory::{BiosEntry, Directory, bios};
 use fstart_amdfw_format::efs::BiosDirectorySlot;
 use fstart_amdfw_format::{Flash, ImageSlots, Profile, ROM2_BASE};
-use fstart_core::services::memory_detect::{E820Entry, E820Kind};
+use fstart_core::services::memory_detect::E820Entry;
 use fstart_stage::boot::{Codec, MemoryPolicy, MemoryWindow};
 
 pub trait BiosDirectories: Copy {
@@ -103,7 +103,7 @@ fn windows(
     firmware: &[MemoryWindow],
     media: MemoryWindow,
 ) -> Option<(Vec<MemoryWindow>, Vec<MemoryWindow>)> {
-    let ram = |entry: &&E820Entry| entry.kind == E820Kind::Ram as u32;
+    let ram = |entry: &&E820Entry| entry.is_ram();
     let window = |entry: &E820Entry| MemoryWindow {
         start: entry.addr,
         size: entry.size,
@@ -166,6 +166,8 @@ pub fn reserve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use fstart_core::services::memory_detect::E820Kind;
 
     const fn entry(addr: u64, size: u64, kind: E820Kind) -> E820Entry {
         E820Entry {

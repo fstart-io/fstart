@@ -36,6 +36,16 @@ impl E820Entry {
             kind: kind as u32,
         }
     }
+
+    /// True when this entry describes usable RAM.
+    pub const fn is_ram(&self) -> bool {
+        self.kind == E820Kind::Ram as u32
+    }
+
+    /// Exclusive end address of this entry, saturating on overflow.
+    pub const fn end(&self) -> u64 {
+        self.addr.saturating_add(self.size)
+    }
 }
 
 /// Build a conventional PC-compatible e820 map from chipset-discovered RAM

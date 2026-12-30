@@ -14,8 +14,9 @@ use fstart_driver_amd::fch::aml as fch_aml;
 use fstart_driver_amd::nbio::ioapic::acpi as ioapic_acpi;
 use fstart_driver_amd::nbio::iommu;
 
-use super::fixed::{GsiWindow, LAPIC_BASE};
+use super::fixed::GsiWindow;
 use super::{Inputs, RootBridgeAcpi, SocAcpi, Wake, prt};
+use fstart_acpi::platform::x86::PC_LAPIC_BASE;
 
 fn serialize(aml: &dyn Aml) -> Vec<u8> {
     let mut v = Vec::new();
@@ -165,7 +166,7 @@ fn system_resources(soc: &SocAcpi, peripheral_io: &[(u16, u16)]) -> Result<Vec<u
     let mut d = Vec::new();
     // Not the FCH IOAPIC: the MADT describes it and Linux claims it from
     // there, so a claim here only fails ("Could not reserve").
-    [(LAPIC_BASE, 0x1000)]
+    [(PC_LAPIC_BASE, 0x1000)]
         .iter()
         .copied()
         .chain(

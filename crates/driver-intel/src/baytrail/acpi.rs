@@ -14,12 +14,9 @@ use fstart_acpi::acpi_dsl;
 use fstart_acpi::aml_linker::{device_vec, scope_vec};
 use fstart_acpi::device::AcpiDevice;
 use fstart_acpi::platform::x86::{
-    HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt, X86PlatformProvider,
+    HpetConfig, IoApicConfig, PC_LAPIC_BASE, PC_SCI_IRQ, X86Config, X86Fadt, X86PlatformProvider,
 };
 use fstart_pci::devfn;
-
-const LAPIC_BASE: u64 = 0xfee0_0000;
-const SCI_IRQ: u8 = 9;
 
 #[cfg(not(target_os = "none"))]
 impl BaytrailNorth {
@@ -342,34 +339,17 @@ impl X86PlatformProvider for BaytrailSouth {
         let apic_ids = (0..online_cpus).collect();
         X86Config {
             apic_ids,
-            lapic_base: LAPIC_BASE,
+            lapic_base: PC_LAPIC_BASE,
             lapic_nmi_lint: None,
-            ioapics: alloc::vec![IoApicConfig {
-                id: IOAPIC_ID,
-                base: u64::from(IOAPIC_BASE),
-                gsi_base: 0,
-            }],
-            isos: alloc::vec![
-                IsoConfig {
-                    bus: 0,
-                    source: 0,
-                    gsi: 2,
-                    flags: 0x0005,
-                },
-                IsoConfig {
-                    bus: 0,
-                    source: SCI_IRQ,
-                    gsi: u32::from(SCI_IRQ),
-                    flags: 0x000d,
-                },
-            ],
+            ioapics: alloc::vec![IoApicConfig::pc(IOAPIC_ID)],
+            isos: fragments::intel_pc_isos(PC_SCI_IRQ),
             hpet: Some(HpetConfig {
                 base: u64::from(HPET_BASE),
                 timer_block_id: 0x8086_a201,
                 min_tick: 0,
             }),
             legacy_devices: true,
-            sci_irq: SCI_IRQ,
+            sci_irq: PC_SCI_IRQ,
             pmbase: ACPI_BASE,
             gpe0_offset: pmc::GPE0_STS,
             gpe0_length: 16,

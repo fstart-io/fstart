@@ -4,8 +4,8 @@
 //! module only implements the PC-specific BDA/EBDA and legacy BIOS-window RSDP
 //! search plus the identity-mapped physical-memory reader.
 
-/// BDA pointer to the EBDA segment (physical `0x40E`).
-const BDA_EBDA_SEG_PTR: u64 = 0x40E;
+use super::BDA_EBDA_SEG_PTR;
+
 /// Legacy RSDP scan window (top of conventional memory).
 const SCAN_LO: u64 = 0xE_0000;
 const SCAN_HI: u64 = 0xF_FFFF;

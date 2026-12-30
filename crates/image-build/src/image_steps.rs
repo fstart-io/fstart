@@ -226,9 +226,10 @@ fn ffs_artifact(ffs: Option<&Path>, format: &str) -> Result<PathBuf, String> {
 /// threads in `tseg_size` bytes so an oversized image fails at assembly time.
 #[cfg(not(target_arch = "wasm32"))]
 fn validate_amd_smm_tseg(image: &[u8], tseg_size: u64, max_cpus: u16) -> Result<(), String> {
-    use fstart_smm::{CpuSmmLayout, SMM_IDENTITY_TABLE_SIZE, SmmImageHeader, SmramLayout};
+    use fstart_smm::{
+        CpuSmmLayout, SMM_IDENTITY_TABLE_SIZE, SmmImageHeader, SmramLayout, X86_SAVE_STATE_SIZE,
+    };
 
-    const AMD_SAVE_STATE_SIZE: u32 = 0x400;
     let header = SmmImageHeader::parse(image).map_err(|e| format!("SMM image: {e:?}"))?;
     if header.entry_count < max_cpus {
         return Err(format!(
@@ -244,21 +245,13 @@ fn validate_amd_smm_tseg(image: &[u8], tseg_size: u64, max_cpus: u16) -> Result<
         smram_base: 1 << 31,
         smram_size: tseg_size,
         entry_count: max_cpus,
-        save_state_size: AMD_SAVE_STATE_SIZE,
+        save_state_size: X86_SAVE_STATE_SIZE,
         stack_size: header.stack_size,
         entry_stub_size: stub,
         handler_mem_size: header.handler_mem_size,
         page_table_size: SMM_IDENTITY_TABLE_SIZE,
     };
-    let zero = CpuSmmLayout {
-        smbase: 0,
-        entry_addr: 0,
-        save_state_base: 0,
-        save_state_top: 0,
-        stack_bottom: 0,
-        stack_top: 0,
-    };
-    let mut cpus = vec![zero; usize::from(max_cpus)];
+    let mut cpus = vec![CpuSmmLayout::ZERO; usize::from(max_cpus)];
     fstart_smm::compute_cpu_layout(&layout, &mut cpus).map_err(|e| {
         format!("SMM image does not fit {tseg_size:#x}-byte TSEG for {max_cpus} CPUs: {e:?}")
     })?;

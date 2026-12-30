@@ -221,11 +221,10 @@ pub(crate) fn reserve_firmware_memory(
     if reserve_deferred {
         let deferred = deferred_buffer_region(geometry)?;
         let end = deferred.end().ok_or(ServiceError::InvalidParam)?;
-        let in_ram = e820.entries().iter().any(|entry| {
-            entry.kind == E820Kind::Ram as u32
-                && entry.addr <= deferred.base
-                && entry.addr.saturating_add(entry.size) >= end
-        });
+        let in_ram = e820
+            .entries()
+            .iter()
+            .any(|entry| entry.is_ram() && entry.addr <= deferred.base && entry.end() >= end);
         if in_ram {
             e820.reserve_range_as(deferred.base, deferred.size, E820Kind::Reserved)?;
             reserved_deferred = Some(deferred);
@@ -248,8 +247,8 @@ pub(crate) fn reserve_firmware_memory(
     for (base, size) in [
         (0, fstart_arch::x86::boot::LOW_SCRATCH_START),
         (
-            crate::tables::EBDA_BASE as u64,
-            crate::tables::EBDA_SIZE as u64,
+            fstart_acpi::platform::x86::EBDA_BASE as u64,
+            fstart_acpi::platform::x86::EBDA_SIZE as u64,
         ),
     ] {
         e820.reserve_range_as(base, size, E820Kind::Reserved)?;
@@ -266,7 +265,7 @@ pub(crate) fn install_intel_load_policy(
     entries: &[fstart_core::services::memory_detect::E820Entry],
     geometry: IntelBootLayout<'static>,
 ) -> Result<(), ServiceError> {
-    use fstart_core::services::memory_detect::{E820Kind, MAX_E820_ENTRIES};
+    use fstart_core::services::memory_detect::MAX_E820_ENTRIES;
     use fstart_stage::boot::MemoryPolicy;
     let mut writable = heapless::Vec::<MemoryWindow, MAX_E820_ENTRIES>::new();
     let mut reserved = heapless::Vec::<MemoryWindow, { MAX_E820_ENTRIES + 16 }>::new();
@@ -275,7 +274,7 @@ pub(crate) fn install_intel_load_policy(
             start: entry.addr,
             size: entry.size,
         };
-        if entry.kind == E820Kind::Ram as u32 {
+        if entry.is_ram() {
             writable
                 .push(window)
                 .map_err(|_| ServiceError::InvalidParam)?;

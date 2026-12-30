@@ -8,36 +8,12 @@ use alloc::vec::Vec;
 use fstart_acpi::AcpiPath;
 use fstart_acpi::fadt::{Flags, PmProfile};
 use fstart_acpi::pci_root::adr;
-use fstart_acpi::platform::{
-    HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt, X86PlatformProvider,
-};
+use fstart_acpi::platform::x86::{PC_LAPIC_BASE, PC_SCI_IRQ};
+use fstart_acpi::platform::{HpetConfig, IoApicConfig, X86Config, X86Fadt, X86PlatformProvider};
 use fstart_acpi_macros::acpi_dsl;
 
-const LAPIC_BASE: u64 = 0xfee0_0000;
 const HPET_ID: u32 = 0x8086_a201;
-const SCI_IRQ: u8 = 9;
 const APM_CNT: u32 = 0xb2;
-
-static IOAPICS: [IoApicConfig; 1] = [IoApicConfig {
-    id: IOAPIC_ID,
-    base: IOAPIC_BASE,
-    gsi_base: 0,
-}];
-
-static ISOS: [IsoConfig; 2] = [
-    IsoConfig {
-        bus: 0,
-        source: 0,
-        gsi: 2,
-        flags: 0x0005,
-    },
-    IsoConfig {
-        bus: 0,
-        source: SCI_IRQ,
-        gsi: SCI_IRQ as u32,
-        flags: 0x000d,
-    },
-];
 
 const fn route(slot: u8, pin: PciPin, line: Pirq) -> PinRoute {
     PinRoute::new(slot, pin, line)
@@ -81,17 +57,17 @@ impl X86PlatformProvider for IntelBd82x6x {
     fn x86_platform_config(&self, online_cpus: u32) -> X86Config {
         X86Config {
             apic_ids: (0..online_cpus).collect(),
-            lapic_base: LAPIC_BASE,
+            lapic_base: PC_LAPIC_BASE,
             lapic_nmi_lint: None,
-            ioapics: IOAPICS.to_vec(),
-            isos: ISOS.to_vec(),
+            ioapics: alloc::vec![IoApicConfig::pc(IOAPIC_ID)],
+            isos: fragments::intel_pc_isos(PC_SCI_IRQ),
             hpet: Some(HpetConfig {
                 base: HPET_BASE,
                 timer_block_id: HPET_ID,
                 min_tick: 0x80,
             }),
             legacy_devices: true,
-            sci_irq: SCI_IRQ,
+            sci_irq: PC_SCI_IRQ,
             pmbase: self.config.pmbase,
             gpe0_offset: crate::southbridge::smi::ICH8_GPE0.sts_offset,
             gpe0_length: 16,

@@ -74,7 +74,7 @@ pub(super) fn build<V: Variant>(
         .e820
         .entries()
         .iter()
-        .filter(|entry| entry.kind == fstart_core::services::memory_detect::E820Kind::Ram as u32)
+        .filter(|entry| entry.is_ram())
         .map(|entry| sysmap::Region {
             base: entry.addr,
             size: entry.size,

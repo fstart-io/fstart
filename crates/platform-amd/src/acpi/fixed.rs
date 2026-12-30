@@ -4,14 +4,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use fstart_acpi::platform::{HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt};
+use fstart_acpi::platform::x86::{IsoFlags, PC_LAPIC_BASE, pc_isos};
+use fstart_acpi::platform::{HpetConfig, IoApicConfig, X86Config, X86Fadt};
 use fstart_driver_amd::fch;
 use fstart_driver_amd::nbio::ioapic::{FCH_IOAPIC_PINS, NBIO_IOAPIC_PINS};
 
 use super::{Inputs, RootBridgeAcpi};
 
 pub const FCH_IOAPIC_BASE: u64 = fch::IOAPIC as u64;
-pub const LAPIC_BASE: u64 = 0xFEE0_0000;
 pub const HPET_BASE: u64 = fch::HPET as u64;
 pub const GPE0_LEN: u8 = 8;
 
@@ -51,20 +51,6 @@ pub fn gsi_windows(fch_ioapic_id: u8, root_bridges: &[RootBridgeAcpi]) -> Vec<Gs
     .collect()
 }
 
-/// IRQ0 → GSI2 (conforming) and the SCI level/active-low, the SP3 donors'
-/// ISO table.
-fn isos() -> Vec<IsoConfig> {
-    [(0u8, 2u32, 0u16), (fch::SCI_IRQ, fch::SCI_IRQ.into(), 0xF)]
-        .iter()
-        .map(|&(source, gsi, flags)| IsoConfig {
-            bus: 0,
-            source,
-            gsi,
-            flags,
-        })
-        .collect()
-}
-
 pub fn x86_config(inputs: &Inputs, windows: &[GsiWindow]) -> X86Config {
     let soc = inputs.soc;
     let i8042 = if inputs.board.i8042 {
@@ -74,7 +60,7 @@ pub fn x86_config(inputs: &Inputs, windows: &[GsiWindow]) -> X86Config {
     };
     X86Config {
         apic_ids: inputs.cpus.iter().map(|c| c.apic_id).collect(),
-        lapic_base: LAPIC_BASE,
+        lapic_base: PC_LAPIC_BASE,
         // One all-processor NMI on LINT1, as the donors.
         lapic_nmi_lint: Some(1),
         ioapics: windows
@@ -85,7 +71,9 @@ pub fn x86_config(inputs: &Inputs, windows: &[GsiWindow]) -> X86Config {
                 gsi_base: w.gsi_base,
             })
             .collect(),
-        isos: isos(),
+        // IRQ0 -> GSI2 (conforming) and the SCI level/active-low, the SP3
+        // donors' ISO table.
+        isos: pc_isos(fch::SCI_IRQ, IsoFlags::CONFORMING, IsoFlags::LEVEL_LOW),
         hpet: Some(HpetConfig {
             base: HPET_BASE,
             timer_block_id: inputs.hpet_block_id,

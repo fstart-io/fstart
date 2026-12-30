@@ -1,16 +1,14 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
+use fstart_acpi::platform::x86::{BDA_EBDA_SEG_PTR, EBDA_BASE, EBDA_SIZE};
 
 pub use fstart_acpi::smbios::SmbiosIdentity;
 
 const RSDP_LEN: usize = 36;
 const XSDT_OFF: usize = 48;
 const FADT_X_DSDT_OFF: usize = 140;
-const BDA_EBDA_SEG_PTR: *mut u16 = 0x040e as *mut u16;
-const BDA_CONVENTIONAL_MEM_KB: *mut u16 = 0x0413 as *mut u16;
-pub(crate) const EBDA_BASE: usize = 0x0009_f000;
-pub(crate) const EBDA_SIZE: usize = 0x1000;
+const BDA_CONVENTIONAL_MEM_KB: usize = 0x0413;
 const EBDA_RSDP_OFFSET: usize = 0;
 
 /// The BDA pointer, our EBDA, and retained ACPI allocation are known RAM;
@@ -22,19 +20,18 @@ pub(crate) fn wake_readable(
     addr: u64,
     size: usize,
 ) -> bool {
-    use fstart_core::services::memory_detect::E820Kind;
     let Some(end) = addr.checked_add(size as u64) else {
         return false;
     };
     let inside = |(base, len): (u64, u64)| {
         addr >= base && base.checked_add(len).is_some_and(|limit| end <= limit)
     };
-    (addr == BDA_EBDA_SEG_PTR as u64 && size == 2)
+    (addr == BDA_EBDA_SEG_PTR && size == 2)
         || inside((EBDA_BASE as u64, EBDA_SIZE as u64))
         || acpi.is_some_and(inside)
         || entries
             .iter()
-            .any(|e| e.kind == E820Kind::Ram as u32 && inside((e.addr, e.size)))
+            .any(|e| e.is_ram() && inside((e.addr, e.size)))
 }
 
 #[cfg(test)]
@@ -123,15 +120,16 @@ fn install_rsdp_in_ebda(rsdp: &[u8]) {
     if rsdp.len() < RSDP_LEN {
         return;
     }
-    // SAFETY: 0x40e is the BIOS Data Area EBDA segment pointer and
-    // 0x413 is the conventional-memory size in KiB on x86 PC compatibles.
-    // Put EBDA at 0x9f000, matching the low-memory e820 reservation used by
-    // Pineview, then copy a low RSDP there like coreboot's low-table RSDP
-    // copy. This keeps ACPI discoverable for legacy scanners in addition to
-    // the Linux boot_params pointer to the high ACPI table set.
+    let conv_kb = ((EBDA_BASE / 1024) as u16).to_le_bytes();
+    // SAFETY: 0x40e is the 2-byte-aligned BIOS Data Area EBDA segment pointer
+    // and 0x413 is the odd-addressed conventional-memory size in KiB on x86 PC
+    // compatibles (written bytewise to avoid an unaligned u16 write).
+    // Put EBDA at 0x9f000, matching the low-memory e820 reservation, then copy
+    // a low RSDP there like coreboot's low-table RSDP copy.
     unsafe {
-        fstart_core::mmio::write16(BDA_EBDA_SEG_PTR, (EBDA_BASE >> 4) as u16);
-        fstart_core::mmio::write16(BDA_CONVENTIONAL_MEM_KB, (EBDA_BASE / 1024) as u16);
+        fstart_core::mmio::write16(BDA_EBDA_SEG_PTR as *mut u16, (EBDA_BASE >> 4) as u16);
+        fstart_core::mmio::write8(BDA_CONVENTIONAL_MEM_KB as *mut u8, conv_kb[0]);
+        fstart_core::mmio::write8((BDA_CONVENTIONAL_MEM_KB + 1) as *mut u8, conv_kb[1]);
         core::ptr::write_bytes(EBDA_BASE as *mut u8, 0, EBDA_SIZE);
         core::ptr::copy_nonoverlapping(
             rsdp.as_ptr(),
@@ -404,8 +402,8 @@ fn add_memory(
         .sum();
     let high_end = e820
         .iter()
-        .filter(|entry| entry.kind == fstart_core::services::memory_detect::E820Kind::Ram as u32)
-        .map(|entry| entry.addr.saturating_add(entry.size))
+        .filter(|entry| entry.is_ram())
+        .map(fstart_core::services::memory_detect::E820Entry::end)
         .max()
         .unwrap_or(0);
     let modules = devices

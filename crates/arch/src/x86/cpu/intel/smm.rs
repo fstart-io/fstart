@@ -19,11 +19,11 @@ use crate::x86::mp::{MpHandle, SMM_DEFAULT_SMBASE};
 use crate::x86::mp::{SMM_DEFAULT_ASEG, SMM_DEFAULT_ENTRY_STACK_TOP};
 
 use super::smrr::SmrrRange;
+use crate::x86::cpu::smm::{send_smi_self, smoke_test_permanent_entry};
 
 pub use super::smrr::SmrrPair;
 pub use fstart_smm::X86SaveStateFormat;
 
-const SAVE_STATE_SIZE: u32 = 0x400;
 const RELOCATION_LOCK_SPINS: u32 = 50_000_000;
 const RELOCATION_DONE_SPINS: u32 = 200_000_000;
 
@@ -144,15 +144,6 @@ impl IntelSmmError {
     }
 }
 
-const ZERO_CPU_LAYOUT: fstart_smm::CpuSmmLayout = fstart_smm::CpuSmmLayout {
-    smbase: 0,
-    entry_addr: 0,
-    save_state_base: 0,
-    save_state_top: 0,
-    stack_bottom: 0,
-    stack_top: 0,
-};
-
 /// One SMM installation composed from its three owners.
 pub struct IntelSmm<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> {
     name: &'static str,
@@ -208,7 +199,7 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
             num_cpus
         );
 
-        let mut layouts = alloc::vec![ZERO_CPU_LAYOUT; usize::from(num_cpus)];
+        let mut layouts = alloc::vec![fstart_smm::CpuSmmLayout::ZERO; usize::from(num_cpus)];
         if !self.smram.smram_open() {
             self.smram.smram_close();
             return Err(IntelSmmError::SmramOpenFailed);
@@ -262,6 +253,9 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
             0
         };
         let handler_config = self.smi.smm_handler_config();
+        // SAFETY: SMRAM was opened and verified unlocked by `smram_open()`,
+        // is exclusively owned by the BSP during installation, and is closed
+        // and locked only after every CPU has relocated below.
         let installed = unsafe {
             fstart_smm::install_pic_image(
                 image,
@@ -269,7 +263,7 @@ impl<'a, NB: SmramControl, SB: SmiControl, C: SmmCpu> IntelSmm<'a, NB, SB, C> {
                     smram_base,
                     smram_size: u64::from(handler_size),
                     num_cpus,
-                    save_state_size: SAVE_STATE_SIZE,
+                    save_state_size: fstart_smm::X86_SAVE_STATE_SIZE,
                     handler_config: &handler_config,
                 },
                 layouts,
@@ -409,16 +403,7 @@ impl<SB: SmiControl> RelocatedSmm<'_, SB> {
             return Err(IntelSmmError::SmiLockFailed);
         }
         fstart_log::info!("{} {}", self.name, crate::messages::SMI_ENABLE_LOCKED);
-        // Exercise every CPU's permanent entry once, as a boot-time smoke
-        // test: a broken stub or handler stops the boot here instead of at the
-        // first OS SMI. Nothing outside SMRAM can observe more than the return.
-        mp.scope(|scope| scope.scatter(&|_| send_smi_self()));
-        fstart_log::info!(
-            "{} {} {} CPUs",
-            self.name,
-            crate::messages::SMI_RETURNED,
-            mp.num_cpus()
-        );
+        smoke_test_permanent_entry(self.name, mp);
         Ok(())
     }
 }
@@ -605,12 +590,6 @@ fn finish_relocation(state: &RelocationState, result: u32) -> Result<(), IntelSm
             _ => IntelSmmError::SaveStateMismatch,
         })
     }
-}
-
-fn send_smi_self() {
-    let lapic = crate::x86::lapic::Lapic::from_msr();
-    lapic.send_smi_self();
-    lapic.wait_ready();
 }
 
 /// Temporary default-SMBASE callback. The serialized caller publishes the one

@@ -11,7 +11,10 @@ use fstart_acpi::{
     aml::Name,
     aml_linker::{device_vec, scope_vec},
     osc::{PciControl, pci_host_osc},
-    platform::{HpetConfig, IoApicConfig, IsoConfig, X86Config, X86Fadt, X86PlatformProvider},
+    platform::{
+        HpetConfig, IoApicConfig, X86Config, X86Fadt, X86PlatformProvider,
+        x86::{PC_HPET_BASE, PC_LAPIC_BASE, PC_SCI_IRQ},
+    },
 };
 use fstart_acpi_macros::acpi_dsl;
 use fstart_pci::ecam::EcamDevice;
@@ -21,34 +24,17 @@ impl X86PlatformProvider for LynxPoint {
         let lp = self.config.gpio.lp();
         X86Config {
             apic_ids: (0..online).collect(),
-            lapic_base: 0xfee0_0000,
+            lapic_base: PC_LAPIC_BASE,
             lapic_nmi_lint: Some(1),
-            ioapics: vec![IoApicConfig {
-                id: 2,
-                base: 0xfec0_0000,
-                gsi_base: 0,
-            }],
-            isos: vec![
-                IsoConfig {
-                    bus: 0,
-                    source: 0,
-                    gsi: 2,
-                    flags: 5,
-                },
-                IsoConfig {
-                    bus: 0,
-                    source: 9,
-                    gsi: 9,
-                    flags: 13,
-                },
-            ],
+            ioapics: vec![IoApicConfig::pc(2)],
+            isos: crate::southbridge::acpi::intel_pc_isos(PC_SCI_IRQ),
             hpet: Some(HpetConfig {
-                base: 0xfed0_0000,
+                base: PC_HPET_BASE,
                 timer_block_id: self.hpet_id,
                 min_tick: 0x80,
             }),
             legacy_devices: true,
-            sci_irq: 9,
+            sci_irq: PC_SCI_IRQ,
             pmbase: self.config.pm_base(),
             gpe0_offset: if lp { 0x80 } else { 0x20 },
             gpe0_length: if lp { 32 } else { 16 },

@@ -3,7 +3,7 @@
 //! pages are selected from usable RAM and reserved before payload loading.
 //! SMM follows no pointer from the shared communication page.
 
-use fstart_core::services::memory_detect::{E820Entry, E820Kind};
+use fstart_core::services::memory_detect::E820Entry;
 use fstart_driver_amd::{
     df::DramRule,
     psp::ras::{MAX_SOCKETS, MemoryTarget},
@@ -84,22 +84,19 @@ pub fn plan_targets(
         if socket >= usize::from(sockets) {
             return 0;
         }
-        let extra = ram
-            .iter()
-            .filter(|r| r.kind == E820Kind::Ram as u32)
-            .flat_map(|r| {
-                rules.iter().flat_map(move |rule| {
-                    let start = r.addr.max(rule.base).saturating_add(SCRATCH_SIZE - 1)
-                        & !(SCRATCH_SIZE - 1);
-                    let end = r.addr.saturating_add(r.size).min(rule.end);
-                    (0..10).filter_map(move |i| {
-                        let address = start.checked_add(if i == 0 { 0 } else { 1 << (7 + i) })?;
-                        let page = address & !(SCRATCH_SIZE - 1);
-                        (page >= start && page.checked_add(SCRATCH_SIZE).is_some_and(|e| e <= end))
-                            .then_some(address)
-                    })
+        let extra = ram.iter().filter(|r| r.is_ram()).flat_map(|r| {
+            rules.iter().flat_map(move |rule| {
+                let start =
+                    r.addr.max(rule.base).saturating_add(SCRATCH_SIZE - 1) & !(SCRATCH_SIZE - 1);
+                let end = r.addr.saturating_add(r.size).min(rule.end);
+                (0..10).filter_map(move |i| {
+                    let address = start.checked_add(if i == 0 { 0 } else { 1 << (7 + i) })?;
+                    let page = address & !(SCRATCH_SIZE - 1);
+                    (page >= start && page.checked_add(SCRATCH_SIZE).is_some_and(|e| e <= end))
+                        .then_some(address)
                 })
-            });
+            })
+        });
         (0..SCRATCH_SIZE)
             .step_by(64)
             .map(|o| SCRATCH + o)
@@ -169,6 +166,7 @@ mod tests {
             die_interleave: 0,
             channel_interleave: 0,
         }];
+        use fstart_core::services::memory_detect::E820Kind;
         let ram = [E820Entry::new(boundary + 0x2000, 0x4000, E820Kind::Ram)];
         let locate = |address| {
             Some(MemoryTarget {
