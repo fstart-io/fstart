@@ -10,12 +10,16 @@ use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
 use crate::southbridge::spibar::{self, SwseqConfig, spi_regs};
 use fstart_core::ConstVec;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
+use fstart_pci::type0_header::Interface as _;
 use fstart_pci::{PciAddress, PciFixedBar, PciFixedBarType, PciFixedBars};
+use lpc_config::Interface as _;
 use me::{Me, MeBiosPath};
-use regs::{FD2, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, LpcConfig, Rcba, dev};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use rcba::Interface as _;
+use regs::{FD2, GCS, GEN_PMCON_1, GEN_PMCON_LOCK, dev, lpc_config, rcba};
+use tock_registers::{Read, Write};
 
 pub use crate::southbridge::ehci_debug::EhciController;
 pub use crate::southbridge::gpio_ich::{GpiRoute, GpioConfig, GpioPin};
@@ -442,23 +446,18 @@ impl IntelBd82x6x {
         EcamDevice::from_devfn(0, dev::LPC)
     }
 
-    fn lpc_regs(&self) -> &'static LpcConfig {
+    fn lpc_regs(&self) -> lpc_config::Real {
         // SAFETY: the LPC bridge is the fixed 00:1f.0 and ECAM is enabled.
-        unsafe { Self::lpc().regs::<LpcConfig>() }
+        unsafe { Self::lpc().reg_map() }
     }
 
-    fn rcba(&self) -> &'static Rcba {
+    fn rcba(&self) -> rcba::Real {
         // SAFETY: RCBA is enabled at the validated base in pre_console_init.
-        unsafe { &*(self.config.rcba as usize as *const Rcba) }
+        unsafe { rcba::Real::new(MmioBus::from_addr(self.config.rcba as usize)) }
     }
 
     fn spi(&self) -> spi_regs::Real {
-        // SAFETY: RCBA is enabled at the validated base in pre_console_init and SPI sits at +0x3800.
-        unsafe {
-            spi_regs::Real::new(fstart_core::mmio::MmioBus::from_addr(
-                self.config.rcba as usize + 0x3800,
-            ))
-        }
+        self.rcba().spi()
     }
 
     fn pm(&self) -> PmIo {
@@ -485,7 +484,7 @@ impl IntelBd82x6x {
     }
 
     fn device_id(&self) -> u16 {
-        self.lpc_regs().device_id.get()
+        self.lpc_regs().header().device_id().get()
     }
 
     fn pch_type(&self) -> Option<PchType> {
@@ -497,7 +496,7 @@ impl IntelBd82x6x {
     }
 
     fn pch_revision(&self) -> u8 {
-        self.lpc_regs().revision_id.get()
+        self.lpc_regs().header().revision_id().get()
     }
 
     fn silicon_supported(&self, kind: PchType, revision: u8) -> bool {
@@ -527,7 +526,7 @@ impl IntelBd82x6x {
 
     fn wait_iobp(&self) -> bool {
         let done =
-            fstart_arch::x86::wait_us(10_000, || !self.rcba().iobps.is_set(regs::IOBPS::BUSY));
+            fstart_arch::x86::wait_us(10_000, || !self.rcba().iobps().is_set(regs::IOBPS::BUSY));
         if !done {
             fstart_log::error!("bd82x6x: IOBP timeout");
         }
@@ -543,32 +542,32 @@ impl IntelBd82x6x {
         } else {
             regs::IOBPS::OPCODE::ReadA0
         };
-        r.iobpiri.set(address);
-        r.iobps.modify(read_op);
+        r.iobpiri().set(address);
+        r.iobps().modify(read_op);
         if !self.wait_iobp() {
             return;
         }
-        let data = r.iobpd.get();
+        let data = r.iobpd().get();
         if !self.wait_iobp() {
             return;
         }
-        if r.iobps.read(regs::IOBPS::STATUS) != 0 {
+        if r.iobps().read(regs::IOBPS::STATUS) != 0 {
             fstart_log::error!("bd82x6x: IOBP read {:#x} failed", address);
             return;
         }
-        r.iobps.modify(regs::IOBPS::OPCODE::ReadWrite);
+        r.iobps().modify(regs::IOBPS::OPCODE::ReadWrite);
         if !self.wait_iobp() {
             return;
         }
-        r.iobpd.set((data & and) | or);
+        r.iobpd().set((data & and) | or);
         if !self.wait_iobp() {
             return;
         }
-        r.iobps.modify(regs::IOBPS::OPCODE::ReadWrite);
+        r.iobps().modify(regs::IOBPS::OPCODE::ReadWrite);
         if !self.wait_iobp() {
             return;
         }
-        if r.iobps.read(regs::IOBPS::STATUS) != 0 {
+        if r.iobps().read(regs::IOBPS::STATUS) != 0 {
             fstart_log::error!("bd82x6x: IOBP write {:#x} failed", address);
         }
     }
@@ -595,7 +594,7 @@ impl IntelBd82x6x {
         fstart_log::info!("bd82x6x: ME BIOS path {}", path as u8);
         match path {
             MeBiosPath::S3Wake => {
-                me.hide(|| self.rcba().fd2.modify(FD2::MEI1::SET));
+                me.hide(|| self.rcba().fd2().modify(FD2::MEI1::SET));
             }
             MeBiosPath::Normal => {
                 // Do not send a state-changing request on an invalid extend
@@ -634,7 +633,7 @@ impl IntelBd82x6x {
                 if let Some(control) = control {
                     me::perform_action(me.apply_control(control, me::ControlTarget::Disabled)?);
                 }
-                me.hide(|| self.rcba().fd2.modify(FD2::MEI1::SET));
+                me.hide(|| self.rcba().fd2().modify(FD2::MEI1::SET));
             }
             _ => {
                 // Error/recovery is not a usable normal or soft-disable state.
@@ -651,20 +650,20 @@ impl IntelBd82x6x {
         let me = self.me();
         me.finalize();
         if me.device_id().is_some() {
-            r.fd2.modify(FD2::MEI1::SET);
+            r.fd2().modify(FD2::MEI1::SET);
         }
         spibar::lock(self.spi());
-        r.cir0.modify(regs::CIR0::TC_LOCKDOWN::SET);
-        r.gcs.modify(GCS::BILD::SET);
-        r.fdsw.modify(regs::FDSW::LOCK::SET);
+        r.cir0().modify(regs::CIR0::TC_LOCKDOWN::SET);
+        r.gcs().modify(GCS::BILD::SET);
+        r.fdsw().modify(regs::FDSW::LOCK::SET);
         let lpc = self.lpc_regs();
-        lpc.gen_pmcon_1.modify(GEN_PMCON_1::SMI_LOCK::SET);
-        lpc.gen_pmcon_lock
+        lpc.gen_pmcon_1().modify(GEN_PMCON_1::SMI_LOCK::SET);
+        lpc.gen_pmcon_lock()
             .modify(GEN_PMCON_LOCK::ACPI_BASE_LOCK::SET + GEN_PMCON_LOCK::SLP_STR_POL_LOCK::SET);
-        lpc.etr3
+        lpc.etr3()
             .modify(regs::ETR3::CF9GR::CLEAR + regs::ETR3::CF9LOCK::SET);
         // R/WO registers.
-        r.lcap.set(r.lcap.get());
+        r.lcap().set(r.lcap().get());
         let hda = EcamDevice::from_devfn(0, dev::HDA);
         if hda.is_present() {
             hda.write32(0x74, hda.read32(0x74));
@@ -795,9 +794,9 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
         // policy coreboot's spi_init() does before the first flash operation.
         crate::southbridge::lpc::prepare_firmware_writes(flash);
         self.early_pch_init();
-        self.rcba().gcs.modify(GCS::PCI_POST::CLEAR);
+        self.rcba().gcs().modify(GCS::PCI_POST::CLEAR);
         self.set_spi_speed();
-        self.rcba().rc.write(regs::RC::UPPER_RAM_ENABLE::SET);
+        self.rcba().rc().write(regs::RC::UPPER_RAM_ENABLE::SET);
         self.early_usb_init();
         Ok(())
     }
@@ -880,11 +879,11 @@ impl crate::IntelSouthbridgeDriver for IntelBd82x6x {
     }
 
     fn prepare_early_post_dram_init(&mut self) -> Result<(), ServiceError> {
-        let pmcon3 = &self.lpc_regs().gen_pmcon_3;
+        let pmcon3 = self.lpc_regs().gen_pmcon_3();
         pmcon3.modify(regs::GEN_PMCON_3::RTC_BATTERY_DEAD::CLEAR);
         self.configure_default_intmap();
         self.rcba()
-            .fd
+            .fd()
             .modify(regs::FD::ALWAYS0::SET + regs::FD::ALWAYS26::SET);
         Ok(())
     }

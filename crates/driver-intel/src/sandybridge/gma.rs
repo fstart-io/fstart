@@ -1,8 +1,12 @@
-use super::regs::{GGC, PKG_POWER_SKU, PKG_POWER_SKU_UNIT, RP_STATE_CAP};
+use super::regs::{
+    self, GGC, PKG_POWER_SKU, PKG_POWER_SKU_UNIT, RP_STATE_CAP, host_bridge_config::Interface as _,
+    mchbar::Interface as _,
+};
 use super::{Generation, IntelSandybridge, powermeter};
 use crate::igd::IgdBars;
 use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_pci::ecam::EcamDevice;
+use tock_registers::Read as _;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::register_bitfields;
 
@@ -177,7 +181,7 @@ impl IntelSandybridge {
     /// coreboot only initializes a decoded IGD.
     pub(super) fn igd_enabled(&self) -> bool {
         self.config.devices.igd
-            && self.host().deven.is_set(super::regs::DEVEN::IGD)
+            && self.host().deven().is_set(super::regs::DEVEN::IGD)
             && self.igd().is_present()
     }
 
@@ -219,8 +223,8 @@ impl IntelSandybridge {
             (Generation::SandyBridge, GtTier::Gt2) => &powermeter::SNB_PM_GT2,
             (Generation::IvyBridge, GtTier::Gt1) => &powermeter::IVB_PM_GT1,
             (Generation::IvyBridge, GtTier::Gt2) => {
-                let unit = mch.pkg_power_sku_unit.read(PKG_POWER_SKU_UNIT::PWR_UNIT);
-                let tdp = mch.pkg_power_sku.read(PKG_POWER_SKU::PKG_TDP) / (1 << unit);
+                let unit = mch.pkg_power_sku_unit().read(PKG_POWER_SKU_UNIT::PWR_UNIT);
+                let tdp = mch.pkg_power_sku().read(PKG_POWER_SKU::PKG_TDP) / (1 << unit);
                 if tdp <= 17 {
                     &powermeter::IVB_PM_GT2_17W
                 } else {
@@ -273,7 +277,7 @@ impl IntelSandybridge {
         }
         write_table(gtt, &GT_PM_RECIPE);
         // Normal frequency request from MCHBAR 0x5998[22:16].
-        let rpn = mch.rp_state_cap.read(RP_STATE_CAP::RPN);
+        let rpn = mch.rp_state_cap().read(RP_STATE_CAP::RPN);
         gtt.reg(GTT_RPNSWREQ).write(RPNSWREQ::TURBO_RATIO.val(rpn));
         // RP control and PM interrupts.
         gtt.write32(0xa024, 0x0000_0592);
@@ -357,12 +361,12 @@ impl IntelSandybridge {
         if self.config.igd.display.is_none() {
             return;
         }
-        if self.host().ggc.is_set(GGC::IVD) {
+        if self.host().ggc().is_set(GGC::IVD) {
             fstart_log::info!("sandybridge: IGD does not decode VGA, skipping native graphics");
             return;
         }
-        let stolen_base = self.host().bdsm_addr();
-        let ggc = self.host().ggc.extract();
+        let stolen_base = regs::bdsm_addr(self.host());
+        let ggc = self.host().ggc().extract();
         let stolen_size = u32::from(ggc.read(GGC::GMS)) * (32 << 20);
         let cpu = match self.generation() {
             Generation::SandyBridge => crate::gma::types::Cpu::Sandybridge,

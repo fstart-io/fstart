@@ -3,9 +3,12 @@
 //! and the identity EEPROM.
 
 use embedded_hal::digital::InputPin;
-use fstart_core::mmio::tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::tock_registers::{Read, Write};
 use fstart_core::services::SmBus;
-use fstart_driver_intel::sandybridge::regs::{DEVEN, GGC, HostBridgeConfig};
+use fstart_driver_intel::sandybridge::regs::{
+    DEVEN, GGC,
+    host_bridge_config::{self, Interface as _},
+};
 use fstart_driver_intel::southbridge::gpio_ich::{IchGpio, IchPin};
 use fstart_driver_lenovo::ec::Ec;
 use fstart_driver_lenovo::h8::{H8, H8Config};
@@ -45,12 +48,12 @@ fn apply_graphics_selection(sel: hybrid_graphics::GraphicsSelection) {
         return;
     }
     // SAFETY: ECAM is enabled in bootblock pre_console_init before entry.
-    let host = unsafe { EcamDevice::new(0, 0, 0).regs::<HostBridgeConfig>() };
+    let host = unsafe { EcamDevice::new(0, 0, 0).reg_map::<host_bridge_config::Real>() };
     if !sel.igd {
         // Disable IGD VGA decode, no GTT or GFX stolen.
-        host.ggc.set(GGC::IVD::SET.value);
+        host.ggc().set(GGC::IVD::SET.value);
     }
-    host.deven
+    host.deven()
         .modify(DEVEN::PEG10.val(u32::from(sel.peg)) + DEVEN::IGD.val(u32::from(sel.igd)));
 }
 
@@ -113,8 +116,8 @@ pub static HYBRID_GRAPHICS: fstart_options::OptionSet<HybridGraphicsOptions> =
 
 fn dgpu_only() -> bool {
     // SAFETY: ECAM is enabled before this helper is called.
-    let host = unsafe { EcamDevice::new(0, 0, 0).regs::<HostBridgeConfig>() };
-    host.deven.is_set(DEVEN::PEG10) && !host.deven.is_set(DEVEN::IGD)
+    let host = unsafe { EcamDevice::new(0, 0, 0).reg_map::<host_bridge_config::Real>() };
+    host.deven().is_set(DEVEN::PEG10) && !host.deven().is_set(DEVEN::IGD)
 }
 
 fn h8_init(

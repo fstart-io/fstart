@@ -60,24 +60,24 @@ impl IntelBd82x6x {
         let r = self.rcba();
         match (dev, func) {
             (0x14, 0) if self.pch_type() == Some(PchType::PantherPoint) => {
-                r.fd.modify(FD::XHCI::SET)
+                r.fd().modify(FD::XHCI::SET)
             }
-            (0x16, 0) => r.fd2.modify(FD2::MEI1::SET),
-            (0x16, 1) => r.fd2.modify(FD2::MEI2::SET),
-            (0x16, 2) => r.fd2.modify(FD2::IDER::SET),
-            (0x16, 3) => r.fd2.modify(FD2::KT::SET),
-            (0x1a, 0) => r.fd.modify(FD::EHCI2::SET),
-            (0x1b, 0) => r.fd.modify(FD::HDA::SET),
+            (0x16, 0) => r.fd2().modify(FD2::MEI1::SET),
+            (0x16, 1) => r.fd2().modify(FD2::MEI2::SET),
+            (0x16, 2) => r.fd2().modify(FD2::IDER::SET),
+            (0x16, 3) => r.fd2().modify(FD2::KT::SET),
+            (0x1a, 0) => r.fd().modify(FD::EHCI2::SET),
+            (0x1b, 0) => r.fd().modify(FD::HDA::SET),
             (0x1c, port) => {
-                let mask = r.fd.read(FD::PCIE) | (1 << u32::from(port));
-                r.fd.modify(FD::PCIE.val(mask));
+                let mask = r.fd().read(FD::PCIE) | (1 << u32::from(port));
+                r.fd().modify(FD::PCIE.val(mask));
             }
-            (0x1d, 0) => r.fd.modify(FD::EHCI1::SET),
-            (0x1e, 0) => r.fd.modify(FD::P2P::SET),
-            (0x1f, 2) => r.fd.modify(FD::SATA1::SET),
-            (0x1f, 3) => r.fd.modify(FD::SMBUS::SET),
-            (0x1f, 5) => r.fd.modify(FD::SATA2::SET),
-            (0x1f, 6) => r.fd.modify(FD::THERMAL::SET),
+            (0x1d, 0) => r.fd().modify(FD::EHCI1::SET),
+            (0x1e, 0) => r.fd().modify(FD::P2P::SET),
+            (0x1f, 2) => r.fd().modify(FD::SATA1::SET),
+            (0x1f, 3) => r.fd().modify(FD::SMBUS::SET),
+            (0x1f, 5) => r.fd().modify(FD::SATA2::SET),
+            (0x1f, 6) => r.fd().modify(FD::THERMAL::SET),
             // GbE goes through BUC in early init.
             _ => {}
         }
@@ -127,7 +127,7 @@ impl IntelBd82x6x {
 
     fn pcie_pm_early(&self, port: RootPort, slot_number: u32) -> bool {
         let pci = EcamDevice::new(0, 0x1c, port.number());
-        let rpc = self.rcba().rpc.get();
+        let rpc = self.rcba().rpc().get();
         let width = |config: u32| match config & 3 {
             3 => 4,
             1 | 2 => 2,
@@ -159,7 +159,7 @@ impl IntelBd82x6x {
         let Some(cap) = pci.find_capability(PCI_CAP_ID_PCIE) else {
             return false;
         };
-        let l1_exit = if self.rcba().cir9.get() & 1 << 16 != 0 {
+        let l1_exit = if self.rcba().cir9().get() & 1 << 16 != 0 {
             4
         } else {
             2
@@ -185,7 +185,7 @@ impl IntelBd82x6x {
 
     fn enable_root_ports(&mut self) {
         let ports = self.root_ports();
-        let mut rpfn = Rpfn(self.rcba().rpfn.get());
+        let mut rpfn = Rpfn(self.rcba().rpfn().get());
         let mut coalesce = self.config.pcie_port_coalesce;
         let mut slot_number = 1u32;
         let mut enabled_map: [bool; 8] = core::array::from_fn(|i| {
@@ -240,7 +240,7 @@ impl IntelBd82x6x {
         if coalesce {
             fstart_log::info!("bd82x6x: PCIe root port coalescing is enabled");
         }
-        self.rcba().rpfn.set(rpfn.raw());
+        self.rcba().rpfn().set(rpfn.raw());
         // coreboot `pch_pcie_devicetree_update`: what the board says of a
         // physical port now belongs to its function number, so ACPI's
         // `RP01..RP08` and SMBIOS name the enumerated functions.
@@ -259,8 +259,8 @@ impl IntelBd82x6x {
 
     pub(super) fn enable_devices(&mut self) {
         let r = self.rcba();
-        r.dispbdf.set(0x0010);
-        r.fd2.modify(FD2::DBDF::SET);
+        r.dispbdf().set(0x0010);
+        r.fd2().modify(FD2::DBDF::SET);
         for function in [
             PchFunction::Xhci,
             PchFunction::Mei1,
@@ -300,7 +300,7 @@ impl IntelBd82x6x {
     }
 
     pub(super) fn pcie_init(&self) {
-        let rpfn = Rpfn(self.rcba().rpfn.get());
+        let rpfn = Rpfn(self.rcba().rpfn().get());
         for slot in RootPort::ALL {
             let func = slot.number();
             let pci = EcamDevice::new(0, 0x1c, func);
@@ -365,6 +365,7 @@ impl IntelBd82x6x {
             self.iobp_update(SATA_IOBP_SP1G3IR, 0, tx);
         }
         // SAFETY: `pci` is the present, exclusively owned PCH SATA function.
+        use tock_registers::interfaces::{ReadWriteable as _, Writeable as _};
         let sir = |idx| unsafe { ahci::sir::<()>(pci, idx) };
         sir(0x04).set(0x0000_1600);
         sir(0x28).set(0x0a00_0033);
@@ -396,7 +397,7 @@ impl IntelBd82x6x {
             if !pci.is_present() {
                 continue;
             }
-            r.rmhwkctl.set(r.rmhwkctl.get() | 0x22);
+            r.rmhwkctl().set(r.rmhwkctl().get() | 0x22);
             // EHCIIR1 clears [10:9] and sets [28,18,4]; EHCIIR2 sets
             // [29,11,10,8,5] (no bit 19).
             pci.modify32(0x84, !0x600, 0x1004_0010);
@@ -412,6 +413,7 @@ impl IntelBd82x6x {
                 // SAFETY: BAR0 is the EHCI register window enumeration assigned.
                 let ehci = unsafe { MmioWindow::new(bar as usize, 0x20) };
                 // N_CC = 0, N_PORTS = 2 (USBR disabled on both controllers).
+                use tock_registers::interfaces::ReadWriteable as _;
                 ehci.reg(EHCI_HCSPARAMS_REG)
                     .modify(EHCI_HCSPARAMS::N_CC.val(0) + EHCI_HCSPARAMS::N_PORTS.val(2));
             }
@@ -419,7 +421,7 @@ impl IntelBd82x6x {
         }
         let xhci = EcamDevice::from_devfn(0, dev::XHCI);
         if self.config.enabled(PchFunction::Xhci) && xhci.is_present() {
-            xhci.write32(0xc0, r.usbocm1.get());
+            xhci.write32(0xc0, r.usbocm1().get());
             // Byte write to 0x44, OR 0x17 to 0x50.
             xhci.write8(0x44, (xhci.read8(0x44) & !0x07) | 0x39);
             xhci.or32(0x50, 0x17);
@@ -463,9 +465,9 @@ impl IntelBd82x6x {
         let r = self.rcba();
         let server_ws_cpt = matches!(self.device_id(), 0x1c52 | 0x1c54 | 0x1c56);
         let vc_ctl = if server_ws_cpt {
-            r.cir31.extract()
+            r.cir31().extract()
         } else {
-            r.v1ctl.extract()
+            r.v1ctl().extract()
         };
         if vc_ctl.is_set(VCTL::ENABLE) {
             let vci_id = if server_ws_cpt { 2 << 24 } else { 1 << 24 };

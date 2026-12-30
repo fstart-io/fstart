@@ -10,7 +10,6 @@ pub use crate::southbridge::options::MeState;
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::ReadWriteable;
 use tock_registers::{LocalRegisterCopy, register_bitfields};
 
 pub const DEVID_ME_7: u16 = 0x1c3a;
@@ -123,11 +122,13 @@ impl MeControl {
 }
 
 pub fn perform_action(action: MeAction) {
-    use super::regs::{ETR3, LpcConfig};
+    use super::regs::{ETR3, lpc_config, lpc_config::Interface as _};
+    use tock_registers::Write as _;
     action.execute(|global| {
         // SAFETY: the PCH LPC bridge is the fixed 00:1f.0 and ECAM is up.
-        let lpc = unsafe { EcamDevice::from_devfn(0, super::dev::LPC).regs::<LpcConfig>() };
-        lpc.etr3.modify(ETR3::CF9GR.val(u32::from(global)));
+        let lpc =
+            unsafe { EcamDevice::from_devfn(0, super::dev::LPC).reg_map::<lpc_config::Real>() };
+        lpc.etr3().modify(ETR3::CF9GR.val(u32::from(global)));
     });
 }
 

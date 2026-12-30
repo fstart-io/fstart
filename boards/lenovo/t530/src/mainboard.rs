@@ -3,9 +3,12 @@
 //! RCE822 card reader setup, and identity EEPROM read.
 
 use embedded_hal::digital::InputPin;
-use fstart_core::mmio::tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_core::mmio::tock_registers::{Read, Write};
 use fstart_core::services::SmBus;
-use fstart_driver_intel::sandybridge::regs::{DEVEN, GGC, HostBridgeConfig};
+use fstart_driver_intel::sandybridge::regs::{
+    DEVEN, GGC,
+    host_bridge_config::{self, Interface as _},
+};
 use fstart_driver_intel::southbridge::gpio_ich::{IchGpio, IchPin};
 use fstart_driver_lenovo::ec::Ec;
 use fstart_driver_lenovo::h8::{H8, H8Config};
@@ -54,12 +57,12 @@ pub fn early_init(
     let sel = hybrid_graphics::early_select_pmh7(dgpu_detect, &pmh7, mode);
     if !(sel.peg && sel.igd) {
         // SAFETY: ECAM is enabled in bootblock pre_console_init before entry.
-        let host = unsafe { EcamDevice::new(0, 0, 0).regs::<HostBridgeConfig>() };
+        let host = unsafe { EcamDevice::new(0, 0, 0).reg_map::<host_bridge_config::Real>() };
         if !sel.igd {
             // Disable IGD VGA decode, no GTT or GFX stolen (coreboot GGC = 2).
-            host.ggc.set(GGC::IVD::SET.value);
+            host.ggc().set(GGC::IVD::SET.value);
         }
-        host.deven
+        host.deven()
             .modify(DEVEN::PEG10.val(u32::from(sel.peg)) + DEVEN::IGD.val(u32::from(sel.igd)));
     }
     if fstart_driver_lenovo::eeprom::lock_rfid(smbus).is_err() {
@@ -136,8 +139,8 @@ pub fn init_devices(
         ec,
     );
     // SAFETY: ECAM is enabled before ramstage enters.
-    let host = unsafe { EcamDevice::new(0, 0, 0).regs::<HostBridgeConfig>() };
-    let discrete = !host.deven.is_set(DEVEN::IGD) && host.deven.is_set(DEVEN::PEG10);
+    let host = unsafe { EcamDevice::new(0, 0, 0).reg_map::<host_bridge_config::Real>() };
+    let discrete = !host.deven().is_set(DEVEN::IGD) && host.deven().is_set(DEVEN::PEG10);
     hybrid_graphics::mux_panel_only(
         &mut pins.dgpu_detect,
         &mut pins.panel_mux,

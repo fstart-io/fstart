@@ -138,7 +138,7 @@ impl AcpiDevice for IntelSandybridge {
         let mut mcfg_bytes = Vec::new();
         fstart_acpi::Aml::to_aml_bytes(&mcfg, &mut mcfg_bytes);
         let mut tables = alloc::vec![mcfg_bytes];
-        if !self.dram_ready || self.host().capid0_a.is_set(CAPID0_A::VTDD) {
+        if !self.dram_ready || self.host().capid0_a().is_set(CAPID0_A::VTDD) {
             return tables;
         }
         use fstart_acpi::dmar::{
@@ -178,8 +178,8 @@ impl AcpiDevice for IntelSandybridge {
         });
         // The IGD keeps using its stolen memory: BGSM..TOLUD.
         let hb = self.host();
-        let bgsm = u64::from(hb.bgsm_addr());
-        let tolud = u64::from(hb.tolud_addr());
+        let bgsm = u64::from(regs::bgsm_addr(hb));
+        let tolud = u64::from(regs::tolud_addr(hb));
         let mut rmrrs = Vec::new();
         if igd && bgsm != 0 && bgsm < tolud {
             rmrrs.push(Rmrr {

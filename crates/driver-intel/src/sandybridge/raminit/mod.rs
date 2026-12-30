@@ -11,18 +11,29 @@ mod tables;
 mod train;
 
 use super::regs::{
-    BROADCAST, CAPID0_A, CAPID0_B, CMD_PI_CODING, COMP_OFST_1, GDCR_RX, GDCR_TX, GGC,
-    HostBridgeConfig, IOSAV_STATUS, MC_BIOS_REQ, MC_INIT_STATE_G, MESEG_MASK, Mchbar, RCOMP_TIMER,
-    SCHED_CBIT, TC_DBP, TC_DTP, TC_OTHP, TC_RAP, TC_RFP, TC_RFTP, TC_RWP, TC_SRFTP,
+    self, BROADCAST, CAPID0_A, CAPID0_B, CMD_PI_CODING, COMP_OFST_1, GDCR_RX, GDCR_TX, GGC,
+    IOSAV_STATUS, MC_BIOS_REQ, MC_INIT_STATE_G, MESEG_MASK, RCOMP_TIMER, SCHED_CBIT, TC_DBP,
+    TC_DTP, TC_OTHP, TC_RAP, TC_RFP, TC_RFTP, TC_RWP, TC_SRFTP, clk_regs, cmd_mux_regs, cmd_regs,
+    comp_regs, host_bridge_config, lane_regs, mc_channel, mchbar, train_regs,
 };
+use clk_regs::Interface as _;
+use cmd_mux_regs::Interface as _;
+use cmd_regs::Interface as _;
+use comp_regs::Interface as _;
+use fstart_core::mmio::RegisterArrayExt as _;
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ddr3::{
     self,
     attr::{self as ddr3_attr, Ddr3Attr, XmpProfile},
 };
+use fstart_pci::type0_header::Interface as _;
+use host_bridge_config::Interface as _;
 use iosav::{A10_ALL, Command, Iosav, McTarget};
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::register_bitfields;
+use lane_regs::Interface as _;
+use mc_channel::Interface as _;
+use mchbar::Interface as _;
+use tock_registers::{Read, Write, register_bitfields};
+use train_regs::Interface as _;
 
 pub use record::TrainingRecord;
 
@@ -385,9 +396,10 @@ pub fn spd_crcs(spds: &Spds) -> [[u16; NUM_SLOTS]; NUM_CHANNELS] {
 }
 
 pub struct Raminit {
-    mch: &'static Mchbar,
-    hb: &'static HostBridgeConfig,
-    io: Iosav<'static>,
+    mch: mchbar::Real,
+    mch_base: usize,
+    hb: host_bridge_config::Real,
+    io: Iosav,
     pub c: Ctrl,
     config: RaminitConfig,
     /// Decoded module attributes, for SMBIOS.
@@ -395,9 +407,15 @@ pub struct Raminit {
 }
 
 impl Raminit {
-    pub fn new(mch: &'static Mchbar, hb: &'static HostBridgeConfig, config: RaminitConfig) -> Self {
+    pub fn new(
+        mch: mchbar::Real,
+        mch_base: usize,
+        hb: host_bridge_config::Real,
+        config: RaminitConfig,
+    ) -> Self {
         Self {
             mch,
+            mch_base,
             hb,
             io: Iosav::new(mch),
             c: Ctrl::default(),
@@ -407,7 +425,7 @@ impl Raminit {
     }
 
     fn reinit(&mut self, cpu: u32) {
-        let capid = self.hb.capid0_a.extract();
+        let capid = self.hb.capid0_a().extract();
         self.c = Ctrl {
             cpu,
             ecc_forced: capid.is_set(CAPID0_A::ECC_FORCED),
@@ -577,15 +595,15 @@ impl Raminit {
                 _ => tck::MHZ400,
             };
         }
-        if self.hb.device_id.get() & 0x50 == 0 {
-            match self.hb.capid0_a.read(CAPID0_A::DMFC) {
+        if self.hb.header().device_id().get() & 0x50 == 0 {
+            match self.hb.capid0_a().read(CAPID0_A::DMFC) {
                 7 => tck::MHZ533,
                 6 => tck::MHZ666,
                 5 => tck::MHZ800,
                 _ => tck::MHZ800,
             }
         } else {
-            match self.hb.capid0_b.read(CAPID0_B::DMFC) {
+            match self.hb.capid0_b().read(CAPID0_B::DMFC) {
                 7 => tck::MHZ533,
                 6 => tck::MHZ666,
                 5 => tck::MHZ800,
@@ -643,7 +661,7 @@ impl Raminit {
     /// which runs a slow DIMM above its SPD tCKmin and resets the lower clock
     /// `dram_freq` asks for after an MPLL lock failure; `floor` carries both.
     fn find_cas_tck(&mut self, floor: u32) -> Result<(), ServiceError> {
-        let ref_100mhz = self.hb.capid0_b.read(CAPID0_B::PLL_REF100) != 0;
+        let ref_100mhz = self.hb.capid0_b().read(CAPID0_B::PLL_REF100) != 0;
         self.c.t_ck = self.mem_min_tck().max(floor);
         let cas = loop {
             if !self.normalize_tclk(ref_100mhz) {
@@ -680,21 +698,21 @@ impl Raminit {
         loop {
             self.find_cas_tck(floor)?;
             // The MPLL never locks if the frequency is already set.
-            if self.mch.mc_bios_data.get() & 0xff != 0 {
+            if self.mch.mc_bios_data().get() & 0xff != 0 {
                 return Ok(());
             }
-            self.mch.mc_bios_req.write(
+            self.mch.mc_bios_req().write(
                 MC_BIOS_REQ::FREQ.val(self.c.frq)
                     + MC_BIOS_REQ::REF_100MHZ.val(u32::from(self.c.base_freq == RefClk::Mhz100))
                     + MC_BIOS_REQ::RUN_BUSY::SET,
             );
             let mut waited = 0u32;
-            while self.mch.mc_bios_req.is_set(MC_BIOS_REQ::RUN_BUSY) {
+            while self.mch.mc_bios_req().is_set(MC_BIOS_REQ::RUN_BUSY) {
                 fstart_arch::udelay(10);
                 waited += 10;
             }
             fstart_log::info!("sandybridge: MPLL settled in {} us", waited);
-            if self.mch.mc_bios_data.get() & 0xff >= self.c.frq {
+            if self.mch.mc_bios_data().get() & 0xff >= self.c.frq {
                 return Ok(());
             }
             fstart_log::info!("sandybridge: MPLL did not lock, retrying lower");
@@ -817,7 +835,7 @@ impl Raminit {
             (true, MappingMode::Final) => 3 << 24,
         };
         for (ch, channel) in self.c.channels.iter().enumerate() {
-            self.mch.mad_dimm[ch].set(channel.mad_dimm | ecc);
+            self.mch.mad_dimm().at(ch).set(channel.mad_dimm | ecc);
         }
         if self.c.ecc_enabled {
             fstart_arch::udelay(10);
@@ -844,10 +862,11 @@ impl Raminit {
         } else {
             (ch0 / 256, 0x21)
         };
-        let reg =
-            (self.mch.mad_zr.get() & !0xffff_0000) | (val & 0xff) << 24 | ((2 * val) & 0xff) << 16;
-        self.mch.mad_zr.set(reg);
-        self.mch.mad_chnl.set(chnl);
+        let reg = (self.mch.mad_zr().get() & !0xffff_0000)
+            | (val & 0xff) << 24
+            | ((2 * val) & 0xff) << 16;
+        self.mch.mad_zr().set(reg);
+        self.mch.mad_chnl().set(chnl);
     }
 
     /// coreboot `dram_memorymap`: TOM, TOLUD, TOUUD, remap, TSEG, stolen
@@ -856,7 +875,7 @@ impl Raminit {
         let hb = self.hb;
         const MMIO_SIZE: u32 = 2048;
         let me_uma = self.config.me_uma_mib;
-        let ggc = hb.ggc.extract();
+        let ggc = hb.ggc().extract();
         let (gfx, gtt) = if ggc.is_set(GGC::IVD) {
             (0, 0)
         } else {
@@ -886,28 +905,29 @@ impl Raminit {
         };
         let set_lo = |current: u32, mib: u32| (current & !0xfff0_0000) | (mib & 0xfff) << 20;
         let set_hi = |current: u32, mib: u32| (current & !0x000f_ffff) | (mib & 0xffff_f000) >> 12;
-        hb.tom.set(set_lo(hb.tom.get(), tom));
-        hb.tom_hi.set(set_hi(hb.tom_hi.get(), tom));
-        hb.tolud.set(set_lo(hb.tolud.get(), tolud));
-        hb.touud.set(set_lo(hb.touud.get(), touud));
-        hb.touud_hi.set(set_hi(hb.touud_hi.get(), touud));
+        hb.tom().set(set_lo(hb.tom().get(), tom));
+        hb.tom_hi().set(set_hi(hb.tom_hi().get(), tom));
+        hb.tolud().set(set_lo(hb.tolud().get(), tolud));
+        hb.touud().set(set_lo(hb.touud().get(), touud));
+        hb.touud_hi().set(set_hi(hb.touud_hi().get(), touud));
         if reclaim {
-            hb.remapbase.set(remapbase << 20);
-            hb.remapbase_hi.set(remapbase >> 12);
-            hb.remaplimit.set(remaplimit << 20);
-            hb.remaplimit_hi.set(remaplimit >> 12);
+            hb.remapbase().set(remapbase << 20);
+            hb.remapbase_hi().set(remapbase >> 12);
+            hb.remaplimit().set(remaplimit << 20);
+            hb.remaplimit_hi().set(remaplimit >> 12);
         }
-        hb.tsegmb.set(set_lo(hb.tsegmb.get(), tsegbase));
-        hb.bdsm.set(set_lo(hb.bdsm.get(), gfxbase));
-        hb.bgsm.set(set_lo(hb.bgsm.get(), gttbase));
+        hb.tsegmb().set(set_lo(hb.tsegmb().get(), tsegbase));
+        hb.bdsm().set(set_lo(hb.bdsm().get(), gfxbase));
+        hb.bgsm().set(set_lo(hb.bgsm().get(), gttbase));
         if me_uma != 0 {
             let mask = 0x80000 - me_uma;
-            hb.meseg_mask_hi.set(set_hi(hb.meseg_mask_hi.get(), mask));
-            hb.meseg_base.set(set_lo(hb.meseg_base.get(), mestolen));
-            hb.meseg_base_hi
-                .set(set_hi(hb.meseg_base_hi.get(), mestolen));
-            hb.meseg_mask.set(set_lo(hb.meseg_mask.get(), mask));
-            hb.meseg_mask
+            hb.meseg_mask_hi()
+                .set(set_hi(hb.meseg_mask_hi().get(), mask));
+            hb.meseg_base().set(set_lo(hb.meseg_base().get(), mestolen));
+            hb.meseg_base_hi()
+                .set(set_hi(hb.meseg_base_hi().get(), mestolen));
+            hb.meseg_mask().set(set_lo(hb.meseg_mask().get(), mask));
+            hb.meseg_mask()
                 .modify(MESEG_MASK::STOLEN_EN::SET + MESEG_MASK::LOCK::SET);
         }
         fstart_log::info!(
@@ -921,21 +941,29 @@ impl Raminit {
     }
 
     fn toggle_io_reset(&self) {
-        let reg = self.mch.mc_init_state_g.get();
+        let reg = self.mch.mc_init_state_g().get();
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .set(reg | MC_INIT_STATE_G::IO_RESET::SET.value);
         fstart_arch::udelay(1);
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .set(reg & !MC_INIT_STATE_G::IO_RESET::SET.value);
         fstart_arch::udelay(1);
     }
 
     fn xover(&self) {
         for (ch, channel) in self.c.channels.iter().enumerate() {
-            self.mch.clk[ch].pi_code.set(xover_clk(channel.rankmap));
-            self.mch.cmd[ch].pi_coding.set(xover_cmd(channel.rankmap));
+            self.mch
+                .clk()
+                .at(ch)
+                .pi_code()
+                .set(xover_clk(channel.rankmap));
+            self.mch
+                .cmd()
+                .at(ch)
+                .pi_coding()
+                .set(xover_cmd(channel.rankmap));
         }
     }
 
@@ -946,11 +974,13 @@ impl Raminit {
             if stretch == 2 {
                 stretch = 3;
             }
-            let reg = &self.mch.mc[ch].sched_second_cbit;
+            let reg = self.mch.mc().at(ch).sched_second_cbit();
             reg.set((reg.get() & !(0xf << 10)) | stretch << 12 | stretch << 10);
         } else {
-            self.mch.mc[ch]
-                .tc_othp
+            self.mch
+                .mc()
+                .at(ch)
+                .tc_othp()
                 .modify(TC_OTHP::ODT_DELAY_D0.val(stretch) + TC_OTHP::ODT_DELAY_D1.val(stretch));
         }
     }
@@ -991,17 +1021,17 @@ impl Raminit {
             + TC_SRFTP::T_ZQOPER.val(T_DLLK - c.t_xs_offset)
             + TC_SRFTP::T_MOD.val(c.t_mod - 8);
         for ch in 0..NUM_CHANNELS {
-            let mc = &self.mch.mc[ch];
-            mc.tc_dbp.write(dbp);
-            mc.tc_rap.set(self.tc_rap(3));
-            mc.tc_othp.write(othp);
+            let mc = self.mch.mc().at(ch);
+            mc.tc_dbp().write(dbp);
+            mc.tc_rap().set(self.tc_rap(3));
+            mc.tc_othp().write(othp);
             if c.cpu().is_ivy() {
-                mc.tc_dtp.write(dtp);
+                mc.tc_dtp().write(dtp);
             }
             self.odt_stretch(ch);
-            mc.tc_rftp.write(rftp);
-            mc.tc_rfp.modify(TC_RFP::OREF_RI.val(0xff));
-            mc.tc_srftp.write(srftp);
+            mc.tc_rftp().write(rftp);
+            mc.tc_rfp().modify(TC_RFP::OREF_RI.val(0xff));
+            mc.tc_srftp().write(srftp);
         }
     }
 
@@ -1057,26 +1087,26 @@ impl Raminit {
                 + CMD_PI_CODING::CTL_LOGIC_DELAY_D0.val((ctl_delay[0] / QCLK_PI) as u32)
                 + CMD_PI_CODING::CTL_LOGIC_DELAY_D1.val((ctl_delay[1] / QCLK_PI) as u32),
         );
-        self.mch.cmd[ch].pi_coding.set(cmd.get());
-        self.mch.clk[ch].pi_code.set(clk_pi_coding);
-        self.mch.clk[ch].logic_delay.set(clk_logic_delay);
+        self.mch.cmd().at(ch).pi_coding().set(cmd.get());
+        self.mch.clk().at(ch).pi_code().set(clk_pi_coding);
+        self.mch.clk().at(ch).logic_delay().set(clk_logic_delay);
 
-        let mc = &self.mch.mc[ch];
-        let mut io_latency = mc.io_latency.get() & !0xffff;
+        let mc = self.mch.mc().at(ch);
+        let mut io_latency = mc.io_latency().get() & !0xffff;
         let mut roundtrip = 0u32;
         for rank in c.populated_ranks(ch) {
             let t = &channel.timings[rank];
             io_latency |= (t.io_latency as u32 & 0xf) << (4 * rank);
             roundtrip |= (t.roundtrip_latency as u32 & 0xff) << (8 * rank);
             for (lane, l) in t.lanes.iter().enumerate().take(c.lanes) {
-                let regs = self.mch.lane(ch, lane);
-                regs.rx[rank].write(
+                let regs = regs::lane(self.mch, ch, lane);
+                regs.rx().at(rank).write(
                     GDCR_RX::RCVEN_PI_CODE.val((l.rcven % QCLK_PI) as u32)
                         + GDCR_RX::RX_DQS_P_PI_CODE.val(l.rx_dqs_p as u32)
                         + GDCR_RX::RCVEN_LOGIC_DELAY.val((l.rcven / QCLK_PI) as u32)
                         + GDCR_RX::RX_DQS_N_PI_CODE.val(l.rx_dqs_n as u32),
                 );
-                regs.tx[rank].write(
+                regs.tx().at(rank).write(
                     GDCR_TX::TX_DQ_PI_CODE.val((l.tx_dq % QCLK_PI) as u32)
                         + GDCR_TX::TX_DQS_PI_CODE.val((l.tx_dqs % QCLK_PI) as u32)
                         + GDCR_TX::TX_DQS_LOGIC_DELAY.val((l.tx_dqs / QCLK_PI) as u32)
@@ -1084,12 +1114,12 @@ impl Raminit {
                 );
             }
         }
-        mc.roundtrip_latency.set(roundtrip);
-        mc.io_latency.set(io_latency);
+        mc.roundtrip_latency().set(roundtrip);
+        mc.io_latency().set(io_latency);
     }
 
     fn wait_rcomp(&self) {
-        while !self.mch.rcomp_timer.is_set(RCOMP_TIMER::FIRST_RCOMP_DONE) {
+        while !self.mch.rcomp_timer().is_set(RCOMP_TIMER::FIRST_RCOMP_DONE) {
             core::hint::spin_loop();
         }
     }
@@ -1108,7 +1138,7 @@ impl Raminit {
     }
 
     fn comp1(&self, ch: usize) -> u32 {
-        let orig = self.mch.comp[ch].ofst1.extract();
+        let orig = self.mch.comp().at(ch).ofst1().extract();
         let cpu = self.c.cpu();
         if cpu.is_sandy() && cpu.stepping() != 7 {
             let mut comp = orig;
@@ -1140,29 +1170,38 @@ impl Raminit {
 
     fn ioregs(&self) {
         for (ch, channel) in self.c.channels.iter().enumerate() {
-            self.mch.clk[ch].ranks_used.set(u32::from(channel.rankmap));
+            self.mch
+                .clk()
+                .at(ch)
+                .ranks_used()
+                .set(u32::from(channel.rankmap));
         }
         for (ch, channel) in self.c.channels.iter().enumerate() {
-            self.mch.cmd[ch]
-                .ctl_ranks_used
+            self.mch
+                .cmd()
+                .at(ch)
+                .ctl_ranks_used()
                 .set(u32::from(channel.rankmap));
         }
         for ch in self.c.populated_channels() {
             self.program_timings(ch);
         }
         self.wait_rcomp();
-        self.mch.comp_ofst2.set(self.comp2());
+        self.mch.comp_ofst2().set(self.comp2());
         for ch in self.c.populated_channels() {
-            self.mch.comp[ch].ofst1.set(self.comp1(ch));
+            self.mch.comp().at(ch).ofst1().set(self.comp1(ch));
         }
         // Force RCOMP and wait 20 us.
-        self.mch.m_comp.set(self.mch.m_comp.get() | 1 << 8);
+        self.mch.m_comp().set(self.mch.m_comp().get() | 1 << 8);
         fstart_arch::udelay(20);
     }
 
     fn wait_iosav_idle(&self) {
-        while !self.mch.mc[0]
-            .status
+        while !self
+            .mch
+            .mc()
+            .at(0)
+            .status()
             .any_matching_bits_set(IOSAV_STATUS::DONE::SET + IOSAV_STATUS::PANIC::SET)
         {
             core::hint::spin_loop();
@@ -1190,22 +1229,22 @@ impl Raminit {
         self.wait_rcomp();
         self.wait_iosav_idle();
         let reg = 0x112;
-        self.mch.mc_init_state_g.set(reg);
-        self.mch.mc[BROADCAST].mc_init_state.set(0);
+        self.mch.mc_init_state_g().set(reg);
+        self.mch.mc().at(BROADCAST).mc_init_state().set(0);
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .set(reg | MC_INIT_STATE_G::DDR_RESET::SET.value);
         // Assert DIMM reset for 200 us, wait 500 us after deassertion.
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .modify(MC_INIT_STATE_G::DDR_RESET::CLEAR);
         fstart_arch::udelay(200);
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .modify(MC_INIT_STATE_G::DDR_RESET::SET);
         fstart_arch::udelay(500);
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .modify(MC_INIT_STATE_G::DCLK_ENABLE::SET);
         fstart_arch::udelay(1);
         self.cke_and_reset();
@@ -1215,9 +1254,9 @@ impl Raminit {
     fn cke_and_reset(&self) {
         for (ch, channel) in self.c.channels.iter().enumerate() {
             let map = u32::from(channel.rankmap);
-            let mc = &self.mch.mc[ch];
-            mc.mc_init_state.set(map);
-            mc.mc_init_state.set((map & !0xf0) | map << 4);
+            let mc = self.mch.mc().at(ch);
+            mc.mc_init_state().set(map);
+            mc.mc_init_state().set((map & !0xf0) | map << 4);
             self.write_reset();
         }
     }
@@ -1332,7 +1371,7 @@ impl Raminit {
             + DDR3_MR2::RTT_WR.val(rtt_wr / 60))
         .value;
         self.write_mrreg(ch, rank, 2, mr2);
-        let shadow = &self.mch.mc[ch].tc_mr2_shadow;
+        let shadow = self.mch.mc().at(ch).tc_mr2_shadow();
         let mut reg = shadow.get() & (3 << 14 | 3 << 6);
         reg |= mr2 & !(3 << 6);
         if srt {
@@ -1383,11 +1422,13 @@ impl Raminit {
             self.io.wait(ch);
         }
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .modify(MC_INIT_STATE_G::REFRESH_ENABLE::SET);
         for ch in self.c.populated_channels() {
-            self.mch.mc[ch]
-                .sched_cbit
+            self.mch
+                .mc()
+                .at(ch)
+                .sched_cbit()
                 .modify(SCHED_CBIT::DIS_REFRESH::CLEAR);
             self.io.wait(ch);
             let rank = if self.c.channels[ch].rankmap & 1 != 0 {
@@ -1403,14 +1444,16 @@ impl Raminit {
     fn wmm_behavior(&self) {
         let cpu = self.c.cpu();
         let snb_d = cpu.is_sandy() && matches!(cpu.stepping(), 5 | 6);
-        self.mch.mc[BROADCAST]
-            .wdbwm
+        self.mch
+            .mc()
+            .at(BROADCAST)
+            .wdbwm()
             .set(if snb_d { 0x141d_1519 } else { 0x551d_1519 });
     }
 
     fn prepare_training(&self) {
         for ch in self.c.populated_channels() {
-            self.mch.mc[ch].tc_rap.modify(TC_RAP::DIS_3ST::SET);
+            self.mch.mc().at(ch).tc_rap().modify(TC_RAP::DIS_3ST::SET);
         }
         fstart_arch::udelay(1);
         for ch in self.c.populated_channels() {
@@ -1438,7 +1481,7 @@ impl Raminit {
                 2
             };
             self.odt_stretch(ch);
-            self.mch.mc[ch].tc_rwp.write(
+            self.mch.mc().at(ch).tc_rwp().write(
                 TC_RWP::T_RRDR.val(0)
                     + TC_RWP::T_RRDD.val(val)
                     + TC_RWP::T_WWDR.val(val)
@@ -1453,10 +1496,12 @@ impl Raminit {
 
     pub fn normal_operation(&self) {
         for ch in self.c.populated_channels() {
-            self.mch.mc[ch]
-                .mc_init_state
+            self.mch
+                .mc()
+                .at(ch)
+                .mc_init_state()
                 .set(1 << 12 | u32::from(self.c.channels[ch].rankmap));
-            self.mch.mc[ch].tc_rap.modify(TC_RAP::DIS_3ST::CLEAR);
+            self.mch.mc().at(ch).tc_rap().modify(TC_RAP::DIS_3ST::CLEAR);
         }
     }
 
@@ -1466,11 +1511,11 @@ impl Raminit {
             [0x0002_8bfa, 0x53fe_4b49, 0x19ed_5483],
         ];
         for ch in self.c.populated_channels() {
-            let mc = &self.mch.mc[ch];
-            mc.sched_cbit.modify(SCHED_CBIT::DIS_SCRAMBLE::CLEAR);
-            mc.scrambling_seed_1.set(SEEDS[ch][0]);
-            mc.scrambling_seed_2_hi.set(SEEDS[ch][1]);
-            mc.scrambling_seed_2_lo.set(SEEDS[ch][2]);
+            let mc = self.mch.mc().at(ch);
+            mc.sched_cbit().modify(SCHED_CBIT::DIS_SCRAMBLE::CLEAR);
+            mc.scrambling_seed_1().set(SEEDS[ch][0]);
+            mc.scrambling_seed_2_hi().set(SEEDS[ch][1]);
+            mc.scrambling_seed_2_lo().set(SEEDS[ch][2]);
         }
     }
 
@@ -1478,24 +1523,24 @@ impl Raminit {
         let c = &self.c;
         let mch = self.mch;
         if c.cpu().is_ivy() {
-            mch.mc[BROADCAST].wmm_read_config.set(0x46);
+            mch.mc().at(BROADCAST).wmm_read_config().set(0x46);
         }
         for ch in 0..NUM_CHANNELS {
-            let mc = &mch.mc[ch];
+            let mc = mch.mc().at(ch);
             // SNB < D0 uses 2, else 1.
             let cpded = if c.cpu().is_sandy() && c.cpu().stepping() < 5 {
                 2
             } else {
                 1
             };
-            mc.tc_othp.modify(TC_OTHP::T_CPDED.val(cpded));
+            mc.tc_othp().modify(TC_OTHP::T_CPDED.val(cpded));
             // 64 DCLKs until idle, decision per rank.
-            mc.pm_pdwn_config
+            mc.pm_pdwn_config()
                 .set((self.power_down_mode(ch) as u32) << 8 | 64);
-            mc.pm_trml_m_config.set(0x0000_0aaa);
+            mc.pm_trml_m_config().set(0x0000_0aaa);
         }
-        mch.mc[BROADCAST].pm_bw_limit_config.set(0x5f70_03ff);
-        mch.pm_dll_config.set(if c.cpu().is_sandy() {
+        mch.mc().at(BROADCAST).pm_bw_limit_config().set(0x5f70_03ff);
+        mch.pm_dll_config().set(if c.cpu().is_sandy() {
             0x0003_30f0
         } else {
             0x0007_3000 | c.mdll_wake_delay
@@ -1529,37 +1574,40 @@ impl Raminit {
                     _ => 0x009b_6ea1,
                 }
             };
-            mch.mc[ch].pm_cmd_pwr.set(pwr);
+            mch.mc().at(ch).pm_cmd_pwr().set(pwr);
         }
-        mch.mem_trml_estimation_config.set(0xca91_71e5);
-        mch.mem_trml_thresholds_config
-            .set((mch.mem_trml_thresholds_config.get() & !0x00ff_ffff) | 0x00e4_d5d0);
-        mch.mem_trml_interrupt
-            .set(mch.mem_trml_interrupt.get() & !0x1f);
+        mch.mem_trml_estimation_config().set(0xca91_71e5);
+        mch.mem_trml_thresholds_config()
+            .set((mch.mem_trml_thresholds_config().get() & !0x00ff_ffff) | 0x00e4_d5d0);
+        mch.mem_trml_interrupt()
+            .set(mch.mem_trml_interrupt().get() & !0x1f);
         for ch in 0..NUM_CHANNELS {
-            mch.mc[ch].tc_rfp.modify(TC_RFP::REFRESH_2X_CONTROL.val(1));
+            mch.mc()
+                .at(ch)
+                .tc_rfp()
+                .modify(TC_RFP::REFRESH_2X_CONTROL.val(1));
         }
-        mch.mc_init_state_g.modify(MC_INIT_STATE_G::PURE_SRX::SET);
-        mch.mc_init_state_g.modify(MC_INIT_STATE_G::SAFE_SR::SET);
+        mch.mc_init_state_g().modify(MC_INIT_STATE_G::PURE_SRX::SET);
+        mch.mc_init_state_g().modify(MC_INIT_STATE_G::SAFE_SR::SET);
 
         // Watermark latencies for the graphics driver, from the first
         // populated channel (coreboot leaves `channel` at the break).
         let ch = c.populated_channels().next().unwrap_or(0);
-        let dll = mch.pm_dll_config.get();
+        let dll = mch.pm_dll_config().get();
         let (t1_ns, t2_ns, t3_ns, wm0, wm1, wm2, wm3) = if c.cpu().is_ivy() {
-            let mut t1_cycles = (mch.mc[ch].tc_zqcal.get() >> 8) & 0xff;
+            let mut t1_cycles = (mch.mc().at(ch).tc_zqcal().get() >> 8) & 0xff;
             if dll & (1 << 17) != 0 {
                 t1_cycles += dll & 0xfff;
             }
-            t1_cycles += mch.mc[ch].tc_srftp.get() & 0xfff;
+            t1_cycles += mch.mc().at(ch).tc_srftp().get() & 0xfff;
             let mut t1_ns = t1_cycles * c.t_ck / 256 + 544;
             if dll & (1 << 17) == 0 {
                 t1_ns += 500;
             }
-            let t2_ns = 10 * ((mch.sapmtimers.get() >> 8) & 0xfff);
-            let t3_ns = if mch.sapmctl.get() & 8 != 0 {
-                10 * ((mch.bandtimers_ivb.get() >> 8) & 0xfff)
-                    + 10 * (mch.sapmtimers2_bandtimers_snb.get() & 0xff)
+            let t2_ns = 10 * ((mch.sapmtimers().get() >> 8) & 0xfff);
+            let t3_ns = if mch.sapmctl().get() & 8 != 0 {
+                10 * ((mch.bandtimers_ivb().get() >> 8) & 0xfff)
+                    + 10 * (mch.sapmtimers2_bandtimers_snb().get() & 0xff)
             } else {
                 500
             };
@@ -1572,15 +1620,15 @@ impl Raminit {
             // SNB puts MDLL wake in WM2, MPLL + optional BANDTIMERS (0x5f18,
             // gated on SSKPD[30]) in WM3, and rounds cumulative latencies
             // with +501 / 500.
-            let t_xsdll = mch.mc[ch].tc_srftp.get() & 0xfff;
+            let t_xsdll = mch.mc().at(ch).tc_srftp().get() & 0xfff;
             let mdll_wake = dll & 0xfff;
             let wm1_ns = t_xsdll * c.t_ck / 256 + 700;
             let wm1 = ((wm1_ns + 501) / 500).max(2);
             let wm2_ns = mdll_wake * c.t_ck / 256 + wm1_ns;
             let wm2 = ((wm2_ns + 501) / 500).max(wm1 + 1);
-            let mpll_ns = 10 * ((mch.sapmtimers.get() >> 8) & 0xfff);
-            let band_ns = if mch.sskpd.get() & (1 << 30) != 0 {
-                10 * ((mch.sapmtimers2_bandtimers_snb.get() >> 8) & 0xfff)
+            let mpll_ns = 10 * ((mch.sapmtimers().get() >> 8) & 0xfff);
+            let band_ns = if mch.sskpd().get() & (1 << 30) != 0 {
+                10 * ((mch.sapmtimers2_bandtimers_snb().get() >> 8) & 0xfff)
             } else {
                 0
             };
@@ -1591,15 +1639,17 @@ impl Raminit {
         fstart_log::info!("sandybridge: t123 {} {} {}", t1_ns, t2_ns, t3_ns);
         let packed =
             (wm3.min(0x3f) << 24) | (wm2.min(0x3f) << 16) | (wm1.min(0x3f) << 8) | wm0.min(0x3f);
-        mch.sskpd.set((mch.sskpd.get() & !0x3f3f_3f3f) | packed);
+        mch.sskpd().set((mch.sskpd().get() & !0x3f3f_3f3f) | packed);
     }
 
     /// coreboot `restore_timings`: replay a cached training without the
     /// JEDEC reset, so DRAM in self-refresh keeps its content.
     fn restore_timings(&self) {
         for ch in self.c.populated_channels() {
-            self.mch.mc[ch]
-                .tc_rap
+            self.mch
+                .mc()
+                .at(ch)
+                .tc_rap()
                 .set(self.tc_rap(self.c.channels[ch].cmd_stretch));
         }
         fstart_arch::udelay(1);
@@ -1607,31 +1657,33 @@ impl Raminit {
             self.io.wait(ch);
         }
         for ch in self.c.populated_channels() {
-            self.mch.mc[ch].tc_rwp.modify(TC_RWP::DEC_WRD::SET);
+            self.mch.mc().at(ch).tc_rwp().modify(TC_RWP::DEC_WRD::SET);
         }
         for ch in self.c.populated_channels() {
             fstart_arch::udelay(1);
-            self.mch.mc[ch]
-                .sched_cbit
+            self.mch
+                .mc()
+                .at(ch)
+                .sched_cbit()
                 .modify(SCHED_CBIT::DIS_REFRESH::SET);
         }
-        self.mch.training_mod.set(0);
-        self.mch.mc[BROADCAST].iosav_dc_mask.set(0);
+        self.mch.training_mod().set(0);
+        self.mch.mc().at(BROADCAST).iosav_dc_mask().set(0);
         for ch in self.c.populated_channels() {
             self.program_timings(ch);
         }
         self.wait_rcomp();
         self.wait_iosav_idle();
-        self.mch.mc_init_state_g.set(
+        self.mch.mc_init_state_g().set(
             0x110 | (MC_INIT_STATE_G::DDR_RESET::SET + MC_INIT_STATE_G::DCLK_ENABLE::SET).value,
         );
-        self.mch.mc[BROADCAST].mc_init_state.set(0);
+        self.mch.mc().at(BROADCAST).mc_init_state().set(0);
         fstart_arch::udelay(500);
         self.cke_and_reset();
         self.mrs_commands();
-        self.mch.train[0].training_mod.set(0);
+        self.mch.train().at(0).training_mod().set(0);
         for ch in 0..NUM_CHANNELS {
-            let mux = &self.mch.cmd_mux[ch].debug_mux;
+            let mux = self.mch.cmd_mux().at(ch).debug_mux();
             mux.set(mux.get() & !(0x3f << 24));
             fstart_arch::udelay(2);
         }
@@ -1660,14 +1712,14 @@ impl Raminit {
         if !replay {
             self.dram_timing()?;
         }
-        self.mch.mrc_revision.set(0xc04e_b002);
+        self.mch.mrc_revision().set(0xc04e_b002);
         self.xover();
         self.timing_regs();
-        self.mch.mc[BROADCAST].pm_thml_stat.set(0x5500);
-        self.mch.mc[BROADCAST].sched_cbit.set(0x1010_0005);
+        self.mch.mc().at(BROADCAST).pm_thml_stat().set(0x5500);
+        self.mch.mc().at(BROADCAST).sched_cbit().set(0x1010_0005);
         self.wmm_behavior();
         self.mch
-            .mc_init_state_g
+            .mc_init_state_g()
             .modify(MC_INIT_STATE_G::IO_RESET::CLEAR);
         self.dimm_set_mapping(MappingMode::Training);
         self.zones(MappingMode::Training);
@@ -1754,7 +1806,7 @@ impl Raminit {
     pub fn finish(&mut self, s3resume: bool) {
         // CHANNEL_HASH exists on IVB only.
         if self.c.cpu().is_ivy() {
-            self.mch.channel_hash.set(0x00a0_30ce);
+            self.mch.channel_hash().set(0x00a0_30ce);
         }
         self.scrambling_seed();
         if !s3resume && self.c.ecc_enabled {
@@ -1766,15 +1818,15 @@ impl Raminit {
     }
 
     pub fn report(&self) {
-        let refclk = if self.mch.mc_bios_req.is_set(MC_BIOS_REQ::REF_100MHZ) {
+        let refclk = if self.mch.mc_bios_req().is_set(MC_BIOS_REQ::REF_100MHZ) {
             100
         } else {
             133
         };
-        let clock = (self.mch.mc_bios_data.get() * refclk * 100 * 2 + 50) / 100;
+        let clock = (self.mch.mc_bios_data().get() * refclk * 100 * 2 + 50) / 100;
         fstart_log::info!("sandybridge: DDR3 ref {} MHz, clock {} MHz", refclk, clock);
         for ch in 0..NUM_CHANNELS {
-            let conf = self.mch.mad_dimm[ch].get();
+            let conf = self.mch.mad_dimm().at(ch).get();
             fstart_log::info!(
                 "sandybridge: channel {} MAD_DIMM {:#x}: A {} MiB, B {} MiB",
                 ch,
@@ -1787,7 +1839,7 @@ impl Raminit {
 
     /// The ME segment base in MiB as programmed (MESEG_BASE bits 35:20).
     pub fn me_uma_base_mib(&self) -> u32 {
-        (self.hb.meseg_base.get() >> 20) | ((self.hb.meseg_base_hi.get() & 0xf) << 12)
+        (self.hb.meseg_base().get() >> 20) | ((self.hb.meseg_base_hi().get() & 0xf) << 12)
     }
 }
 

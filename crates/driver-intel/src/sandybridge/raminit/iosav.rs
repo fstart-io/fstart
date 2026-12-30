@@ -2,9 +2,13 @@
 
 use super::Ctrl;
 use crate::sandybridge::regs::{
-    ADDR_UPDATE, BROADCAST, IOSAV_STATUS, Mchbar, SEQ_CTL, SP_CMD_ADDR, SP_CMD_CTRL, SUBSEQ_CTRL,
+    ADDR_UPDATE, BROADCAST, IOSAV_STATUS, SEQ_CTL, SP_CMD_ADDR, SP_CMD_CTRL, SUBSEQ_CTRL,
+    mc_channel, mchbar,
 };
-use tock_registers::interfaces::{Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use mc_channel::Interface as _;
+use mchbar::Interface as _;
+use tock_registers::{Read, Write};
 
 /// DDR3 A10 bit (precharge-all / ZQCL).
 pub const A10_ALL: u32 = 1 << 10;
@@ -117,9 +121,9 @@ impl Ssq {
         }
     }
 
-    fn write(&self, mch: &Mchbar, bank: usize, index: usize) {
-        let mc = &mch.mc[bank];
-        mc.sp_cmd_ctrl[index].write(
+    fn write(&self, mch: mchbar::Real, bank: usize, index: usize) {
+        let mc = mch.mc().at(bank);
+        mc.sp_cmd_ctrl().at(index).write(
             SP_CMD_CTRL::COMMAND.val(self.command as u32)
                 + SP_CMD_CTRL::RANKSEL_AP.val(self.ranksel_ap),
         );
@@ -128,20 +132,20 @@ impl Ssq {
             Dir::Read => SUBSEQ_CTRL::DATA_DIRECTION::Read,
             Dir::Write => SUBSEQ_CTRL::DATA_DIRECTION::Write,
         };
-        mc.subseq_ctrl[index].write(
+        mc.subseq_ctrl().at(index).write(
             SUBSEQ_CTRL::CMD_EXECUTIONS.val(self.executions)
                 + SUBSEQ_CTRL::CMD_DELAY_GAP.val(self.gap)
                 + SUBSEQ_CTRL::POST_SSQ_WAIT.val(self.post)
                 + dir,
         );
-        mc.sp_cmd_addr[index].write(
+        mc.sp_cmd_addr().at(index).write(
             SP_CMD_ADDR::ADDRESS.val(self.address)
                 + SP_CMD_ADDR::ROWBITS.val(self.rowbits)
                 + SP_CMD_ADDR::BANK.val(self.bank)
                 + SP_CMD_ADDR::RANK.val(self.rank),
         );
         let u = self.update;
-        mc.addr_update[index].write(
+        mc.addr_update().at(index).write(
             ADDR_UPDATE::INC_ADDR_1.val(u32::from(u.inc_addr_1))
                 + ADDR_UPDATE::INC_ADDR_8.val(u32::from(u.inc_addr_8))
                 + ADDR_UPDATE::INC_BANK.val(u32::from(u.inc_bank))
@@ -155,15 +159,15 @@ impl Ssq {
 
 /// A non-empty IOSAV sequence loaded into a specific MC bank.
 #[derive(Clone, Copy)]
-pub struct ProgrammedSeq<'a> {
-    mch: &'a Mchbar,
+pub struct ProgrammedSeq {
+    mch: mchbar::Real,
     target: McTarget,
     last_subseq: u32,
 }
 
-impl ProgrammedSeq<'_> {
+impl ProgrammedSeq {
     pub fn run(&self, loops: u32, as_timer: bool) {
-        self.mch.mc[self.target.bank()].seq_ctl.write(
+        self.mch.mc().at(self.target.bank()).seq_ctl().write(
             SEQ_CTL::LOOPS.val(loops)
                 + SEQ_CTL::LAST_SUBSEQ.val(self.last_subseq)
                 + SEQ_CTL::AS_TIMER.val(u32::from(as_timer)),
@@ -176,9 +180,9 @@ impl ProgrammedSeq<'_> {
     }
 }
 
-fn wait_bank(mch: &Mchbar, bank: usize) {
+fn wait_bank(mch: mchbar::Real, bank: usize) {
     loop {
-        let status = mch.mc[bank].status.extract();
+        let status = mch.mc().at(bank).status().extract();
         if status.is_set(IOSAV_STATUS::PANIC) || status.is_set(IOSAV_STATUS::DRAINED) {
             return;
         }
@@ -187,12 +191,12 @@ fn wait_bank(mch: &Mchbar, bank: usize) {
 }
 
 #[derive(Clone, Copy)]
-pub struct Iosav<'a> {
-    mch: &'a Mchbar,
+pub struct Iosav {
+    mch: mchbar::Real,
 }
 
-impl<'a> Iosav<'a> {
-    pub const fn new(mch: &'a Mchbar) -> Self {
+impl Iosav {
+    pub const fn new(mch: mchbar::Real) -> Self {
         Self { mch }
     }
 
@@ -202,7 +206,7 @@ impl<'a> Iosav<'a> {
     }
 
     /// Load `seq` (1..=4 sub-sequences) into `target` and return a handle to run it.
-    pub fn write(&self, target: McTarget, seq: &[Ssq]) -> ProgrammedSeq<'a> {
+    pub fn write(&self, target: McTarget, seq: &[Ssq]) -> ProgrammedSeq {
         assert!(
             !seq.is_empty() && seq.len() <= 4,
             "IOSAV sequences have 1..=4 sub-sequences"
@@ -218,7 +222,7 @@ impl<'a> Iosav<'a> {
         }
     }
 
-    pub fn zqcs(&self, ch: usize, rank: u32, gap: u32, post: u32, wrap: u32) -> ProgrammedSeq<'a> {
+    pub fn zqcs(&self, ch: usize, rank: u32, gap: u32, post: u32, wrap: u32) -> ProgrammedSeq {
         let mut ssq = Ssq::new(Command::Zqcs, rank);
         ssq.ranksel_ap = 0;
         ssq.gap = gap;
@@ -227,7 +231,7 @@ impl<'a> Iosav<'a> {
         self.write(McTarget::Channel(ch), &[ssq])
     }
 
-    pub fn prea(&self, ch: usize, rank: u32, post: u32, wrap: u32) -> ProgrammedSeq<'a> {
+    pub fn prea(&self, ch: usize, rank: u32, post: u32, wrap: u32) -> ProgrammedSeq {
         let mut ssq = Ssq::new(Command::Pre, rank);
         ssq.post = post;
         ssq.address = A10_ALL;
@@ -249,7 +253,7 @@ impl<'a> Iosav<'a> {
         gap: u32,
         loops2: u32,
         post2: u32,
-    ) -> ProgrammedSeq<'a> {
+    ) -> ProgrammedSeq {
         let mrs = |address| Ssq {
             post: t_mod,
             address,
@@ -283,7 +287,7 @@ impl<'a> Iosav<'a> {
         c.t_rrd.max((c.t_faw >> 2) + 1)
     }
 
-    pub fn prea_act_read(&self, c: &Ctrl, ch: usize, rank: u32) -> ProgrammedSeq<'a> {
+    pub fn prea_act_read(&self, c: &Ctrl, ch: usize, rank: u32) -> ProgrammedSeq {
         let prea = Ssq {
             post: c.t_rp,
             address: A10_ALL,
@@ -322,7 +326,7 @@ impl<'a> Iosav<'a> {
         rank: u32,
         bank: u32,
         mr1: u32,
-    ) -> ProgrammedSeq<'a> {
+    ) -> ProgrammedSeq {
         // tWLMRD: first DQS rising edge after write leveling mode is set.
         const T_WLMRD: u32 = 40;
         self.write(
@@ -372,7 +376,7 @@ impl<'a> Iosav<'a> {
         gap1: u32,
         loops2: u32,
         wrap2: u32,
-    ) -> ProgrammedSeq<'a> {
+    ) -> ProgrammedSeq {
         let single = loops0 == 1;
         self.write(
             McTarget::Channel(ch),
@@ -417,13 +421,7 @@ impl<'a> Iosav<'a> {
         )
     }
 
-    pub fn command_training(
-        &self,
-        c: &Ctrl,
-        ch: usize,
-        rank: u32,
-        address: u32,
-    ) -> ProgrammedSeq<'a> {
+    pub fn command_training(&self, c: &Ctrl, ch: usize, rank: u32, address: u32) -> ProgrammedSeq {
         let lfsr = Update {
             lfsr_upd: 3,
             lfsr_xors: 2,
@@ -469,7 +467,7 @@ impl<'a> Iosav<'a> {
         )
     }
 
-    pub fn data_write(&self, c: &Ctrl, ch: usize, rank: u32) -> ProgrammedSeq<'a> {
+    pub fn data_write(&self, c: &Ctrl, ch: usize, rank: u32) -> ProgrammedSeq {
         self.write(
             McTarget::Channel(ch),
             &[
@@ -507,7 +505,7 @@ impl<'a> Iosav<'a> {
         )
     }
 
-    pub fn aggressive_write_read(&self, c: &Ctrl, ch: usize, rank: u32) -> ProgrammedSeq<'a> {
+    pub fn aggressive_write_read(&self, c: &Ctrl, ch: usize, rank: u32) -> ProgrammedSeq {
         self.write(
             McTarget::Channel(ch),
             &[
@@ -546,7 +544,7 @@ impl<'a> Iosav<'a> {
         )
     }
 
-    pub fn memory_test(&self, ch: usize, rank: u32) -> ProgrammedSeq<'a> {
+    pub fn memory_test(&self, ch: usize, rank: u32) -> ProgrammedSeq {
         self.write(
             McTarget::Channel(ch),
             &[
