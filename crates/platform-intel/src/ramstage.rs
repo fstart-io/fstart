@@ -3,7 +3,7 @@ extern crate alloc;
 use crate::boot::{install_intel_load_policy, mount_intel_ffs};
 use crate::{
     Chipset as _, ChipsetOf, IntelBoard, IntelNorthbridgeDriver, IntelPlatform,
-    IntelPlatformConfig, IntelSouthbridgeDriver, RamstageChipset, layout,
+    IntelPlatformConfig, IntelSouthbridgeDriver, RamstageChipset, chipset::Graphics, layout,
 };
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -611,14 +611,9 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
             mut machine,
             phase: Cpus(hardware),
         } = self;
-        machine.step(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |machine| {
+        machine.step(fstart_timestamp::id::MOUNT_BOOT_MEDIA, |_| {
             fstart_arch::x86::boot::enable_boot_media_rom_cache();
-            // A resume points the chipset back at the OpRegion the cold boot
-            // published in the store.
-            let opregion = (machine.store.find(fstart_store::tag::IGD_OPREGION))
-                .filter(|_| machine.resume)
-                .and_then(|entry| u32::try_from(machine.store.address(&entry)).ok());
-            machine.chipset.init_graphics(opregion)
+            Ok(())
         });
         Ramstage {
             machine,
@@ -628,22 +623,23 @@ impl<B: IntelBoard> Ramstage<B, Cpus> {
 }
 
 impl<B: IntelBoard> Ramstage<B, Verified> {
-    /// The graphics OpRegion and modeset read the VBT out of the verified
-    /// boot media. An S3 resume skips them: the OS driver restores the screen.
+    /// Set up the graphics device. The OpRegion and the modeset read the VBT out
+    /// of the verified boot media. An S3 resume leaves the screen to the OS.
     pub fn init_display(self) -> Ramstage<B, Displayed> {
         let Self {
             mut machine,
             phase: Verified(hardware),
         } = self;
         let framebuffer = machine.step(fstart_timestamp::id::DISPLAY_INIT, |machine| {
-            if machine.resume {
-                fstart_log::info!("display init skipped on S3 resume");
-                return Ok(None);
-            }
             // The OpRegion lives in the store, which survives S3 (coreboot
             // keeps it in CBMEM).
             let store = &mut machine.store;
-            machine.chipset.init_display(&mut |size| {
+            if machine.resume {
+                let opregion = (store.find(fstart_store::tag::IGD_OPREGION))
+                    .and_then(|entry| u32::try_from(store.address(&entry)).ok());
+                return machine.chipset.init_graphics(Graphics::Resume(opregion));
+            }
+            machine.chipset.init_graphics(Graphics::Cold(&mut |size| {
                 let entry = store.add(fstart_store::tag::IGD_OPREGION, size, 12).ok()?;
                 // SAFETY: a fresh store entry of `size` bytes, identity
                 // mapped and owned by the OS once published; never handed
@@ -651,7 +647,7 @@ impl<B: IntelBoard> Ramstage<B, Verified> {
                 Some(unsafe {
                     core::slice::from_raw_parts_mut(store.address(&entry) as *mut u8, size)
                 })
-            })
+            }))
         });
         Ramstage {
             machine,

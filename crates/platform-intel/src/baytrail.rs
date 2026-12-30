@@ -235,16 +235,13 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
         mp::Relocation,
     };
     use alloc::boxed::Box;
     use fstart_arch::x86::cpu::intel::silvermont::SilvermontCpuDriver;
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
-    use fstart_driver_intel::{
-        baytrail::{BaytrailNorth, BaytrailSouth},
-        igd::OpRegionMemory,
-    };
+    use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -408,19 +405,20 @@ mod stage {
             .run::<Baytrail, _>(&self.north, &self.south, &cpu)
         }
 
-        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.south.is_resume() {
-                self.north.restore_opregion(opregion);
-            }
-            Ok(())
-        }
-
-        fn init_display(
+        fn init_graphics(
             &mut self,
-            memory: OpRegionMemory<'_>,
+            boot: Graphics<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.north.publish_opregion(memory);
-            Ok(None)
+            match boot {
+                Graphics::Cold(memory) => {
+                    self.north.publish_opregion(memory);
+                    Ok(None)
+                }
+                Graphics::Resume(opregion) => {
+                    self.north.restore_opregion(opregion);
+                    Ok(None)
+                }
+            }
         }
 
         fn lock_memory(&mut self) -> Result<(), ServiceError> {

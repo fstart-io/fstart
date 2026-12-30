@@ -58,6 +58,15 @@ pub struct BootstrapWindows {
     pub ramstage: Range<u64>,
 }
 
+/// What the graphics device is set up for.
+pub enum Graphics<'a> {
+    /// A cold boot: publish an OpRegion in this memory and set a mode.
+    Cold(OpRegionMemory<'a>),
+    /// A resume: publish the OpRegion of the cold boot again, which is at this
+    /// address. The OS restores the screen.
+    Resume(Option<u32>),
+}
+
 /// A chipset in the bootblock, in the order of the calls.
 pub trait BootblockChipset: Chipset {
     /// Open the decodes the console needs.
@@ -92,7 +101,7 @@ pub trait BootblockChipset: Chipset {
 }
 
 /// A chipset in the ramstage, in the order of the calls. An S3 resume makes
-/// the same calls but for [`Self::init_display`] and [`Self::before_payload`].
+/// the same calls but for [`Self::before_payload`].
 pub trait RamstageChipset: Chipset {
     /// Bind the chips again and open the decodes the console needs.
     fn open(config: &'static Self::Config, resume: bool) -> Result<Self, ServiceError>;
@@ -122,12 +131,10 @@ pub trait RamstageChipset: Chipset {
     /// Start the processors and install the SMM handler
     /// ([`crate::mp::Start`]), then what waits for that.
     fn start_cpus(&mut self, smm_image: Option<&[u8]>) -> Result<(), ServiceError>;
-    /// Set up the graphics device. `opregion` is the retained one of a resume.
-    fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError>;
-    /// Publish the OpRegion in `memory` and set a mode.
-    fn init_display(
+    /// Set up the graphics device, with the boot media verified.
+    fn init_graphics(
         &mut self,
-        memory: OpRegionMemory<'_>,
+        boot: Graphics<'_>,
     ) -> Result<Option<FramebufferInfo>, ServiceError>;
     /// Lock the memory configuration: before the tables on a cold boot.
     fn lock_memory(&mut self) -> Result<(), ServiceError>;

@@ -73,14 +73,14 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, TrainingIdentity, detect_dram},
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, detect_dram},
         fsp,
         mp::Relocation,
     };
     use alloc::boxed::Box;
     use fstart_arch::x86::cpu::intel::skylake_sp::SkylakeSpCpuDriver;
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
-    use fstart_driver_intel::{igd::OpRegionMemory, xeon_sp::Access};
+    use fstart_driver_intel::xeon_sp::Access;
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -269,13 +269,9 @@ mod stage {
             self.processors.post_mp_init()
         }
 
-        fn init_graphics(&mut self, _opregion: Option<u32>) -> Result<(), ServiceError> {
-            Ok(())
-        }
-
-        fn init_display(
+        fn init_graphics(
             &mut self,
-            _memory: OpRegionMemory<'_>,
+            _boot: Graphics<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
             Ok(None)
         }

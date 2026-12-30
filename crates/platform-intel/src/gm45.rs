@@ -430,7 +430,7 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
         legacy_cpu::{CpuPowerPolicy, LegacyCpu},
         mp::Relocation,
     };
@@ -440,7 +440,7 @@ mod stage {
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
     };
-    use fstart_driver_intel::{gm45::IntelGm45, ich9::IntelIch9, igd::OpRegionMemory};
+    use fstart_driver_intel::{gm45::IntelGm45, ich9::IntelIch9};
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -617,21 +617,21 @@ mod stage {
             .run::<Gm45Ich9<C>, _>(&self.gmch, &self.ich, &cpu)
         }
 
-        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.ich.is_resume() {
-                self.gmch.resume_graphics(opregion);
-                Ok(())
-            } else {
-                self.gmch.init_graphics()
-            }
-        }
-
-        fn init_display(
+        fn init_graphics(
             &mut self,
-            memory: OpRegionMemory<'_>,
+            boot: Graphics<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.gmch.init_display(memory);
-            Ok(self.gmch.framebuffer_info())
+            match boot {
+                Graphics::Cold(memory) => {
+                    self.gmch.init_graphics()?;
+                    self.gmch.init_display(memory);
+                    Ok(self.gmch.framebuffer_info())
+                }
+                Graphics::Resume(opregion) => {
+                    self.gmch.resume_graphics(opregion);
+                    Ok(None)
+                }
+            }
         }
 
         fn lock_memory(&mut self) -> Result<(), ServiceError> {

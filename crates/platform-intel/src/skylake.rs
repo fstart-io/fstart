@@ -84,7 +84,7 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
         mp::Relocation,
     };
     use alloc::boxed::Box;
@@ -93,7 +93,6 @@ mod stage {
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
     };
-    use fstart_driver_intel::igd::OpRegionMemory;
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -303,20 +302,21 @@ mod stage {
         }
 
         /// The system agent locks its memory map before the display is set up.
-        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            self.system_agent.lock()?;
-            if self.pch.is_resume() {
-                self.system_agent.restore_opregion(opregion);
-            }
-            Ok(())
-        }
-
-        fn init_display(
+        fn init_graphics(
             &mut self,
-            memory: OpRegionMemory<'_>,
+            boot: Graphics<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.system_agent.init_display(memory)?;
-            Ok(self.system_agent.framebuffer_info())
+            self.system_agent.lock()?;
+            match boot {
+                Graphics::Cold(memory) => {
+                    self.system_agent.init_display(memory)?;
+                    Ok(self.system_agent.framebuffer_info())
+                }
+                Graphics::Resume(opregion) => {
+                    self.system_agent.restore_opregion(opregion);
+                    Ok(None)
+                }
+            }
         }
 
         fn lock_memory(&mut self) -> Result<(), ServiceError> {

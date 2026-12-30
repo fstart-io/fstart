@@ -136,13 +136,12 @@ mod stage {
     use crate::{
         BootPath, BootblockChipset, Chipset, IntelChipsetConfig, IntelNorthbridgeDriver,
         IntelPlatform, IntelSouthbridgeDriver, IntelStages, RamstageChipset,
-        chipset::{BootstrapWindows, TrainingIdentity, boot_path, detect_dram},
+        chipset::{BootstrapWindows, Graphics, TrainingIdentity, boot_path, detect_dram},
         mp::Relocation,
     };
     use alloc::boxed::Box;
     use fstart_arch::x86::cpu::intel::haswell::HaswellCpu;
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
-    use fstart_driver_intel::igd::OpRegionMemory;
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -368,20 +367,21 @@ mod stage {
             self.pch.init_power_management()
         }
 
-        fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-            if self.pch.is_resume() {
-                self.system_agent.resume_graphics(opregion)
-            } else {
-                self.system_agent.init_graphics()
-            }
-        }
-
-        fn init_display(
+        fn init_graphics(
             &mut self,
-            memory: OpRegionMemory<'_>,
+            boot: Graphics<'_>,
         ) -> Result<Option<FramebufferInfo>, ServiceError> {
-            self.system_agent.init_display(memory)?;
-            Ok(self.system_agent.framebuffer_info())
+            match boot {
+                Graphics::Cold(memory) => {
+                    self.system_agent.init_graphics()?;
+                    self.system_agent.init_display(memory)?;
+                    Ok(self.system_agent.framebuffer_info())
+                }
+                Graphics::Resume(opregion) => {
+                    self.system_agent.resume_graphics(opregion)?;
+                    Ok(None)
+                }
+            }
         }
 
         fn lock_memory(&mut self) -> Result<(), ServiceError> {
