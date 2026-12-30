@@ -3,9 +3,11 @@
 use super::super::regs::{Channel, FsbClock};
 use super::speed::{CommandRate, Dram, OperatingPoint, Speed};
 use crate::generic::spd::ddr2;
+use fstart_core::memory_info::{MemoryDevice, MemoryInfo};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ChipWidth;
 use fstart_driver_spd::ddr3::{self, Ddr3ModuleType};
+use sha2::{Digest, Sha256};
 
 /// SPD time unit: 1/256 ns.
 const NS: u32 = 256;
@@ -174,6 +176,51 @@ pub(super) struct Setup {
     pub stacked: bool,
 }
 
+/// The SPDs of the installed modules, by slot.
+pub(in crate::x4x) struct Modules([Option<[u8; 256]>; 4]);
+
+impl Modules {
+    /// `addresses` are 0 for slots that are not there.
+    pub(in crate::x4x) fn read(
+        smbus: &mut dyn SmBus,
+        addresses: &[u8; 4],
+    ) -> Result<Self, ServiceError> {
+        let mut spds = [None; 4];
+        for (spd, address) in spds.iter_mut().zip(addresses).filter(|(_, a)| **a != 0) {
+            *spd = read_spd(smbus, *address)?;
+        }
+        Ok(Self(spds))
+    }
+
+    /// Tells these modules in these slots from any others.
+    pub(super) fn digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        for spd in &self.0 {
+            hash.update(spd.unwrap_or([0; 256]));
+        }
+        hash.finalize().into()
+    }
+
+    pub(super) fn memory_info(&self, addresses: &[u8; 4], speed: Speed) -> MemoryInfo {
+        const SLOT_MIB: u32 = 4096;
+        let wired = || (0..).zip(addresses).filter(|(_, address)| **address != 0);
+        let mut info = MemoryInfo::new(wired().count() as u32 * SLOT_MIB);
+        for (index, _) in wired() {
+            let (channel, slot) = (index as u8 / 2, index as u8 % 2);
+            let rate = speed.mt_per_s() as u16;
+            let device = self.0[index].and_then(|spd| match speed.dram() {
+                Dram::Ddr2 => ddr2::decode_dimm(&spd)
+                    .map(|dimm| ddr2::memory_device(&dimm, channel, slot, rate)),
+                Dram::Ddr3 => ddr3::decode_dimm(&spd)
+                    .ok()
+                    .map(|dimm| ddr3::memory_device(&dimm, &spd, channel, slot, rate)),
+            });
+            info.push(device.unwrap_or_else(|| MemoryDevice::empty(channel, slot)));
+        }
+        info
+    }
+}
+
 /// What limits the memory speed besides the modules.
 pub(super) struct Limits {
     pub fsb: FsbClock,
@@ -184,20 +231,8 @@ pub(super) struct Limits {
 }
 
 impl Setup {
-    /// Read the SPDs, and pick the fastest speed all modules support.
-    pub(super) fn probe(
-        smbus: &mut dyn SmBus,
-        addresses: &[u8; 4],
-        limits: &Limits,
-    ) -> Result<Self, ServiceError> {
-        let mut spds = [None; 4];
-        for (spd, address) in spds.iter_mut().zip(addresses).filter(|(_, a)| **a != 0) {
-            *spd = read_spd(smbus, *address)?;
-        }
-        Self::select(&spds, limits)
-    }
-
-    fn select(spds: &[Option<[u8; 256]>; 4], limits: &Limits) -> Result<Self, ServiceError> {
+    /// Pick the fastest speed all modules support.
+    pub(super) fn select(Modules(spds): &Modules, limits: &Limits) -> Result<Self, ServiceError> {
         let mut types = spds.iter().flatten().map(|spd| spd[2]);
         let first = types.next().ok_or_else(|| {
             fstart_log::error!("x4x: no memory installed");

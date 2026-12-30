@@ -245,7 +245,11 @@ impl Controller<'_> {
         for (_, ch) in self.channels() {
             ch.setbits32(0x268, 3 << 30);
         }
-        // Open every bank once.
+        Ok(())
+    }
+
+    /// Open every bank once.
+    pub(super) fn open_banks(&self) {
         for (channel, _) in self.channels() {
             for rank in self.setup.topology.ranks(channel) {
                 for bank in 0..4 {
@@ -253,7 +257,6 @@ impl Controller<'_> {
                 }
             }
         }
-        Ok(())
     }
 }
 

@@ -6,19 +6,23 @@ mod link;
 mod raminit;
 mod regs;
 
+use crate::BootPath;
 use crate::gmch::uma;
 use alloc::vec::Vec;
+use fstart_core::memory_info::MemoryInfo;
 use fstart_core::mmio::MmioWindow;
-use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, E820State, MemoryDetector, build_pc_compatible_e820,
 };
+use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::ecam::{self, EcamDevice};
 use fstart_pci::{PCI_BAR0, PciRootInfo};
+use raminit::{Modules, Start, Training};
 use tock_registers::interfaces::{Readable, Writeable};
+use zerocopy::IntoBytes;
 
 pub use igd::X4xIgdConfig;
-use regs::{CapidHigh, Deven, Ggc, HostBridge, PM_STATUS, PmStatus};
+use regs::{CLKCFG, CapidHigh, ClkCfg, Deven, Ggc, HostBridge, PM_STATUS, PmStatus};
 
 /// Where the management engine's interface goes until enumeration.
 const HECI_BAR: u32 = 0xfed1_0000;
@@ -71,7 +75,9 @@ impl Default for IntelX4xConfig {
 pub struct IntelX4x {
     config: &'static IntelX4xConfig,
     options: crate::igd::options::Options,
-    boot_path: crate::BootPath,
+    /// Where the bootblock loads the next stages.
+    bootstrap_windows: Option<crate::generic::ramtest::Windows>,
+    memory_info: Option<MemoryInfo>,
     low_dram_end: Option<u64>,
     igd_bars: Option<crate::igd::IgdBars>,
     display: crate::igd::IgdDisplay,
@@ -193,32 +199,60 @@ impl IntelX4x {
         Ok((usable, u64::from(hb.touud.get()) << 20))
     }
 
-    /// Whether a boot was interrupted in memory training: LPC GEN_PMCON_2
-    /// bit 7, which survives resets.
-    fn training_marker() -> (EcamDevice, u16, u8) {
-        (EcamDevice::new(0, 0x1f, 0), 0xa2, 1 << 7)
-    }
-
-    fn train(&mut self, smbus: &mut dyn fstart_core::services::SmBus) -> Result<(), ServiceError> {
+    /// Bring up the memory, and test it unless it still holds a suspended OS.
+    fn start_memory(
+        &mut self,
+        smbus: &mut dyn SmBus,
+        boot_path: BootPath,
+        cached: Option<&[u8]>,
+    ) -> Result<Training, ServiceError> {
+        /// LPC GEN_PMCON_2 bit 7, which survives all resets.
+        const IN_PROGRESS: u8 = 1 << 7;
+        const GEN_PMCON_2: u16 = 0xa2;
         let hb = self.hostbridge();
         hb.scratchpad[3].set(0xff);
-        let (lpc, register, interrupted) = Self::training_marker();
-        if lpc.read8(register) & interrupted != 0 {
-            fstart_log::info!("x4x: the last memory training did not finish");
-            lpc.and8(register, !interrupted);
-            hb.reset_control.set(hb.reset_control.get() & !(1 << 2));
-            hb.reset_control.set(hb.reset_control.get() | 1 << 2);
-            fstart_arch::x86::boot::full_reset();
+        let lpc = EcamDevice::new(0, 0x1f, 0);
+        let interrupted = lpc.read8(GEN_PMCON_2) & IN_PROGRESS != 0;
+        if interrupted {
+            // What it used is not to be trusted, so train.
+            fstart_log::warn!("x4x: the last memory setup did not finish");
         }
-        if self.boot_path != crate::BootPath::Normal {
-            fstart_log::info!("x4x: memory needs a power cycle to train again");
-            fstart_arch::x86::boot::full_reset();
+        let modules = Modules::read(smbus, &self.config.spd_addresses)?;
+        let kept = cached
+            .filter(|_| !interrupted)
+            .and_then(|bytes| Training::of(&modules, bytes));
+        let start = match (boot_path, &kept) {
+            (path, Some(training)) => Start::Replay(training, path),
+            (BootPath::Normal, None) => Start::Train,
+            (BootPath::WarmReset, None) => {
+                fstart_log::info!("x4x: memory needs a power cycle to train");
+                hb.reset_control.set(hb.reset_control.get() & !(1 << 2));
+                hb.reset_control.set(hb.reset_control.get() | 1 << 2);
+                fstart_arch::x86::boot::full_reset();
+            }
+            (BootPath::S3Resume, None) => {
+                fstart_log::error!("x4x: no training to resume the memory with");
+                return Err(ServiceError::HardwareError);
+            }
+        };
+        lpc.or8(GEN_PMCON_2, IN_PROGRESS);
+        let addresses = &self.config.spd_addresses;
+        let (training, info) = raminit::run(self.mchbar(), hb, &modules, addresses, start)?;
+        if boot_path != BootPath::S3Resume {
+            let windows = (self.bootstrap_windows).ok_or(ServiceError::NotInitialized)?;
+            let (usable, _) = self.memory_map()?;
+            if let Err(error) = crate::generic::ramtest::sample(usable, windows) {
+                if kept.is_none() {
+                    return Err(error);
+                }
+                // The next boot finds this one unfinished, and trains.
+                fstart_arch::x86::boot::full_reset();
+            }
         }
-        lpc.or8(register, interrupted);
-        raminit::run(self.mchbar(), hb, smbus, &self.config.spd_addresses)?;
-        lpc.and8(register, !interrupted);
+        lpc.and8(GEN_PMCON_2, !IN_PROGRESS);
         hb.init_done.set(hb.init_done.get() | 1);
-        Ok(())
+        self.memory_info = Some(info);
+        Ok(training)
     }
 }
 
@@ -259,7 +293,8 @@ impl crate::IntelNorthbridgeDriver for IntelX4x {
         Ok(Self {
             config,
             options: Self::board_options(config),
-            boot_path: crate::BootPath::Normal,
+            bootstrap_windows: None,
+            memory_info: None,
             low_dram_end: None,
             igd_bars: None,
             display: crate::igd::IgdDisplay::new(),
@@ -324,8 +359,45 @@ impl IntelX4x {
         self.mchbar().reg(PM_STATUS).is_set(PmStatus::WARM_RESET)
     }
 
-    pub fn set_boot_path(&mut self, boot_path: crate::BootPath) {
-        self.boot_path = boot_path;
+    pub fn set_bootstrap_windows(
+        &mut self,
+        postcar: core::ops::Range<u64>,
+        mainstage: core::ops::Range<u64>,
+    ) -> Result<(), ServiceError> {
+        self.bootstrap_windows = Some(crate::generic::ramtest::windows([postcar, mainstage])?);
+        Ok(())
+    }
+
+    pub fn memory_info(&self) -> Option<MemoryInfo> {
+        self.memory_info
+    }
+
+    pub fn training_identity(&self) -> Option<[u8; 32]> {
+        // Only what no boot changes: the bootblock and the ramstage both ask.
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            let hb = self.hostbridge();
+            Some(crate::generic::training::identity(
+                b"x4x-raminit-v1",
+                &self.config.spd_addresses,
+                hb.deven.is_set(Deven::IGD).into(),
+                self.mchbar().reg(CLKCFG).read(ClkCfg::FSB) as u8,
+                crate::generic::training::HardwareIdentity {
+                    vendor_id: hb.vendor_id.get(),
+                    device_id: hb.device_id.get(),
+                    revision_id: hb.revision_id.get(),
+                    capabilities: [hb.capid_high.get(), hb.capid_top.get()],
+                    cpu_signature: fstart_arch::x86::cpuid(1).0,
+                },
+            ))
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        None
+    }
+
+    pub fn resume_graphics(&mut self, opregion: Option<u32>) {
+        self.igd_init();
+        self.igd_restore_opregion(opregion);
     }
 
     pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {
@@ -365,10 +437,23 @@ impl fstart_core::services::MemoryInit for IntelX4x {
 
     fn bring_up(
         &mut self,
-        crate::SpdTraining { smbus, .. }: crate::SpdTraining<'_>,
+        crate::SpdTraining {
+            smbus,
+            boot_path,
+            cached,
+            capture,
+        }: crate::SpdTraining<'_>,
     ) -> Result<Option<usize>, ServiceError> {
-        self.train(smbus)?;
-        Ok(None)
+        let training = self.start_memory(smbus, boot_path, cached)?;
+        if boot_path == BootPath::S3Resume || capture.is_empty() {
+            return Ok(None);
+        }
+        let bytes = training.as_bytes();
+        capture
+            .get_mut(..bytes.len())
+            .ok_or(ServiceError::InvalidParam)?
+            .copy_from_slice(bytes);
+        Ok(Some(bytes.len()))
     }
 }
 
