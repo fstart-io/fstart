@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 374" role="img" aria-labelledby="cb-title cb-desc">
+  <title id="cb-title">How coreboot schedules ramstage callbacks</title>
+  <desc id="cb-desc">Two drivers register callbacks for entry and exit. The linker collects their registration pointers. Ramstage schedules them around the device initialization state.</desc>
+  <defs>
+    <marker id="cb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="620" height="374" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <text x="310" y="30" font-weight="650">At build time · register callbacks</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="47" width="284" height="65" rx="5"/><rect x="320" y="47" width="284" height="65" rx="5"/></g>
+    <g font-weight="600"><text x="158" y="73">Driver A</text><text x="462" y="73">Driver B</text></g>
+    <g fill="#5b5850"><text x="158" y="96">Run on entry</text><text x="462" y="96">Run on exit</text></g>
+    <rect x="16" y="146" width="588" height="54" rx="5" fill="#34312b"/>
+    <text x="310" y="179" fill="white">Linker collects registration pointers in <tspan fill="#ffc19c" font-family="monospace">.bs_init</tspan></text>
+    <text x="310" y="244" font-weight="650">At boot · ramstage schedules the callbacks</text>
+    <g stroke="#d78a64" fill="#fbeee6"><rect x="16" y="281" width="150" height="65" rx="5"/><rect x="454" y="281" width="150" height="65" rx="5"/></g>
+    <rect x="200" y="281" width="220" height="65" rx="5" fill="white" stroke="#c3bfb4"/>
+    <g fill="#963208"><text x="91" y="308">Callback A</text><text x="91" y="331" font-family="monospace" font-size="14">BS_ON_ENTRY</text><text x="529" y="308">Callback B</text><text x="529" y="331" font-family="monospace" font-size="14">BS_ON_EXIT</text></g>
+    <text x="310" y="308">Initialize devices</text><text x="310" y="331" font-family="monospace" font-size="14">BS_DEV_INIT</text>
+    <g fill="none" stroke="#b83d0b" stroke-width="2" marker-end="url(#cb-arrow)"><path d="M158 112V144"/><path d="M462 112V144"/><path d="M91 200V279"/><path d="M529 200V279"/><path d="M166 313H198"/><path d="M420 313H452"/></g>
+  </g>
+</svg>

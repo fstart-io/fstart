@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 416" role="img" aria-labelledby="payload-title payload-desc">
+  <title id="payload-title">One x86 platform, three ways to boot</title>
+  <desc id="payload-desc">The same platform description supplies the Linux, UEFI or coreboot launcher selected at build time. Direct boot starts the kernel. CrabEFI starts EFI applications. SeaBIOS starts legacy boot code.</desc>
+  <defs>
+    <marker id="payload-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="416" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="14" y="14" width="612" height="80" rx="6" fill="#34312b"/>
+    <text x="320" y="46" fill="white" font-size="18" font-weight="650">fstart · initialized machine</text>
+    <text x="320" y="73" fill="white">Memory map · framebuffer · PCI · ACPI tables</text>
+    <text x="320" y="126" fill="#5b5850">Choose one launcher at build time</text>
+    <path d="M110 144H530" stroke="#b83d0b" stroke-width="2"/>
+    <g stroke="#b83d0b" stroke-width="2" marker-end="url(#payload-tip)"><path d="M110 144V166"/><path d="M320 144V166"/><path d="M530 144V166"/></g>
+    <g fill="white" stroke="#c3bfb4"><rect x="14" y="168" width="192" height="96" rx="5"/><rect x="224" y="168" width="192" height="96" rx="5"/><rect x="434" y="168" width="192" height="96" rx="5"/></g>
+    <g font-family="monospace" font-size="14" fill="#953508"><text x="110" y="196">--payload linux</text><text x="320" y="196">--payload uefi</text><text x="530" y="196">--payload coreboot</text></g>
+    <g font-weight="650" font-size="18"><text x="110" y="226">Linux</text><text x="320" y="226">CrabEFI</text><text x="530" y="226">SeaBIOS</text></g>
+    <g fill="#5b5850" font-size="14"><text x="110" y="249">Kernel from flash</text><text x="320" y="249">Linked Rust library</text><text x="530" y="249">ELF from flash</text></g>
+    <g stroke="#b83d0b" stroke-width="2" marker-end="url(#payload-tip)"><path d="M110 264V304"/><path d="M320 264V304"/><path d="M530 264V304"/></g>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="14" y="306" width="192" height="92" rx="5"/><rect x="224" y="306" width="192" height="92" rx="5"/><rect x="434" y="306" width="192" height="92" rx="5"/></g>
+    <g fill="#953508" font-weight="600"><text x="110" y="342">Linux userspace</text><text x="320" y="342">EFI application</text><text x="530" y="342">Legacy boot code</text></g>
+    <g font-size="14"><text x="110" y="370">For example, /sbin/init</text><text x="320" y="370">For example, GRUB</text><text x="530" y="370">For example, a disk MBR</text></g>
+  </g>
+</svg>

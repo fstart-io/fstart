@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 410" role="img" aria-labelledby="dmi-title dmi-desc">
+  <title id="dmi-title">One platform sequence, two chipset pairings</title>
+  <desc id="dmi-desc">On X61 and X200 the platform first asks the southbridge to prepare DMI, then the northbridge to configure its end. Only then can the southbridge check negotiation and the northbridge finish.</desc>
+  <defs>
+    <marker id="dmi-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="410" fill="#efede8" rx="8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="16" y="16" width="608" height="55" rx="5" fill="#34312b"/>
+    <text x="320" y="50" fill="white" font-weight="650" font-size="18">Intel platform · after memory training</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="84" width="275" height="310" rx="5"/><rect x="349" y="84" width="275" height="310" rx="5"/></g>
+    <g font-weight="650"><text x="153" y="111">Southbridge driver</text><text x="486" y="111">Northbridge driver</text></g>
+    <g font-size="14" fill="#5b5850"><text x="153" y="135">X61: ICH8 · X200: ICH9</text><text x="486" y="135">X61: GM965 · X200: GM45</text></g>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="31" y="156" width="245" height="44" rx="5"/><rect x="364" y="215" width="245" height="44" rx="5"/><rect x="31" y="274" width="245" height="44" rx="5"/><rect x="364" y="333" width="245" height="44" rx="5"/></g>
+    <g fill="#953508" font-weight="600"><text x="153" y="184">1. Prepare the link</text><text x="486" y="243">2. Configure the other end</text><text x="153" y="302">3. Check negotiation</text><text x="486" y="361">4. Finish chipset setup</text></g>
+    <g fill="none" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#dmi-arrow)"><path d="M276 178H306L334 227H362"/><path d="M364 247H334L306 286H278"/><path d="M276 306H306L334 355H362"/></g>
+  </g>
+</svg>

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 556" role="img" aria-labelledby="hw-title hw-desc">
+  <title id="hw-title">Two mainboards, one platform, shared drivers</title>
+  <desc id="hw-desc">The ThinkCentre M900 Tiny and ThinkPad T480 describe their own wiring. Both select the Skylake and Sunrise Point platform, which pairs the driver configurations for the processor and chipset.</desc>
+  <defs>
+    <marker id="hw-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="556" fill="#efede8" rx="8"/>
+  <g font-family="system-ui,sans-serif" font-size="16" fill="#1b1a17" text-anchor="middle">
+    <text x="320" y="32" font-weight="650">Mainboards · what differs by product</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="14" y="49" width="294" height="105" rx="6"/><rect x="332" y="49" width="294" height="105" rx="6"/></g>
+    <g font-weight="650" font-size="18"><text x="161" y="78">ThinkCentre M900 Tiny</text><text x="479" y="78">ThinkPad T480</text></g>
+    <g fill="#5b5850" font-size="15"><text x="161" y="106">Desktop · 65 W short-term limit</text><text x="479" y="106">Laptop · native power policy</text></g>
+    <g font-size="14" font-family="monospace" fill="#a1390c"><text x="161" y="133">boards/lenovo/m900-tiny/</text><text x="479" y="133">boards/lenovo/t480/</text></g>
+    <path d="M161 154V180H479V154" fill="none" stroke="#b83d0b" stroke-width="2"/>
+    <path d="M320 180V207" stroke="#b83d0b" stroke-width="2" marker-end="url(#hw-tip)"/>
+    <rect x="48" y="209" width="544" height="117" rx="6" fill="#34312b"/>
+    <g fill="white"><text x="320" y="239" font-size="18" font-weight="650">Platform · Skylake / Sunrise Point</text><text x="320" y="268">Pairs the silicon drivers and checks board configuration</text><text x="320" y="301" font-family="monospace" font-size="15" fill="#ffc19c">crates/platform-intel/src/skylake.rs</text></g>
+    <g stroke="#b83d0b" fill="none" stroke-width="2"><path d="M320 326V352"/><path d="M320 352H161V378" marker-end="url(#hw-tip)"/><path d="M320 352H479V378" marker-end="url(#hw-tip)"/></g>
+    <g fill="white" stroke="#c3bfb4"><rect x="14" y="380" width="294" height="114" rx="6"/><rect x="332" y="380" width="294" height="114" rx="6"/></g>
+    <g font-size="18" font-weight="650"><text x="161" y="411">Skylake driver</text><text x="479" y="411">Sunrise Point driver</text></g>
+    <g font-size="15" fill="#5b5850"><text x="161" y="438">Memory and CPU power limits</text><text x="479" y="438">Chipset GPIO, USB and SATA</text></g>
+    <g font-size="14" font-family="monospace" fill="#a1390c"><text x="161" y="471">skylake/</text><text x="479" y="471">sunrise_point/</text></g>
+    <text x="320" y="530" font-weight="650">Drivers · <tspan font-family="monospace">crates/driver-intel/src/</tspan></text>
+  </g>
+</svg>

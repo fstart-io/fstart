@@ -1,0 +1,15 @@
+[book]
+title = "The fstart Book"
+language = "en"
+src = "book"
+
+[build]
+build-dir = "../target/book"
+
+[output.html]
+additional-css = ["theme/fstart.css"]
+additional-js = ["theme/fstart-nav.js"]
+default-theme = "light"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/fstart-io/fstart"
+edit-url-template = "https://github.com/fstart-io/fstart/edit/master/docs/{path}"

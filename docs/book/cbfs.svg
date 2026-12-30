@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 584 436" role="img" aria-labelledby="walk-title walk-desc">
+  <title id="walk-title">Looking for the VBT in one CBFS region</title>
+  <desc id="walk-desc">Read the stage header, skip its data, read the payload header, skip its data, then read the VBT header and return its data. Each next address is calculated from the current header, not stored as a pointer.</desc>
+  <defs>
+    <marker id="walk-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="584" height="436" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" font-size="16" fill="#1b1a17">
+    <text x="24" y="32" font-weight="650">One CBFS region</text>
+    <text x="324" y="32" font-weight="650">Looking for data.vbt</text>
+    <rect x="24" y="51" width="230" height="349" fill="white" stroke="#8a8578"/>
+    <g fill="#fbeee6" stroke="#d78a64">
+      <rect x="24" y="51" width="230" height="43"/><rect x="24" y="156" width="230" height="43"/>
+    </g>
+    <rect x="24" y="294" width="230" height="43" fill="#b83d0b"/>
+    <g text-anchor="middle">
+      <g font-weight="650"><text x="139" y="78">Header · stage</text><text x="139" y="183">Header · payload</text><text x="139" y="321" fill="white">Header · data.vbt</text></g>
+      <text x="139" y="131">Stage bytes</text><text x="139" y="252">Payload bytes</text><text x="139" y="375">VBT bytes</text>
+    </g>
+    <g stroke="#b83d0b" stroke-width="3" fill="none" marker-end="url(#walk-arrow)">
+      <path d="M254 72H294V167H255"/><path d="M254 188H294V315H255"/><path d="M254 326H294V369H255"/>
+    </g>
+    <g fill="#b83d0b"><circle cx="254" cy="72" r="4"/><circle cx="254" cy="188" r="4"/><circle cx="254" cy="326" r="4"/></g>
+    <g font-weight="650" fill="#a1390c"><text x="324" y="78">1. Read the first header</text><text x="324" y="183">2. Read the next header</text><text x="324" y="321">3. Name matches</text></g>
+    <g fill="#5b5850"><text x="324" y="106">Skip the stage and align</text><text x="324" y="128">to the next header.</text><text x="324" y="211">Skip the payload and</text><text x="324" y="233">align again.</text><text x="324" y="349">Use the data offset in</text><text x="324" y="371">this header to find the VBT.</text></g>
+  </g>
+</svg>

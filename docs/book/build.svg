@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 566" role="img" aria-labelledby="build-title build-desc">
+  <title id="build-title">Compile nightly, assemble in the browser</title>
+  <desc id="build-desc">GitHub Actions compiles the stages. GitHub Releases hosts bundles. Only the selected bundle travels to the browser. The Web UI combines it with settings and local files using the Rust assembler compiled to WebAssembly.</desc>
+  <defs>
+    <marker id="build-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="600" height="566" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" font-size="16" fill="#1b1a17" text-anchor="middle">
+    <rect x="14" y="14" width="572" height="162" rx="6" fill="#34312b"/>
+    <text x="300" y="45" font-size="18" font-weight="650" fill="white">On GitHub · every night</text>
+    <g fill="white"><rect x="28" y="62" width="248" height="98" rx="4"/><rect x="324" y="62" width="248" height="98" rx="4"/></g>
+    <g font-weight="650"><text x="152" y="90">GitHub Actions</text><text x="448" y="90">GitHub Releases</text></g>
+    <g fill="#5b5850"><text x="152" y="117">fbuild compiles stages</text><text x="152" y="139">for each board and payload</text><text x="448" y="117">Bundles with binaries</text><text x="448" y="139">and assembly instructions</text></g>
+    <rect x="14" y="224" width="572" height="327" rx="6" fill="white" stroke="#c3bfb4"/>
+    <text x="300" y="197" fill="#963208" font-weight="600">Download the selected bundle</text>
+    <text x="32" y="256" text-anchor="start" font-weight="650" font-size="18">On your machine · Web UI</text>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="28" y="277" width="248" height="82" rx="4"/><rect x="324" y="277" width="248" height="82" rx="4"/></g>
+    <g font-weight="650"><text x="152" y="308">Supply local files</text><text x="448" y="308">Configure your board</text></g>
+    <text x="152" y="335">Vendor image, kernel or key</text><text x="448" y="335">Choose firmware settings</text>
+    <rect x="28" y="397" width="544" height="65" rx="5" fill="#b83d0b"/>
+    <text x="300" y="424" fill="white" font-size="18" font-weight="650">Rust assembler · WebAssembly</text>
+    <text x="300" y="447" fill="white">Same code as the command-line assembler</text>
+    <text x="300" y="528" font-weight="650" font-size="18">Save your firmware image</text>
+    <g stroke="#b83d0b" stroke-width="2.5" fill="none" marker-end="url(#build-tip)"><path d="M276 111H322"/><path d="M492 160V275"/><path d="M152 359V395"/><path d="M448 359V395"/><path d="M300 462V500"/></g>
+  </g>
+</svg>

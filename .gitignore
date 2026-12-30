@@ -37,6 +37,7 @@ node_modules/
 *.jpg
 *.png
 !docs/logo.jpeg
+!docs/book/*.png
 .pi-lens/
 
 # Linux kernel build artifacts

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 436" role="img" aria-labelledby="cache-title cache-desc">
+  <title id="cache-title">Two opportunities to reuse a compiled dependency in CI</title>
+  <desc id="cache-desc">If Cargo already has a fresh artifact it reuses it. Otherwise sccache can restore a matching compiler result. A miss runs rustc. The resulting library is available to later boards in the job.</desc>
+  <defs>
+    <marker id="cache-next" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+    <marker id="cache-hit" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#29634e"/></marker>
+  </defs>
+  <rect width="640" height="436" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <text x="320" y="32" font-weight="650" font-size="18">The next board needs a shared library</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="54" width="310" height="84" rx="5"/><rect x="16" y="182" width="310" height="84" rx="5"/></g>
+    <g font-weight="650"><text x="171" y="82">Cargo · this job</text><text x="171" y="210">sccache · across CI runs</text></g>
+    <text x="171" y="106">Is the library in target/</text><text x="171" y="126">already up to date?</text>
+    <text x="171" y="234">Is there a cached result for</text><text x="171" y="254">this compiler invocation?</text>
+    <g fill="#dfebe2" stroke="#80a38f"><rect x="389" y="54" width="235" height="84" rx="5"/><rect x="389" y="182" width="235" height="84" rx="5"/></g>
+    <g fill="#21533f" font-weight="600"><text x="506" y="91">Use the existing</text><text x="506" y="113">library directly</text><text x="506" y="219">Restore the library</text><text x="506" y="241">into target/</text></g>
+    <g stroke="#29634e" stroke-width="2" marker-end="url(#cache-hit)"><path d="M326 96H387"/><path d="M326 224H387"/></g>
+    <g fill="#21533f" font-size="14"><text x="356" y="87">Yes</text><text x="356" y="215">Yes</text></g>
+    <g stroke="#b83d0b" stroke-width="2" marker-end="url(#cache-next)"><path d="M171 138V180"/><path d="M171 266V308"/></g>
+    <g fill="#963208" font-size="14"><text x="192" y="165">No</text><text x="192" y="293">No</text></g>
+    <rect x="16" y="310" width="310" height="82" rx="5" fill="#fbeee6" stroke="#d78a64"/>
+    <text x="171" y="342" font-weight="650" fill="#963208">Run rustc</text><text x="171" y="369">Write a new library to target/</text>
+    <text x="506" y="334" fill="#5b5850">Either hit skips compiling</text><text x="506" y="357" fill="#5b5850">this dependency. The board</text><text x="506" y="380" fill="#5b5850">still needs its own link.</text>
+  </g>
+</svg>

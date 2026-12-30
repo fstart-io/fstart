@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 422" role="img" aria-labelledby="plan-title plan-desc">
+  <title id="plan-title">Three image recipes selected by the platform</title>
+  <desc id="plan-desc">Intel descriptor flash includes a BIOS region. AMD SP3 requires generation-specific PSP firmware. The Allwinner H3 boot ROM reads an eGON header followed by the first stage.</desc>
+  <rect width="640" height="422" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="16" y="16" width="608" height="56" rx="6" fill="#34312b"/>
+    <text x="320" y="51" font-size="18" font-weight="650" fill="white">Three examples of platform image requirements</text>
+    <g stroke="#b83d0b" fill="none" stroke-width="2"><path d="M320 72V119M112 119V95H528V119"/></g>
+    <g stroke="#bdb6a9" fill="white"><rect x="16" y="119" width="192" height="282" rx="5"/><rect x="224" y="119" width="192" height="282" rx="5"/><rect x="432" y="119" width="192" height="282" rx="5"/></g>
+    <g font-weight="650" font-size="18"><text x="112" y="151">Intel</text><text x="320" y="151">AMD SP3</text><text x="528" y="151">Allwinner H3</text></g>
+    <g fill="#5b5850" font-size="14"><text x="112" y="174">Descriptor flash</text><text x="320" y="174">Processor-specific firmware</text><text x="528" y="174">Boot ROM image</text></g>
+    <g fill="#efede8" stroke="#c3bfb4"><rect x="28" y="193" width="168" height="196"/><rect x="236" y="193" width="168" height="196"/><rect x="444" y="193" width="168" height="196"/></g>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="28" y="295" width="168" height="94"/><rect x="236" y="193" width="168" height="98"/><rect x="444" y="193" width="168" height="86"/></g>
+    <path d="M28 235H196" stroke="#c3bfb4"/>
+    <text x="112" y="220">Flash descriptor</text><text x="112" y="271">Other regions</text>
+    <g font-weight="650" fill="#963208"><text x="112" y="334">BIOS region</text><text x="320" y="237">PSP firmware</text><text x="528" y="225">eGON header</text></g>
+    <text x="112" y="359">Host firmware</text><text x="320" y="262">for this CPU</text><text x="320" y="346">Host firmware</text><text x="528" y="253">Length + checksum</text><text x="528" y="340">First-stage code</text>
+  </g>
+</svg>

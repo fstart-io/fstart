@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 456" role="img" aria-labelledby="trial-title trial-desc">
+  <title id="trial-title">Trying an update in slot B</title>
+  <desc id="trial-desc">With three attempts available, RO records two remaining before entering B. A reset without confirmation brings the machine back to RO. The next attempts leave one and then zero. Confirmation selects B; after all attempts fail, RO falls back to A.</desc>
+  <defs>
+    <marker id="trial-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="600" height="456" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" font-size="16" fill="#1b1a17">
+    <rect x="18" y="17" width="564" height="88" fill="#34312b" rx="6"/>
+    <text x="300" y="44" fill="white" font-weight="650">Install the update</text>
+    <rect x="30" y="56" width="263" height="37" fill="white" rx="4"/><rect x="307" y="56" width="263" height="37" fill="#fbeee6" rx="4"/>
+    <text x="162" y="80">A · keep confirmed image</text><text x="438" y="80" fill="#963208">B · write and verify</text>
+    <path d="M300 105V140" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#trial-arrow)"/>
+    <text x="313" y="128" font-size="14" text-anchor="start">Reset</text>
+    <rect x="18" y="143" width="564" height="167" fill="white" stroke="#c3bfb4" rx="6"/>
+    <text x="300" y="172" font-weight="650">RO tries B · example with three attempts</text>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="34" y="192" width="146" height="67" rx="4"/><rect x="227" y="192" width="146" height="67" rx="4"/><rect x="420" y="192" width="146" height="67" rx="4"/></g>
+    <g fill="#963208" font-weight="650"><text x="107" y="218">3 → 2 left</text><text x="300" y="218">2 → 1 left</text><text x="493" y="218">1 → 0 left</text></g>
+    <text x="107" y="244">Boot B</text><text x="300" y="244">Boot B</text><text x="493" y="244">Boot B</text>
+    <g fill="none" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#trial-arrow)"><path d="M180 226H225"/><path d="M373 226H418"/><path d="M152 310V353"/><path d="M448 310V353"/></g>
+    <text x="300" y="290" font-size="14" fill="#5b5850">Each reset without confirmation moves to the next attempt.</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="18" y="356" width="269" height="82" rx="6"/><rect x="313" y="356" width="269" height="82" rx="6"/></g>
+    <g font-size="15"><text x="152" y="385">Confirmed on any attempt</text><text x="448" y="385">No confirmation after three</text></g>
+    <g font-weight="650"><text x="152" y="415">Keep B</text><text x="448" y="415">Fall back to verified A</text></g>
+  </g>
+</svg>

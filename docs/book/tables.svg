@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 387" role="img" aria-labelledby="acpi-title acpi-desc">
+  <title id="acpi-title">Build and test the same mainboard ACPI code in two environments</title>
+  <desc id="acpi-desc">On the target, detected hardware supplies the inputs to the table builders. On the host, fbuild supplies representative inputs to the same code and checks the output with iasl and acpiexec.</desc>
+  <defs>
+    <marker id="acpi-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="387" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <g font-weight="650" font-size="18"><text x="162" y="34">At boot · target</text><text x="478" y="34">At build time · host</text></g>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="53" width="292" height="70" rx="5"/><rect x="332" y="53" width="292" height="70" rx="5"/></g>
+    <text x="162" y="82">Use the hardware and settings</text><text x="162" y="104">found on this machine</text>
+    <text x="478" y="82">Supply a representative</text><text x="478" y="104">configuration for this board</text>
+    <rect x="16" y="158" width="608" height="83" rx="6" fill="#34312b"/>
+    <text x="320" y="191" font-size="19" font-weight="650" fill="white">Same Rust code, compiled for each environment</text>
+    <text x="320" y="219" fill="#ffc19c">Mainboard + platform + drivers → complete ACPI tables</text>
+    <rect x="16" y="276" width="292" height="93" rx="5" fill="white" stroke="#c3bfb4"/>
+    <rect x="332" y="276" width="292" height="93" rx="5" fill="#fbeee6" stroke="#d78a64"/>
+    <g font-weight="650"><text x="162" y="304">Publish in RAM</text><text x="478" y="304" fill="#963208">fbuild check-acpi</text></g>
+    <g font-size="15"><text x="162" y="330">The OS loads the tables</text><text x="162" y="352">and runs their methods.</text><text x="478" y="330">iasl checks the AML.</text><text x="478" y="352">acpiexec loads the namespace.</text></g>
+    <g stroke="#b83d0b" stroke-width="2.5" marker-end="url(#acpi-tip)"><path d="M162 123V156"/><path d="M478 123V156"/><path d="M162 241V274"/><path d="M478 241V274"/></g>
+  </g>
+</svg>

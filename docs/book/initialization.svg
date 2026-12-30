@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 554" role="img" aria-labelledby="init-title init-desc">
+  <title id="init-title">The same Intel bootblock phases on two ThinkPads</title>
+  <desc id="init-desc">On a cold boot both boards route the bus to the memory modules before memory training. After chipset setup the X61 programs a clock generator. Both boards then reconnect the EEPROM and load postcar.</desc>
+  <defs>
+    <marker id="init-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="554" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <g font-weight="650" font-size="18"><text x="162" y="34">ThinkPad X200</text><text x="478" y="34">ThinkPad X61</text></g>
+    <g fill="#34312b">
+      <rect x="16" y="53" width="608" height="44" rx="5"/>
+      <rect x="16" y="183" width="608" height="44" rx="5"/>
+      <rect x="16" y="249" width="608" height="44" rx="5"/>
+      <rect x="16" y="461" width="608" height="44" rx="5"/>
+    </g>
+    <g font-weight="600" fill="white"><text x="320" y="81">Console setup complete</text><text x="320" y="211">Train memory</text><text x="320" y="277">Finish chipset setup</text><text x="320" y="489">Load the next stage</text></g>
+    <g fill="#fbeee6" stroke="#d78a64">
+      <rect x="16" y="118" width="292" height="44" rx="5"/><rect x="332" y="118" width="292" height="44" rx="5"/>
+      <rect x="332" y="316" width="292" height="59" rx="5"/>
+      <rect x="16" y="396" width="292" height="44" rx="5"/><rect x="332" y="396" width="292" height="44" rx="5"/>
+    </g>
+    <g fill="#963208"><text x="162" y="146">Select memory modules</text><text x="478" y="146">Select modules and clock</text><text x="478" y="340" font-weight="650">Program clock generator</text><text x="478" y="361" font-size="14">Cold boot only</text><text x="162" y="424">Reconnect EEPROM</text><text x="478" y="424">Reconnect EEPROM</text></g>
+    <g fill="none" stroke="#b83d0b" stroke-width="2" marker-end="url(#init-tip)">
+      <path d="M162 97V116"/><path d="M478 97V116"/><path d="M162 162V181"/><path d="M478 162V181"/>
+      <path d="M162 227V247"/><path d="M478 227V247"/><path d="M162 293V394"/><path d="M478 293V314"/><path d="M478 375V394"/>
+      <path d="M162 440V459"/><path d="M478 440V459"/>
+    </g>
+    <rect x="75" y="523" width="15" height="15" fill="#34312b"/><rect x="354" y="523" width="15" height="15" fill="#fbeee6" stroke="#d78a64"/>
+    <g font-size="14" text-anchor="start"><text x="100" y="536">Shared platform code</text><text x="379" y="536">Mainboard code</text></g>
+  </g>
+</svg>

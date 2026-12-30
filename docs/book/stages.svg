@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 436" role="img" aria-labelledby="stages-title">
+  <title id="stages-title">Four paths to the payload without A/B selection. Read each row from left to right.</title>
+  <defs>
+    <marker id="stage-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+    <g id="one-stage"><rect width="415" height="58" rx="5" fill="white" stroke="#c3bfb4"/><text x="207" y="35" font-weight="600">Single fstart stage with DRAM available</text></g>
+  </defs>
+  <rect width="640" height="436" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="14" y="14" width="612" height="50" rx="5" fill="#34312b"/>
+    <g fill="white" font-weight="600"><text x="108" y="45">Available at entry</text><text x="411" y="45">Stages before the payload →</text></g>
+    <use href="#one-stage" x="204" y="81"/><use href="#one-stage" x="204" y="159"/>
+    <g font-weight="650"><text x="104" y="104">DRAM</text><text x="104" y="182">DRAM</text><text x="104" y="260">On-chip SRAM</text><text x="104" y="338">Cache-as-RAM</text></g>
+    <g font-size="14" fill="#5b5850"><text x="104" y="126">QEMU virt</text><text x="104" y="204">AMD with PSP</text><text x="104" y="282">Allwinner</text><text x="104" y="360">Intel</text></g>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="204" y="237" width="122" height="58" rx="5"/><rect x="204" y="315" width="122" height="58" rx="5"/><rect x="351" y="315" width="122" height="58" rx="5"/></g>
+    <g fill="white" stroke="#c3bfb4"><rect x="351" y="237" width="268" height="58" rx="5"/><rect x="498" y="315" width="121" height="58" rx="5"/></g>
+    <g fill="#953508" font-weight="600"><text x="265" y="272">Bootblock</text><text x="265" y="350">Bootblock</text><text x="412" y="350">Postcar</text></g>
+    <g font-weight="600"><text x="485" y="272">Main stage in DRAM</text><text x="558" y="350">Ramstage</text></g>
+    <g stroke="#b83d0b" stroke-width="2" marker-end="url(#stage-tip)"><path d="M326 266H349"/><path d="M326 344H349"/><path d="M473 344H496"/></g>
+    <text x="320" y="411" fill="#5b5850" font-size="15">Each box is a separate executable with its own stack.</text>
+  </g>
+</svg>
