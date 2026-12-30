@@ -157,6 +157,11 @@ jobs:
         run: nix develop .#lint --command zizmor --offline .github
       - name: Nix formatting
         run: nix develop .#lint --command nixfmt --check flake.nix ci/boot-assets/*.nix
+      - name: Site and book
+        run: |
+          nix develop .#lint --command mdbook build docs
+          node site/build.mjs --out target/site --book target/book
+          node --test site/build.test.mjs
 
   test:
     needs: [boards]

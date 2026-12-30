@@ -25,20 +25,41 @@
   --radius: 8px;
   color-scheme: light;
 }
+:root[data-theme="dark"] {
+  --paper: #1b1a18;
+  --card: #242320;
+  --sunk: #201f1c;
+  --ink: #ebe8e0;
+  --muted: #b0ab9f;
+  --line: #383530;
+  --line-strong: #565149;
+  --control: #75716a;
+  --accent: #ef8e55;
+  --accent-ink: #1a0d05;
+  --accent-soft: #3b281c;
+  --ok: #7fcb95;
+  --ok-soft: #17291d;
+  --warn: #e8b45a;
+  --warn-soft: #2e2413;
+  --error: #ff8f84;
+  --error-soft: #361a17;
+  --focus: #7fb0ff;
+  color-scheme: dark;
+}
 @media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #131312;
-    --card: #1b1b19;
-    --sunk: #232320;
-    --ink: #ecebe6;
-    --muted: #a9a69c;
-    --line: #2f2e2a;
-    --line-strong: #46443e;
+  :root:not([data-theme]) {
+    --paper: #1b1a18;
+    --card: #242320;
+    --sunk: #201f1c;
+    --ink: #ebe8e0;
+    --muted: #b0ab9f;
+    --line: #383530;
+    --line-strong: #565149;
     --control: #75716a;
-    --accent: #f08a4b;
+    --accent: #ef8e55;
     --accent-ink: #1a0d05;
-    --accent-soft: #3a2316;
-    --ok: #74c98d;
+    --accent-soft: #3b281c;
+    --ok: #7fcb95;
     --ok-soft: #17291d;
     --warn: #e8b45a;
     --warn-soft: #2e2413;
@@ -465,3 +486,11 @@ label.setting-label { cursor: pointer; }
   .setting.compact .setting-control { grid-column: 1 / span 2; grid-row: 2; justify-self: start; }
   .setting.compact .setting-reset { grid-column: 3; grid-row: 2; }
 }
+
+/* Shared fstart.io site header */
+.brand .crab { width: 30px; height: 28px; color: var(--accent); flex: none; }
+.site { display: flex; gap: 4px 18px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+.site a { color: var(--muted); text-decoration: none; font-weight: 550; font-size: 15px; }
+.site a:hover { color: var(--accent); }
+.theme { border: 0; background: none; padding: 6px; color: var(--muted); }
+.theme:hover { color: var(--accent); border-color: transparent; }

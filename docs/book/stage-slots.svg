@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 490" role="img" aria-labelledby="slots-title slots-desc">
+  <title id="slots-title">The same slot selection at two different points in memory initialization</title>
+  <desc id="slots-desc">Example boot from slot B. Intel maps the selected romstage to a fixed virtual address and executes it from flash. AMD SP3 already has working DRAM so it can copy the selected image there.</desc>
+  <defs>
+    <marker id="slot-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+    <g id="slot-pair">
+      <rect width="126" height="53" rx="4" fill="#efede8" stroke="#c3bfb4"/><text x="63" y="33" fill="#5b5850">Slot A</text>
+      <rect x="138" width="126" height="53" rx="4" fill="#b83d0b"/><text x="201" y="33" fill="white" font-weight="650">Slot B</text>
+      <path d="M201 53V67L184 84H132V103" fill="none" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#slot-tip)"/>
+    </g>
+  </defs>
+  <rect width="640" height="490" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <g fill="white" stroke="#c3bfb4"><rect x="14" y="14" width="298" height="462" rx="6"/><rect x="328" y="14" width="298" height="462" rx="6"/></g>
+    <g font-size="19" font-weight="650"><text x="163" y="48">Intel · DRAM not ready</text><text x="477" y="48">AMD SP3 · DRAM ready</text></g>
+    <g font-size="15" fill="#5b5850"><text x="163" y="77">Working storage: CPU cache</text><text x="477" y="77">PSP has initialized memory</text></g>
+    <g fill="#34312b"><rect x="31" y="100" width="264" height="48" rx="4"/><rect x="345" y="100" width="264" height="48" rx="4"/></g>
+    <g fill="white" font-weight="600"><text x="163" y="130">RO selects and verifies B</text><text x="477" y="130">RO selects and verifies B</text></g>
+    <g stroke="#b83d0b" stroke-width="2.5" marker-end="url(#slot-tip)"><path d="M232 148V177"/><path d="M546 148V177"/></g>
+    <use href="#slot-pair" x="31" y="179"/><use href="#slot-pair" x="345" y="179"/>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="31" y="284" width="264" height="79" rx="4"/><rect x="345" y="284" width="264" height="79" rx="4"/></g>
+    <g fill="#953508" font-weight="650"><text x="163" y="312">Map flash</text><text x="477" y="312">Load into DRAM</text></g>
+    <text x="163" y="341">Fixed virtual address</text><text x="477" y="341">Fixed destination in RAM</text>
+    <g font-size="15"><text x="163" y="402">Run romstage from flash.</text><text x="163" y="427">The update can replace</text><text x="163" y="448">memory initialization.</text><text x="477" y="402">Run the selected stage in RAM.</text><text x="477" y="427">Memory initialization is</text><text x="477" y="448">outside the update.</text></g>
+  </g>
+</svg>

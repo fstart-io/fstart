@@ -28,7 +28,7 @@ function sameVendor(host) {
 export function createHandler(upstreamFetch = fetch) {
   return async function handle(request, env = {}) {
     const origin = request.headers.get("Origin");
-    const allowed = (env.ALLOWED_ORIGINS || "https://fstart-io.github.io").split(",").map(s => s.trim());
+    const allowed = (env.ALLOWED_ORIGINS || "https://fstart.io,https://fstart-io.github.io").split(",").map(s => s.trim());
     const headers = new Headers({ Vary: "Origin" });
     if (origin && !allowed.includes(origin)) return new Response("Origin not allowed", { status: 403 });
     if (origin) headers.set("Access-Control-Allow-Origin", origin);

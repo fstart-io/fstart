@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 514" role="img" aria-labelledby="options-title options-desc">
+  <title id="options-title">One option, two places to change it</title>
+  <desc id="options-desc">The Ethanol-X offers the AMD platform’s power restoration setting. At assembly the Web UI can seed a setting in the image. At boot firmware reads the setting, applies the power policy and passes a CFR form to CrabEFI. The setup menu can save another value for the next boot.</desc>
+  <defs>
+    <marker id="options-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="514" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" font-size="16" text-anchor="middle" fill="#1b1a17">
+    <rect x="16" y="16" width="608" height="97" fill="#34312b" rx="6"/>
+    <text x="320" y="47" font-weight="650" font-size="18" fill="white">Restore on AC power loss</text>
+    <g fill="white"><rect x="29" y="63" width="280" height="36" rx="4"/><rect x="331" y="63" width="280" height="36" rx="4"/></g>
+    <text x="169" y="87">Knob · choices, getter, setter</text><text x="471" y="87">Board · default configuration</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="161" width="279" height="117" rx="6"/><rect x="345" y="161" width="279" height="117" rx="6"/></g>
+    <g fill="#a1390c" font-weight="600" font-size="15"><text x="155" y="192">fbuild reads the defaults</text><text x="484" y="192">fstart resolves saved settings</text></g>
+    <g font-size="19" font-weight="650"><text x="155" y="224">Web UI</text><text x="484" y="224">CrabEFI setup</text></g>
+    <text x="155" y="253">Set the initial preference</text><text x="484" y="253">Change the preference</text>
+    <path d="M155 113V159M484 113V159" fill="none" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#options-tip)"/>
+    <text x="170" y="141" font-size="14" text-anchor="start">manifest.json</text><text x="499" y="141" font-size="14" text-anchor="start">CFR form</text>
+    <path d="M155 278V300H484V278" fill="none" stroke="#b83d0b" stroke-width="2.5"/>
+    <path d="M320 300V321" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#options-tip)"/>
+    <rect x="95" y="324" width="450" height="61" rx="5" fill="#fbeee6" stroke="#d78a64"/>
+    <text x="320" y="349" font-weight="650">Saved override</text><text x="320" y="372" font-family="monospace" fill="#953508">power_on_after_fail = 1</text>
+    <path d="M320 385V428" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#options-tip)"/>
+    <text x="335" y="411" text-anchor="start" font-size="14">Next boot</text>
+    <rect x="16" y="431" width="608" height="64" rx="6" fill="white" stroke="#c3bfb4"/>
+    <text x="320" y="470" font-weight="600">Firmware programs the chipset’s power recovery policy.</text>
+  </g>
+</svg>

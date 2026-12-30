@@ -1,0 +1,54 @@
+<h1>Quick start</h1>
+<p class="lede" style="margin-bottom:28px">Build fstart and boot it in QEMU in three steps. You need no board.</p>
+<ol class="steps">
+  <li id="install">
+    <h2>Install Rust and QEMU</h2>
+    <p>Install Rust with <a href="https://rustup.rs/">rustup</a>. It selects the pinned nightly toolchain when you are in the repository. Then install QEMU:</p>
+    <div class="tabs">
+      <div role="tablist">
+        <button role="tab" aria-selected="true">macOS</button>
+        <button role="tab" aria-selected="false">Linux</button>
+        <button role="tab" aria-selected="false">Windows</button>
+      </div>
+      <div role="tabpanel"><pre class="term">brew install qemu</pre></div>
+      <div role="tabpanel" hidden><p class="muted" style="margin:0">Package names per distribution <span class="todo"><code>todo!()</code></span></p></div>
+      <div role="tabpanel" hidden><p class="muted" style="margin:0">Not tried yet <span class="todo"><code>todo!()</code></span></p></div>
+    </div>
+  </li>
+  <li id="boot">
+    <h2>Boot a board</h2>
+    <p>Clone the repository:</p>
+    <pre class="term" style="margin-bottom:14px">git clone https://github.com/fstart-io/fstart
+cd fstart</pre>
+    <p>Build and run one of the QEMU boards. The <code>halt</code> payload needs no kernel:</p>
+    <div class="tabs">
+      <div role="tablist">
+        <button role="tab" aria-selected="true">RISC-V</button>
+        <button role="tab" aria-selected="false">AArch64</button>
+      </div>
+      <div role="tabpanel"><pre class="term">cargo fbuild qemu --board qemu-riscv64 --payload halt</pre></div>
+      <div role="tabpanel" hidden><pre class="term">cargo fbuild qemu --board qemu-aarch64 --payload halt</pre></div>
+    </div>
+  </li>
+  <li id="check">
+    <h2>Check the output</h2>
+    <p>The last line says the firmware is ready for a payload. On RISC-V you see:</p>
+    <pre class="term"><span class="dim">[INFO ]</span> qemu-riscv64 ramstage: entered (ns16550 console ready)
+<span class="dim">[INFO ]</span> resolved layout: stack=1048576 heap=262144 firmware=33554432
+<span class="dim">[INFO ]</span> boot media
+<span class="dim">[INFO ]</span> qemu: development integrity; no hardware secure boot or rollback enforcement
+<span class="dim">[INFO ]</span> mounting memory-mapped FFS at 0x20000000
+<span class="dim">[INFO ]</span> boot profile: development integrity; rollback not enforced
+<span class="dim">[INFO ]</span> PCI
+<span class="dim">[INFO ]</span> qemu-riscv64: PCI root ready (2 devices)
+<span class="dim">[INFO ]</span> qemu-riscv64 ramstage: ready for payload</pre>
+    <p style="margin-top:14px">To leave QEMU, press <kbd>Ctrl-A</kbd>, then <kbd>X</kbd>.</p>
+  </li>
+</ol>
+<h2 id="next">Next steps</h2>
+<div class="next">
+  <a href="../build/">Build an image for a real board</a>
+  <a href="architecture/">Read the architecture</a>
+  <span><a class="todo" href="flash-a-board.html">Flash your first board <code>todo!()</code></a></span>
+  <span><a class="todo" href="add-a-mainboard.html">Add a mainboard <code>todo!()</code></a></span>
+</div>

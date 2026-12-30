@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 562" role="img" aria-labelledby="security-title security-desc">
+  <title id="security-title">Each writable slot carries its own signed boot root</title>
+  <desc id="security-desc">Read-only firmware uses the trusted public keys to verify the signature in whichever slot it selects. Within each slot, the authenticated root provides SHA-256 digests for early stages and the manifest. The manifest supplies digests for the file segments in that slot.</desc>
+  <defs>
+    <marker id="sig-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+    <marker id="hash-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#5b5850"/></marker>
+    <g id="slot-verification">
+      <rect width="294" height="383" rx="6" fill="white" stroke="#c3bfb4"/>
+      <rect x="12" y="46" width="270" height="99" rx="4" fill="#fbeee6" stroke="#d78a64"/>
+      <text x="147" y="74" font-weight="650">FFS boot root</text>
+      <text x="147" y="96" font-size="14">Version, family and digests</text>
+      <path d="M12 108H282V141Q282 145 278 145H16Q12 145 12 141Z" fill="#b83d0b"/>
+      <text x="147" y="132" font-size="15" font-weight="600" fill="white">ECDSA P-384 signature</text>
+      <g stroke="#5b5850" fill="none" stroke-width="2" marker-end="url(#hash-tip)">
+        <path d="M75 145V203"/><path d="M219 145V203"/><path d="M219 257V314"/>
+      </g>
+      <g fill="white"><rect x="31" y="160" width="88" height="25"/><rect x="175" y="160" width="88" height="25"/><rect x="175" y="272" width="88" height="25"/></g>
+      <g font-size="14" fill="#5b5850"><text x="75" y="178">SHA-256</text><text x="219" y="178">SHA-256</text><text x="219" y="290">SHA-256</text></g>
+      <g fill="#efede8" stroke="#c3bfb4"><rect x="12" y="205" width="126" height="52" rx="4"/><rect x="156" y="205" width="126" height="52" rx="4"/><rect x="156" y="316" width="126" height="52" rx="4"/></g>
+      <text x="75" y="237">Early stages</text><text x="219" y="237">Manifest</text><text x="219" y="338">File</text><text x="219" y="357">segments</text>
+    </g>
+  </defs>
+  <rect width="640" height="562" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="16" y="15" width="608" height="76" rx="6" fill="#34312b"/>
+    <text x="320" y="45" font-size="18" font-weight="650" fill="white">Protected RO · trust anchor</text>
+    <text x="320" y="70" fill="white">Trusted public keys and version policy</text>
+    <text x="320" y="120" fill="#963208" font-weight="600">Verify the selected slot’s signature</text>
+    <use href="#slot-verification" x="16" y="158"/><use href="#slot-verification" x="330" y="158"/>
+    <g font-size="17" font-weight="650"><text x="163" y="187">Slot A</text><text x="477" y="187">Slot B</text></g>
+    <g stroke="#b83d0b" fill="none" stroke-width="2.5" marker-end="url(#sig-tip)"><path d="M60 91V138H9V284H27"/><path d="M580 91V138H631V284H613"/></g>
+  </g>
+</svg>

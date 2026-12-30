@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 504" role="img" aria-labelledby="build-stages-title">
+  <title id="build-stages-title">One board crate, two binaries and a shared plan for placing them in memory</title>
+  <defs>
+    <marker id="stg-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="504" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="16" y="16" width="608" height="72" rx="6" fill="#34312b"/>
+    <text x="320" y="45" font-size="18" font-weight="650" fill="white">Platform build plan</text>
+    <text x="320" y="69" fill="white">Two executables · two memory layouts</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="124" width="292" height="156" rx="5"/><rect x="332" y="124" width="292" height="156" rx="5"/></g>
+    <g font-family="monospace" fill="#963208"><text x="162" y="155">src/bin/bootblock.rs</text><text x="478" y="155">src/bin/main.rs</text></g>
+    <g font-weight="650"><text x="162" y="189">Link for SRAM</text><text x="478" y="189">Link for DRAM</text></g>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="29" y="208" width="266" height="51" rx="4"/><rect x="345" y="208" width="266" height="51" rx="4"/></g>
+    <path d="M199 208V259M471 208V259M538 208V259" stroke="#d78a64"/>
+    <g font-size="14"><text x="114" y="239">Code + data</text><text x="247" y="239">Stack</text><text x="408" y="239">Code + data</text><text x="505" y="239">Stack</text><text x="575" y="239">Heap</text></g>
+    <rect x="16" y="316" width="608" height="56" rx="5" fill="white" stroke="#c3bfb4"/>
+    <text x="320" y="350" font-weight="600">fbuild checks each executable against its planned layout</text>
+    <rect x="16" y="408" width="608" height="80" rx="5" fill="white" stroke="#c3bfb4"/>
+    <text x="320" y="438" font-weight="650">Assemble the firmware image</text>
+    <text x="320" y="466">The signed boot root tells the bootblock where to load main.</text>
+    <g stroke="#b83d0b" stroke-width="2.5" marker-end="url(#stg-tip)"><path d="M162 88V122"/><path d="M478 88V122"/><path d="M162 280V314"/><path d="M478 280V314"/><path d="M320 372V406"/></g>
+  </g>
+</svg>

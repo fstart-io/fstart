@@ -1,0 +1,58 @@
+/* Match the fstart.io landing page and firmware assembler in both modes. */
+.light {
+    --bg: #f6f5f2;
+    --fg: #1b1a17;
+    --sidebar-bg: #efede8;
+    --sidebar-fg: #5b5850;
+    --links: #b83d0b;
+    --sidebar-active: var(--links);
+    --icons: #5b5850;
+    --icons-hover: #1b1a17;
+}
+
+.coal {
+    --bg: #1b1a18;
+    --fg: #ebe8e0;
+    --sidebar-bg: #201f1c;
+    --sidebar-fg: #b0ab9f;
+    --links: #ef8e55;
+    --sidebar-active: var(--links);
+    --icons: #b0ab9f;
+    --icons-hover: #ebe8e0;
+}
+
+body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+main {
+    max-width: 72ch;
+    line-height: 1.6;
+}
+
+main h1, main h2 {
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+}
+
+.home-crab {
+    width: 27px;
+    height: 25px;
+    color: var(--links);
+    vertical-align: middle;
+}
+
+.fstart-docs {
+    font-size: 15px;
+    text-decoration: none;
+}
+
+.menu-title {
+    opacity: 1;
+}
+
+@media (max-width: 620px) {
+    .menu-title {
+        visibility: hidden;
+    }
+}

@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 436" role="img" aria-labelledby="map-title map-desc">
+  <title id="map-title">coreboot verified boot on UP Squared: FMAP locates the CBFS regions</title>
+  <desc id="map-desc">Three rows from the flash map point to three independent CBFS regions. COREBOOT is in write-protected flash. FW_MAIN_A and FW_MAIN_B are in the two writable sections. Each has a separate verification block.</desc>
+  <defs>
+    <marker id="map-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="436" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" fill="#1b1a17" font-size="16">
+    <g font-weight="650"><text x="16" y="32">FMAP · three entries</text><text x="416" y="32">Flash · UP Squared</text></g>
+    <rect x="16" y="51" width="328" height="172" fill="white" stroke="#c3bfb4"/>
+    <path d="M16 93H344M16 136H344M16 179H344" stroke="#dcd9d1"/>
+    <g font-size="14" fill="#5b5850"><text x="27" y="78">Region</text><text x="138" y="78">Offset</text><text x="244" y="78">Size</text></g>
+    <g font-family="monospace" font-size="15">
+      <g fill="#a1390c"><text x="27" y="120">COREBOOT</text><text x="27" y="163">FW_MAIN_A</text><text x="27" y="206">FW_MAIN_B</text></g>
+      <text x="138" y="120">0x345000</text><text x="244" y="120">0x1bf000</text>
+      <text x="138" y="163">0x541000</text><text x="244" y="163">0x4b6fc0</text>
+      <text x="138" y="206">0xa08000</text><text x="244" y="206">0x4b6fc0</text>
+    </g>
+    <rect x="416" y="51" width="208" height="352" fill="white" stroke="#8a8578"/>
+    <rect x="416" y="51" width="208" height="92" fill="#34312b"/>
+    <g fill="#fbeee6" stroke="#d78a64"><rect x="424" y="98" width="192" height="36"/><rect x="424" y="239" width="192" height="41"/><rect x="424" y="351" width="192" height="41"/></g>
+    <path d="M416 181H624M416 292H624" stroke="#8a8578"/>
+    <g text-anchor="middle">
+      <text x="520" y="71" font-weight="650" fill="white">Write-protected RO</text><text x="520" y="90" font-size="14" fill="white">FMAP · GBB</text>
+      <text x="520" y="167" font-size="14">Shared writable data</text>
+      <text x="520" y="204" font-weight="650">Writable A</text><text x="520" y="226" font-size="14">VBLOCK_A</text>
+      <text x="520" y="315" font-weight="650">Writable B</text><text x="520" y="338" font-size="14">VBLOCK_B</text>
+      <g font-family="monospace" font-size="15" fill="#a1390c"><text x="520" y="121">COREBOOT · CBFS</text><text x="520" y="265">FW_MAIN_A · CBFS</text><text x="520" y="377">FW_MAIN_B · CBFS</text></g>
+    </g>
+    <g fill="none" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#map-arrow)"><path d="M344 116H423"/><path d="M344 158H391V260H423"/><path d="M344 201H363V372H423"/></g>
+    <text x="16" y="275" font-weight="650">Selecting B</text>
+    <text x="16" y="303">Verified boot uses VBLOCK_B</text><text x="16" y="326">to verify the B image. File lookup</text><text x="16" y="349">starts at the beginning of FW_MAIN_B.</text>
+  </g>
+</svg>

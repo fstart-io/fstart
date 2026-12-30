@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 322" role="img" aria-labelledby="iod-title">
+  <title id="iod-title">Rome and Milan share a recipe and NBIO initialization code. They select different Data Fabric implementations.</title>
+  <rect width="640" height="322" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <g font-weight="650"><text x="228" y="34">Rome · SSP</text><text x="493" y="34">Milan · GN</text></g>
+    <rect x="99" y="52" width="524" height="71" rx="5" fill="#34312b"/>
+    <g fill="white"><text x="361" y="81" font-weight="650">Shared I/O die recipe</text><text x="361" y="106" font-size="15" font-family="monospace">platform-amd/src/iod/</text></g>
+    <g stroke="#d78a64" fill="#fbeee6"><rect x="99" y="144" width="258" height="69" rx="5"/><rect x="365" y="144" width="258" height="69" rx="5"/></g>
+    <g fill="#953508"><text x="228" y="173">Data Fabric · SSP</text><text x="494" y="173">Data Fabric · GN</text><text x="228" y="196" font-family="monospace">df::ssp::init</text><text x="494" y="196" font-family="monospace">df::gn::init</text></g>
+    <rect x="99" y="228" width="524" height="72" rx="5" fill="white" stroke="#c3bfb4"/>
+    <text x="361" y="258">Shared NBIO base initialization</text><text x="361" y="282" font-family="monospace">nbio::ssp::base_init</text>
+    <g fill="#5b5850" font-size="15"><text x="49" y="93">Platform</text><text x="49" y="224">Drivers</text></g>
+    <path d="M228 123V144M494 123V144" stroke="#b83d0b" stroke-width="2"/>
+  </g>
+</svg>

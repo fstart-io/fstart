@@ -6,7 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <title>fstart firmware assembler</title>
   <meta name="description" content="Build a flashable fstart firmware image for your board from a CI release, in your browser. Your files are never uploaded.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='2' width='12' height='12' rx='2' fill='%23c2410c'/%3E%3Cpath d='M5 5h6M5 8h4M5 11h6' stroke='white' stroke-width='1.5'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 136 128' fill='none' color='%23b83d0b'%3E%3Cg stroke='currentColor' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M46 48H90L100 58V78L90 88H46L36 78V58Z'/%3E%3Cpath d='M54 48V36M82 48V36'/%3E%3Cpath d='M36 60H30L18 48V36M100 60H106L118 48V36'/%3E%3Cpath d='M8 16V26L18 36L28 26V16M108 16V26L118 36L128 26V16'/%3E%3Cpath d='M36 68H18L10 76M36 78L18 96M46 88L31 103M54 88V102L50 106'/%3E%3Cpath d='M100 68H118L126 76M100 78L118 96M90 88L105 103M82 88V102L86 106'/%3E%3C/g%3E%3C/svg%3E">
+  <script>(()=>{const k="mdbook-theme",l=new Set(["light","rust"]),m=matchMedia("(prefers-color-scheme:dark)"),r=document.documentElement;const get=()=>{try{return localStorage.getItem(k)}catch{return null}};const set=()=>{const t=get();r.dataset.theme=(t?!l.has(t):m.matches)?"dark":"light"};set();m.addEventListener("change",set);addEventListener("storage",set);addEventListener("click",e=>{if(!e.target.closest(".theme"))return;const d=r.dataset.theme!=="dark";try{localStorage.setItem(k,d?"coal":"light")}catch{}r.dataset.theme=d?"dark":"light"})})()</script>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.mjs"></script>
 </head>
@@ -14,11 +15,13 @@
   <header class="top">
     <div class="top-inner">
       <a class="brand" href="#/">
-        <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/><path d="M5 5h6M5 8h4M5 11h6"/></svg>
+        <svg class="crab" viewBox="0 0 136 128" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M46 48H90L100 58V78L90 88H46L36 78V58Z"/><path d="M54 48V36M82 48V36"/><path d="M36 60H30L18 48V36M100 60H106L118 48V36"/><path d="M8 16V26L18 36L28 26V16M108 16V26L118 36L128 26V16"/><path d="M36 68H18L10 76M36 78L18 96M46 88L31 103M54 88V102L50 106"/><path d="M100 68H118L126 76M100 78L118 96M90 88L105 103M82 88V102L86 106"/></g><path d="M57 78V64L63 58H78M57 69H74" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><g stroke="currentColor" stroke-width="3.5"><circle cx="54" cy="31" r="4.5"/><circle cx="82" cy="31" r="4.5"/><circle cx="8" cy="11" r="4.5"/><circle cx="28" cy="11" r="4.5"/><circle cx="108" cy="11" r="4.5"/><circle cx="128" cy="11" r="4.5"/><circle cx="7" cy="79" r="4.5"/><circle cx="15" cy="99" r="4.5"/><circle cx="28" cy="106" r="4.5"/><circle cx="47" cy="109" r="4.5"/><circle cx="129" cy="79" r="4.5"/><circle cx="121" cy="99" r="4.5"/><circle cx="108" cy="106" r="4.5"/><circle cx="89" cy="109" r="4.5"/></g></svg>
         <span class="name">fstart</span>
         <span class="what">firmware assembler</span>
       </a>
+      <!-- SITE_NAV -->
       <div class="source" role="group" aria-label="Build source">
+        <button type="button" class="theme" aria-label="Switch between light and dark"><svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true"><circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.8a6.2 6.2 0 0 1 0 12.4z" fill="currentColor"/></svg></button>
         <label class="sr-only" for="release">Release</label>
         <select id="release" title="Release" disabled><option>Loading releases…</option></select>
         <button type="button" id="open-bundle" class="quiet">Open bundle file…</button>

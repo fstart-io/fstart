@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 1200" role="img" aria-labelledby="slots-title slots-desc">
+  <title id="slots-title">Each slot has its own FFS manifest</title>
+  <desc id="slots-desc">RO has its own bootable recovery image, locates each writable slot using the slot table and verifies its root using protected keys. RO/A has slot A only. RO/A/B adds slot B. Each signed root identifies a manifest in the same slot. Orange arrows connect each entry to that slot’s file. The labels show example segment compression: LZMA for the payload, LZ4 for the stage, and none for the other files. B has an updated payload. The journal, UEFI variables and training cache are outside the slots.</desc>
+  <defs>
+    <marker id="ptr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+    <g id="index" text-anchor="middle">
+      <rect x="0" y="0" width="290" height="488" fill="white" stroke="#8a8578"/>
+      <rect x="12" y="12" width="266" height="73" rx="4" fill="#efede8"/>
+      <text x="145" y="34" font-weight="650">Signed boot root</text>
+      <text x="145" y="55" font-size="14">Manifest location + SHA-256</text>
+      <text x="145" y="74" font-size="14">ECDSA P-384 signature</text>
+      <path d="M120 85V107" stroke="#b83d0b" stroke-width="2.5" marker-end="url(#ptr)"/>
+      <rect x="12" y="109" width="211" height="147" rx="4" fill="#fbeee6" stroke="#d78a64"/>
+      <path d="M12 113Q12 109 16 109H219Q223 109 223 113V144H12Z" fill="#b83d0b"/>
+      <text x="117" y="133" fill="white" font-weight="650" font-size="18">FFS manifest</text>
+      <g font-family="monospace" font-size="15" text-anchor="start">
+        <g fill="#83634e"><text x="26" y="163">[0]</text><text x="26" y="191">[1]</text><text x="26" y="219">[2]</text><text x="26" y="247">[3]</text></g>
+        <g fill="#953508"><text x="67" y="163">Data</text><text x="67" y="191">CpuMicrocode</text><text x="67" y="219">Payload</text><text x="67" y="247">StageCode</text></g>
+      </g>
+      <g fill="#fff" stroke="#d78a64">
+        <rect x="157" y="202" width="58" height="22" rx="4"/>
+        <rect x="157" y="230" width="58" height="22" rx="4"/>
+      </g>
+      <g font-family="monospace" font-size="14" font-weight="600" fill="#953508">
+        <text x="186" y="218">LZMA</text><text x="186" y="246">LZ4</text>
+      </g>
+      <g stroke="#b83d0b" stroke-width="2" fill="none" marker-end="url(#ptr)">
+        <path d="M223 242H238V290H225"/>
+        <path d="M223 158H278V457H225"/>
+      </g>
+      <g stroke="#c3bfb4" fill="#faf9f6"><rect x="12" y="270" width="211" height="40"/><rect x="12" y="437" width="211" height="40"/></g>
+      <text x="117" y="296">Firmware stage</text><text x="117" y="463">VBT</text>
+    </g>
+  </defs>
+  <rect width="640" height="1200" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <rect x="7" y="8" width="626" height="536" rx="6" fill="#34312b"/>
+    <g fill="white" font-weight="650" font-size="18">
+      <text x="163" y="34">RO · recovery</text><text x="477" y="34">Write-protected RO</text>
+    </g>
+    <g transform="translate(18 45)">
+      <use href="#index"/>
+      <rect x="12" y="310" width="211" height="87" fill="#fff" stroke="#c3bfb4"/><text x="117" y="359">Recovery payload</text>
+      <rect x="12" y="397" width="211" height="40" fill="#faf9f6" stroke="#c3bfb4"/><text x="117" y="423">CPU microcode</text>
+      <g stroke="#b83d0b" stroke-width="2" fill="none" marker-end="url(#ptr)"><path d="M223 214H251V353H225"/><path d="M223 186H264V417H225"/></g>
+    </g>
+    <g fill="white">
+      <rect x="332" y="45" width="290" height="81" rx="4"/>
+      <rect x="332" y="159" width="290" height="81" rx="4"/>
+      <rect x="332" y="273" width="290" height="81" rx="4" fill="#fbeee6"/>
+    </g>
+    <text x="477" y="78" font-weight="650">Reset code and slot selector</text><text x="477" y="104">Choose which image to boot</text>
+    <text x="477" y="192" font-weight="650">Slot table</text><text x="477" y="218">Offsets and sizes of A and B</text>
+    <text x="477" y="306" font-weight="650" fill="#953508">Trust anchor</text><text x="477" y="332">Public keys and version policy</text>
+    <path d="M477 126V157M477 240V271" stroke="#efede8" stroke-width="2"/>
+    <g fill="white"><text x="477" y="403">If neither writable image boots,</text><text x="477" y="427">RO can run its own recovery</text><text x="477" y="451">payload from protected flash.</text></g>
+    <text x="320" y="570" font-size="15">Segment compression: LZ4 or LZMA · no label means uncompressed</text>
+    <g transform="translate(0 460)">
+    <text x="163" y="140" font-weight="650" font-size="18">Slot A · confirmed</text><text x="477" y="140" font-weight="650" font-size="18" fill="#a1390c">Slot B · trial</text>
+    <g transform="translate(18 154)">
+      <use href="#index"/>
+      <rect x="12" y="310" width="211" height="52" fill="#fff" stroke="#c3bfb4"/><text x="117" y="342">Payload</text>
+      <rect x="12" y="362" width="211" height="40" fill="#faf9f6" stroke="#c3bfb4"/><text x="117" y="388">CPU microcode</text>
+      <text x="117" y="425" font-size="14" fill="#5b5850">Free space</text>
+      <g stroke="#b83d0b" stroke-width="2" fill="none" marker-end="url(#ptr)"><path d="M223 214H251V336H225"/><path d="M223 186H264V382H225"/></g>
+    </g>
+    <g transform="translate(332 154)">
+      <use href="#index"/>
+      <rect x="12" y="310" width="211" height="87" fill="#fff" stroke="#c3bfb4"/><text x="117" y="359">Updated payload</text>
+      <rect x="12" y="397" width="211" height="40" fill="#faf9f6" stroke="#c3bfb4"/><text x="117" y="423">CPU microcode</text>
+      <g stroke="#b83d0b" stroke-width="2" fill="none" marker-end="url(#ptr)"><path d="M223 214H251V353H225"/><path d="M223 186H264V417H225"/></g>
+    </g>
+    <g fill="white" stroke="#c3bfb4"><rect x="18" y="656" width="195" height="38"/><rect x="222" y="656" width="196" height="38"/><rect x="427" y="656" width="195" height="38"/></g>
+    <text x="115" y="681">Slot journal</text><text x="320" y="681">UEFI NVRAM</text><text x="524" y="681">MRC cache</text>
+    <text x="320" y="724" font-size="16" fill="#5b5850">RO/A uses one writable slot. RO/A/B adds slot B.</text>
+    </g>
+  </g>
+</svg>

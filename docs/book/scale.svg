@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 431" role="img" aria-labelledby="scale-title scale-desc">
+  <title id="scale-title">Build the Intel driver library once, then link it into two different images</title>
+  <desc id="scale-desc">Cargo compiles the Intel driver crate for the X61 and reuses the saved library for the X200. Each board links only the code it needs.</desc>
+  <defs>
+    <marker id="scale-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="431" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" text-anchor="middle" fill="#1b1a17" font-size="16">
+    <g font-size="18" font-weight="650"><text x="162" y="34">1. Build ThinkPad X61</text><text x="478" y="34">2. Build ThinkPad X200</text></g>
+    <rect x="16" y="51" width="292" height="70" rx="5" fill="white" stroke="#c3bfb4"/>
+    <rect x="332" y="51" width="292" height="70" rx="5" fill="#dfebe2" stroke="#80a38f"/>
+    <text x="162" y="80" font-weight="600">Cold build</text><text x="162" y="103">Compile the Intel drivers</text>
+    <text x="478" y="80" fill="#21533f" font-weight="600">Cache hit</text><text x="478" y="103">Skip driver compilation</text>
+    <rect x="16" y="161" width="608" height="105" rx="6" fill="#34312b"/>
+    <text x="320" y="190" fill="white" font-weight="650">On disk · one compiled library in Cargo’s target/</text>
+    <g fill="#fbeee6"><rect x="30" y="207" width="147" height="42" rx="4"/><rect x="463" y="207" width="147" height="42" rx="4"/></g>
+    <rect x="186" y="207" width="268" height="42" rx="4" fill="white"/>
+    <text x="103" y="234" fill="#963208">GM965</text><text x="320" y="234">Shared code + other drivers</text><text x="536" y="234" fill="#963208">GM45</text>
+    <g stroke="#b83d0b" stroke-width="2.5" marker-end="url(#scale-tip)"><path d="M162 121V159"/><path d="M478 121V159"/><path d="M162 266V320"/><path d="M478 266V320"/></g>
+    <g font-size="14" fill="#963208" text-anchor="start"><text x="175" y="146">Save</text><text x="491" y="146">Reuse</text><text x="175" y="298">Link X61</text><text x="491" y="298">Link X200</text></g>
+    <g fill="white" stroke="#c3bfb4"><rect x="16" y="322" width="292" height="88" rx="5"/><rect x="332" y="322" width="292" height="88" rx="5"/></g>
+    <g font-weight="650"><text x="162" y="354">In flash · X61</text><text x="478" y="354">In flash · X200</text></g>
+    <text x="162" y="385">Shared code + GM965</text><text x="478" y="385">Shared code + GM45</text>
+  </g>
+</svg>

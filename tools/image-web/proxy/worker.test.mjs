@@ -18,6 +18,10 @@ test('streams public release bytes through a validated redirect with CORS', asyn
   assert.equal(response.headers.get('Access-Control-Allow-Origin'), origin);
   assert.equal(response.headers.get('Cross-Origin-Resource-Policy'), null);
   assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [1,2,3]);
+
+  const customDomain = await handler(request(undefined, { headers: { Origin: 'https://fstart.io' } }));
+  assert.equal(customDomain.status, 200);
+  assert.equal(customDomain.headers.get('Access-Control-Allow-Origin'), 'https://fstart.io');
 });
 
 test('rejects arbitrary origins, paths, methods and redirects', async () => {

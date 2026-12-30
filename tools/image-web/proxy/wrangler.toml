@@ -5,4 +5,4 @@ workers_dev = true
 
 [vars]
 REPOSITORY = "fstart-io/fstart"
-ALLOWED_ORIGINS = "https://fstart-io.github.io"
+ALLOWED_ORIGINS = "https://fstart.io,https://fstart-io.github.io"

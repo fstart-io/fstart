@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 686" role="img" aria-labelledby="io-title io-desc">
+  <title id="io-title">Who handles an SD card read?</title>
+  <desc id="io-desc">An EFI application uses the standard UEFI Block I/O protocol. CrabEFI calls its own BlockDevice trait. fstart supplies an adapter implementing that trait, which calls fstart’s separate BlockDevice trait. The SunxiMmc driver implements the latter and operates the physical Allwinner controller connected to the SD card.</desc>
+  <defs>
+    <marker id="read-tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
+  </defs>
+  <rect width="640" height="686" rx="8" fill="#efede8"/>
+  <g font-family="system-ui,sans-serif" fill="#1b1a17" font-size="16">
+    <g text-anchor="middle">
+      <rect x="16" y="14" width="608" height="44" rx="5" fill="white" stroke="#c3bfb4"/>
+      <text x="320" y="42" font-weight="650">EFI application</text>
+      <text x="338" y="84" text-anchor="start" font-size="14" fill="#963208">UEFI Block I/O protocol</text>
+      <rect x="16" y="104" width="608" height="418" rx="6" fill="white" stroke="#8a8578"/>
+      <path d="M16 110Q16 104 22 104H618Q624 104 624 110V145H16Z" fill="#34312b"/>
+      <text x="320" y="131" fill="white" font-weight="650">Software · linked into one firmware stage</text>
+    </g>
+    <rect x="30" y="158" width="580" height="124" rx="5" fill="#efede8"/>
+    <rect x="30" y="294" width="580" height="214" rx="5" fill="#efede8"/>
+    <g font-weight="700" font-size="18"><text x="43" y="187">CrabEFI</text><text x="43" y="324">fstart</text></g>
+    <g font-size="14" fill="#5b5850">
+      <text x="43" y="210">Provides UEFI</text><text x="43" y="229">disk services</text>
+      <text x="43" y="347">Supplies the</text><text x="43" y="366">device instance</text>
+    </g>
+    <g stroke="#d78a64" fill="#fbeee6"><rect x="167" y="173" width="428" height="92" rx="5"/><rect x="167" y="377" width="428" height="52" rx="5"/></g>
+    <g fill="white" stroke="#c3bfb4"><rect x="167" y="307" width="428" height="54" rx="5"/><rect x="167" y="445" width="428" height="52" rx="5"/></g>
+    <g font-size="15">
+      <text x="181" y="195" fill="#963208" font-weight="650">Trait defined by CrabEFI</text>
+      <text x="181" y="221" font-family="monospace">crabefi::BlockDevice</text>
+      <text x="181" y="248" fill="#5b5850">read_blocks(block, count, buffer)</text>
+      <text x="181" y="329" font-weight="650">BlockDeviceAdapter implements CrabEFI’s trait</text>
+      <text x="181" y="350" fill="#5b5850">Converts block numbers to byte offsets</text>
+      <text x="181" y="398" fill="#963208" font-weight="650">Trait defined by fstart</text>
+      <text x="181" y="418" font-family="monospace">fstart_core::services::BlockDevice</text>
+      <text x="181" y="466" font-weight="650">SunxiMmc implements fstart’s trait</text>
+      <text x="181" y="486" fill="#5b5850">Programs the controller registers</text>
+    </g>
+    <text x="398" y="292" font-size="14" fill="#963208">calls the supplied adapter</text>
+    <rect x="16" y="558" width="608" height="110" rx="6" fill="#34312b"/>
+    <text x="36" y="588" fill="white" font-weight="650">Physical hardware</text>
+    <g fill="white" text-anchor="middle"><rect x="36" y="602" width="346" height="46" rx="4"/><rect x="465" y="602" width="138" height="46" rx="4"/>
+      <g fill="#1b1a17" font-weight="600"><text x="209" y="631">Allwinner MMC controller</text><text x="534" y="631">SD card</text></g>
+    </g>
+    <g stroke="#b83d0b" stroke-width="2.5" fill="none" marker-end="url(#read-tip)">
+      <path d="M320 58V102"/><path d="M381 265V305"/><path d="M381 361V375"/><path d="M381 429V443"/><path d="M300 497V600"/><path d="M382 625H463"/>
+    </g>
+    <text x="315" y="545" font-size="14" fill="#963208">Memory-mapped I/O</text>
+  </g>
+</svg>
