@@ -1,25 +1,23 @@
 //! HPET register access and delays. The platform owns address/decode policy.
 
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
-use tock_registers::{
-    interfaces::{ReadWriteable, Readable},
-    register_bitfields, register_structs,
-};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u32,
     Configuration [ENABLE OFFSET(0) NUMBITS(1) []]
 ];
-register_structs! {
-    Registers {
-        (0x00 => capabilities: MmioReadOnly<u32>),
-        (0x04 => period_fs: MmioReadOnly<u32>),
-        (0x08 => _reserved0),
-        (0x10 => configuration: MmioReadWrite<u32, Configuration::Register>),
-        (0x14 => _reserved1),
-        (0xf0 => counter: MmioReadOnly<u32>),
-        (0xf4 => @END),
+register_map! {
+    #![bus(MmioBus)]
+    hpet {
+        0x00 => capabilities: u32 { Read },
+        0x04 => period_fs: u32 { Read },
+        0x08 => _,
+        0x10 => configuration: Configuration::Register { Read, Write },
+        0x14 => _,
+        0xf0 => counter: u32 { Read },
     }
 }
+use hpet::Interface as _;
 
 /// A platform-selected HPET. Only the low counter word is needed for delays.
 #[derive(Clone, Copy)]
@@ -35,15 +33,15 @@ impl Hpet {
         Self { base }
     }
 
-    fn registers(&self) -> &Registers {
+    fn registers(&self) -> hpet::Real {
         // SAFETY: the constructor's MMIO mapping contract.
-        unsafe { &*(self.base as *const Registers) }
+        unsafe { hpet::Real::new(MmioBus::from_addr(self.base)) }
     }
 
     /// Start the counter without changing legacy routing or timer enables.
     pub fn enable(&self) {
         self.registers()
-            .configuration
+            .configuration()
             .modify(Configuration::ENABLE::SET);
     }
 
@@ -53,8 +51,8 @@ impl Hpet {
             return;
         }
         let registers = self.registers();
-        let ticks = ticks_for_us(us, registers.period_fs.get());
-        wait_ticks(ticks, || registers.counter.get());
+        let ticks = ticks_for_us(us, registers.period_fs().get());
+        wait_ticks(ticks, || registers.counter().get());
     }
 }
 

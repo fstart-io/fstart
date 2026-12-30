@@ -1,22 +1,22 @@
 //! SiFive GPIO controller (FU540, FU740).
 
 use embedded_hal::digital::{ErrorType, OutputPin};
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::register_structs;
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_map};
 
 pub const FU740_GPIO_BASE: usize = 0x1006_0000;
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// One bit per pin in every register.
-    GpioRegs {
-        (0x00 => _input_val),
-        (0x04 => input_en: MmioReadWrite<u32>),
-        (0x08 => output_en: MmioReadWrite<u32>),
-        (0x0c => output_val: MmioReadWrite<u32>),
-        (0x10 => @END),
+    gpio {
+        0x00 => _: 4,
+        0x04 => input_en: u32 { Read, Write },
+        0x08 => output_en: u32 { Read, Write },
+        0x0c => output_val: u32 { Read, Write },
     }
 }
+use gpio::Interface as _;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Gpio {
@@ -31,9 +31,9 @@ impl Gpio {
         Self { base }
     }
 
-    fn regs(&self) -> &GpioRegs {
+    fn regs(&self) -> gpio::Real {
         // SAFETY: `new` was given the controller's register block.
-        unsafe { &*(self.base as *const GpioRegs) }
+        unsafe { gpio::Real::new(MmioBus::from_addr(self.base)) }
     }
 
     /// Drive `pin` as an output, starting from its current output level.
@@ -41,8 +41,8 @@ impl Gpio {
     pub fn output(self, pin: u8) -> Pin {
         let mask = 1u32 << pin;
         let regs = self.regs();
-        regs.input_en.set(regs.input_en.get() & !mask);
-        regs.output_en.set(regs.output_en.get() | mask);
+        regs.input_en().set(regs.input_en().get() & !mask);
+        regs.output_en().set(regs.output_en().get() | mask);
         Pin { gpio: self, mask }
     }
 }
@@ -60,13 +60,13 @@ impl ErrorType for Pin {
 impl OutputPin for Pin {
     fn set_high(&mut self) -> Result<(), Self::Error> {
         let regs = self.gpio.regs();
-        regs.output_val.set(regs.output_val.get() | self.mask);
+        regs.output_val().set(regs.output_val().get() | self.mask);
         Ok(())
     }
 
     fn set_low(&mut self) -> Result<(), Self::Error> {
         let regs = self.gpio.regs();
-        regs.output_val.set(regs.output_val.get() & !self.mask);
+        regs.output_val().set(regs.output_val().get() & !self.mask);
         Ok(())
     }
 }

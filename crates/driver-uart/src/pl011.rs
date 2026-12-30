@@ -2,10 +2,8 @@
 
 use core::num::NonZeroU16;
 
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::register_bitfields;
-use tock_registers::register_structs;
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 use fstart_core::services::{Console, ServiceError};
 
@@ -50,26 +48,27 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// PL011 register block (32-bit word-addressable registers).
-    Pl011Regs {
+    pl011 {
         /// Data Register
-        (0x000 => pub dr: MmioReadWrite<u32>),
-        (0x004 => _reserved0),
+        0x000 => dr: u32 { Read, Write },
+        0x004 => _,
         /// Flag Register
-        (0x018 => pub fr: MmioReadOnly<u32, FR::Register>),
-        (0x01C => _reserved1),
+        0x018 => fr: FR::Register { Read },
+        0x01C => _,
         /// Integer Baud Rate Divisor
-        (0x024 => pub ibrd: MmioReadWrite<u32, IBRD::Register>),
+        0x024 => ibrd: IBRD::Register { Read, Write },
         /// Fractional Baud Rate Divisor
-        (0x028 => pub fbrd: MmioReadWrite<u32, FBRD::Register>),
+        0x028 => fbrd: FBRD::Register { Read, Write },
         /// Line Control Register
-        (0x02C => pub lcr_h: MmioReadWrite<u32, LCR_H::Register>),
+        0x02C => lcr_h: LCR_H::Register { Read, Write },
         /// Control Register
-        (0x030 => pub cr: MmioReadWrite<u32, CR::Register>),
-        (0x034 => @END),
+        0x030 => cr: CR::Register { Read, Write },
     }
 }
+use pl011::Interface as _;
 
 #[derive(Debug, Clone)]
 pub struct Pl011Config {
@@ -103,10 +102,10 @@ impl Pl011 {
     /// The base address must point to a valid PL011 register block.
     /// This is guaranteed by the board metadata (validated during board construction).
     #[inline(always)]
-    fn regs(&self) -> &Pl011Regs {
+    fn regs(&self) -> pl011::Real {
         // SAFETY: `self.base` was set from the board config's
         // `base_addr` in `new()`.  The address is hardware-fixed.
-        unsafe { &*(self.base as *const Pl011Regs) }
+        unsafe { pl011::Real::new(MmioBus::from_addr(self.base)) }
     }
 }
 
@@ -136,12 +135,13 @@ impl Pl011 {
     pub fn init(&mut self) -> Result<(), ServiceError> {
         let regs = self.regs();
 
-        regs.cr.set(0);
-        regs.ibrd
+        regs.cr().set(0);
+        regs.ibrd()
             .write(IBRD::DIVINT.val(u32::from(self.ibrd.get())));
-        regs.fbrd.write(FBRD::DIVFRAC.val(u32::from(self.fbrd)));
-        regs.lcr_h.write(LCR_H::WLEN::Bits8 + LCR_H::FEN::SET);
-        regs.cr.write(CR::UARTEN::SET + CR::TXE::SET + CR::RXE::SET);
+        regs.fbrd().write(FBRD::DIVFRAC.val(u32::from(self.fbrd)));
+        regs.lcr_h().write(LCR_H::WLEN::Bits8 + LCR_H::FEN::SET);
+        regs.cr()
+            .write(CR::UARTEN::SET + CR::TXE::SET + CR::RXE::SET);
 
         Ok(())
     }
@@ -164,17 +164,17 @@ impl fstart_core::services::ConsoleDevice for Pl011 {
 impl Console for Pl011 {
     fn write_byte(&self, byte: u8) -> Result<(), ServiceError> {
         let regs = self.regs();
-        while regs.fr.is_set(FR::TXFF) {
+        while regs.fr().is_set(FR::TXFF) {
             core::hint::spin_loop();
         }
-        regs.dr.set(byte as u32);
+        regs.dr().set(byte as u32);
         Ok(())
     }
 
     fn read_byte(&self) -> Result<Option<u8>, ServiceError> {
         let regs = self.regs();
-        if !regs.fr.is_set(FR::RXFE) {
-            Ok(Some(regs.dr.get() as u8))
+        if !regs.fr().is_set(FR::RXFE) {
+            Ok(Some(regs.dr().get() as u8))
         } else {
             Ok(None)
         }

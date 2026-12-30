@@ -28,7 +28,7 @@ pub use ecam_host::{
     PciExcludedFunctions, PciFixedBar, PciFixedBarType, PciFixedBars, PciHotplugPort,
     PciHotplugResources,
 };
-pub use overlay::{PciType0Config, PciType1Config};
+pub use overlay::{PciType0Config, PciType1Config, type0_header, type1_header};
 pub use pci_types::{
     ConfigRegionAccess, EndpointHeader, HeaderType, PciAddress, PciHeader, capability,
 };

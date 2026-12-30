@@ -11,7 +11,7 @@ use core::marker::PhantomData;
 use core::ptr;
 
 use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::{RegisterLongName, UIntLike};
+use tock_registers::{RegisterArray, RegisterLongName, UIntLike, array::Len};
 
 pub use tock_registers;
 
@@ -755,12 +755,28 @@ impl_mmio_bus!(u16, 2, read16, write16);
 impl_mmio_bus!(u32, 4, read32, write32);
 impl_mmio_bus!(u64, 8, read64, write64);
 
+/// Indexing for `register_map!` register arrays, which cannot implement
+/// `Index`: their elements are handles, not places in memory.
+pub trait RegisterArrayExt<L: Len>: RegisterArray<L> {
+    /// The `index`-th element. Panics if it is out of bounds, like `[index]`.
+    #[inline]
+    #[track_caller]
+    fn at(self, index: usize) -> Self::Element {
+        match self.get(index) {
+            Some(element) => element,
+            None => panic!("register index {index} out of bounds for {}", L::LEN),
+        }
+    }
+}
+
+impl<L: Len, A: RegisterArray<L>> RegisterArrayExt<L> for A {}
+
 #[cfg(test)]
 mod bus_tests {
     use core::ptr::NonNull;
-    use tock_registers::{Read, RegisterArray, Write, register_bitfields, register_map};
+    use tock_registers::{Read, RegisterArray as _, Write, register_bitfields, register_map};
 
-    use super::MmioBus;
+    use super::{MmioBus, RegisterArrayExt as _};
 
     register_bitfields![u32,
         /// Test lane control (32-bit).
@@ -784,7 +800,7 @@ mod bus_tests {
         let bus = MmioBus::new(NonNull::from(&mut backing).cast());
         // SAFETY: `backing` has 4 aligned 32-bit slots matching `test_block`.
         let regs = unsafe { test_block::Real::new(bus) };
-        let lane2 = regs.lanes().get(2).expect("lane 2 in bounds");
+        let lane2 = regs.lanes().at(2);
         lane2.modify(LANE_CTRL::ENABLE::SET + LANE_CTRL::GAIN.val(9));
         assert!(lane2.is_set(LANE_CTRL::ENABLE));
         assert_eq!(lane2.read(LANE_CTRL::GAIN), 9);

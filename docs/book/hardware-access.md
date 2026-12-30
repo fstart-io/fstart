@@ -7,10 +7,10 @@ So far we’ve looked at how a board describes its hardware and how a platform o
 Take one of the first things a firmware image does: bringing up a serial console so we can see what happens next. On an ARM machine with a PL011 UART, configuring 8-bit words, turning on the FIFO and enabling transmit and receive means writing specific bits into two memory-mapped registers:
 
 ```rust,ignore
-{{#include ../../crates/driver-uart/src/pl011.rs:143:144}}
+{{#include ../../crates/driver-uart/src/pl011.rs:142:144}}
 ```
 
-We use `tock-registers` to give each register’s bitfields Rust types. `LCR_H::WLEN::Bits8` can only be written to a line-control register; trying to pass it to `regs.cr` is a compile error. Unlike a bare bitmask in C, the compiler checks that the fields belong to the register we’re modifying.
+We use `tock-registers` to give each register’s bitfields Rust types. `LCR_H::WLEN::Bits8` can only be written to a line-control register; trying to pass it to `regs.cr()` is a compile error. Unlike a bare bitmask in C, the compiler checks that the fields belong to the register we’re modifying.
 
 A small tool in the tree, `cargo ffmt`, keeps `register_bitfields!` blocks formatted with one field and one enum variant per line, so register definitions stay readable without hand-formatting.
 
