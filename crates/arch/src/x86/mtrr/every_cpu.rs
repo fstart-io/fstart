@@ -1,6 +1,144 @@
-//! Add WC apertures without rebuilding vendor-specific RAM/cache policy.
+//! MTRR changes on every CPU at once, after MP.
 use super::*;
 use crate::x86::{cpu::msr::PAT, mp::MpHandle};
+use core::{cell::Cell, sync::atomic::AtomicU8};
+
+/// Where the CPUs of a rendezvous wait for each other, up to `MEETINGS` times.
+///
+/// Caching may be off at a meeting. So arriving is a plain store: a locked
+/// access does not work then on Pineview (erratum AAR51). And each meeting has
+/// cache lines of its own, which nobody has cached from the meeting before.
+struct Meetings<const MEETINGS: usize> {
+    arrived: [alloc::vec::Vec<AtomicU8>; MEETINGS],
+}
+
+/// Between the arrival bytes of a meeting and anything else.
+const CACHE_LINE: usize = 64;
+
+impl<const MEETINGS: usize> Meetings<MEETINGS> {
+    fn new(cpus: usize) -> Self {
+        let bytes = || (0..CACHE_LINE + cpus + CACHE_LINE).map(|_| AtomicU8::new(0));
+        Self {
+            arrived: core::array::from_fn(|_| bytes().collect()),
+        }
+    }
+
+    fn attend(&self, cpu: u32) -> Attendee<'_> {
+        Attendee {
+            arrived: &self.arrived,
+            cpu: cpu as usize,
+            next: Cell::new(0),
+        }
+    }
+}
+
+/// One CPU on its way through the [`Meetings`].
+struct Attendee<'a> {
+    arrived: &'a [alloc::vec::Vec<AtomicU8>],
+    cpu: usize,
+    next: Cell<usize>,
+}
+
+impl Attendee<'_> {
+    /// The arrival byte of each CPU at the next meeting.
+    fn next(&self) -> &[AtomicU8] {
+        let bytes = &self.arrived[self.next.replace(self.next.get() + 1)];
+        &bytes[CACHE_LINE..bytes.len() - CACHE_LINE]
+    }
+}
+
+impl InStep for Attendee<'_> {
+    fn meet(&self) {
+        let arrived = self.next();
+        arrived[self.cpu].store(1, Ordering::Release);
+        for other in arrived {
+            while other.load(Ordering::Acquire) == 0 {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    /// A meeting after the flush, whose one store is flushed as well, at the
+    /// latest when the CPUs meet next.
+    unsafe fn flush_and_set_cr0(&self, cr0: x86::controlregs::Cr0) {
+        let arrived = self.next().as_ptr_range();
+        // SAFETY: the caller's contract for the caches and CR0. The store is to
+        // this CPU's byte, and the loop reads those of all CPUs, at least one.
+        unsafe {
+            core::arch::asm!(
+                "wbinvd",
+                "mov byte ptr [{own}], 1",
+                "clflush byte ptr [{own}]",
+                "mfence",
+                "2:",
+                "cmp byte ptr [{other}], 0",
+                "jne 3f",
+                "pause",
+                "jmp 2b",
+                "3:",
+                "inc {other}",
+                "cmp {other}, {end}",
+                "jne 2b",
+                "mov cr0, {cr0}",
+                own = in(reg) arrived.start.add(self.cpu),
+                other = inout(reg) arrived.start => _,
+                end = in(reg) arrived.end,
+                cr0 = in(reg) cr0.bits(),
+                options(nostack)
+            );
+        }
+    }
+}
+
+/// This CPU can take part: it caches now, and has CLFLUSH and MFENCE for the
+/// meeting after the flush.
+fn ready() -> bool {
+    const CLFLUSH: u32 = 1 << 19;
+    const SSE2: u32 = 1 << 26;
+    let features = CLFLUSH | SSE2;
+    // SAFETY: ring 0.
+    let cr0 = unsafe { x86::controlregs::cr0() };
+    !cr0.contains(x86::controlregs::Cr0::CR0_CACHE_DISABLE)
+        && crate::x86::cpuid(1).3 & features == features
+}
+
+/// One meeting before the change, and the five of [`change_mtrrs`].
+const MEETINGS: usize = 6;
+
+/// [`install_final_solution`] on every CPU, whatever each has in its MTRRs now.
+/// Halts if an AP does not answer before that.
+/// # Safety
+/// RAM-stage BSP only, never CAR, with interrupts disabled on every CPU.
+pub unsafe fn install_final_solution_on(
+    mp: &MpHandle,
+    wc: &[(u64, u64)],
+) -> Result<(), ServiceError> {
+    // SAFETY: ring 0, on a CPU with MTRRs.
+    let caps = unsafe { Capabilities::current() };
+    let plan = Plan::final_solution(caps, ram_ranges(), wc)?;
+    plan.print();
+    let differ = AtomicBool::new(false);
+    let check = |_| {
+        // SAFETY: as above.
+        if !ready() || unsafe { Capabilities::current() } != caps {
+            differ.store(true, Ordering::Release);
+        }
+    };
+    check(0);
+    mp.scope(|scope| scope.on_aps_or_halt(&check, 1_000_000));
+    if differ.load(Ordering::Acquire) {
+        fstart_log::error!("mtrr: a CPU cannot take the plan of the BSP");
+        return Err(ServiceError::NotSupported);
+    }
+    let meetings = Meetings::<MEETINGS>::new(usize::from(mp.num_cpus()));
+    mp.scope(|scope| {
+        // SAFETY: the caller's contract, and every CPU does this.
+        scope.rendezvous(&|cpu| unsafe { plan.write(&meetings.attend(cpu)) })
+    });
+    ROM_SLOT.store(0, Ordering::Release);
+    FINAL_READY.store(true, Ordering::Release);
+    Ok(())
+}
 
 struct Update {
     // Only previously disabled variable MTRRs are changed.
@@ -74,13 +212,6 @@ impl Update {
     }
 }
 
-fn arrive(counter: &AtomicUsize, participants: usize) {
-    counter.fetch_add(1, Ordering::AcqRel);
-    while counter.load(Ordering::Acquire) != participants {
-        core::hint::spin_loop();
-    }
-}
-
 /// Add exact, page-aligned prefetchable framebuffer apertures on every CPU.
 /// Existing RAM, ROM, fixed MTRRs, PAT and vendor routing (including AMD
 /// TOM2WB/RdDram/WrDram) are preserved. Failure to plan changes nothing.
@@ -124,15 +255,16 @@ pub unsafe fn install_write_combining(
         return Err(ServiceError::NotSupported);
     }
     let failed = AtomicBool::new(false);
-    let phases = [const { AtomicUsize::new(0) }; 5];
     let participants = usize::from(mp.num_cpus());
+    let meetings = Meetings::<MEETINGS>::new(participants);
     mp.scope(|scope| {
-        scope.rendezvous(&|_| {
+        scope.rendezvous(&|cpu| {
+            let others = meetings.attend(cpu);
             // Preflight every CPU before any CPU changes its cache state.
             let matches = unsafe {
                 Capabilities::current() == caps
                     && rdmsr(IA32_MTRR_DEF_TYPE) == default
-                    && !x86::controlregs::cr0().contains(x86::controlregs::Cr0::CR0_CACHE_DISABLE)
+                    && ready()
                     && (crate::x86::cpuid(1).3 & (1 << 16) != 0) == pat.is_some()
                     && pat.is_none_or(|pat| rdmsr(PAT.index()) == pat)
                     && pairs
@@ -143,32 +275,20 @@ pub unsafe fn install_write_combining(
             if !matches {
                 failed.store(true, Ordering::Release);
             }
-            arrive(&phases[0], participants);
+            others.meet();
             if failed.load(Ordering::Acquire) || update.writes.is_empty() {
                 return;
             }
-            // SAFETY: every CPU agreed on the same immutable plan. Barriers also
-            // cover SMT siblings sharing MTRRs; no CPU restores a register while
-            // another sibling can still disable it or change a mask.
+            // SAFETY: every CPU agreed on the same immutable plan, and the
+            // change takes them through it together.
             unsafe {
-                let cr4 = x86::controlregs::cr4();
-                let cr3 = x86::controlregs::cr3();
-                // Supported i945/Atom parts must never WBINVD with CR0.CD=1.
-                crate::x86::writeback_invalidate_caches();
-                disable_cache();
-                x86::controlregs::cr4_write(cr4 & !x86::controlregs::Cr4::CR4_ENABLE_GLOBAL_PAGES);
-                x86::controlregs::cr3_write(cr3);
-                arrive(&phases[1], participants);
-                wrmsr(IA32_MTRR_DEF_TYPE, default & !ENABLE);
-                arrive(&phases[2], participants);
-                for &(index, base, mask) in &update.writes {
-                    wrmsr(IA32_MTRR_PHYSMASK0 + 2 * index, 0);
-                    wrmsr(IA32_MTRR_PHYSBASE0 + 2 * index, base);
-                    wrmsr(IA32_MTRR_PHYSMASK0 + 2 * index, mask);
-                }
-                arrive(&phases[3], participants);
-                wrmsr(IA32_MTRR_DEF_TYPE, default);
-                arrive(&phases[4], participants);
+                change_mtrrs(default, &others, || {
+                    for &(index, base, mask) in &update.writes {
+                        wrmsr(IA32_MTRR_PHYSMASK0 + 2 * index, 0);
+                        wrmsr(IA32_MTRR_PHYSBASE0 + 2 * index, base);
+                        wrmsr(IA32_MTRR_PHYSMASK0 + 2 * index, mask);
+                    }
+                });
                 if update
                     .writes
                     .iter()
@@ -176,9 +296,6 @@ pub unsafe fn install_write_combining(
                 {
                     failed.store(true, Ordering::Release);
                 }
-                x86::controlregs::cr3_write(cr3);
-                x86::controlregs::cr4_write(cr4);
-                enable_cache();
             }
         })
     });
@@ -198,6 +315,7 @@ pub unsafe fn install_write_combining(
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
     fn caps(count: usize) -> Capabilities {
         Capabilities {
@@ -206,6 +324,25 @@ mod tests {
             fixed: true,
             write_combining: true,
         }
+    }
+    #[test]
+    fn nobody_leaves_a_meeting_before_all_arrived() {
+        const CPUS: u32 = 70;
+        let meetings = Meetings::<3>::new(CPUS as usize);
+        let there = [const { AtomicUsize::new(0) }; 3];
+        std::thread::scope(|scope| {
+            for cpu in 0..CPUS {
+                let (meetings, there) = (&meetings, &there);
+                scope.spawn(move || {
+                    let others = meetings.attend(cpu);
+                    for arrived in there {
+                        arrived.fetch_add(1, Ordering::AcqRel);
+                        others.meet();
+                        assert_eq!(arrived.load(Ordering::Acquire), CPUS as usize);
+                    }
+                });
+            }
+        });
     }
     fn pair(base: u64, size: u64, kind: u64) -> (u64, u64) {
         (base | kind, (!(size - 1) & ((1 << 40) - 0x1000)) | VALID)

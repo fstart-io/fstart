@@ -6,8 +6,10 @@ use fstart_core::services::ServiceError;
 use heapless::Vec;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-mod wc;
-pub use wc::install_write_combining;
+#[cfg(any(feature = "alloc", test))]
+mod every_cpu;
+#[cfg(any(feature = "alloc", test))]
+pub use every_cpu::{install_final_solution_on, install_write_combining};
 
 pub const IA32_MTRR_PHYSBASE0: u32 = 0x200;
 pub const IA32_MTRR_PHYSMASK0: u32 = 0x201;
@@ -330,47 +332,35 @@ impl Plan {
     /// BSP-only RAM-stage operation, with interrupts disabled and APs not yet
     /// running. This must never execute from CAR. APs receive the resulting MSRs.
     pub unsafe fn apply(&self) -> Result<(), ServiceError> {
-        let current = unsafe { Capabilities::current() };
-        if current.variable_count != self.caps.variable_count
-            || current.physical_bits != self.caps.physical_bits
-            || current.fixed != self.caps.fixed
-            || current.write_combining != self.caps.write_combining
-        {
+        if unsafe { Capabilities::current() } != self.caps {
             return Err(ServiceError::NotSupported);
         }
-        unsafe {
-            // Flush dirty RAM before CD=1, never afterwards (i945/Atom).
-            if !x86::controlregs::cr0().contains(x86::controlregs::Cr0::CR0_CACHE_DISABLE) {
-                crate::x86::writeback_invalidate_caches();
-            }
-            disable_cache();
-            let cr4 = x86::controlregs::cr4();
-            x86::controlregs::cr4_write(cr4 & !x86::controlregs::Cr4::CR4_ENABLE_GLOBAL_PAGES);
-            let cr3 = x86::controlregs::cr3();
-            x86::controlregs::cr3_write(cr3);
-            wrmsr(IA32_MTRR_DEF_TYPE, 0);
-            setup_fixed_low_memory();
-            for index in 0..current.variable_count {
-                clear_variable(index as u32);
-            }
-            for (index, range) in self.ranges.iter().enumerate() {
-                set_variable(
-                    index as u32,
-                    range.base,
-                    range.end - range.base,
-                    range.kind as u64,
-                );
-            }
-            wrmsr(
-                IA32_MTRR_DEF_TYPE,
-                self.default as u64 | ENABLE | if current.fixed { FIXED_ENABLE } else { 0 },
-            );
-            x86::controlregs::cr3_write(cr3);
-            x86::controlregs::cr4_write(cr4);
-            enable_cache();
-        }
+        unsafe { self.write(&Alone) };
         ROM_SLOT.store(0, Ordering::Release);
         Ok(())
+    }
+
+    /// Replace the MTRRs of this CPU, in step with the `others`.
+    /// # Safety
+    /// As [`change_mtrrs`], on a CPU with the plan's capabilities.
+    unsafe fn write(&self, others: &impl InStep) {
+        let fixed = if self.caps.fixed { FIXED_ENABLE } else { 0 };
+        unsafe {
+            change_mtrrs(self.default as u64 | ENABLE | fixed, others, || {
+                setup_fixed_low_memory();
+                for index in 0..self.caps.variable_count {
+                    clear_variable(index as u32);
+                }
+                for (index, range) in self.ranges.iter().enumerate() {
+                    set_variable(
+                        index as u32,
+                        range.base,
+                        range.end - range.base,
+                        range.kind as u64,
+                    );
+                }
+            })
+        }
     }
 }
 
@@ -823,25 +813,74 @@ pub unsafe fn setup_fixed_low_memory() {
 }
 
 /// Execute `update` with caches flushed/disabled, global TLB entries flushed,
-/// and `IA32_MTRR_DEF_TYPE.E` cleared per Intel SDM Vol. 3 §11.11.8.
+/// and `IA32_MTRR_DEF_TYPE.E` cleared.
 ///
 /// # Safety
 ///
-/// BSP-only, in RAM (never in CAR), before any AP starts.
+/// BSP-only, and as [`change_mtrrs`] for a change it makes alone.
 pub(crate) unsafe fn with_mtrrs_disabled<R>(update: impl FnOnce() -> R) -> R {
-    unsafe {
-        if !x86::controlregs::cr0().contains(x86::controlregs::Cr0::CR0_CACHE_DISABLE) {
-            crate::x86::writeback_invalidate_caches();
+    unsafe { change_mtrrs(rdmsr(IA32_MTRR_DEF_TYPE), &Alone, update) }
+}
+
+/// The CPUs that make a change together.
+trait InStep {
+    /// Return once all of them are here.
+    fn meet(&self);
+    /// Flush the caches and load `cr0`, which turns them off. The SDM flushes
+    /// afterwards, but WBINVD with caching off hangs on i945 and Atom. So nothing
+    /// may enter the caches in between, and no CPU turns them off while another
+    /// still flushes: the threads of a core share the setting.
+    ///
+    /// # Safety
+    /// As [`change_mtrrs`], and `cr0` differs from the current one only there.
+    unsafe fn flush_and_set_cr0(&self, cr0: x86::controlregs::Cr0);
+}
+
+struct Alone;
+
+impl InStep for Alone {
+    fn meet(&self) {}
+
+    unsafe fn flush_and_set_cr0(&self, cr0: x86::controlregs::Cr0) {
+        use x86::controlregs::{Cr0, cr0 as current, cr0_write};
+        unsafe {
+            if current().contains(Cr0::CR0_CACHE_DISABLE) {
+                cr0_write(cr0);
+            } else {
+                core::arch::asm!("wbinvd", "mov cr0, {}", in(reg) cr0.bits(), options(nostack));
+            }
         }
-        disable_cache();
+    }
+}
+
+/// Change this CPU's MTRRs in `update`, and leave with `default` in
+/// `IA32_MTRR_DEF_TYPE`, per Intel SDM Vol. 3 §11.11.8.
+///
+/// The threads of a core may share their MTRRs, and their caches, so CPUs that
+/// make a change together stay in step with the `others` all the way.
+///
+/// # Safety
+///
+/// In RAM (never in CAR), with interrupts disabled. Every CPU that is in step
+/// makes the same change, with caching on before it. The BSP may make one [`Alone`] while the running CPUs
+/// that share its MTRRs only read, such as APs at their mailboxes: memory is
+/// uncached for them too meanwhile, and what they read was just flushed.
+unsafe fn change_mtrrs<R>(default: u64, others: &impl InStep, update: impl FnOnce() -> R) -> R {
+    use x86::controlregs::{Cr0, cr0};
+    unsafe {
+        let disabled = (cr0() | Cr0::CR0_CACHE_DISABLE) & !Cr0::CR0_NOT_WRITE_THROUGH;
+        others.flush_and_set_cr0(disabled);
         let cr4 = x86::controlregs::cr4();
         x86::controlregs::cr4_write(cr4 & !x86::controlregs::Cr4::CR4_ENABLE_GLOBAL_PAGES);
         let cr3 = x86::controlregs::cr3();
         x86::controlregs::cr3_write(cr3);
-        let def = rdmsr(IA32_MTRR_DEF_TYPE);
-        wrmsr(IA32_MTRR_DEF_TYPE, def & !ENABLE);
+        others.meet();
+        wrmsr(IA32_MTRR_DEF_TYPE, rdmsr(IA32_MTRR_DEF_TYPE) & !ENABLE);
+        others.meet();
         let result = update();
-        wrmsr(IA32_MTRR_DEF_TYPE, def);
+        others.meet();
+        wrmsr(IA32_MTRR_DEF_TYPE, default);
+        others.meet();
         x86::controlregs::cr3_write(cr3);
         x86::controlregs::cr4_write(cr4);
         enable_cache();

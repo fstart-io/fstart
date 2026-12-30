@@ -1,4 +1,7 @@
 //! x86 Multi-Processor bring-up (INIT/SIPI or platform launcher) and scoped work dispatch.
+//!
+//! [`launch`] starts the APs, which wait at their mailboxes; [`Launched::set_up`]
+//! gives them microcode and the setup of their model. [`mp_init`] is both.
 
 #![cfg_attr(
     not(any(feature = "alloc", test)),
@@ -6,7 +9,7 @@
 )]
 
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering, fence};
 
 use crate::x86::lapic::Lapic;
 
@@ -270,15 +273,26 @@ pub struct MpConfig<'a> {
 #[derive(Debug)]
 pub enum MpError {
     NoCpus,
-    TooManyCpus { requested: u16, supported: u16 },
-    HardwareCpuCountExceedsCapacity { reported: u32, capacity: u32 },
+    TooManyCpus {
+        requested: u16,
+        supported: u16,
+    },
+    HardwareCpuCountExceedsCapacity {
+        reported: u32,
+        capacity: u32,
+    },
     NoApsResponded,
-    PartialBringup { expected: u16, actual: u16 },
+    PartialBringup {
+        expected: u16,
+        actual: u16,
+    },
     CacheabilitySetupFailed,
     PlatformLaunchFailed(u32),
     TrampolinePlacementFailed,
     UnsupportedCpu,
     PlatformSetupFailed,
+    /// An AP did not leave its firmware work.
+    ParkTimeout,
 }
 
 impl MpError {
@@ -295,6 +309,7 @@ impl MpError {
             Self::TrampolinePlacementFailed => "TrampolinePlacementFailed",
             Self::UnsupportedCpu => "UnsupportedCpu",
             Self::PlatformSetupFailed => "PlatformSetupFailed",
+            Self::ParkTimeout => "ParkTimeout",
         }
     }
 }
@@ -398,13 +413,10 @@ static AP_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// APs that reached Rust after their trampoline/cache replay. Platform
 /// launchers may serialize first reset releases against this counter; it
-/// does not mean CPU-driver initialization or the flight plan has finished.
+/// does not mean that any CPU driver has run.
 pub fn ap_checkins() -> u16 {
     AP_COUNT.load(Ordering::Acquire) as u16
 }
-
-/// Flag: tells APs to enter the mailbox loop (vs flight plan).
-static AP_IN_MAILBOX_LOOP: AtomicU8 = AtomicU8::new(0);
 
 /// Total logical CPUs brought online by the most recent MP init.
 static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(1);
@@ -412,142 +424,12 @@ static ONLINE_CPUS: AtomicUsize = AtomicUsize::new(1);
 static BSP_APIC_ID: AtomicUsize = AtomicUsize::new(0);
 static BSP_X2APIC: AtomicBool = AtomicBool::new(false);
 
-/// One barriered step of the MP flight plan.
-trait FlightStep: Sync {
-    fn bsp(&self) {}
-    fn ap(&self) {}
-}
-
-/// Every CPU identifies itself and runs the matching CPU driver.
-struct CpuInit;
-impl FlightStep for CpuInit {
-    fn bsp(&self) {
-        cpu_init();
-    }
-    fn ap(&self) {
-        cpu_init();
-    }
-}
-
-/// APs park in the mailbox loop; the BSP continues.
-struct ParkAps;
-impl FlightStep for ParkAps {
-    fn ap(&self) {
-        ap_mailbox_loop();
-    }
-}
-
-const FLIGHT_PLAN: &[&dyn FlightStep] = &[&CpuInit, &ParkAps];
-const MAX_FLIGHT_STEPS: usize = FLIGHT_PLAN.len();
-
-/// Per-step rendezvous state, reset by the BSP before APs start.
-struct StepSync {
-    /// 0 = APs blocked, 1 = APs may proceed.
-    barrier: AtomicUsize,
-    /// Number of APs that have reached this step.
-    cpus_entered: AtomicUsize,
-}
-
-static STEP_SYNC: [StepSync; MAX_FLIGHT_STEPS] = [const {
-    StepSync {
-        barrier: AtomicUsize::new(0),
-        cpus_entered: AtomicUsize::new(0),
-    }
-}; MAX_FLIGHT_STEPS];
-
-/// Published for monomorphic `fn()` flight-plan callbacks; cleared before `mp_init` returns.
-static MP_CONFIG: AtomicPtr<MpConfig<'static>> = AtomicPtr::new(core::ptr::null_mut());
-static CPU_INIT_ERRORS: AtomicUsize = AtomicUsize::new(0);
-static DEFER_MODEL_INIT: AtomicBool = AtomicBool::new(false);
-
-fn publish_config(config: &MpConfig<'_>) {
-    MP_CONFIG.store(
-        core::ptr::from_ref(config)
-            .cast_mut()
-            .cast::<MpConfig<'static>>(),
-        Ordering::Release,
-    );
-}
-
-fn clear_mp_globals() {
-    MP_CONFIG.store(core::ptr::null_mut(), Ordering::Release);
-}
-
-fn active_config() -> Option<&'static MpConfig<'static>> {
-    let config = MP_CONFIG.load(Ordering::Acquire);
-    // SAFETY: published by `publish_config()` from a borrow that `mp_init`
-    // keeps alive until it clears the pointer; the callee never outlives it.
-    (!config.is_null()).then(|| unsafe { &*config })
-}
-
-fn load_cpu_drivers() -> &'static [&'static dyn CpuDriver] {
-    active_config().map_or(&[], |config| config.cpu_drivers)
-}
-
-fn find_cpu_driver(identity: CpuIdentity) -> Option<&'static dyn CpuDriver> {
-    load_cpu_drivers()
-        .iter()
-        .copied()
-        .find(|driver| driver.matches(identity))
-}
-
-fn cpu_init() {
-    let identity = CpuIdentity::current();
-    if let Some(driver) = find_cpu_driver(identity) {
-        fstart_log::debug!(
-            "cpu: init cpu{} with {} (family {:#x} model {:#x})",
-            current_cpu_index(),
-            driver.name(),
-            identity.family(),
-            identity.model(),
-        );
-        driver.update_microcode();
-        if !DEFER_MODEL_INIT.load(Ordering::Relaxed) {
-            driver.init_cpu();
-        }
-    } else {
-        let vendor = match identity.vendor {
-            CpuVendor::Intel => "Intel",
-            CpuVendor::Amd => "AMD",
-            CpuVendor::Other => "other",
-        };
-        fstart_log::error!(
-            "cpu: no driver for cpu{} vendor {} signature {:#x}",
-            current_cpu_index(),
-            vendor,
-            identity.signature,
-        );
-        CPU_INIT_ERRORS.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
-fn pre_mp_cpu_drivers(drivers: &[&dyn CpuDriver]) {
-    for driver in drivers {
-        driver.pre_mp_init();
-    }
-}
-
-fn post_mp_cpu_drivers(drivers: &[&dyn CpuDriver]) {
-    for driver in drivers {
-        driver.post_mp_init();
-    }
-}
-
-/// AP mailbox loop — the terminal flight plan step for APs.
-fn ap_mailbox_loop() {
-    AP_IN_MAILBOX_LOOP.store(1, Ordering::Release);
-
-    // Determine our CPU index from the AP counter.
-    // (Each AP atomically claimed an index during bringup.)
-    // We find our mailbox by reading the cpu_index stored in each slot.
-    let my_index = current_cpu_index();
-    let mbs = mailboxes();
-    if my_index == 0 || my_index as usize > mbs.len() {
-        // BSP or invalid — shouldn't be in the mailbox loop.
-        return;
-    }
-    let mb = &mbs[my_index as usize - 1]; // AP indices are 1-based
-
+/// Do the work of the mailbox at `slot` until [`MpHandle::park`].
+fn ap_mailbox_loop(slot: usize) -> ! {
+    let Some(mb) = mailboxes().get(slot) else {
+        crate::x86::boot::halt()
+    };
+    let my_index = slot as u32 + 1; // the BSP is 0
     loop {
         let func_ptr = mb.func.load(Ordering::Acquire);
         if func_ptr == MB_IDLE {
@@ -624,29 +506,10 @@ pub extern "C" fn fstart_ap_entry(index: u32) -> ! {
     // Increment the global AP counter — BSP is waiting for this.
     AP_COUNT.fetch_add(1, Ordering::Release);
 
-    // Walk the flight plan.
-    for (step, sync) in FLIGHT_PLAN.iter().zip(STEP_SYNC.iter()) {
-        // Signal that we've reached this step.
-        sync.cpus_entered.fetch_add(1, Ordering::Release);
-
-        // Wait for the barrier (BSP releases it after all APs check in).
-        while sync.barrier.load(Ordering::Acquire) == 0 {
-            core::hint::spin_loop();
-        }
-
-        step.ap();
-    }
-
-    // If we get past the flight plan, enter the mailbox loop.
-    ap_mailbox_loop();
-
-    // Should never reach here.
-    loop {
-        // SAFETY: HLT is always safe — just stops until next interrupt.
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
-    }
+    ap_mailbox_loop(ap_slot)
 }
 
+/// Return the number of logical CPUs brought online by the most recent MP init.
 pub fn online_cpus() -> u16 {
     ONLINE_CPUS.load(Ordering::Acquire) as u16
 }
@@ -698,7 +561,7 @@ pub fn package_of(apic_id: u32) -> u32 {
 }
 
 /// Copy the SIPI trampoline, send INIT + SIPI and wait for every expected AP
-/// to check in. Zero or partial check-in is boot-fatal before barriers open.
+/// to check in. Zero or partial check-in is boot-fatal before any work goes out.
 /// The trampoline resets the machine on a responder beyond `max_aps` before it
 /// can index the stack arena, and this function rejects the machine if one
 /// claimed an ordinal before the count is read.
@@ -775,12 +638,10 @@ fn finish_start(max_aps: u16) -> Result<u16, MpError> {
 }
 
 fn complete_ap_bringup(final_count: u16, max_aps: u16) -> Result<u16, MpError> {
-    // Do not release any flight-plan barrier for a partial set. A responder
-    // that claimed a valid stack ordinal but has not reached `AP_COUNT` yet
-    // could otherwise arrive after the BSP snapshots `final_count`, pass
-    // barriers released for the smaller set, and outlive the borrowed MP
-    // configuration. Returning here leaves every late AP behind a closed
-    // barrier until the boot-fatal error path takes over.
+    // Give no work to a partial set. A responder that claimed a stack but has
+    // not reached `AP_COUNT` yet would miss it, and could be anywhere when the
+    // BSP goes on. It ends up at an idle mailbox until the boot-fatal error
+    // path takes over.
     if final_count == 0 {
         return Err(MpError::NoApsResponded);
     }
@@ -795,23 +656,11 @@ fn complete_ap_bringup(final_count: u16, max_aps: u16) -> Result<u16, MpError> {
     Ok(final_count)
 }
 
-/// Initialize all CPUs, run CPU-model initialization, and leave APs in the
-/// scoped-work mailbox loop. Chipset SMM setup is deliberately post-MP code.
-/// Select `bsp_lint0` only on systems not routing ExtINT via GSI0.
+/// [`launch`] and [`Launched::set_up`] at once. Chipset SMM setup is
+/// deliberately post-MP code.
 #[cfg(any(feature = "alloc", test))]
 pub fn mp_init(config: &MpConfig<'_>, bsp_lint0: bool) -> Result<MpHandle, MpError> {
-    mp_init_inner(config, None, bsp_lint0, None)
-}
-
-/// Run a platform step with every CPU checked in and patched, before model
-/// initialization. Select `bsp_lint0` only on systems not routing ExtINT via GSI0.
-#[cfg(any(feature = "alloc", test))]
-pub fn mp_init_with_setup(
-    config: &MpConfig<'_>,
-    bsp_lint0: bool,
-    mut setup: impl FnMut(&MpHandle) -> Result<(), MpError>,
-) -> Result<MpHandle, MpError> {
-    mp_init_inner(config, None, bsp_lint0, Some(&mut setup))
+    launch(config, bsp_lint0)?.set_up(config.cpu_drivers)
 }
 
 /// Like [`mp_init`], but APs are released by the platform instead of
@@ -821,21 +670,25 @@ pub fn mp_init_with_setup(
 #[cfg(any(feature = "alloc", test))]
 pub fn mp_init_with_launcher(
     config: &MpConfig<'_>,
-    launch: &mut dyn FnMut(u16) -> Result<(), u32>,
+    release: &mut dyn FnMut(u16) -> Result<(), u32>,
 ) -> Result<MpHandle, MpError> {
-    mp_init_inner(config, Some(launch), true, None)
+    launch_with(config, Some(release), true)?.set_up(config.cpu_drivers)
+}
+
+/// Start the APs with the cache policy, page tables and exception handlers of
+/// the BSP. They wait for work with interrupts off. Select `bsp_lint0` only on
+/// systems not routing ExtINT via GSI0.
+#[cfg(any(feature = "alloc", test))]
+pub fn launch(config: &MpConfig<'_>, bsp_lint0: bool) -> Result<Launched, MpError> {
+    launch_with(config, None, bsp_lint0)
 }
 
 #[cfg(any(feature = "alloc", test))]
-type PlatformSetup<'a> = &'a mut dyn FnMut(&MpHandle) -> Result<(), MpError>;
-
-#[cfg(any(feature = "alloc", test))]
-fn mp_init_inner(
+fn launch_with(
     config: &MpConfig<'_>,
-    launch: Option<&mut dyn FnMut(u16) -> Result<(), u32>>,
+    release: Option<&mut dyn FnMut(u16) -> Result<(), u32>>,
     bsp_lint0: bool,
-    setup: Option<PlatformSetup<'_>>,
-) -> Result<MpHandle, MpError> {
+) -> Result<Launched, MpError> {
     validate_cpu_capacity(config.max_cpus)?;
     let num_cpus = checked_logical_cpu_count(config.num_cpus, config.max_cpus)?;
     let max_aps = num_cpus.saturating_sub(1);
@@ -865,10 +718,7 @@ fn mp_init_inner(
     // The BSP solution is complete before any AP starts. Model drivers must
     // not recalculate MTRRs; SIPI replays the exact BSP MSRs before caching.
     let identity = CpuIdentity::current();
-    let driver = config
-        .cpu_drivers
-        .iter()
-        .find(|driver| driver.matches(identity));
+    let driver = find_cpu_driver(config.cpu_drivers, identity);
     // Run before `sipi_msrs()` so an Intel BSP that needs an update applies it
     // under `with_mtrrs_disabled` before the final MTRRs are snapshotted.
     let microcode = if identity.vendor == CpuVendor::Intel {
@@ -887,85 +737,20 @@ fn mp_init_inner(
         microcode,
     };
 
-    // Pre-MP CPU-driver hooks (BSP only).
-    pre_mp_cpu_drivers(config.cpu_drivers);
-
-    // APs reach the drivers through the published config; it is
-    // withdrawn before returning on every path.
-    DEFER_MODEL_INIT.store(setup.is_some(), Ordering::Relaxed);
-    publish_config(config);
-    let flown = fly(config, max_aps, &lapic, &replay, launch);
-    clear_mp_globals();
-    let final_count = flown?;
-
-    let handle = MpHandle {
-        num_aps: final_count,
-        _not_send: PhantomData,
-    };
-    finish_model_setup(&handle, config, setup)?;
-    ONLINE_CPUS.store((final_count + 1) as usize, Ordering::Release);
-    fstart_log::info!(
-        "{} ({} CPUs)",
-        crate::messages::MP_COMPLETE,
-        final_count + 1
-    );
-
-    Ok(handle)
-}
-
-#[cfg(any(feature = "alloc", test))]
-fn finish_model_setup(
-    handle: &MpHandle,
-    config: &MpConfig<'_>,
-    setup: Option<PlatformSetup<'_>>,
-) -> Result<(), MpError> {
-    if let Some(setup) = setup {
-        setup(handle)?;
-        handle.scope(|s| {
-            s.scatter(&|_| {
-                // Every CPU already passed the match check in the patch step.
-                let identity = CpuIdentity::current();
-                config
-                    .cpu_drivers
-                    .iter()
-                    .find(|d| d.matches(identity))
-                    .expect("matched CPU driver")
-                    .init_cpu();
-            })
-        });
+    for driver in config.cpu_drivers {
+        driver.pre_mp_init();
     }
-    post_mp_cpu_drivers(config.cpu_drivers);
-    Ok(())
-}
 
-/// Start the APs and walk the CPU-only flight plan on the BSP side.
-#[cfg(any(feature = "alloc", test))]
-fn fly(
-    _config: &MpConfig<'_>,
-    max_aps: u16,
-    lapic: &Lapic,
-    replay: &SipiReplay<'_>,
-    launch: Option<&mut dyn FnMut(u16) -> Result<(), u32>>,
-) -> Result<u16, MpError> {
-    CPU_INIT_ERRORS.store(0, Ordering::Release);
     AP_COUNT.store(0, Ordering::Release);
-    AP_IN_MAILBOX_LOOP.store(0, Ordering::Release);
-
-    for sync in STEP_SYNC.iter() {
-        sync.barrier.store(0, Ordering::Release);
-        sync.cpus_entered.store(0, Ordering::Release);
-    }
-    let plan = FLIGHT_PLAN;
     fence(Ordering::SeqCst);
-
-    let final_count = if max_aps == 0 {
+    let num_aps = if max_aps == 0 {
         0
     } else {
-        start_aps(max_aps, lapic, replay, launch)?
+        start_aps(max_aps, &lapic, &replay, release)?
     };
     // Mailboxes and SMM destinations use the observed LAPIC IDs. Reject
-    // truncation/collisions before opening any flight-plan barrier.
-    let mailboxes = &mailboxes()[..usize::from(final_count)];
+    // truncation/collisions before giving out any work.
+    let mailboxes = &mailboxes()[..usize::from(num_aps)];
     let bsp_id = lapic.id() as usize;
     for (i, slot) in mailboxes.iter().enumerate() {
         let id = slot.cpu_index.load(Ordering::Acquire);
@@ -977,37 +762,120 @@ fn fly(
             return Err(MpError::UnsupportedCpu);
         }
     }
+    ONLINE_CPUS.store(usize::from(num_aps) + 1, Ordering::Release);
+    Ok(Launched(MpHandle {
+        num_aps,
+        _not_send: PhantomData,
+    }))
+}
 
-    // Walk the flight plan on the BSP side; APs walk it in `fstart_ap_entry`.
-    for (i, (step, sync)) in plan.iter().zip(STEP_SYNC.iter()).enumerate() {
-        // Wait for all APs to reach this step.
-        // Serial logging and per-CPU work can dominate on large systems.
-        let timeout_us = 1_000_000u64.max(50_000 * u64::from(final_count));
-        let mut elapsed = 0u64;
-        while (sync.cpus_entered.load(Ordering::Acquire) as u16) < final_count {
-            delay_us(100);
-            elapsed += 100;
-            if elapsed >= timeout_us {
-                fstart_log::error!(
-                    "mp: flight plan step {} timeout ({}/{} APs)",
-                    i,
-                    sync.cpus_entered.load(Ordering::Acquire),
-                    final_count
-                );
-                // Keep this barrier closed and the borrowed drivers alive:
-                // APs may still be executing callbacks through MP_CONFIG.
-                crate::x86::boot::halt();
-            }
+/// Processors that wait for work, with nothing of their model set up: no
+/// microcode but what the trampoline loads, and SMBASE where reset left it.
+#[must_use]
+pub struct Launched(MpHandle);
+
+impl AsRef<MpHandle> for Launched {
+    fn as_ref(&self) -> &MpHandle {
+        &self.0
+    }
+}
+
+impl Launched {
+    /// Load the microcode of every CPU and set up its model with the driver
+    /// that matches it: the BSP first, then the APs side by side.
+    pub fn set_up(self, drivers: &[&dyn CpuDriver]) -> Result<MpHandle, MpError> {
+        self.on_every_cpu(drivers, |driver| {
+            driver.update_microcode();
+            driver.init_cpu();
+        })?;
+        Ok(self.finish(drivers))
+    }
+
+    /// Like [`Self::set_up`], with `prepare` between the microcode of all CPUs
+    /// and the setup of their model.
+    pub fn set_up_after(
+        self,
+        drivers: &[&dyn CpuDriver],
+        prepare: impl FnOnce(&MpHandle) -> Result<(), MpError>,
+    ) -> Result<MpHandle, MpError> {
+        self.on_every_cpu(drivers, |driver| driver.update_microcode())?;
+        prepare(&self.0)?;
+        self.0.scope(|s| {
+            s.scatter(&|_| {
+                // Every CPU already passed the match check in the patch step.
+                let identity = CpuIdentity::current();
+                find_cpu_driver(drivers, identity)
+                    .expect("matched CPU driver")
+                    .init_cpu();
+            })
+        });
+        Ok(self.finish(drivers))
+    }
+
+    fn finish(self, drivers: &[&dyn CpuDriver]) -> MpHandle {
+        for driver in drivers {
+            driver.post_mp_init();
         }
-        step.bsp();
-        // Release the barrier so APs can proceed.
-        sync.barrier.store(1, Ordering::Release);
+        fstart_log::info!(
+            "{} ({} CPUs)",
+            crate::messages::MP_COMPLETE,
+            self.0.num_cpus()
+        );
+        self.0
     }
 
-    if CPU_INIT_ERRORS.load(Ordering::Acquire) != 0 {
-        return Err(MpError::UnsupportedCpu);
+    /// Run `work` with the driver of each CPU, on the BSP and then on the APs.
+    fn on_every_cpu(
+        &self,
+        drivers: &[&dyn CpuDriver],
+        work: impl Fn(&dyn CpuDriver) + Sync,
+    ) -> Result<(), MpError> {
+        let unsupported = AtomicBool::new(false);
+        let run = |cpu: u32| {
+            let identity = CpuIdentity::current();
+            if let Some(driver) = find_cpu_driver(drivers, identity) {
+                fstart_log::debug!(
+                    "cpu: init cpu{} with {} (family {:#x} model {:#x})",
+                    cpu,
+                    driver.name(),
+                    identity.family(),
+                    identity.model(),
+                );
+                work(driver);
+            } else {
+                let vendor = match identity.vendor {
+                    CpuVendor::Intel => "Intel",
+                    CpuVendor::Amd => "AMD",
+                    CpuVendor::Other => "other",
+                };
+                fstart_log::error!(
+                    "cpu: no driver for cpu{} vendor {} signature {:#x}",
+                    cpu,
+                    vendor,
+                    identity.signature,
+                );
+                unsupported.store(true, Ordering::Release);
+            }
+        };
+        run(0);
+        // Serial logging and per-CPU work can dominate on large systems.
+        let timeout_us = 1_000_000u64.max(50_000 * u64::from(self.0.num_aps));
+        self.0.scope(|s| s.on_aps_or_halt(&run, timeout_us));
+        if unsupported.load(Ordering::Acquire) {
+            return Err(MpError::UnsupportedCpu);
+        }
+        Ok(())
     }
-    Ok(final_count)
+}
+
+fn find_cpu_driver<'a>(
+    drivers: &[&'a dyn CpuDriver],
+    identity: CpuIdentity,
+) -> Option<&'a dyn CpuDriver> {
+    drivers
+        .iter()
+        .copied()
+        .find(|driver| driver.matches(identity))
 }
 
 /// SIPI vector page (`0x8000`): avoids IVT/BDA (< `0x500`), early page tables
@@ -1204,7 +1072,12 @@ fn read_cr3() -> u64 {
     unsafe { crate::x86::controlregs::cr3() }
 }
 
-/// `!Send` BSP-only handle to the initialized MP subsystem.
+/// Handle to the initialized MP subsystem.
+///
+/// From [`mp_init`] or [`Launched::set_up`]. Provides scoped work dispatch to parked
+/// APs and parking/shutdown operations.
+///
+/// The handle is `!Send` because it should only be used from the BSP.
 pub struct MpHandle {
     num_aps: u16,
     _not_send: PhantomData<*mut ()>,
@@ -1231,57 +1104,35 @@ impl MpHandle {
         f(&scope)
     }
 
-    /// Park all APs in a HLT loop.
-    ///
-    /// After this call, APs will not respond to mailbox dispatch.
-    /// Call this before jumping to the payload/OS.
-    pub fn park_aps(&self) {
+    /// Take the APs out of the firmware, before the payload or the OS gets the
+    /// machine: it does not know about the mailboxes, and expects them to wait
+    /// for its own INIT and SIPI.
+    pub fn park(self) -> Result<(), MpError> {
         let mbs = mailboxes();
-        let num_aps = (self.num_aps as usize).min(mbs.len());
-        // Dispatch HLT to every AP.
+        let num_aps = usize::from(self.num_aps).min(mbs.len());
         for mb in &mbs[..num_aps] {
             mb.data.store(0, Ordering::Relaxed);
             mb.func
                 .store(park_cpu as *const () as usize, Ordering::Release);
         }
-        if wait_for_aps_parked(num_aps) {
-            fstart_log::info!("mp: {} APs parked", num_aps as u32);
-        } else {
+        if !wait_for_aps_idle(num_aps, 100_000) {
             fstart_log::error!("mp: timed out parking {} APs", num_aps as u32);
+            return Err(MpError::ParkTimeout);
         }
+        fstart_log::info!("mp: {} APs parked for payload handoff", num_aps as u32);
+        Ok(())
     }
 }
 
-/// Park any APs brought up by [`mp_init`] before handing control to a payload or OS.
-///
-/// `mp_init` leaves APs in the mailbox loop so firmware can run scoped work on
-/// them.  An OS does not know about that mailbox and expects APs to be quiescent
-/// until it sends its own INIT/SIPI sequence.  Call this immediately before a
-/// final payload jump.
+/// [`MpHandle::park`] for a caller that let go of the handle.
 #[must_use]
 pub fn park_aps_for_payload() -> bool {
-    let mbs = mailboxes();
-    let num_aps = AP_COUNT.load(Ordering::Acquire).min(mbs.len());
-    if num_aps == 0 {
-        return true;
+    MpHandle {
+        num_aps: AP_COUNT.load(Ordering::Acquire) as u16,
+        _not_send: PhantomData,
     }
-
-    for mb in &mbs[..num_aps] {
-        mb.data.store(0, Ordering::Relaxed);
-        mb.func
-            .store(park_cpu as *const () as usize, Ordering::Release);
-    }
-
-    if wait_for_aps_parked(num_aps) {
-        fstart_log::info!("mp: {} APs parked for payload handoff", num_aps as u32);
-        true
-    } else {
-        fstart_log::error!(
-            "mp: timed out parking {} APs for payload handoff",
-            num_aps as u32
-        );
-        false
-    }
+    .park()
+    .is_ok()
 }
 
 /// Flush caches and place an AP into hardware Wait-for-SIPI (matching coreboot
@@ -1315,12 +1166,11 @@ fn park_cpu(_data: *const (), cpu: u32) {
     }
 }
 
-fn wait_for_aps_parked(num_aps: usize) -> bool {
-    const TIMEOUT_US: usize = 100_000;
+fn wait_for_aps_idle(num_aps: usize, timeout_us: u64) -> bool {
     let mbs = mailboxes();
     let count = num_aps.min(mbs.len());
 
-    for _ in 0..TIMEOUT_US {
+    for _ in 0..timeout_us {
         if mbs[..count]
             .iter()
             .all(|mb| mb.func.load(Ordering::Acquire) == MB_IDLE)
@@ -1348,6 +1198,19 @@ impl<'scope, 'env> Scope<'scope, 'env> {
             return;
         }
         self.dispatch_all(trampoline_void::<F>, f as *const F as usize);
+    }
+
+    /// Run on all APs what must end within `timeout_us`, or halt. One that hangs may
+    /// still use what `f` borrows, so there is no way back.
+    pub(crate) fn on_aps_or_halt<F>(&self, f: &F, timeout_us: u64)
+    where
+        F: Fn(u32) + Sync,
+    {
+        self.start_all(trampoline_indexed::<F>, f as *const F as usize);
+        if !wait_for_aps_idle(usize::from(self.handle.num_aps), timeout_us) {
+            fstart_log::error!("mp: an AP does not answer");
+            crate::x86::boot::halt();
+        }
     }
 
     /// Run `f(cpu)` on all APs (1..=N) first, wait for them, then run `f(0)` on BSP.
@@ -1469,6 +1332,7 @@ fn delay_us(us: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::sync::atomic::AtomicU8;
 
     #[test]
     fn os_topology_uses_sparse_hardware_ids_not_cpu_ordinals() {
@@ -1510,33 +1374,24 @@ mod tests {
             }
         }
         let driver = Driver(AtomicU8::new(0));
-        let config = MpConfig {
-            cpu_drivers: &[&driver],
-            num_cpus: 1,
-            max_cpus: 1,
-        };
-        let handle = MpHandle {
-            num_aps: 0,
-            _not_send: PhantomData,
+        let launched = || {
+            Launched(MpHandle {
+                num_aps: 0,
+                _not_send: PhantomData,
+            })
         };
         assert!(
-            finish_model_setup(
-                &handle,
-                &config,
-                Some(&mut |_| Err(MpError::PlatformSetupFailed))
-            )
-            .is_err()
+            launched()
+                .set_up_after(&[&driver], |_| Err(MpError::PlatformSetupFailed))
+                .is_err()
         );
         assert_eq!(driver.0.load(Ordering::Relaxed), 0);
-        finish_model_setup(
-            &handle,
-            &config,
-            Some(&mut |_| {
+        launched()
+            .set_up_after(&[&driver], |_| {
                 driver.0.store(1, Ordering::Relaxed);
                 Ok(())
-            }),
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert_eq!(driver.0.load(Ordering::Relaxed), 3);
     }
 
