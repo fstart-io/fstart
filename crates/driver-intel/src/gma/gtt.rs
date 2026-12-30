@@ -1,10 +1,15 @@
 use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 use crate::gma::error::GmaError;
 use crate::gma::framebuffer::{FramebufferConfig, SurfaceConfig, TilingMode};
 use crate::gma::mmio::Mmio;
 use crate::gma::pci::GmaResources;
-use crate::gma::regs::{FENCE_LOWER, FENCE_UPPER, GFX_FLSH_CNTL, GfxFlushRegs, LegacyFenceRegs};
+use crate::gma::regs::{
+    FENCE_LOWER, FENCE_UPPER, GFX_FLSH_CNTL, GFX_FLSH_CNTL_OFFSET,
+    gfx_flush_regs::{self, Interface as _},
+    legacy_fence_regs::{self, Interface as _},
+};
 use crate::gma::types::Cpu;
 
 pub const GTT_PAGE_SIZE: u32 = 4096;
@@ -440,7 +445,7 @@ pub(crate) fn clear_legacy_fences(mmio: &Mmio, cpu: Cpu) {
         }
     } else {
         for fence in 0..fence_count(cpu) {
-            legacy_fence_regs(mmio, cpu, fence).lower.set(0);
+            legacy_fence_regs(mmio, cpu, fence).lower().set(0);
         }
     }
 }
@@ -461,7 +466,7 @@ pub(crate) fn add_legacy_fence(
     }
     for fence in 0..fence_count(cpu) {
         let regs = legacy_fence_regs(mmio, cpu, fence);
-        if !regs.lower.is_set(FENCE_LOWER::VALID) {
+        if !regs.lower().is_set(FENCE_LOWER::VALID) {
             let y_major = if surface.tiling == TilingMode::Y {
                 FENCE_LOWER::TILE_WALK_YMAJOR::SET.value
             } else {
@@ -475,10 +480,10 @@ pub(crate) fn add_legacy_fence(
                 })
                 .and_then(|v| v.checked_sub(1))
                 .ok_or(GmaError::GttSetupFailed)?;
-            regs.lower.set(
+            regs.lower().set(
                 FENCE_LOWER::PAGE.val(first_page).value | y_major | FENCE_LOWER::VALID::SET.value,
             );
-            regs.upper
+            regs.upper()
                 .write(FENCE_UPPER::PAGE.val(last_page) + FENCE_UPPER::PITCH.val(pitch_field));
             return Ok(());
         }
@@ -532,10 +537,10 @@ const fn floor_log2(value: u32) -> u32 {
     31 - value.leading_zeros()
 }
 
-fn legacy_fence_regs(mmio: &Mmio, cpu: Cpu, fence: usize) -> &'static LegacyFenceRegs {
+fn legacy_fence_regs(mmio: &Mmio, cpu: Cpu, fence: usize) -> legacy_fence_regs::Real {
     // SAFETY: the 64-bit fence table is a fixed MMIO register array in the
     // decoded GTTMMADR BAR; callers iterate only over `fence_count(cpu)`.
-    unsafe { mmio.reg_block::<LegacyFenceRegs>(fence_base(cpu) + fence * 8) }
+    unsafe { mmio.reg_map::<legacy_fence_regs::Real>(fence_base(cpu) + fence * 8) }
 }
 
 pub(crate) const GFX_FLSH_CNTL_GEN6: usize = 0x10_1008;
@@ -543,9 +548,9 @@ pub(crate) const GFX_FLSH_CNTL_GEN6_EN: u32 = 1 << 0;
 
 pub(crate) fn flush_gfx(mmio: &Mmio) {
     // SAFETY: GFX_FLSH_CNTL is a fixed register in the decoded display MMIO BAR.
-    let regs = unsafe { mmio.reg_block::<GfxFlushRegs>(GfxFlushRegs::OFFSET) };
-    regs.control.write(GFX_FLSH_CNTL::RAW.val(0));
-    let _ = regs.control.get();
+    let regs = unsafe { mmio.reg_map::<gfx_flush_regs::Real>(GFX_FLSH_CNTL_OFFSET) };
+    regs.control().write(GFX_FLSH_CNTL::RAW.val(0));
+    let _ = regs.control().get();
 }
 
 pub(crate) fn flush_gfx_for_cpu(mmio: &Mmio, cpu: Cpu) {

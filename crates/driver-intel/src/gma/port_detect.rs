@@ -1,10 +1,13 @@
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 use super::ddi::DdiPort;
 use super::regs::{HOTPLUG_CTL, SHOTPLUG_CTL};
 use crate::gma::error::GmaError;
 use crate::gma::mmio::Mmio;
-use crate::gma::regs::{GmchHotplugRegs, PORT_HOTPLUG_EN as HP_EN, PORT_HOTPLUG_STAT as HP_STAT};
+use crate::gma::regs::{
+    PORT_HOTPLUG_EN as HP_EN, PORT_HOTPLUG_STAT as HP_STAT,
+    gmch_hotplug_regs::{self, Interface as _},
+};
 use crate::gma::types::{Cpu, Generation, Port};
 
 const PORT_DETECTED: u32 = HP_STAT::PORT_DETECTED::SET.value;
@@ -279,7 +282,7 @@ pub(crate) const fn legacy_gmch_detect_state(
 
 pub(crate) fn initialize_legacy_gmch(mmio: &Mmio, cpu: Cpu) -> PortDetectState {
     let state = legacy_gmch_detected(mmio, cpu);
-    hotplug_regs(mmio).enable.set(state.hotplug_enable);
+    hotplug_regs(mmio).enable().set(state.hotplug_enable);
     state
 }
 
@@ -297,11 +300,11 @@ pub(crate) fn legacy_gmch_detected(mmio: &Mmio, cpu: Cpu) -> PortDetectState {
 pub(crate) fn hotplug_detect(mmio: &Mmio, port: Port) -> Result<bool, GmaError> {
     let mask = hotplug_status_mask(port)?;
     let regs = hotplug_regs(mmio);
-    let status = regs.status.get();
+    let status = regs.status().get();
     let detected = (status & mask) != 0;
     if detected {
-        regs.status.set(mask);
-        let _ = regs.status.get();
+        regs.status().set(mask);
+        let _ = regs.status().get();
     }
     Ok(detected)
 }
@@ -310,10 +313,10 @@ pub(crate) fn clear_hotplug_detect(mmio: &Mmio, port: Port) -> Result<(), GmaErr
     hotplug_detect(mmio, port).map(|_| ())
 }
 
-fn hotplug_regs(mmio: &Mmio) -> &'static GmchHotplugRegs {
+fn hotplug_regs(mmio: &Mmio) -> gmch_hotplug_regs::Real {
     // SAFETY: callers pass the validated and decoded GMA display MMIO window;
     // PORT_HOTPLUG_EN/STAT are the adjacent legacy GMCH hotplug registers.
-    unsafe { mmio.reg_block::<GmchHotplugRegs>(PORT_HOTPLUG_EN) }
+    unsafe { mmio.reg_map::<gmch_hotplug_regs::Real>(PORT_HOTPLUG_EN) }
 }
 
 const fn hotplug_status_mask(port: Port) -> Result<u32, GmaError> {

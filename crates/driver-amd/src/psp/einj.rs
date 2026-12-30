@@ -5,7 +5,9 @@ use core::ops::Range;
 use fstart_core::mmio::{MmioBus, MmioReadWrite, RegisterArrayExt as _};
 use fstart_core::services::timer::Timer;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{LocalRegisterCopy, Read, Span as _, Write, register_bitfields, register_map};
+use tock_registers::{
+    LocalRegisterCopy, Read, Span as _, Write, array::Len as _, register_bitfields, register_map,
+};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::Variant;
@@ -116,8 +118,7 @@ use parameters::Interface as _;
 use vendor_extension::Interface as _;
 
 const BUFFER_ALIGN: u64 = align_of::<u64>() as u64;
-const TRIGGER_TABLE_LEN: usize = 0x80;
-const OFFSET_TRIGGER_TABLE: usize = 0x080;
+const TRIGGER_TABLE_LEN: usize = buffer::lengths::trigger_table::LEN;
 
 /// Lay the buffer at `base` out as `ApeiEinjInstall` leaves it: no command
 /// pending, `trigger` (the trigger action table) in place and pointed
@@ -141,7 +142,7 @@ pub unsafe fn prepare(
         buf.trigger_table().at(i).set(*byte);
     }
     buf.trigger_pointer()
-        .set(base + OFFSET_TRIGGER_TABLE as u64);
+        .set(base + <MmioBus as buffer::Bus>::trigger_table_offset as u64);
     let p = buf.parameters();
     p.error_type().set(0);
     p.vendor_extension_offset().set(0);
@@ -308,6 +309,7 @@ where
 /// mailbox at `mailbox` (the vendor template, `AdjustInjectionInstEntries`).
 #[cfg(feature = "acpi")]
 pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
+    use buffer::Bus as _;
     use fstart_acpi::einj::{Action, Entry, Instruction, Register};
     use fstart_acpi::gas::AccessSize;
     let word = |offset: usize| Register::memory(buffer + offset as u64, 32);
@@ -316,35 +318,35 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
         Entry::new(
             Action::BeginOperation,
             Instruction::WriteRegisterValue,
-            word(0x010),
+            word(MmioBus::command_offset),
             1,
             0xffff_ffff,
         ),
         Entry::new(
             Action::GetTriggerActionTable,
             Instruction::ReadRegister,
-            qword(0x020),
+            qword(MmioBus::trigger_pointer_offset),
             0,
             u64::MAX,
         ),
         Entry::new(
             Action::SetErrorType,
             Instruction::WriteRegister,
-            word(0x008),
+            word(MmioBus::error_type_offset),
             0,
             0xffff_ffff,
         ),
         Entry::new(
             Action::GetErrorType,
             Instruction::ReadRegister,
-            word(0x000),
+            word(MmioBus::error_types_offset),
             0,
             0xffff_ffff,
         ),
         Entry::new(
             Action::EndOperation,
             Instruction::WriteRegisterValue,
-            word(0x02c),
+            word(MmioBus::end_offset),
             1,
             0xffff_ffff,
         ),
@@ -358,14 +360,14 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
         Entry::new(
             Action::CheckBusyStatus,
             Instruction::ReadRegisterValue,
-            word(0x010),
+            word(MmioBus::command_offset),
             1,
             1,
         ),
         Entry::new(
             Action::GetCommandStatus,
             Instruction::ReadRegister,
-            word(0x010).field(COMMAND::STATUS.shift as u8, 31),
+            word(MmioBus::command_offset).field(COMMAND::STATUS.shift as u8, 31),
             0,
             0xffff_ffff,
         )
@@ -374,14 +376,14 @@ pub fn entries(mailbox: u64, buffer: u64) -> [fstart_acpi::einj::Entry; 10] {
         Entry::new(
             Action::SetErrorTypeWithAddress,
             Instruction::WriteRegister,
-            qword(0x030),
+            qword(MmioBus::parameters_offset),
             0,
             u64::MAX,
         ),
         Entry::new(
             Action::GetExecuteOperationTimings,
             Instruction::ReadRegister,
-            qword(0x100),
+            qword(MmioBus::timings_offset),
             0,
             u64::MAX,
         ),
@@ -396,7 +398,10 @@ pub fn trigger(buffer: u64) -> fstart_acpi::einj::Entry {
     Entry::new(
         Action::TriggerError,
         Instruction::WriteRegisterValue,
-        Register::memory(buffer + 0x028, 32),
+        Register::memory(
+            buffer + <MmioBus as buffer::Bus>::trigger_doorbell_offset as u64,
+            32,
+        ),
         1,
         0xffff_ffff,
     )

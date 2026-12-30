@@ -1,7 +1,7 @@
-use fstart_core::mmio::{BarReg, MmioReadWrite, MmioRegister, MmioWindow};
+use fstart_core::mmio::{BarReg, MmioBus, MmioRegister, MmioWindow};
 use fstart_core::services::ServiceError;
-use fstart_pci::pci_type0_config;
-use tock_registers::register_bitfields;
+use fstart_pci::type0_header;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 /// Supported GM45 silicon steppings (host bridge PCI revision ID, offset 0x08).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -230,40 +230,41 @@ register_bitfields![u32,
     ]
 ];
 
-pci_type0_config! {
+register_map! {
+    #![bus(MmioBus)]
     /// GM45 host bridge register layout (PCI 00:00.0).
-    pub struct Gm45HostBridgePciConfig {
-        (0x40 => pub epbar_lo: MmioReadWrite<u32>),
-        (0x44 => pub epbar_hi: MmioReadWrite<u32>),
-        (0x48 => pub mchbar_lo: MmioReadWrite<u32>),
-        (0x4c => pub mchbar_hi: MmioReadWrite<u32>),
-        (0x50 => _reserved_hb0),
-        (0x52 => pub ggc: MmioReadWrite<u16, Ggc::Register>),
-        (0x54 => pub deven: MmioReadWrite<u32, Deven::Register>),
-        (0x58 => _reserved_hb1),
-        (0x68 => pub dmibar_lo: MmioReadWrite<u32>),
-        (0x6c => pub dmibar_hi: MmioReadWrite<u32>),
-        (0x70 => _reserved_hb2),
-        (0x78 => pub pmbase: MmioReadWrite<u16>),
-        (0x7a => _reserved_hb3),
-        (0x90 => pub pam: [MmioReadWrite<u8>; 7]),
-        (0x97 => _reserved_hb4),
-        (0x98 => pub remap_base: MmioReadWrite<u16>),
-        (0x9a => pub remap_limit: MmioReadWrite<u16>),
-        (0x9c => _reserved_hb4a),
-        (0x9d => pub smram: MmioReadWrite<u8>),
-        (0x9e => pub esmramc: MmioReadWrite<u8, Esmramc::Register>),
-        (0x9f => _reserved_hb5),
-        (0xa0 => pub tom: MmioReadWrite<u16>),
-        (0xa2 => pub touud: MmioReadWrite<u16>),
-        (0xa4 => _reserved_hb6),
-        (0xb0 => pub tolud: MmioReadWrite<u16>),
-        (0xb2 => _reserved_hb7),
-        (0xe0 => pub capid0: MmioReadWrite<u32, Capid0::Register>),
-        (0xe4 => pub capid_high: MmioReadWrite<u32, CapidHigh::Register>),
-        (0xe8 => _reserved_hb8: [u8; 8]),
-        (0xf0 => pub jedec_control: MmioReadWrite<u8, JedecControl::Register>),
-        (0xf1 => @END),
+    pub gm45_host_bridge_pci_config {
+        0x00 => header: type0_header,
+        0x40 => epbar_lo: u32 { Read, Write },
+        0x44 => epbar_hi: u32 { Read, Write },
+        0x48 => mchbar_lo: u32 { Read, Write },
+        0x4c => mchbar_hi: u32 { Read, Write },
+        0x50 => _,
+        0x52 => ggc: Ggc::Register { Read, Write },
+        0x54 => deven: Deven::Register { Read, Write },
+        0x58 => _,
+        0x68 => dmibar_lo: u32 { Read, Write },
+        0x6c => dmibar_hi: u32 { Read, Write },
+        0x70 => _,
+        0x78 => pmbase: u16 { Read, Write },
+        0x7a => _,
+        0x90 => pam: [u8; 7] { Read, Write },
+        0x97 => _,
+        0x98 => remap_base: u16 { Read, Write },
+        0x9a => remap_limit: u16 { Read, Write },
+        0x9c => _,
+        0x9d => smram: u8 { Read, Write },
+        0x9e => esmramc: Esmramc::Register { Read, Write },
+        0x9f => _,
+        0xa0 => tom: u16 { Read, Write },
+        0xa2 => touud: u16 { Read, Write },
+        0xa4 => _,
+        0xb0 => tolud: u16 { Read, Write },
+        0xb2 => _,
+        0xe0 => capid0: Capid0::Register { Read, Write },
+        0xe4 => capid_high: CapidHigh::Register { Read, Write },
+        0xe8 => _,
+        0xf0 => jedec_control: JedecControl::Register { Read, Write },
     }
 }
 

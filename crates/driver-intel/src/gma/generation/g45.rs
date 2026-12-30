@@ -5,7 +5,7 @@ use crate::gma::generation::{GenerationOps, sealed};
 use crate::gma::gtt;
 use crate::gma::mmio::{Mmio, delay_us};
 use crate::gma::mode::Mode;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 use crate::gma::GmaContext;
 use crate::gma::panel::{
@@ -21,8 +21,14 @@ use crate::gma::port::{
 use crate::gma::power;
 use crate::gma::power::{apply_panel_op, panel_power_on};
 use crate::gma::regs::{
-    DSPCNTR, GMCH_DATA_M, GMCH_M_N, GMCH_VGACNTRL_OFFSET, GmchDpMnRegs, GmchPanelRegs,
-    GmchPipeTimingRegs, GmchPlaneRegs, PFIT_CONTROL, PIPECONF, PP_CONTROL, PP_STATUS, VGACNTRL,
+    DSPCNTR, GMCH_DATA_M, GMCH_M_N, GMCH_PANEL_BASE, GMCH_PP_DIVISOR_OFFSET,
+    GMCH_PP_OFF_DELAYS_OFFSET, GMCH_PP_ON_DELAYS_OFFSET, GMCH_VGACNTRL_OFFSET, PFIT_CONTROL,
+    PIPECONF, PP_CONTROL, PP_STATUS, VGACNTRL,
+    gmch_dp_mn_regs::{self, Interface as _},
+    gmch_panel_regs::{self, Interface as _},
+    gmch_pipe_timing_regs::{self, Interface as _},
+    gmch_plane_regs::{self, Interface as _},
+    pipeconf_reg, vgacntrl_reg,
 };
 use crate::gma::scaler;
 use crate::gma::types::{Cpu, Generation, Pipe, Plane, Port};
@@ -127,21 +133,17 @@ impl G45 {
         let mmio = ctx.mmio();
         // SAFETY: `regs.timing`/`regs.pipeconf` are generation-validated GMCH
         // pipe register offsets inside the decoded display MMIO BAR.
-        let timing = unsafe { mmio.reg_block::<GmchPipeTimingRegs>(regs.timing) };
+        let timing = unsafe { mmio.reg_map::<gmch_pipe_timing_regs::Real>(regs.timing) };
         // SAFETY: see the timing block above; pipeconf is a single typed register.
-        let pipeconf = unsafe {
-            mmio.reg_block::<fstart_core::mmio::MmioReadWrite<u32, PIPECONF::Register>>(
-                regs.pipeconf,
-            )
-        };
-        timing.htotal.set(pipe_config.htotal());
-        timing.hblank.set(pipe_config.hblank());
-        timing.hsync.set(pipe_config.hsync());
-        timing.vtotal.set(pipe_config.vtotal());
-        timing.vblank.set(pipe_config.vblank());
-        timing.vsync.set(pipe_config.vsync());
+        let pipeconf = unsafe { mmio.reg_map::<pipeconf_reg::Real>(regs.pipeconf) };
+        timing.htotal().set(pipe_config.htotal());
+        timing.hblank().set(pipe_config.hblank());
+        timing.hsync().set(pipe_config.hsync());
+        timing.vtotal().set(pipe_config.vtotal());
+        timing.vblank().set(pipe_config.vblank());
+        timing.vsync().set(pipe_config.vsync());
         timing
-            .pipesrc
+            .pipesrc()
             .set(crate::gma::pipe::PipeConfig::surface_source(ctx.surface)?);
         pipeconf.set(PIPECONF::ENABLE::SET.value | crate::gma::pipe::pipeconf_bpc_bits(port));
         let _ = pipeconf.get();
@@ -164,10 +166,10 @@ impl G45 {
     }
 }
 
-pub(crate) fn gmch_panel_regs(mmio: &Mmio) -> &'static GmchPanelRegs {
+pub(crate) fn gmch_panel_regs(mmio: &Mmio) -> gmch_panel_regs::Real {
     // SAFETY: GMCH panel power/fitter registers live at the fixed PP_STATUS
     // block within the decoded display MMIO BAR for this generation.
-    unsafe { mmio.reg_block::<GmchPanelRegs>(GmchPanelRegs::BASE) }
+    unsafe { mmio.reg_map::<gmch_panel_regs::Real>(GMCH_PANEL_BASE) }
 }
 
 fn selected_port(ctx: &GmaContext<'_>) -> Result<Port, GmaError> {
@@ -261,13 +263,13 @@ fn program_gmch_dp_m_n(
         Pipe::C => return Err(GmaError::InvalidConfig),
     };
     // SAFETY: the G4x DP M/N block of a GMCH pipe inside the display MMIO BAR.
-    let regs = unsafe { mmio.reg_block::<GmchDpMnRegs>(base) };
+    let regs = unsafe { mmio.reg_map::<gmch_dp_mn_regs::Real>(base) };
     let m_n = config.m_n(mode, 8);
-    regs.data_m
+    regs.data_m()
         .write(GMCH_DATA_M::TU_SIZE.val(64 - 1) + GMCH_DATA_M::VALUE.val(m_n.data_m));
-    regs.data_n.write(GMCH_M_N::VALUE.val(m_n.data_n));
-    regs.link_m.write(GMCH_M_N::VALUE.val(m_n.link_m));
-    regs.link_n.write(GMCH_M_N::VALUE.val(m_n.link_n));
+    regs.data_n().write(GMCH_M_N::VALUE.val(m_n.data_n));
+    regs.link_m().write(GMCH_M_N::VALUE.val(m_n.link_m));
+    regs.link_n().write(GMCH_M_N::VALUE.val(m_n.link_n));
     Ok(())
 }
 
@@ -313,17 +315,17 @@ pub(crate) fn program_gmch_panel_fitter(
     };
     let mmio = ctx.mmio();
     let panel_regs = gmch_panel_regs(&mmio);
-    if panel_regs.pfit_control.is_set(PFIT_CONTROL::ENABLE)
+    if panel_regs.pfit_control().is_set(PFIT_CONTROL::ENABLE)
         && !matches!(
             crate::gma::caps_for(ctx.config.cpu).generation,
             Generation::I945
         )
-        && panel_regs.pfit_control.read(PFIT_CONTROL::PIPE_SELECT) != pipe as u32
+        && panel_regs.pfit_control().read(PFIT_CONTROL::PIPE_SELECT) != pipe as u32
     {
         return Err(GmaError::InvalidConfig);
     }
-    panel_regs.pfit_pgm_ratios.set(encoding.pgm_ratios);
-    panel_regs.pfit_control.set(encoding.control);
+    panel_regs.pfit_pgm_ratios().set(encoding.pgm_ratios);
+    panel_regs.pfit_control().set(encoding.control);
     Ok(())
 }
 
@@ -386,27 +388,27 @@ pub(crate) fn prepare_panel_probe(mmio: &Mmio, vbt: Option<&[u8]>) {
 /// port is enabled.
 fn panel_probe_power_on(mmio: &Mmio) {
     let panel_regs = gmch_panel_regs(mmio);
-    let was_on = panel_regs.pp_control.is_set(PP_CONTROL::TARGET_ON);
-    let control = panel_regs.pp_control.get();
-    panel_regs.pp_control.set(panel_control_unlocked(
+    let was_on = panel_regs.pp_control().is_set(PP_CONTROL::TARGET_ON);
+    let control = panel_regs.pp_control().get();
+    panel_regs.pp_control().set(panel_control_unlocked(
         control | PP_CONTROL::TARGET_ON::SET.value,
     ));
-    let _ = panel_regs.pp_control.get();
+    let _ = panel_regs.pp_control().get();
     if !was_on {
         let delays = PanelPowerDelays::from_registers(
-            panel_regs.pp_on_delays.get(),
-            panel_regs.pp_off_delays.get(),
-            panel_regs.pp_divisor.get(),
+            panel_regs.pp_on_delays().get(),
+            panel_regs.pp_off_delays().get(),
+            panel_regs.pp_divisor().get(),
         )
         .with_defaults();
         delay_us(delays.power_up_us);
     }
     let deadline = fstart_arch::x86::timestamp_us().saturating_add(1_000_000);
-    while panel_regs.pp_status.read(PP_STATUS::SEQUENCE) != 0 {
+    while panel_regs.pp_status().read(PP_STATUS::SEQUENCE) != 0 {
         if fstart_arch::x86::timestamp_us() >= deadline {
             fstart_log::warn!(
                 "intel-gma: panel sequencer busy before EDID probe: status={:#x}",
-                panel_regs.pp_status.get()
+                panel_regs.pp_status().get()
             );
             return;
         }
@@ -417,9 +419,9 @@ fn panel_probe_power_on(mmio: &Mmio) {
 pub(crate) fn setup_gmch_panel_power_sequencer(mmio: &Mmio) {
     let panel_regs = gmch_panel_regs(mmio);
     let delays = PanelPowerDelays::from_registers(
-        panel_regs.pp_on_delays.get(),
-        panel_regs.pp_off_delays.get(),
-        panel_regs.pp_divisor.get(),
+        panel_regs.pp_on_delays().get(),
+        panel_regs.pp_off_delays().get(),
+        panel_regs.pp_divisor().get(),
     );
     let plan = panel_power_sequencer_plan(
         PanelPowerRegs::GMCH,
@@ -454,9 +456,7 @@ fn write_vbt_panel_register(mmio: &Mmio, register: u32, value: u32) {
 const fn is_safe_vbt_panel_register(register: u32) -> bool {
     matches!(
         register as usize,
-        GmchPanelRegs::PP_ON_DELAYS_OFFSET
-            | GmchPanelRegs::PP_OFF_DELAYS_OFFSET
-            | GmchPanelRegs::PP_DIVISOR_OFFSET
+        GMCH_PP_ON_DELAYS_OFFSET | GMCH_PP_OFF_DELAYS_OFFSET | GMCH_PP_DIVISOR_OFFSET
     )
 }
 
@@ -534,11 +534,7 @@ pub(crate) fn legacy_vga_plane_off(mmio: &Mmio) {
 
     // SAFETY: `GMCH_VGACNTRL_OFFSET` is the fixed legacy VGA control register
     // in the validated GMCH display MMIO BAR.
-    let vga_control = unsafe {
-        mmio.reg_block::<fstart_core::mmio::MmioReadWrite<u32, VGACNTRL::Register>>(
-            GMCH_VGACNTRL_OFFSET,
-        )
-    };
+    let vga_control = unsafe { mmio.reg_map::<vgacntrl_reg::Real>(GMCH_VGACNTRL_OFFSET) };
     vga_control.set(VGACNTRL::VGA_DISPLAY_DISABLE::SET.value);
     let _ = vga_control.get();
 }
@@ -592,39 +588,39 @@ pub(crate) fn program_gmch_plane(
     let plane_config = crate::gma::plane::PlaneConfig::new(plane, pipe, address_model, surface);
     // SAFETY: `base` is a generation-validated GMCH primary plane register
     // block inside the decoded display MMIO BAR.
-    let regs = unsafe { mmio.reg_block::<GmchPlaneRegs>(base) };
+    let regs = unsafe { mmio.reg_map::<gmch_plane_regs::Real>(base) };
     let pri = DSPCNTR::FORMAT::Xrgb8888.value | dspcntr_pipe_select(plane)?;
     let tiling = plane_config.legacy_tiling_bits();
-    regs.cntr.set(pri | tiling);
-    regs.stride.set(plane_config.stride_bytes()?);
+    regs.cntr().set(pri | tiling);
+    regs.stride().set(plane_config.stride_bytes()?);
     match address_model {
         PlaneAddressModel::Address => {
-            regs.pos.set(0);
-            regs.size.set(plane_config.encoded_size()?);
+            regs.pos().set(0);
+            regs.size().set(plane_config.encoded_size()?);
             // Gen3 keeps the plane base in `DSPLINOFF`; `DSPBSURF` does not
             // exist there (`Has_DSPSURF := G45_On`), and the linear start
             // offset is OR'd into the same aperture-offset value.
             if surface.tiling == TilingMode::Linear {
-                regs.addr.set(plane_config.aperture_linear_address()?);
-                regs.tileoff.set(0);
+                regs.addr().set(plane_config.aperture_linear_address()?);
+                regs.tileoff().set(0);
             } else {
-                regs.addr.set(surface.plane_surface_offset());
+                regs.addr().set(surface.plane_surface_offset());
             }
-            let _ = regs.addr.get();
+            let _ = regs.addr().get();
         }
         PlaneAddressModel::Surface => {
             if surface.tiling == TilingMode::Linear {
-                regs.addr.set(plane_config.linear_offset_bytes()?);
-                regs.tileoff.set(0);
+                regs.addr().set(plane_config.linear_offset_bytes()?);
+                regs.tileoff().set(0);
             } else {
-                regs.addr.set(0);
-                regs.tileoff.set(plane_config.tile_offset());
+                regs.addr().set(0);
+                regs.tileoff().set(plane_config.tile_offset());
             }
-            regs.surf.set(surface.plane_surface_offset());
+            regs.surf().set(surface.plane_surface_offset());
         }
     }
-    regs.cntr.set(DSPCNTR::ENABLE::SET.value | pri | tiling);
-    let _ = regs.cntr.get();
+    regs.cntr().set(DSPCNTR::ENABLE::SET.value | pri | tiling);
+    let _ = regs.cntr().get();
     Ok(())
 }
 
@@ -646,7 +642,7 @@ pub(crate) fn panel_fitter_off_for_pipe(mmio: &Mmio, cpu: Cpu, pipe: Pipe) {
         Pipe::B
     } else {
         match panel_regs
-            .pfit_control
+            .pfit_control()
             .extract()
             .read(PFIT_CONTROL::PIPE_SELECT)
         {
@@ -658,9 +654,9 @@ pub(crate) fn panel_fitter_off_for_pipe(mmio: &Mmio, cpu: Cpu, pipe: Pipe) {
     if owner == pipe {
         // Clear every bit: clearing only ENABLE leaves stale Gen3 auto-scale
         // bits that confuse the hardware (libgfxinit `Panel_Fitter_Off`).
-        panel_regs.pfit_control.set(0);
-        panel_regs.pfit_pgm_ratios.set(0);
-        let _ = panel_regs.pfit_control.get();
+        panel_regs.pfit_control().set(0);
+        panel_regs.pfit_pgm_ratios().set(0);
+        let _ = panel_regs.pfit_control().get();
     }
 }
 
@@ -668,11 +664,11 @@ fn panel_backlight_on(mmio: &Mmio, panel: Option<LfpPanelMetadata>) {
     // libgfxinit `Panel.Backlight_On` only opens the power-sequencer gate; the
     // duty cycle is set afterwards, so open the gate first.
     let panel_regs = gmch_panel_regs(mmio);
-    let control = panel_regs.pp_control.get();
-    panel_regs.pp_control.set(panel_control_unlocked(
+    let control = panel_regs.pp_control().get();
+    panel_regs.pp_control().set(panel_control_unlocked(
         control | PP_CONTROL::BACKLIGHT_ENABLE::SET.value,
     ));
-    let _ = panel_regs.pp_control.get();
+    let _ = panel_regs.pp_control().get();
     if panel
         .and_then(|panel| panel.backlight)
         .map(|backlight| backlight.is_pwm())
@@ -693,33 +689,33 @@ fn panel_backlight_on(mmio: &Mmio, panel: Option<LfpPanelMetadata>) {
 
 pub(crate) fn panel_backlight_off(mmio: &Mmio) {
     let panel_regs = gmch_panel_regs(mmio);
-    let control = panel_regs.pp_control.get();
-    panel_regs.pp_control.set(panel_control_unlocked(
+    let control = panel_regs.pp_control().get();
+    panel_regs.pp_control().set(panel_control_unlocked(
         control & !PP_CONTROL::BACKLIGHT_ENABLE::SET.value,
     ));
-    let _ = panel_regs.pp_control.get();
+    let _ = panel_regs.pp_control().get();
 }
 
 pub(crate) fn panel_power_off(mmio: &Mmio) {
     let panel_regs = gmch_panel_regs(mmio);
-    let was_on = panel_regs.pp_control.is_set(PP_CONTROL::TARGET_ON);
-    let control = panel_regs.pp_control.get();
-    panel_regs.pp_control.set(panel_control_unlocked(
+    let was_on = panel_regs.pp_control().is_set(PP_CONTROL::TARGET_ON);
+    let control = panel_regs.pp_control().get();
+    panel_regs.pp_control().set(panel_control_unlocked(
         control & !(PP_CONTROL::TARGET_ON::SET.value | PP_CONTROL::VDD_OVERRIDE::SET.value),
     ));
-    let _ = panel_regs.pp_control.get();
+    let _ = panel_regs.pp_control().get();
     if was_on {
         // libgfxinit `Panel.Off` waits the configured power-down delay.
         let delays = PanelPowerDelays::from_registers(
-            panel_regs.pp_on_delays.get(),
-            panel_regs.pp_off_delays.get(),
-            panel_regs.pp_divisor.get(),
+            panel_regs.pp_on_delays().get(),
+            panel_regs.pp_off_delays().get(),
+            panel_regs.pp_divisor().get(),
         )
         .with_defaults();
         delay_us(delays.power_down_us);
     }
     let deadline = fstart_arch::x86::timestamp_us().saturating_add(600_000);
-    while panel_regs.pp_status.read(PP_STATUS::SEQUENCE) != 0
+    while panel_regs.pp_status().read(PP_STATUS::SEQUENCE) != 0
         && fstart_arch::x86::timestamp_us() < deadline
     {
         core::hint::spin_loop();
@@ -983,9 +979,9 @@ mod tests {
         G45::program_pipe(&mut ctx, Pipe::A, Mode::XGA_1024X768_60).unwrap();
         let mmio = ctx.mmio();
         let panel = gmch_panel_regs(&mmio);
-        let control = panel.pfit_control.get();
-        let ratios = panel.pfit_pgm_ratios.get();
-        assert!(panel.pfit_control.is_set(PFIT_CONTROL::ENABLE));
+        let control = panel.pfit_control().get();
+        let ratios = panel.pfit_pgm_ratios().get();
+        assert!(panel.pfit_control().is_set(PFIT_CONTROL::ENABLE));
         assert_eq!(
             mmio.read32(0x6001c),
             crate::gma::pipe::PipeConfig::encode_range(600, 800)
@@ -996,33 +992,24 @@ mod tests {
         );
         ctx.surface = SurfaceConfig::packed(0x8000_0000, 1024, 768, PixelFormat::Xrgb8888);
         program_gmch_panel_fitter(&ctx, Pipe::B, Mode::XGA_1024X768_60).unwrap();
-        assert_eq!(panel.pfit_control.get(), control);
-        assert_eq!(panel.pfit_pgm_ratios.get(), ratios);
+        assert_eq!(panel.pfit_control().get(), control);
+        assert_eq!(panel.pfit_pgm_ratios().get(), ratios);
         ctx.surface = surface;
         assert_eq!(
             program_gmch_panel_fitter(&ctx, Pipe::B, Mode::XGA_1024X768_60),
             Err(GmaError::InvalidConfig)
         );
-        assert_eq!(panel.pfit_control.get(), control);
+        assert_eq!(panel.pfit_control().get(), control);
     }
 
     #[test]
     fn vbt_panel_register_filter_accepts_only_panel_sequence_registers() {
-        assert!(is_safe_vbt_panel_register(
-            GmchPanelRegs::PP_ON_DELAYS_OFFSET as u32
-        ));
-        assert!(is_safe_vbt_panel_register(
-            GmchPanelRegs::PP_OFF_DELAYS_OFFSET as u32
-        ));
-        assert!(is_safe_vbt_panel_register(
-            GmchPanelRegs::PP_DIVISOR_OFFSET as u32
-        ));
-        assert!(!is_safe_vbt_panel_register(
-            GmchPanelRegs::PFIT_CONTROL_OFFSET as u32
-        ));
-        assert!(!is_safe_vbt_panel_register(
-            GmchPanelRegs::PP_CONTROL_OFFSET as u32
-        ));
+        use crate::gma::regs::{GMCH_PFIT_CONTROL_OFFSET, GMCH_PP_CONTROL_OFFSET};
+        assert!(is_safe_vbt_panel_register(GMCH_PP_ON_DELAYS_OFFSET as u32));
+        assert!(is_safe_vbt_panel_register(GMCH_PP_OFF_DELAYS_OFFSET as u32));
+        assert!(is_safe_vbt_panel_register(GMCH_PP_DIVISOR_OFFSET as u32));
+        assert!(!is_safe_vbt_panel_register(GMCH_PFIT_CONTROL_OFFSET as u32));
+        assert!(!is_safe_vbt_panel_register(GMCH_PP_CONTROL_OFFSET as u32));
         assert!(!is_safe_vbt_panel_register(0xfeed_cafe));
     }
 

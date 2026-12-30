@@ -7,21 +7,23 @@ mod regs;
 mod reset;
 
 use core::num::NonZeroU16;
-use fstart_core::mmio::MmioReadOnly;
+use fstart_core::mmio::{MmioReadOnly, RegisterArrayExt as _};
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::PciRootInfo;
 use fstart_pci::ecam;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use fstart_pci::type0_header::Interface as _;
+use tock_registers::interfaces::{ReadWriteable, Readable};
+use tock_registers::{Read, Write};
 
 pub use igd::{BacklightPwm, Gm45IgdConfig};
-pub use regs::Gm45HostBridgePciConfig;
+pub use regs::gm45_host_bridge_pci_config;
 
 use regs::{
     Capid0, CapidHigh, ClkCfg, CpuCores, Deven, DmiBar, DmiLinkCtl2, EpBar, FsbClock, Ggc, MchBar,
-    Stepping, TpmAccess, remap,
+    Stepping, TpmAccess, gm45_host_bridge_pci_config::Interface as _, remap,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,9 +187,9 @@ impl IntelGm45 {
         self.mchbar().reg(MchBar::HPLL_VCO).get()
     }
 
-    fn hostbridge(&self) -> &'static Gm45HostBridgePciConfig {
+    fn hostbridge(&self) -> gm45_host_bridge_pci_config::Real {
         // SAFETY: ECAM was installed in pre_console_init before hostbridge access.
-        unsafe { ecam::EcamDevice::new(0, 0, 0).regs::<Gm45HostBridgePciConfig>() }
+        unsafe { ecam::EcamDevice::new(0, 0, 0).reg_map::<gm45_host_bridge_pci_config::Real>() }
     }
 
     fn enable_ecam(&self) {
@@ -216,16 +218,16 @@ impl IntelGm45 {
 
     fn setup_early_decode(&self) {
         let hb = self.hostbridge();
-        hb.mchbar_lo.set(self.config.mchbar as u32 | 1);
-        hb.mchbar_hi.set(0);
-        hb.dmibar_lo.set(self.config.dmibar as u32 | 1);
-        hb.dmibar_hi.set(0);
-        hb.epbar_lo.set(self.config.epbar as u32 | 1);
-        hb.epbar_hi.set(0);
-        hb.pmbase.set(self.config.pmbase | 1);
-        hb.pam[0].set(0x30);
-        for pam in &hb.pam[1..] {
-            pam.set(0x33);
+        hb.mchbar_lo().set(self.config.mchbar as u32 | 1);
+        hb.mchbar_hi().set(0);
+        hb.dmibar_lo().set(self.config.dmibar as u32 | 1);
+        hb.dmibar_hi().set(0);
+        hb.epbar_lo().set(self.config.epbar as u32 | 1);
+        hb.epbar_hi().set(0);
+        hb.pmbase().set(self.config.pmbase | 1);
+        hb.pam().at(0).set(0x30);
+        for i in 1..7 {
+            hb.pam().at(i).set(0x33);
         }
         // romstage.c clears DMILCTL2 deemphasis/EQ bits before RAM training.
         self.dmibar()
@@ -234,13 +236,13 @@ impl IntelGm45 {
     }
 
     fn tolud(&self) -> u32 {
-        u32::from(self.hostbridge().tolud.get() & 0xfff0) << 16
+        u32::from(self.hostbridge().tolud().get() & 0xfff0) << 16
     }
     fn tom(&self) -> u64 {
-        u64::from(self.hostbridge().tom.get() & 0x1ff) << 27
+        u64::from(self.hostbridge().tom().get() & 0x1ff) << 27
     }
     fn touud(&self) -> u64 {
-        u64::from(self.hostbridge().touud.get()) << 20
+        u64::from(self.hostbridge().touud().get()) << 20
     }
 
     pub(crate) const fn gms_of_mb(mb: u16) -> Option<u16> {
@@ -275,7 +277,11 @@ impl IntelGm45 {
     }
 
     fn wait_for_txt_clear(&self) -> Result<(), ServiceError> {
-        if self.hostbridge().capid_high.is_set(CapidHigh::TXT_DISABLED) {
+        if self
+            .hostbridge()
+            .capid_high()
+            .is_set(CapidHigh::TXT_DISABLED)
+        {
             return Ok(()); // TXT fused off
         }
         // coreboot romstage waits for TPM_ACCESS_VALID after TXT clears RAM.
@@ -320,8 +326,8 @@ impl IntelGm45 {
             self.tom(),
             self.tolud(),
             self.touud(),
-            hb.ggc.get(),
-            hb.esmramc.get(),
+            hb.ggc().get(),
+            hb.esmramc().get(),
         )
     }
 
@@ -450,8 +456,8 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         let hb = self.hostbridge();
         let gfx_mask =
             Deven::PEG::SET.value | Deven::IGD::SET.value | Deven::IGD_SECONDARY::SET.value;
-        hb.deven.set(
-            (hb.deven.get() & !gfx_mask) | Deven::HOST::SET.value | self.graphics.deven_bits(),
+        hb.deven().set(
+            (hb.deven().get() & !gfx_mask) | Deven::HOST::SET.value | self.graphics.deven_bits(),
         );
         Ok(())
     }
@@ -461,7 +467,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // Preserve the selection that sized GGC/stolen memory and trained
         // RAM. Both PCI enumeration and the training-cache commit precede
         // stage_local_init(), so recover it here without rewriting DEVEN.
-        self.graphics = Gm45GraphicsPolicy::from_deven(self.hostbridge().deven.get());
+        self.graphics = Gm45GraphicsPolicy::from_deven(self.hostbridge().deven().get());
         self.dram = if self.raminit_completed() && self.memory_map().is_ok() {
             DramState::Recovered
         } else {
@@ -483,13 +489,13 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
         // (DEVEN bit 6 + n), then D4F0 once no ME function remains. Only the
         // mainstage runs this, after raminit sized the ME memory from 03.0.
         let hb = self.hostbridge();
-        let mut deven = hb.deven.extract();
+        let mut deven = hb.deven().extract();
         let me = deven.read(Deven::ME) & !u32::from(self.config.disabled_me_functions & 0xf);
         deven.modify(Deven::ME.val(me));
         if me == 0 {
             deven.modify(Deven::D4F0::CLEAR);
         }
-        hb.deven.set(deven.get());
+        hb.deven().set(deven.get());
         Ok(())
     }
     fn post_verify_init(
@@ -527,10 +533,10 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
             self.graphics as u16,
             self.mchbar().reg(MchBar::CLKCFG).read(ClkCfg::FSB) as u8,
             crate::generic::training::HardwareIdentity {
-                vendor_id: hb.vendor_id.get(),
-                device_id: hb.device_id.get(),
-                revision_id: hb.revision_id.get(),
-                capabilities: [hb.capid0.get(), hb.capid_high.get()],
+                vendor_id: hb.header().vendor_id().get(),
+                device_id: hb.header().device_id().get(),
+                revision_id: hb.header().revision_id().get(),
+                capabilities: [hb.capid0().get(), hb.capid_high().get()],
                 cpu_signature: fstart_arch::x86::cpuid(1).0,
             },
         ))
@@ -600,7 +606,7 @@ impl IntelGm45 {
         let mch = self.mchbar();
         let fsb = FsbClock::from_clkcfg_strap(mch.reg(MchBar::CLKCFG).read(ClkCfg::FSB))
             .ok_or(ServiceError::HardwareError)?;
-        let capid0 = self.hostbridge().capid0.extract();
+        let capid0 = self.hostbridge().capid0().extract();
         let max_ddr3_mt = match capid0.read(Capid0::MAX_DDR3) {
             0 => 1067,
             1 => 800,
@@ -614,7 +620,7 @@ impl IntelGm45 {
         let cores = CpuCores::detect().ok_or(ServiceError::HardwareError)?;
         let channels = raminit::probe_ddr3(smbus, &self.config.spd_addresses)?;
         let timing = raminit::select_ddr3_timing(&channels, fsb, max_ddr3_mt)?;
-        let capid_high = self.hostbridge().capid_high.get();
+        let capid_high = self.hostbridge().capid_high().get();
         fstart_log::info!(
             "gm45: DDR3 SPD timing selected: {} MHz CL{}; RAM not yet usable",
             timing.clock.mhz(),
@@ -658,7 +664,7 @@ impl IntelGm45 {
             self.probe_low_memory()?;
         }
         // Coreboot romstage: hide D4F0 and finish PM before ICH9 DMI setup.
-        self.hostbridge().deven.modify(Deven::D4F0::CLEAR);
+        self.hostbridge().deven().modify(Deven::D4F0::CLEAR);
         self.post_dram_pm(stepping, fsb, timing.clock, cores);
         self.memory_info = Some(raminit::memory_info(
             &channels,
@@ -741,20 +747,20 @@ impl fstart_arch::x86::cpu::intel::smm::SmramControl for IntelGm45 {
         if !self.dram.is_ready() {
             return None;
         }
-        let size = crate::gmch::tseg_size_bytes(self.hostbridge().esmramc.get())?;
+        let size = crate::gmch::tseg_size_bytes(self.hostbridge().esmramc().get())?;
         let (base, _, _) = self.memory_map().ok()?;
         (size != 0).then_some((u64::from(base), size))
     }
     fn smram_open(&self) -> bool {
-        self.hostbridge().smram.set(crate::gmch::smram::open());
-        crate::gmch::smram::is_open(self.hostbridge().smram.get())
+        self.hostbridge().smram().set(crate::gmch::smram::open());
+        crate::gmch::smram::is_open(self.hostbridge().smram().get())
     }
     fn smram_close(&self) {
-        self.hostbridge().smram.set(crate::gmch::smram::closed());
+        self.hostbridge().smram().set(crate::gmch::smram::closed());
     }
     fn smram_lock(&self) -> bool {
-        self.hostbridge().smram.set(crate::gmch::smram::locked());
-        crate::gmch::smram::is_locked(self.hostbridge().smram.get()) && self.tseg().is_some()
+        self.hostbridge().smram().set(crate::gmch::smram::locked());
+        crate::gmch::smram::is_locked(self.hostbridge().smram().get()) && self.tseg().is_some()
     }
 }
 

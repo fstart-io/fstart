@@ -9,18 +9,18 @@ use self::regs::{DmiBar, MchBar, Rcba, hostbridge, mchbar};
 use crate::gma::types::{Cpu, PciAddress, Port};
 use crate::ich7::ich7;
 use fstart_arch::x86::mtrr;
-use fstart_core::mmio::{MmioReadWrite, MmioWindow};
+use fstart_core::mmio::{MmioBus, MmioWindow, RegisterArrayExt as _};
 use fstart_core::services::ServiceError;
 use fstart_core::services::device::DeviceError;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind, MemoryDetector};
 use fstart_pci::ecam;
-use fstart_pci::pci_type0_config;
+use fstart_pci::type0_header::{self, Interface as _};
 use fstart_pci::{
     PCI_CLASS_REVISION, PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND, PCI_COMMAND_BITS,
     PCI_PRIMARY_BUS, PciRootInfo,
 };
-use tock_registers::interfaces::ReadWriteable;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write, register_map};
 
 fn publish_mtrr_wb_ranges(entries: &[E820Entry]) -> Result<(), ServiceError> {
     mtrr::set_ram_wb_ranges_from(
@@ -165,47 +165,50 @@ pub struct IntelPineview {
 unsafe impl Send for IntelPineview {}
 unsafe impl Sync for IntelPineview {}
 
-pci_type0_config! {
+register_map! {
+    #![bus(MmioBus)]
     /// Pineview host bridge PCI configuration space.
-    pub struct PineviewHostBridgePciConfig {
-        (0x40 => pub epbar: MmioReadWrite<u32>),
-        (0x44 => _reserved_hb0),
-        (0x48 => pub mchbar: MmioReadWrite<u32>),
-        (0x4c => _reserved_hb1),
-        (0x52 => pub ggc: MmioReadWrite<u16, regs::GGC_REG::Register>),
-        (0x54 => pub deven: MmioReadWrite<u8, regs::DEVEN_REG::Register>),
-        (0x55 => _reserved_hb2),
-        (0x60 => pub pciexbar: MmioReadWrite<u32>),
-        (0x64 => _reserved_hb3),
-        (0x68 => pub dmibar: MmioReadWrite<u32>),
-        (0x6c => _reserved_hb4),
-        (0x78 => pub pmiobar: MmioReadWrite<u32>),
-        (0x7c => _reserved_hb5),
-        (0x90 => pub pam: [MmioReadWrite<u8>; 7]),
-        (0x97 => _reserved_hb6),
-        (0x9d => pub smram: MmioReadWrite<u8>),
-        (0x9e => pub esmramc: MmioReadWrite<u8>),
-        (0x9f => _reserved_hb7),
-        (0xa0 => pub tom: MmioReadWrite<u16>),
-        (0xa2 => pub touud: MmioReadWrite<u16>),
-        (0xa4 => pub gbsm: MmioReadWrite<u32>),
-        (0xa8 => pub bgsm: MmioReadWrite<u32>),
-        (0xac => pub tseg: MmioReadWrite<u32>),
-        (0xb0 => pub tolud: MmioReadWrite<u16>),
-        (0xb2 => _reserved_hb8),
-        (0xdc => pub skpad: MmioReadWrite<u32>),
-        (0xe0 => pub capid0: MmioReadWrite<u32>),
-        (0xe4 => pub capid0_hi: MmioReadWrite<u32>),
-        (0xe8 => @END),
+    pub pineview_host_bridge_pci_config {
+        0x00 => header: type0_header,
+        0x40 => epbar: u32 { Read, Write },
+        0x44 => _,
+        0x48 => mchbar: u32 { Read, Write },
+        0x4c => _,
+        0x52 => ggc: regs::GGC_REG::Register { Read, Write },
+        0x54 => deven: regs::DEVEN_REG::Register { Read, Write },
+        0x55 => _,
+        0x60 => pciexbar: u32 { Read, Write },
+        0x64 => _,
+        0x68 => dmibar: u32 { Read, Write },
+        0x6c => _,
+        0x78 => pmiobar: u32 { Read, Write },
+        0x7c => _,
+        0x90 => pam: [u8; 7] { Read, Write },
+        0x97 => _,
+        0x9d => smram: u8 { Read, Write },
+        0x9e => esmramc: u8 { Read, Write },
+        0x9f => _,
+        0xa0 => tom: u16 { Read, Write },
+        0xa2 => touud: u16 { Read, Write },
+        0xa4 => gbsm: u32 { Read, Write },
+        0xa8 => bgsm: u32 { Read, Write },
+        0xac => tseg: u32 { Read, Write },
+        0xb0 => tolud: u16 { Read, Write },
+        0xb2 => _,
+        0xdc => skpad: u32 { Read, Write },
+        0xe0 => capid0: u32 { Read, Write },
+        0xe4 => capid0_hi: u32 { Read, Write },
     }
 }
 
+use pineview_host_bridge_pci_config::Interface as _;
+
 impl IntelPineview {
-    fn hostbridge_regs(&self) -> &'static PineviewHostBridgePciConfig {
+    fn hostbridge_regs(&self) -> pineview_host_bridge_pci_config::Real {
         let hb = ecam::EcamDevice::new(0, 0, 0);
         // SAFETY: Pineview host bridge is fixed at 00:00.0 and ECAM is live
         // before callers use the overlay.
-        unsafe { hb.regs::<PineviewHostBridgePciConfig>() }
+        unsafe { hb.reg_map::<pineview_host_bridge_pci_config::Real>() }
     }
 
     fn mchbar(&self) -> MchBar {
@@ -267,18 +270,18 @@ impl IntelPineview {
         // revision scratch value before programming static BARs. Revision is
         // read-only in the generic overlay, so keep this exact raw write.
         ecam::EcamDevice::new(0, 0, 0).write8(PCI_CLASS_REVISION, 0x69);
-        hb.epbar.set((self.config.epbar as u32) | 1);
-        hb.mchbar.set((self.config.mchbar as u32) | 1);
-        hb.dmibar.set((self.config.dmibar as u32) | 1);
-        hb.pmiobar.set(hostbridge::DEFAULT_PMIOBAR | 1);
+        hb.epbar().set((self.config.epbar as u32) | 1);
+        hb.mchbar().set((self.config.mchbar as u32) | 1);
+        hb.dmibar().set((self.config.dmibar as u32) | 1);
+        hb.pmiobar().set(hostbridge::DEFAULT_PMIOBAR | 1);
 
-        hb.deven.write(
+        hb.deven().write(
             regs::DEVEN_REG::D0F0::SET + regs::DEVEN_REG::D2F0::SET + regs::DEVEN_REG::D2F1::SET,
         );
 
-        hb.pam[0].set(0x30);
-        for pam in &hb.pam[1..] {
-            pam.set(0x33);
+        hb.pam().at(0).set(0x30);
+        for i in 1..7 {
+            hb.pam().at(i).set(0x33);
         }
 
         fstart_log::info!("pineview: northbridge BARs and PAM configured");
@@ -292,7 +295,7 @@ impl IntelPineview {
         // does (`BOARD_DEVEN = D0F0 | D2F0 | D2F1`). Without this the
         // integrated graphics function stays disabled: its display registers
         // and its DDC/GMBUS unit do not respond.
-        hb.deven.write(
+        hb.deven().write(
             regs::DEVEN_REG::D0F0::SET + regs::DEVEN_REG::D2F0::SET + regs::DEVEN_REG::D2F1::SET,
         );
         // GGC: Pineview uses a fixed 1 MiB GTT reservation (GGMS=1), while
@@ -307,13 +310,13 @@ impl IntelPineview {
                 (default_stolen_memory_mb(), 4)
             }
         };
-        hb.ggc
+        hb.ggc()
             .write(regs::GGC_REG::GGMS.val(1) + regs::GGC_REG::GMS.val(gms));
         fstart_log::info!(
             "pineview: IGD stolen={} MiB GMS={} GGC={:#06x}",
             stolen_memory_mb as u32,
             gms as u32,
-            hb.ggc.get() as u32
+            hb.ggc().get() as u32
         );
 
         let gcfgc = mch.reg(MchBar::GCFGC);
@@ -577,16 +580,16 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
             Some(crate::generic::training::identity(
                 b"pineview-raminit-v1",
                 &self.config.spd_addresses,
-                hb.ggc.get(),
+                hb.ggc().get(),
                 tock_registers::LocalRegisterCopy::<u32, regs::CLKCFG_REG::Register>::new(
                     u32::from(self.mchbar().read8(mchbar::CLKCFG)),
                 )
                 .read(regs::CLKCFG_REG::FSB) as u8,
                 crate::generic::training::HardwareIdentity {
-                    vendor_id: hb.vendor_id.get(),
-                    device_id: hb.device_id.get(),
-                    revision_id: hb.revision_id.get(),
-                    capabilities: [hb.capid0.get(), hb.capid0_hi.get()],
+                    vendor_id: hb.header().vendor_id().get(),
+                    device_id: hb.header().device_id().get(),
+                    revision_id: hb.header().revision_id().get(),
+                    capabilities: [hb.capid0().get(), hb.capid0_hi().get()],
                     cpu_signature: fstart_arch::x86::cpuid(1).0,
                 },
             ))
@@ -833,17 +836,17 @@ impl IntelPineview {
     }
 
     pub fn touud(&self) -> u64 {
-        let raw = self.hostbridge_regs().touud.get();
+        let raw = self.hostbridge_regs().touud().get();
         (raw as u64) << 20
     }
 
     pub fn tolud(&self) -> u32 {
-        let raw = self.hostbridge_regs().tolud.get() & 0xFFF0;
+        let raw = self.hostbridge_regs().tolud().get() & 0xFFF0;
         (raw as u32) << 16
     }
 
     pub fn tom(&self) -> u64 {
-        let raw = self.hostbridge_regs().tom.get() & 0x01FF;
+        let raw = self.hostbridge_regs().tom().get() & 0x01FF;
         // Coreboot programs TOM as `tom_mib >> 6`, i.e. units of 64 MiB.
         (raw as u64) << 26
     }
@@ -883,12 +886,12 @@ impl IntelPineview {
     }
 
     fn igd_memory_size_kb(&self) -> u32 {
-        stolen_memory_mb(self.hostbridge_regs().ggc.get()) << 10
+        stolen_memory_mb(self.hostbridge_regs().ggc().get()) << 10
     }
 
     /// Decode GTT stolen memory size from GGC register (kilobytes).
     fn gtt_size_kb(&self) -> u32 {
-        let ggc = self.hostbridge_regs().ggc.get();
+        let ggc = self.hostbridge_regs().ggc().get();
         let gsm = ((ggc >> 8) & 0xF) as usize;
         const SIZES: [u32; 4] = [0, 1, 0, 0];
         if gsm < SIZES.len() {
@@ -906,7 +909,7 @@ impl IntelPineview {
     ///
     /// Returns 0 if T_EN (bit 0) is not set.
     pub fn tseg_size(&self) -> u32 {
-        let esmramc = self.hostbridge_regs().esmramc.get();
+        let esmramc = self.hostbridge_regs().esmramc().get();
         super::gmch::tseg_size_bytes(esmramc).unwrap_or_else(|| {
             fstart_log::error!("pineview: bad TSEG size encoding");
             0
@@ -914,7 +917,7 @@ impl IntelPineview {
     }
 
     pub fn tseg_base(&self) -> u32 {
-        self.hostbridge_regs().tseg.get()
+        self.hostbridge_regs().tseg().get()
     }
 
     pub fn smm_region(&self) -> (u32, u32) {
@@ -940,11 +943,11 @@ impl IntelPineview {
     }
 
     pub fn write_smram(&self, val: u8) {
-        self.hostbridge_regs().smram.set(val);
+        self.hostbridge_regs().smram().set(val);
     }
 
     pub fn read_smram(&self) -> u8 {
-        self.hostbridge_regs().smram.get()
+        self.hostbridge_regs().smram().get()
     }
 
     /// Program the IGD BARs and hand the display engine to the shared GMA layer.
@@ -1030,7 +1033,7 @@ impl IntelPineview {
         // A modeset can report success while a pipe, plane, PLL or output port
         // is left disabled. Read the state back so that is visible: coreboot
         // dumps the same registers for this generation.
-        let ggc = &self.hostbridge_regs().ggc;
+        let ggc = self.hostbridge_regs().ggc();
         fstart_log::info!(
             "pineview: GGC={:#06x} vga_disable={} gms={} ggms={} modeset={}",
             ggc.get(),
@@ -1092,11 +1095,11 @@ impl IntelPineview {
     }
 
     pub fn igd_base(&self) -> u32 {
-        self.hostbridge_regs().gbsm.get()
+        self.hostbridge_regs().gbsm().get()
     }
 
     pub fn gtt_base(&self) -> u32 {
-        self.hostbridge_regs().bgsm.get()
+        self.hostbridge_regs().bgsm().get()
     }
 
     pub fn dump_memory_map(&self) {

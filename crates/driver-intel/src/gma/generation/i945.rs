@@ -1,5 +1,4 @@
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 use crate::gma::GmaContext;
 use crate::gma::error::GmaError;
@@ -12,7 +11,13 @@ use crate::gma::panel::{LfpPanelMetadata, set_pnv_backlight_op};
 use crate::gma::pll::{self, LegacyPll};
 use crate::gma::port::{self, LegacyPortPlan};
 use crate::gma::power;
-use crate::gma::regs::{DSPCNTR, GmchPipeTimingRegs, GmchPlaneRegs, PIPECONF, PP_CONTROL};
+use crate::gma::regs::{
+    DSPCNTR, PIPECONF, PP_CONTROL,
+    gmch_panel_regs::Interface as _,
+    gmch_pipe_timing_regs::{self, Interface as _},
+    gmch_plane_regs::{self, Interface as _},
+    pipeconf_reg,
+};
 use crate::gma::types::{Cpu, Generation, Pipe, Port};
 
 pub struct I945;
@@ -189,18 +194,17 @@ fn program_pipe(
     let pipe_config = crate::gma::pipe::PipeConfig::new(pipe, mode);
     // SAFETY: `pipe_regs` returns legacy Gen3 pipe register offsets inside the
     // decoded display MMIO BAR supplied by chipset code.
-    let timing = unsafe { mmio.reg_block::<GmchPipeTimingRegs>(timing_off) };
+    let timing = unsafe { mmio.reg_map::<gmch_pipe_timing_regs::Real>(timing_off) };
     // SAFETY: see the timing block above.
-    let pipeconf =
-        unsafe { mmio.reg_block::<MmioReadWrite<u32, PIPECONF::Register>>(pipeconf_off) };
-    timing.htotal.set(pipe_config.htotal());
-    timing.hblank.set(pipe_config.hblank());
-    timing.hsync.set(pipe_config.hsync());
-    timing.vtotal.set(pipe_config.vtotal());
-    timing.vblank.set(pipe_config.vblank());
-    timing.vsync.set(pipe_config.vsync());
+    let pipeconf = unsafe { mmio.reg_map::<pipeconf_reg::Real>(pipeconf_off) };
+    timing.htotal().set(pipe_config.htotal());
+    timing.hblank().set(pipe_config.hblank());
+    timing.hsync().set(pipe_config.hsync());
+    timing.vtotal().set(pipe_config.vtotal());
+    timing.vblank().set(pipe_config.vblank());
+    timing.vsync().set(pipe_config.vsync());
     timing
-        .pipesrc
+        .pipesrc()
         .set(crate::gma::pipe::PipeConfig::surface_source(surface)?);
     // The PIPECONF bpc and dither fields are Gen4+ only (Linux
     // `i9xx_set_pipeconf`); Gen3 takes no pipe bit depth.
@@ -267,10 +271,10 @@ fn disable_pipe_state(mmio: &Mmio, cpu: Cpu, pipe: Pipe) {
         mmio.write32(cursor, 0);
     }
     // SAFETY: `base` is the Gen3 plane register block for this pipe.
-    let regs = unsafe { mmio.reg_block::<GmchPlaneRegs>(base) };
-    regs.cntr.set(0);
-    regs.addr.set(0);
-    let _ = regs.addr.get();
+    let regs = unsafe { mmio.reg_map::<gmch_plane_regs::Real>(base) };
+    regs.cntr().set(0);
+    regs.addr().set(0);
+    let _ = regs.addr().get();
     mmio.clear_bits32(pipeconf_off, PIPECONF::ENABLE::SET.value);
     let mut timeout = 100_000u32;
     while timeout != 0 {
@@ -301,11 +305,11 @@ fn panel_backlight_on(mmio: &Mmio, cpu: Cpu, panel: Option<LfpPanelMetadata>) {
         );
     }
     let panel_regs = g45::gmch_panel_regs(mmio);
-    let control = panel_regs.pp_control.get();
-    panel_regs.pp_control.set(g45::panel_control_unlocked(
+    let control = panel_regs.pp_control().get();
+    panel_regs.pp_control().set(g45::panel_control_unlocked(
         control | PP_CONTROL::BACKLIGHT_ENABLE::SET.value,
     ));
-    let _ = panel_regs.pp_control.get();
+    let _ = panel_regs.pp_control().get();
 }
 
 #[cfg(test)]

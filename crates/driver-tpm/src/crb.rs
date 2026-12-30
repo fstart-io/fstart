@@ -404,14 +404,20 @@ mod tests {
             let data = (base + DATA_BUFFER_OFFSET) as u64;
             let regs = unsafe { locality(base) };
             unsafe {
-                mock_reg::<LocState::Register>(base, 0x000)
+                mock_reg::<LocState::Register>(base, <MmioBus as locality::Bus>::loc_state_offset)
                     .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
-                mock_reg::<InterfaceId::Register>(base, 0x030)
-                    .write(InterfaceId::INTERFACE_TYPE::Crb + InterfaceId::RID.val(0x02));
-                mock_reg::<DidVid::Register>(base, 0x034)
+                mock_reg::<InterfaceId::Register>(
+                    base,
+                    <MmioBus as locality::Bus>::interface_id_offset,
+                )
+                .write(InterfaceId::INTERFACE_TYPE::Crb + InterfaceId::RID.val(0x02));
+                mock_reg::<DidVid::Register>(base, <MmioBus as locality::Bus>::did_vid_offset)
                     .write(DidVid::DID.val(0x0001) + DidVid::VID.val(0x15D1));
-                mock_reg::<CtrlSts::Register>(base, CONTROL_AREA_OFFSET + 0x04)
-                    .write(CtrlSts::TPM_IDLE::SET);
+                mock_reg::<CtrlSts::Register>(
+                    base,
+                    CONTROL_AREA_OFFSET + <MmioBus as control_area::Bus>::sts_offset,
+                )
+                .write(CtrlSts::TPM_IDLE::SET);
             }
             regs.control().cmd_size().set(0xF80);
             regs.control().cmd_laddr().set(data as u32);
@@ -435,8 +441,12 @@ mod tests {
     impl DelayNs for StatefulCrb {
         fn delay_ns(&mut self, _: u32) {
             let regs = unsafe { locality(self.base) };
-            let sts =
-                unsafe { mock_reg::<CtrlSts::Register>(self.base, CONTROL_AREA_OFFSET + 0x04) };
+            let sts = unsafe {
+                mock_reg::<CtrlSts::Register>(
+                    self.base,
+                    CONTROL_AREA_OFFSET + <MmioBus as control_area::Bus>::sts_offset,
+                )
+            };
             let req = regs.control().req().extract();
             if req.is_set(CtrlReq::CMD_READY) {
                 if self.in_idle {
@@ -480,13 +490,18 @@ mod tests {
             })
         );
         unsafe {
-            mock_reg::<LocState::Register>(base, 0x000).set(0);
+            mock_reg::<LocState::Register>(base, <MmioBus as locality::Bus>::loc_state_offset)
+                .set(0);
         }
         assert_eq!(crb.probe(), None);
         unsafe {
-            mock_reg::<LocState::Register>(base, 0x000)
+            mock_reg::<LocState::Register>(base, <MmioBus as locality::Bus>::loc_state_offset)
                 .write(LocState::TPM_REG_VALID_STS::SET + LocState::LOC_ASSIGNED::SET);
-            mock_reg::<InterfaceId::Register>(base, 0x030).write(InterfaceId::INTERFACE_TYPE::Fifo);
+            mock_reg::<InterfaceId::Register>(
+                base,
+                <MmioBus as locality::Bus>::interface_id_offset,
+            )
+            .write(InterfaceId::INTERFACE_TYPE::Fifo);
         }
         assert_eq!(crb.probe(), None);
     }

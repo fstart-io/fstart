@@ -6,9 +6,8 @@ use crate::gma::mmio::Mmio;
 
 use crate::gma::types::Port;
 
-use fstart_core::mmio::{MmioReadWrite, MmioWindow};
-use tock_registers::register_bitfields;
-use tock_registers::register_structs;
+use fstart_core::mmio::{MmioBus, MmioWindow};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 pub const DDC_EDID_ADDRESS: u8 = 0x50;
 
@@ -94,23 +93,23 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Typed GMBUS register window relative to either GMCH or PCH GMBUS base.
-    pub GmbusRegs {
+    pub gmbus_regs {
         /// GMBUS0 clock/pin select register.
-        (0x00 => pub gmbus0: MmioReadWrite<u32, GMBUS0_REG::Register>),
+        0x00 => gmbus0: GMBUS0_REG::Register { Read, Write },
         /// GMBUS1 command register.
-        (0x04 => pub gmbus1: MmioReadWrite<u32, GMBUS1_REG::Register>),
+        0x04 => gmbus1: GMBUS1_REG::Register { Read, Write },
         /// GMBUS2 status register.
-        (0x08 => pub gmbus2: MmioReadWrite<u32, GMBUS2_REG::Register>),
+        0x08 => gmbus2: GMBUS2_REG::Register { Read, Write },
         /// GMBUS3 data register.
-        (0x0c => pub gmbus3: MmioReadWrite<u32>),
+        0x0c => gmbus3: u32 { Read, Write },
         /// GMBUS4 interrupt mask register.
-        (0x10 => pub gmbus4: MmioReadWrite<u32, GMBUS4_REG::Register>),
-        (0x14 => _reserved0),
+        0x10 => gmbus4: GMBUS4_REG::Register { Read, Write },
+        0x14 => _,
         /// GMBUS5 extended index register.
-        (0x20 => pub gmbus5: MmioReadWrite<u32, GMBUS5_REG::Register>),
-        (0x24 => @END),
+        0x20 => gmbus5: GMBUS5_REG::Register { Read, Write },
     }
 }
 

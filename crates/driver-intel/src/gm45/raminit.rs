@@ -4,24 +4,29 @@ use super::regs::{
     Io1, Io2, Io3, Io5, Io6, Io7, JedecCh, JedecControl, JedecSetup, MchBar, Misc0, Misc1, Misc2,
     Misc3, OdtHigh, OdtLow, OdtMisc, PmArb0, QuadcoreCtrl, RcompCfg, RcompCfg2, RcompCfg3,
     RcompCtrl, RcompIndex, RcompIo, RcompIo2, RcompOdt, RcompSeedCtl, RcompStatus, ReadLane,
-    RecGroup, ReceiveEnable, Stepping, TrdMisc, TwlMisc, WritePointer, vco_table_index,
+    RecGroup, ReceiveEnable, Stepping, TrdMisc, TwlMisc, WritePointer,
+    gm45_host_bridge_pci_config::Interface as _, vco_table_index,
 };
 use crate::generic::spd::ddr3::read_spd;
 use crate::gmch::poll::wait_clear;
 use fstart_core::ConstVec;
-use fstart_core::mmio::{BarReg, MmioReadWrite};
+use fstart_core::mmio::BarReg;
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_driver_spd::ddr3::{self, DDR3, SPD_MEMORY_TYPE};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::fields::FieldValue;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 mod map;
 mod post_map;
 mod spd;
 mod training;
 
-use post_map::{Gcfgc, IgdPciRegs};
+use post_map::{
+    Gcfgc,
+    igd_pci_regs::{self, Interface as _},
+};
 pub(crate) use training::TrainingRecord;
 
 /// Coreboot GM45 indexes memory clocks by their physical MHz, not transfer rate.
@@ -444,17 +449,17 @@ fn set_igd_memory_frequencies(mch: MchBar, variant: GmchVariant) -> Result<(), S
         return Err(ServiceError::HardwareError);
     }
     // SAFETY: ECAM was installed before DRAM init, and the IGD answers.
-    let igd = unsafe { igd.regs::<IgdPciRegs>() };
+    let igd = unsafe { igd.reg_map::<igd_pci_regs::Real>() };
     let (render, sampler, display) = igd_frequency_codes(mch.reg(MchBar::HPLL_VCO).get(), variant)?;
     mch.reg(MchBar::IGD_INDEX).set(0xa800);
     mch.reg(MchBar::IGD_CTRL).modify(IgdCtrl::F8.val(1));
     mch.reg(MchBar::IGD_INDEX).set(0xb800);
     mch.reg(MchBar::IGD_GATE).modify(IgdGate::BIT7::SET);
     let codes = Gcfgc::RENDER.val(render) + Gcfgc::SAMPLER.val(sampler);
-    igd.gcfgc.modify(codes + Gcfgc::UPDATE::CLEAR);
-    igd.gcfgc.modify(codes + Gcfgc::UPDATE::SET);
-    igd.gcfgc.modify(Gcfgc::UPDATE::CLEAR);
-    igd.gcfgc.modify(Gcfgc::DISPLAY.val(display));
+    igd.gcfgc().modify(codes + Gcfgc::UPDATE::CLEAR);
+    igd.gcfgc().modify(codes + Gcfgc::UPDATE::SET);
+    igd.gcfgc().modify(Gcfgc::UPDATE::CLEAR);
+    igd.gcfgc().modify(Gcfgc::DISPLAY.val(display));
     Ok(())
 }
 
@@ -1025,7 +1030,11 @@ fn initialize_ddr3_io(mch: MchBar, dimms: &Ddr3Channels, clock: MemClock, steppi
     }
 }
 
-fn prejedec_memory_map(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, layout: &RankLayout) {
+fn prejedec_memory_map(
+    mch: MchBar,
+    hb: super::gm45_host_bridge_pci_config::Real,
+    layout: &RankLayout,
+) {
     for ch in Channel::ALL {
         let idx = ch.index();
         for (pair, &value) in layout.bounds[idx].iter().enumerate() {
@@ -1036,11 +1045,11 @@ fn prejedec_memory_map(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, layout:
     }
     // 2048 MiB PCI MMIO default, no ME allocation and at most four 128 MiB
     // dummy ranks: no low-memory clipping or remap is possible here.
-    hb.tom.set((layout.total_mb >> 7) as u16);
-    hb.tolud.set((layout.total_mb << 4) as u16);
-    hb.touud.set(layout.total_mb as u16);
-    hb.remap_base.set(0x3ff);
-    hb.remap_limit.set(0);
+    hb.tom().set((layout.total_mb >> 7) as u16);
+    hb.tolud().set((layout.total_mb << 4) as u16);
+    hb.touud().set(layout.total_mb as u16);
+    hb.remap_base().set(0x3ff);
+    hb.remap_limit().set(0);
     mch.reg(MchBar::DCC)
         .modify(Dcc::INTERLEAVED::CLEAR + Dcc::NO_CHANXOR::SET);
 }
@@ -1094,7 +1103,7 @@ fn ddr3_jedec_commands(t: &Ddr3Timing) -> Result<[JedecCommand; 5], ServiceError
 
 fn jedec_ddr3(
     mch: MchBar,
-    hb: &super::Gm45HostBridgePciConfig,
+    hb: super::gm45_host_bridge_pci_config::Real,
     layout: &RankLayout,
     commands: &[JedecCommand; 5],
 ) {
@@ -1109,8 +1118,8 @@ fn jedec_ddr3(
     }
     let dcc = mch.reg(MchBar::DCC);
     dcc.modify(Dcc::COMMAND::Nop); // NOP, preserve EREG select.
-    hb.jedec_control.modify(JedecControl::DDR_RESET::CLEAR);
-    hb.jedec_control.modify(JedecControl::DDR_RESET::SET);
+    hb.jedec_control().modify(JedecControl::DDR_RESET::CLEAR);
+    hb.jedec_control().modify(JedecControl::DDR_RESET::SET);
     fstart_arch::x86::udelay(2);
     for base in layout.all_ranks() {
         for command in commands {
@@ -1130,7 +1139,7 @@ fn jedec_ddr3(
     }
 }
 
-fn post_jedec_ddr3(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, quadcore: bool) {
+fn post_jedec_ddr3(mch: MchBar, hb: super::gm45_host_bridge_pci_config::Real, quadcore: bool) {
     mch.reg(MchBar::PM_ARB0).modify(PmArb0::JEDEC_GATE::CLEAR);
     let setup = mch.reg(MchBar::JEDEC_SETUP);
     setup.modify(JedecSetup::F1::CLEAR);
@@ -1170,8 +1179,8 @@ fn post_jedec_ddr3(mch: MchBar, hb: &super::Gm45HostBridgePciConfig, quadcore: b
     }
     let dcc = mch.reg(MchBar::DCC);
     dcc.modify(Dcc::COMMAND::Normal + Dcc::INITIALIZED::SET);
-    hb.jedec_control.modify(JedecControl::DDR_RESET::SET);
-    hb.jedec_control.modify(JedecControl::DDR_RESET::CLEAR);
+    hb.jedec_control().modify(JedecControl::DDR_RESET::SET);
+    hb.jedec_control().modify(JedecControl::DDR_RESET::CLEAR);
     // DDR3 ZQ: wait 2 us, select mode 5, pulse timing6 bit 3 for 1 us,
     // then return to normal command mode 7 (coreboot raminit.c).
     fstart_arch::x86::udelay(2);
@@ -1523,7 +1532,8 @@ pub(super) fn prepare_ddr3(inputs: &RaminitInputs<'_>) -> Result<TrainingRecord,
         inputs.stepping,
     );
     // SAFETY: ECAM was enabled by early host-bridge setup.
-    let hb = unsafe { EcamDevice::new(0, 0, 0).regs::<super::Gm45HostBridgePciConfig>() };
+    let hb =
+        unsafe { EcamDevice::new(0, 0, 0).reg_map::<super::gm45_host_bridge_pci_config::Real>() };
     prejedec_memory_map(inputs.mch, hb, &layout);
     if matches!(inputs.boot, BootMode::Cold) {
         jedec_ddr3(inputs.mch, hb, &layout, &commands);
@@ -1555,13 +1565,13 @@ pub(super) fn prepare_ddr3(inputs: &RaminitInputs<'_>) -> Result<TrainingRecord,
     } else {
         final_map.ggc
     };
-    if hb.tom.get() & 0x1ff != final_map.tom
-        || hb.tolud.get() & 0xfff0 != final_map.tolud
-        || hb.touud.get() != final_map.touud
-        || hb.remap_base.get() & 0x3ff != final_map.remap_base
-        || hb.remap_limit.get() & 0x3ff != final_map.remap_limit
-        || hb.esmramc.get() & 7 != 3
-        || hb.ggc.get() & 0x0ff2 != expected_ggc & 0x0ff2
+    if hb.tom().get() & 0x1ff != final_map.tom
+        || hb.tolud().get() & 0xfff0 != final_map.tolud
+        || hb.touud().get() != final_map.touud
+        || hb.remap_base().get() & 0x3ff != final_map.remap_base
+        || hb.remap_limit().get() & 0x3ff != final_map.remap_limit
+        || hb.esmramc().get() & 7 != 3
+        || hb.ggc().get() & 0x0ff2 != expected_ggc & 0x0ff2
     {
         return Err(ServiceError::HardwareError);
     }

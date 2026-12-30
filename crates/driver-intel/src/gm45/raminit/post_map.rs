@@ -5,9 +5,9 @@ use super::super::regs::{
 use super::*;
 use crate::generic::spd::ChipWidth;
 use crate::gm45::Gm45GraphicsPolicy;
-use crate::gmch::poll::wait_clear;
+use fstart_core::mmio::MmioBus;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields![u16,
     /// IGD display clock (PCI 00:02.0 offset 0xcc, 16-bit).
@@ -55,36 +55,35 @@ register_bitfields![u32,
     ]
 ];
 
-register_structs! {
-    pub(super) IgdPciRegs {
-        (0x000 => pub(super) vendor: MmioReadWrite<u16>),
-        (0x002 => _pad0: [u8; 0xca]),
-        (0x0cc => display_clock: MmioReadWrite<u16, DisplayClock::Register>),
-        (0x0ce => _pad1: [u8; 0x22]),
-        (0x0f0 => pub(super) gcfgc: MmioReadWrite<u16, Gcfgc::Register>),
-        (0x0f2 => @END),
-    }
+register_map! {
+    #![bus(MmioBus)]
+    pub(super) igd_pci_regs {
+        0x000 => vendor: u16 { Read, Write },
+        0x002 => _,
+        0x0cc => display_clock: DisplayClock::Register { Read, Write },
+        0x0ce => _,
+        0x0f0 => gcfgc: Gcfgc::Register { Read, Write },
+    },
+    peg_pci_regs {
+        0x000 => _,
+        0x200 => control: PegControl::Register { Read, Write },
+        0x204 => _,
+        0x214 => status: PegStatus::Register { Read, Write },
+        0x218 => _,
+        0x224 => link_control: PegLinkControl::Register { Read, Write },
+        0x226 => _,
+        0xa08 => reg_a08: PegA08::Register { Read, Write },
+        0xa0a => _,
+        0xa84 => reg_a84: PegA84::Register { Read, Write },
+        0xa86 => _,
+        0xb00 => reg_b00: PegB00::Register { Read, Write },
+        0xb02 => _,
+        0xb14 => reg_b14: PegB14::Register { Read, Write },
+    },
 }
 
-register_structs! {
-    PegPciRegs {
-        (0x000 => _pad0: [u8; 0x200]),
-        (0x200 => control: MmioReadWrite<u32, PegControl::Register>),
-        (0x204 => _pad1: [u8; 0x10]),
-        (0x214 => status: MmioReadWrite<u32, PegStatus::Register>),
-        (0x218 => _pad2: [u8; 0xc]),
-        (0x224 => link_control: MmioReadWrite<u16, PegLinkControl::Register>),
-        (0x226 => _pad3: [u8; 0x7e2]),
-        (0xa08 => reg_a08: MmioReadWrite<u16, PegA08::Register>),
-        (0xa0a => _pad4: [u8; 0x7a]),
-        (0xa84 => reg_a84: MmioReadWrite<u16, PegA84::Register>),
-        (0xa86 => _pad5: [u8; 0x7a]),
-        (0xb00 => reg_b00: MmioReadWrite<u16, PegB00::Register>),
-        (0xb02 => _pad6: [u8; 0x12]),
-        (0xb14 => reg_b14: MmioReadWrite<u32, PegB14::Register>),
-        (0xb18 => @END),
-    }
-}
+use igd_pci_regs::Interface as _;
+use peg_pci_regs::Interface as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GraphicsPlan {
@@ -241,19 +240,19 @@ fn display_clock(vco: u8, f0: u16) -> Result<u16, ServiceError> {
 
 fn init_igd(
     mch: MchBar,
-    hb: &super::super::Gm45HostBridgePciConfig,
+    hb: super::super::gm45_host_bridge_pci_config::Real,
     plan: GraphicsPlan,
 ) -> Result<(), ServiceError> {
     let (variant, clock, graphics) = match plan {
         GraphicsPlan::Discrete { igd_fused_off, .. } => {
-            hb.ggc.modify(Ggc::GMS.val(0) + Ggc::IVD::SET);
+            hb.ggc().modify(Ggc::GMS.val(0) + Ggc::IVD::SET);
             mch.reg(MchBar::IGD_GATE).modify(IgdGate::BIT0::SET);
             if !igd_fused_off {
                 mch.reg(MchBar::GM49_CTRL).modify(Gm49Ctrl::BIT14::SET);
                 mch.reg(MchBar::IGD_INDEX)
                     .modify(IgdIndex::F13.val(4) + IgdIndex::BIT12::SET);
             }
-            hb.deven
+            hb.deven()
                 .modify(Deven::IGD::CLEAR + Deven::IGD_SECONDARY::CLEAR);
             return Ok(());
         }
@@ -264,35 +263,36 @@ fn init_igd(
         } => (variant, display_clock, policy),
     };
     // SAFETY: ECAM was installed before DRAM init; offsets fit a function's 4 KiB window.
-    let igd = unsafe { EcamDevice::new(0, 2, 0).regs::<IgdPciRegs>() };
+    let igd = unsafe { EcamDevice::new(0, 2, 0).reg_map::<igd_pci_regs::Real>() };
     mch.reg(MchBar::HSYNC).set(0x5a);
     mch.reg(MchBar::VSYNC).set(0x5a);
-    igd.display_clock.modify(DisplayClock::FREQUENCY.val(clock));
+    igd.display_clock()
+        .modify(DisplayClock::FREQUENCY.val(clock));
     // map::program already installed the computed GGC before this step.
     // GL40/GS40/GL43 do not have the PEG link registers below.
     if !variant.has_peg() {
         return Ok(());
     }
-    let peg = unsafe { EcamDevice::new(0, 1, 0).regs::<PegPciRegs>() };
-    let deven = hb.deven.extract();
+    let peg = unsafe { EcamDevice::new(0, 1, 0).reg_map::<peg_pci_regs::Real>() };
+    let deven = hb.deven().extract();
     if !deven.is_set(Deven::PEG) {
-        hb.deven.set(deven.get() | Deven::PEG::SET.value);
+        hb.deven().set(deven.get() | Deven::PEG::SET.value);
     }
-    peg.reg_a08.modify(PegA08::BIT15::CLEAR);
-    peg.reg_a84.modify(PegA84::BIT8::SET);
-    peg.reg_b00.modify(PegB00::F8.val(3) + PegB00::F3.val(7));
-    peg.reg_b14.modify(PegB14::BIT17::CLEAR);
+    peg.reg_a08().modify(PegA08::BIT15::CLEAR);
+    peg.reg_a84().modify(PegA84::BIT8::SET);
+    peg.reg_b00().modify(PegB00::F8.val(3) + PegB00::F3.val(7));
+    peg.reg_b14().modify(PegB14::BIT17::CLEAR);
     // Coreboot also restores a PEG function that was initially hidden when
     // hybrid graphics is selected; the temporary DEVEN enable is not policy.
     if !deven.is_set(Deven::PEG) || graphics == Gm45GraphicsPolicy::Integrated {
         let peg_gate = mch.reg(MchBar::PEG_GATE);
         peg_gate.modify(PegGate::BIT5::SET + PegGate::BIT0::SET);
-        peg.control.modify(PegControl::BIT18::SET);
-        peg.link_control.modify(PegLinkControl::BIT8::SET);
-        peg.control.modify(PegControl::BIT18::CLEAR);
+        peg.control().modify(PegControl::BIT18::SET);
+        peg.link_control().modify(PegLinkControl::BIT8::SET);
+        peg.control().modify(PegControl::BIT18::CLEAR);
         // Coreboot polls 0x214[19:16] until PEG is idle. Bound the wait to fail closed.
-        wait_clear(&peg.status, PegStatus::BUSY, 100_000)?;
-        hb.deven.set(deven.get() & !Deven::PEG::SET.value);
+        crate::gmch::poll::wait_until(100_000, || !peg.status().is_set(PegStatus::BUSY))?;
+        hb.deven().set(deven.get() & !Deven::PEG::SET.value);
         peg_gate.modify(PegGate::BIT5::CLEAR + PegGate::BIT0::CLEAR);
     }
     Ok(())
@@ -318,8 +318,8 @@ pub(super) fn preflight(
         });
     }
     // SAFETY: ECAM was installed before DRAM init.
-    let igd = unsafe { EcamDevice::new(0, 2, 0).regs::<IgdPciRegs>() };
-    if igd.vendor.get() != 0x8086 {
+    let igd = unsafe { EcamDevice::new(0, 2, 0).reg_map::<igd_pci_regs::Real>() };
+    if igd.vendor().get() != 0x8086 {
         return Err(ServiceError::HardwareError);
     }
     // Preflight precedes GCFGC programming. Derive the clock from the
@@ -334,7 +334,7 @@ pub(super) fn preflight(
 
 pub(super) fn program(
     inputs: &RaminitInputs<'_>,
-    hb: &super::super::Gm45HostBridgePciConfig,
+    hb: super::super::gm45_host_bridge_pci_config::Real,
     interleaved: bool,
     graphics_plan: GraphicsPlan,
 ) -> Result<(), ServiceError> {

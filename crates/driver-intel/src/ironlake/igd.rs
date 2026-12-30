@@ -1,7 +1,7 @@
-use super::{DEVEN, IntelIronlake};
+use super::{DEVEN, IntelIronlake, ironlake_host_bridge_config::Interface as _};
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
-use tock_registers::interfaces::Readable;
+use tock_registers::Read;
 
 const IGD_DEV: u8 = 2;
 const IGD_MSAC: u16 = 0x62;
@@ -22,7 +22,7 @@ impl IntelIronlake {
 
     pub(super) fn igd_enabled(&self) -> bool {
         self.config.igd_enabled
-            && self.hostbridge().deven.is_set(DEVEN::IGD)
+            && self.hostbridge().deven().is_set(DEVEN::IGD)
             && self.igd().is_present()
     }
 
@@ -70,7 +70,7 @@ impl IntelIronlake {
         if self.config.igd.display.is_some()
             && let Ok(map) = self.read_memory_map()
         {
-            let stolen_base = self.hostbridge().igd_base.get() & 0xfff0_0000;
+            let stolen_base = self.hostbridge().igd_base().get() & 0xfff0_0000;
             let addresses = crate::igd::IgdAddresses {
                 pci_bdf: crate::gma::types::PciAddress::new(0, 0, IGD_DEV, 0),
                 gtt_mmio_base: bars.gtt_mmio,

@@ -1,4 +1,4 @@
-use super::regs::{Deven, Ggc};
+use super::regs::{Deven, Ggc, gm45_host_bridge_pci_config::Interface as _};
 use super::{Gm45GraphicsPolicy, IntelGm45};
 use crate::gmch::panel::{
     BLC_PWM_CTL, BLC_PWM_CTL2, BlcPwmCtl, BlcPwmCtl2, PP_DIVISOR, PP_OFF_DELAYS, PP_ON_DELAYS,
@@ -9,6 +9,7 @@ use core::num::NonZeroU16;
 use fstart_core::mmio::MmioWindow;
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND};
+use tock_registers::Read;
 use tock_registers::interfaces::{Readable, Writeable};
 
 const IGD_DEV: u8 = 2;
@@ -99,14 +100,14 @@ impl IntelGm45 {
 
     pub(super) fn igd_enabled(&self) -> bool {
         self.graphics != Gm45GraphicsPolicy::Discrete
-            && self.hostbridge().deven.is_set(Deven::IGD)
+            && self.hostbridge().deven().is_set(Deven::IGD)
             && self.igd().is_present()
     }
 
     /// Coreboot skips the native modeset, not the rest of IGD init, when
     /// GGC disables legacy VGA decode (IVD).
     fn igd_vga_decode(&self) -> bool {
-        !self.hostbridge().ggc.is_set(Ggc::IVD)
+        !self.hostbridge().ggc().is_set(Ggc::IVD)
     }
 
     fn cdclk(&self) -> u32 {

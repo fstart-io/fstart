@@ -39,39 +39,14 @@ impl Mmio {
         self.window.write32(offset_u32(offset), value);
     }
 
-    /// Return a typed register block at byte `offset` from this MMIO window.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure `offset` points at a valid instance of `T` within
-    /// the decoded GMA MMIO BAR and that the block's register layout matches
-    /// the hardware generation being accessed.
-    pub(crate) unsafe fn reg_block<T>(&self, offset: usize) -> &'static T {
-        let width = core::mem::size_of::<T>();
-        assert!(
-            width <= u32::MAX as usize,
-            "GMA register block size overflow"
-        );
-        let addr = self
-            .window
-            .register_address(offset_u32(offset), width as u32);
-        assert!(
-            addr.is_multiple_of(core::mem::align_of::<T>()),
-            "GMA register block address is not aligned"
-        );
-        // SAFETY: `MmioWindow::register_address` checked `[offset, offset + width)`
-        // against the BAR size and natural alignment is checked above; the caller
-        // guarantees `T` matches the hardware generation layout.
-        unsafe { &*(addr as *const T) }
-    }
-
     /// Bind a `tock_registers::register_map!` handle at byte `offset`,
     /// bounds-checked against `S::SIZE` and 4-byte aligned.
     ///
     /// # Safety
     ///
-    /// Same hardware-generation and ownership contract as [`Self::reg_block`],
-    /// and `S` must accurately describe the registers starting at `offset`.
+    /// The caller must ensure `offset` points at a valid instance of `S` within
+    /// the decoded GMA MMIO BAR and that the block's register layout matches
+    /// the hardware generation being accessed.
     pub(crate) unsafe fn reg_map<S>(&self, offset: usize) -> S
     where
         S: tock_registers::Span<Address = fstart_core::mmio::MmioBus>,

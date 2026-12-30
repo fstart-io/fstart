@@ -6,7 +6,7 @@ use self::fields::*;
 use crate::gma::types::{Cpu, PciAddress};
 use crate::gmch::{panel, poll};
 use crate::ich7::{Rcba, rcba_regs::Interface as _};
-use fstart_core::mmio::{BarReg, MmioReadWrite, MmioWindow};
+use fstart_core::mmio::{BarReg, MmioBus, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
@@ -18,8 +18,8 @@ use fstart_pci::{
     PCI_CMD_MEMORY, PCI_COMMAND, PCI_EXP_DEVSTA, PCI_EXP_LNKSTA, PCI_SECONDARY_STATUS, PCI_STATUS,
     PCI_VENDOR_ID, PciRootInfo,
 };
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
-use tock_registers::{register_bitfields, register_structs};
+use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 pub mod hostbridge {
     pub const HOST_DEV: u8 = 0;
@@ -327,17 +327,19 @@ pub const fn decode_igd_memory_size_kb(gms: u32) -> u32 {
     GGC2UMA_KB[gms as usize]
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Sparse typed overlay for the early i945 host-bridge registers.
-    pub I945HostBridgePciConfig {
-        (0x00 => _pad0: [u8; 0x52]),
-        (0x52 => pub ggc: MmioReadWrite<u16, GGC_REG::Register>),
-        (0x54 => pub deven: MmioReadWrite<u16, DEVEN_REG::Register>),
-        (0x56 => _pad1: [u8; 0xa0 - 0x56]),
-        (0xa0 => pub tom: MmioReadWrite<u16, TOM_REG::Register>),
-        (0xa2 => @END),
+    pub i945_host_bridge_pci_config {
+        0x00 => _,
+        0x52 => ggc: GGC_REG::Register { Read, Write },
+        0x54 => deven: DEVEN_REG::Register { Read, Write },
+        0x56 => _,
+        0xa0 => tom: TOM_REG::Register { Read, Write },
     }
 }
+
+use i945_host_bridge_pci_config::Interface as _;
 
 register_bitfields! [u16,
     GGC_REG [
@@ -454,10 +456,10 @@ impl IntelI945 {
         ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC)
     }
 
-    fn hostbridge_regs() -> &'static I945HostBridgePciConfig {
+    fn hostbridge_regs() -> i945_host_bridge_pci_config::Real {
         // SAFETY: i945 host bridge is fixed at 00:00.0 and ECAM is live
         // before callers use the overlay.
-        unsafe { Self::hb().regs::<I945HostBridgePciConfig>() }
+        unsafe { Self::hb().reg_map::<i945_host_bridge_pci_config::Real>() }
     }
 
     fn mchbar(&self) -> MchBar {
@@ -531,7 +533,7 @@ impl IntelI945 {
         // UMA size from board config (GMS field); TSEG 2M (covered by SMRR
         // MTRRs, which require TSEG_BASE aligned to TSEG_SIZE).
         Self::hostbridge_regs()
-            .ggc
+            .ggc()
             .write(GGC_REG::GMS.val(gms_of_mb(self.options.uma_mb)));
         hb.and8_or8(hostbridge::ESMRAMC, !0x07, (1 << 1) | (1 << 0));
 
@@ -593,7 +595,8 @@ impl IntelI945 {
             ep.write32(epbar::EPVC1IST_HI, v);
         }
 
-        if Self::hostbridge_regs().deven.get() & (DEVEN_REG::D2F0::SET + DEVEN_REG::D2F1::SET).value
+        if Self::hostbridge_regs().deven().get()
+            & (DEVEN_REG::D2F0::SET + DEVEN_REG::D2F1::SET).value
             != 0
         {
             mch.setbits32(mchbar::MMARB1, 1 << 17);
@@ -699,7 +702,8 @@ impl IntelI945 {
         dmi.write32(dmibar::DMI_MISC_2C, 0x8600_0040);
         dmi.clrsetbits32(dmibar::DMI_MISC_204, 0x3ff, 0x13f);
 
-        if Self::hostbridge_regs().deven.get() & (DEVEN_REG::D2F0::SET + DEVEN_REG::D2F1::SET).value
+        if Self::hostbridge_regs().deven().get()
+            & (DEVEN_REG::D2F0::SET + DEVEN_REG::D2F1::SET).value
             != 0
         {
             dmi.setbits32(dmibar::DMI_MISC_200, 1 << 21);
@@ -1132,7 +1136,7 @@ impl IntelI945 {
     /// `BLM_LEGACY_MODE` the panel sees the PWM duty scaled by LBB, which
     /// resets to 0, so a lit panel would otherwise stay dark.
     fn igd_func1_init(&self) {
-        if Self::hostbridge_regs().deven.get() & hostbridge::DEVEN_D2F1 == 0 {
+        if Self::hostbridge_regs().deven().get() & hostbridge::DEVEN_D2F1 == 0 {
             return;
         }
         let func1 = ecam::EcamDevice::new(0, hostbridge::IGD_DEV, 1);
@@ -1146,11 +1150,11 @@ impl IntelI945 {
 
     fn tom(&self) -> u64 {
         // TOM is TOLUD in a different format (raminit programs tom = tolud >> 3).
-        u64::from(Self::hostbridge_regs().tom.get() & 0x01ff) << 27
+        u64::from(Self::hostbridge_regs().tom().get() & 0x01ff) << 27
     }
 
     fn igd_stolen_base(&self) -> u32 {
-        if Self::hostbridge_regs().deven.get() & (hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1)
+        if Self::hostbridge_regs().deven().get() & (hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1)
             == 0
         {
             return 0;

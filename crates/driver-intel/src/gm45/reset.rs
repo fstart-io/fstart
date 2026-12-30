@@ -2,8 +2,12 @@
 //! Register sequence: coreboot gm45/early_reset.c and raminit.c.
 
 use super::IntelGm45;
-use super::regs::{Channel, ClkCfg, Dcc, Drc0, Drc1, Drc2, JedecControl, MchBar, PmStatus};
+use super::regs::{
+    Channel, ClkCfg, Dcc, Drc0, Drc1, Drc2, JedecControl, MchBar, PmStatus,
+    gm45_host_bridge_pci_config::Interface as _,
+};
 use fstart_pci::ecam::EcamDevice;
+use tock_registers::Write;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
 fn prepare(mch: MchBar) {
@@ -29,8 +33,8 @@ impl IntelGm45 {
         let mch = self.mchbar();
         prepare(mch);
         let hb = self.hostbridge();
-        hb.jedec_control.modify(JedecControl::DDR_RESET::CLEAR);
-        hb.jedec_control.modify(JedecControl::DDR_RESET::SET);
+        hb.jedec_control().modify(JedecControl::DDR_RESET::CLEAR);
+        hb.jedec_control().modify(JedecControl::DDR_RESET::SET);
         mch.reg(MchBar::DCC).modify(Dcc::INITIALIZED::SET);
     }
 

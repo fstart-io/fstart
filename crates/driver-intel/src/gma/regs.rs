@@ -1,5 +1,5 @@
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::{register_bitfields, register_structs};
+use fstart_core::mmio::MmioBus;
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 register_bitfields! [u32,
 
@@ -993,13 +993,13 @@ register_bitfields! [u16,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy GMCH display clock registers, relative to CLKCFG.
-    pub GmchClockRegs {
-        (0x00 => pub clkcfg: MmioReadWrite<u32, GMCH_CLKCFG::Register>),
-        (0x04 => _reserved0),
-        (0x38 => pub hpllvco: MmioReadWrite<u32, GMCH_HPLLVCO::Register>),
-        (0x3c => @END),
+    pub gmch_clock_regs {
+        0x00 => clkcfg: GMCH_CLKCFG::Register { Read, Write },
+        0x04 => _,
+        0x38 => hpllvco: GMCH_HPLLVCO::Register { Read, Write },
     }
 }
 
@@ -1017,141 +1017,137 @@ register_bitfields! [u32,
     ]
 ];
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// G4x per-pipe DisplayPort M/N registers, relative to `PIPEx_GMCH_DATA_M`
     /// (0x70050 for pipe A, 0x71050 for pipe B; libgfxinit
     /// `Has_GMCH_DP_Transcoder`).
-    pub GmchDpMnRegs {
-        (0x00 => pub data_m: MmioReadWrite<u32, GMCH_DATA_M::Register>),
-        (0x04 => pub data_n: MmioReadWrite<u32, GMCH_M_N::Register>),
-        (0x08 => _reserved0),
-        (0x10 => pub link_m: MmioReadWrite<u32, GMCH_M_N::Register>),
-        (0x14 => pub link_n: MmioReadWrite<u32, GMCH_M_N::Register>),
-        (0x18 => @END),
+    pub gmch_dp_mn_regs {
+        0x00 => data_m: GMCH_DATA_M::Register { Read, Write },
+        0x04 => data_n: GMCH_M_N::Register { Read, Write },
+        0x08 => _,
+        0x10 => link_m: GMCH_M_N::Register { Read, Write },
+        0x14 => link_n: GMCH_M_N::Register { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy GTT fence register pair.
-    pub LegacyFenceRegs {
-        (0x00 => pub lower: MmioReadWrite<u32, FENCE_LOWER::Register>),
-        (0x04 => pub upper: MmioReadWrite<u32, FENCE_UPPER::Register>),
-        (0x08 => @END),
+    pub legacy_fence_regs {
+        0x00 => lower: FENCE_LOWER::Register { Read, Write },
+        0x04 => upper: FENCE_UPPER::Register { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy graphics flush register block, relative to `GFX_FLSH_CNTL`.
-    pub GfxFlushRegs {
-        (0x00 => pub control: MmioReadWrite<u32, GFX_FLSH_CNTL::Register>),
-        (0x04 => @END),
+    pub gfx_flush_regs {
+        0x00 => control: GFX_FLSH_CNTL::Register { Read, Write },
     }
 }
 
-impl GfxFlushRegs {
-    /// Absolute offset of the legacy graphics/GTT flush control register.
-    pub const OFFSET: usize = 0x02170;
-}
+/// Absolute offset of the legacy graphics/GTT flush control register.
+pub const GFX_FLSH_CNTL_OFFSET: usize = 0x02170;
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Intel DisplayPort AUX channel register block, relative to AUX_CTL.
-    pub DpAuxRegs {
-        (0x00 => pub ctl: MmioReadWrite<u32, DP_AUX_CTL::Register>),
-        (0x04 => pub data: [MmioReadWrite<u32>; 5]),
-        (0x18 => _reserved0),
-        (0x1c => pub mutex: MmioReadWrite<u32>),
-        (0x20 => @END),
+    pub dp_aux_regs {
+        0x00 => ctl: DP_AUX_CTL::Register { Read, Write },
+        0x04 => data: [u32; 5] { Read, Write },
+        0x18 => _,
+        0x1c => mutex: u32 { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy GMCH hotplug register block, relative to `PORT_HOTPLUG_EN`.
-    pub GmchHotplugRegs {
-        (0x00 => pub enable: MmioReadWrite<u32, PORT_HOTPLUG_EN::Register>),
-        (0x04 => pub status: MmioReadWrite<u32, PORT_HOTPLUG_STAT::Register>),
-        (0x08 => @END),
+    pub gmch_hotplug_regs {
+        0x00 => enable: PORT_HOTPLUG_EN::Register { Read, Write },
+        0x04 => status: PORT_HOTPLUG_STAT::Register { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy GMCH pipe timing register block, relative to pipe timing base.
-    pub GmchPipeTimingRegs {
-        (0x00 => pub htotal: MmioReadWrite<u32>),
-        (0x04 => pub hblank: MmioReadWrite<u32>),
-        (0x08 => pub hsync: MmioReadWrite<u32>),
-        (0x0c => pub vtotal: MmioReadWrite<u32>),
-        (0x10 => pub vblank: MmioReadWrite<u32>),
-        (0x14 => pub vsync: MmioReadWrite<u32>),
-        (0x18 => _reserved0),
-        (0x1c => pub pipesrc: MmioReadWrite<u32>),
-        (0x20 => @END),
+    pub gmch_pipe_timing_regs {
+        0x00 => htotal: u32 { Read, Write },
+        0x04 => hblank: u32 { Read, Write },
+        0x08 => hsync: u32 { Read, Write },
+        0x0c => vtotal: u32 { Read, Write },
+        0x10 => vblank: u32 { Read, Write },
+        0x14 => vsync: u32 { Read, Write },
+        0x18 => _,
+        0x1c => pipesrc: u32 { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Split-PCH transcoder timing register block, relative to transcoder timing base.
-    pub PchTranscoderTimingRegs {
-        (0x00 => pub htotal: MmioReadWrite<u32>),
-        (0x04 => pub hblank: MmioReadWrite<u32>),
-        (0x08 => pub hsync: MmioReadWrite<u32>),
-        (0x0c => pub vtotal: MmioReadWrite<u32>),
-        (0x10 => pub vblank: MmioReadWrite<u32>),
-        (0x14 => pub vsync: MmioReadWrite<u32>),
-        (0x18 => @END),
+    pub pch_transcoder_timing_regs {
+        0x00 => htotal: u32 { Read, Write },
+        0x04 => hblank: u32 { Read, Write },
+        0x08 => hsync: u32 { Read, Write },
+        0x0c => vtotal: u32 { Read, Write },
+        0x10 => vblank: u32 { Read, Write },
+        0x14 => vsync: u32 { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy GMCH primary plane register block, relative to plane base.
-    pub GmchPlaneRegs {
-        (0x00 => pub cntr: MmioReadWrite<u32, DSPCNTR::Register>),
-        (0x04 => pub addr: MmioReadWrite<u32>),
-        (0x08 => pub stride: MmioReadWrite<u32>),
-        (0x0c => pub pos: MmioReadWrite<u32>),
-        (0x10 => pub size: MmioReadWrite<u32>),
-        (0x14 => _reserved0),
-        (0x1c => pub surf: MmioReadWrite<u32>),
-        (0x20 => _reserved1),
-        (0x24 => pub tileoff: MmioReadWrite<u32>),
-        (0x28 => @END),
+    pub gmch_plane_regs {
+        0x00 => cntr: DSPCNTR::Register { Read, Write },
+        0x04 => addr: u32 { Read, Write },
+        0x08 => stride: u32 { Read, Write },
+        0x0c => pos: u32 { Read, Write },
+        0x10 => size: u32 { Read, Write },
+        0x14 => _,
+        0x1c => surf: u32 { Read, Write },
+        0x20 => _,
+        0x24 => tileoff: u32 { Read, Write },
     }
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Legacy GMCH panel power/fitter register block, relative to `PP_STATUS`.
-    pub GmchPanelRegs {
-        (0x00 => pub pp_status: MmioReadWrite<u32, PP_STATUS::Register>),
-        (0x04 => pub pp_control: MmioReadWrite<u32, PP_CONTROL::Register>),
-        (0x08 => pub pp_on_delays: MmioReadWrite<u32, PP_ON_DELAYS::Register>),
-        (0x0c => pub pp_off_delays: MmioReadWrite<u32, PP_OFF_DELAYS::Register>),
-        (0x10 => pub pp_divisor: MmioReadWrite<u32, PP_DIVISOR::Register>),
-        (0x14 => _reserved0),
-        (0x30 => pub pfit_control: MmioReadWrite<u32, PFIT_CONTROL::Register>),
-        (0x34 => pub pfit_pgm_ratios: MmioReadWrite<u32, PFIT_PGM_RATIOS::Register>),
-        (0x38 => @END),
+    pub gmch_panel_regs {
+        0x00 => pp_status: PP_STATUS::Register { Read, Write },
+        0x04 => pp_control: PP_CONTROL::Register { Read, Write },
+        0x08 => pp_on_delays: PP_ON_DELAYS::Register { Read, Write },
+        0x0c => pp_off_delays: PP_OFF_DELAYS::Register { Read, Write },
+        0x10 => pp_divisor: PP_DIVISOR::Register { Read, Write },
+        0x14 => _,
+        0x30 => pfit_control: PFIT_CONTROL::Register { Read, Write },
+        0x34 => pfit_pgm_ratios: PFIT_PGM_RATIOS::Register { Read, Write },
     }
 }
 
-impl GmchPanelRegs {
-    /// Base offset of the legacy GMCH panel power/fitter block.
-    pub const BASE: usize = 0x61200;
-    /// Absolute offset of `PP_CONTROL`.
-    pub const PP_CONTROL_OFFSET: usize = Self::BASE + 0x04;
-    /// Absolute offset of `PP_ON_DELAYS`.
-    pub const PP_ON_DELAYS_OFFSET: usize = Self::BASE + 0x08;
-    /// Absolute offset of `PP_OFF_DELAYS`.
-    pub const PP_OFF_DELAYS_OFFSET: usize = Self::BASE + 0x0c;
-    /// Absolute offset of `PP_DIVISOR`.
-    pub const PP_DIVISOR_OFFSET: usize = Self::BASE + 0x10;
-    /// Absolute offset of `PFIT_CONTROL`.
-    pub const PFIT_CONTROL_OFFSET: usize = Self::BASE + 0x30;
-}
+/// Base offset of the legacy GMCH panel power/fitter block.
+pub const GMCH_PANEL_BASE: usize = 0x61200;
+/// Absolute offset of `PP_CONTROL`.
+pub const GMCH_PP_CONTROL_OFFSET: usize = GMCH_PANEL_BASE + 0x04;
+/// Absolute offset of `PP_ON_DELAYS`.
+pub const GMCH_PP_ON_DELAYS_OFFSET: usize = GMCH_PANEL_BASE + 0x08;
+/// Absolute offset of `PP_OFF_DELAYS`.
+pub const GMCH_PP_OFF_DELAYS_OFFSET: usize = GMCH_PANEL_BASE + 0x0c;
+/// Absolute offset of `PP_DIVISOR`.
+pub const GMCH_PP_DIVISOR_OFFSET: usize = GMCH_PANEL_BASE + 0x10;
+/// Absolute offset of `PFIT_CONTROL`.
+pub const GMCH_PFIT_CONTROL_OFFSET: usize = GMCH_PANEL_BASE + 0x30;
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Ironlake-family CPU FDI TX register block, relative to `FDI_TX_CTL_*`.
-    pub IronlakeFdiTxRegs {
-        (0x00 => pub ctl: MmioReadWrite<u32, FDI_TX_CTL::Register>),
-        (0x04 => @END),
+    pub ironlake_fdi_tx_regs {
+        0x00 => ctl: FDI_TX_CTL::Register { Read, Write },
     }
 }
 
@@ -1167,17 +1163,26 @@ impl IronlakeFdiTxOffsets {
     pub const CTL_C: usize = 0x62100;
 }
 
-register_structs! {
+register_map! {
+    #![bus(MmioBus)]
     /// Ironlake-family PCH FDI RX register block, relative to `FDI_RX*_CTL`.
-    pub IronlakeFdiRxRegs {
-        (0x00 => pub ctl: MmioReadWrite<u32, FDI_RX_CTL::Register>),
-        (0x04 => pub misc: MmioReadWrite<u32, FDI_RX_MISC::Register>),
-        (0x08 => pub iir: MmioReadWrite<u32, FDI_RX_IIR::Register>),
-        (0x0c => pub imr: MmioReadWrite<u32, FDI_RX_IIR::Register>),
-        (0x10 => _reserved0),
-        (0x24 => pub tusize: MmioReadWrite<u32, FDI_RX_TUSIZE1::Register>),
-        (0x28 => @END),
+    pub ironlake_fdi_rx_regs {
+        0x00 => ctl: FDI_RX_CTL::Register { Read, Write },
+        0x04 => misc: FDI_RX_MISC::Register { Read, Write },
+        0x08 => iir: FDI_RX_IIR::Register { Read, Write },
+        0x0c => imr: FDI_RX_IIR::Register { Read, Write },
+        0x10 => _,
+        0x24 => tusize: FDI_RX_TUSIZE1::Register { Read, Write },
     }
+}
+
+register_map! {
+    #![bus(MmioBus)]
+    pub(crate) fp_reg: FP::Register { Read, Write },
+    pub(crate) dpll_reg: DPLL::Register { Read, Write },
+    pub(crate) hpllvco_reg: GMCH_HPLLVCO::Register { Read, Write },
+    pub(crate) pipeconf_reg: PIPECONF::Register { Read, Write },
+    pub(crate) vgacntrl_reg: VGACNTRL::Register { Read, Write },
 }
 
 /// Absolute PCH FDI RX register offsets for one Ironlake-family FDI receiver.

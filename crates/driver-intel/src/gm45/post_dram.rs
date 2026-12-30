@@ -2,7 +2,8 @@ use super::IntelGm45;
 use super::regs::{
     Deven, DmiBar, DmiCap2, DmiCtl, DmiE1c, DmiE2c, DmiF00, DmiF0, DmiF4, DmiF14, DmiFc,
     DmiLinkCap, DmiLinkCtl, EpBar, Esd, LinkDecl, MchBar, PmFfc, PmMisc1, PortVcCap1, RemapBar,
-    SdvoCtl, Stepping, Vc0Rctl, Vc1Rcap, Vc1Rctl, Vc1Status, remap,
+    SdvoCtl, Stepping, Vc0Rctl, Vc1Rcap, Vc1Rctl, Vc1Status,
+    gm45_host_bridge_pci_config::Interface as _, remap,
 };
 use crate::gmch::poll::wait_clear;
 use crate::ich9::ich9;
@@ -10,6 +11,7 @@ use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
 use fstart_pci::{PCI_EXP_LNKCTL, PCI_EXP_SLTCAP};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{Read, Write};
 
 const VC_POLL_LIMIT: u32 = 0x7_ffff;
 /// PCI Express capability of the PEG port (00:01.0).
@@ -18,7 +20,7 @@ const PEG_PCIE_CAP: u16 = 0xa0;
 impl IntelGm45 {
     fn init_peg(&self, stepping: Stepping, peg_x16: bool) {
         let peg = EcamDevice::new(0, 1, 0);
-        self.hostbridge().deven.modify(Deven::PEG::SET);
+        self.hostbridge().deven().modify(Deven::PEG::SET);
 
         peg.and8_or8(0x224, !31, if peg_x16 { 16 } else { 0 } | 1);
         peg.and16(0x224, !(1 << 8));
@@ -58,7 +60,7 @@ impl IntelGm45 {
     }
 
     pub(super) fn post_dram_pcie(&self, stepping: Stepping) -> Result<(), ServiceError> {
-        let peg_enabled = self.hostbridge().deven.is_set(Deven::PEG);
+        let peg_enabled = self.hostbridge().deven().is_set(Deven::PEG);
         let sdvo_enabled = self.mchbar().reg(MchBar::SDVO_CTL).is_set(SdvoCtl::ENABLED);
         let peg_x16 = peg_enabled && !sdvo_enabled;
 

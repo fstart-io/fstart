@@ -1,6 +1,7 @@
 use super::super::regs::{CapidHigh, Channel, Dcc, Dra, Esmramc, MchBar};
 use super::*;
-use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::interfaces::{ReadWriteable, Writeable};
+use tock_registers::{Read, Write};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct FinalMap {
@@ -152,7 +153,11 @@ pub(super) fn compute(
     })
 }
 
-pub(super) fn program(mch: MchBar, hb: &super::super::Gm45HostBridgePciConfig, map: &FinalMap) {
+pub(super) fn program(
+    mch: MchBar,
+    hb: super::super::gm45_host_bridge_pci_config::Real,
+    map: &FinalMap,
+) {
     for ch in Channel::ALL {
         let idx = ch.index();
         for (pair, &bound) in map.bounds[idx].iter().enumerate() {
@@ -161,13 +166,13 @@ pub(super) fn program(mch: MchBar, hb: &super::super::Gm45HostBridgePciConfig, m
         mch.reg(MchBar::dra(ch))
             .modify(Dra::PAGES.val(map.pages[idx]));
     }
-    hb.esmramc
+    hb.esmramc()
         .modify(Esmramc::T_EN::SET + Esmramc::TSEG_SZ::Size2M);
-    hb.tom.set(map.tom);
-    hb.tolud.set(map.tolud);
-    hb.touud.set(map.touud);
-    hb.remap_base.set(map.remap_base);
-    hb.remap_limit.set(map.remap_limit);
+    hb.tom().set(map.tom);
+    hb.tolud().set(map.tolud);
+    hb.touud().set(map.touud);
+    hb.remap_base().set(map.remap_base);
+    hb.remap_limit().set(map.remap_limit);
     if map.interleaved {
         mch.reg(MchBar::DCC)
             .modify(Dcc::NO_CHANXOR::CLEAR + Dcc::CHANXOR_EN::CLEAR + Dcc::INTERLEAVED::SET);
@@ -175,5 +180,5 @@ pub(super) fn program(mch: MchBar, hb: &super::super::Gm45HostBridgePciConfig, m
         mch.reg(MchBar::DCC).modify(Dcc::INTERLEAVED::CLEAR);
     }
     // GGC owns the graphics stolen decode even before init_igd's display setup.
-    hb.ggc.set((hb.ggc.get() & 0xf00f) | map.ggc);
+    hb.ggc().set((hb.ggc().get() & 0xf00f) | map.ggc);
 }

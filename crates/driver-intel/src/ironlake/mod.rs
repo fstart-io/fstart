@@ -6,14 +6,14 @@ mod raminit;
 
 pub use igd::{IronlakeIgdConfig, PanelPort};
 
-use fstart_core::mmio::MmioReadWrite;
+use fstart_core::mmio::{MmioBus, RegisterArrayExt as _};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, E820State, MemoryDetector, build_pc_compatible_e820,
 };
-use fstart_pci::{PciRootInfo, ecam, pci_type0_config};
-use tock_registers::interfaces::{Readable, Writeable};
-use tock_registers::register_bitfields;
+use fstart_pci::type0_header::{self, Interface as _};
+use fstart_pci::{PciRootInfo, ecam};
+use tock_registers::{Read, Write, register_bitfields, register_map};
 
 /// Fixed uncore resources (coreboot Kconfig defaults).
 pub const DEFAULT_MCHBAR: u64 = 0xfed1_0000;
@@ -40,36 +40,39 @@ register_bitfields![u32,
     ]
 ];
 
-pci_type0_config! {
+register_map! {
+    #![bus(MmioBus)]
     /// Ironlake host bridge (00:00.0).
-    pub struct IronlakeHostBridgeConfig {
-        (0x40 => pub epbar_lo: MmioReadWrite<u32>),
-        (0x44 => pub epbar_hi: MmioReadWrite<u32>),
-        (0x48 => pub mchbar_lo: MmioReadWrite<u32>),
-        (0x4c => pub mchbar_hi: MmioReadWrite<u32>),
-        (0x50 => _hb_rsvd0),
-        (0x52 => pub ggc: MmioReadWrite<u16>),
-        (0x54 => pub deven: MmioReadWrite<u32, DEVEN::Register>),
-        (0x58 => _hb_rsvd1),
-        (0x68 => pub dmibar_lo: MmioReadWrite<u32>),
-        (0x6c => pub dmibar_hi: MmioReadWrite<u32>),
-        (0x70 => _hb_rsvd2),
-        (0x98 => pub remap_base: MmioReadWrite<u16>),
-        (0x9a => pub remap_limit: MmioReadWrite<u16>),
-        (0x9c => _hb_rsvd3),
-        (0xa0 => pub tom: MmioReadWrite<u16>),
-        (0xa2 => pub touud: MmioReadWrite<u16>),
-        (0xa4 => pub igd_base: MmioReadWrite<u32>),
-        (0xa8 => pub gtt_base: MmioReadWrite<u32>),
-        (0xac => pub tseg: MmioReadWrite<u32>),
-        (0xb0 => pub tolud: MmioReadWrite<u16>),
-        (0xb2 => _hb_rsvd4),
-        (0xe0 => pub capid0: [MmioReadWrite<u32>; 3]),
-        (0xec => _hb_rsvd5),
-        (0xf3 => pub did_override: MmioReadWrite<u8>),
-        (0xf4 => @END),
+    pub ironlake_host_bridge_config {
+        0x00 => header: type0_header,
+        0x40 => epbar_lo: u32 { Read, Write },
+        0x44 => epbar_hi: u32 { Read, Write },
+        0x48 => mchbar_lo: u32 { Read, Write },
+        0x4c => mchbar_hi: u32 { Read, Write },
+        0x50 => _,
+        0x52 => ggc: u16 { Read, Write },
+        0x54 => deven: DEVEN::Register { Read, Write },
+        0x58 => _,
+        0x68 => dmibar_lo: u32 { Read, Write },
+        0x6c => dmibar_hi: u32 { Read, Write },
+        0x70 => _,
+        0x98 => remap_base: u16 { Read, Write },
+        0x9a => remap_limit: u16 { Read, Write },
+        0x9c => _,
+        0xa0 => tom: u16 { Read, Write },
+        0xa2 => touud: u16 { Read, Write },
+        0xa4 => igd_base: u32 { Read, Write },
+        0xa8 => gtt_base: u32 { Read, Write },
+        0xac => tseg: u32 { Read, Write },
+        0xb0 => tolud: u16 { Read, Write },
+        0xb2 => _,
+        0xe0 => capid0: [u32; 3] { Read, Write },
+        0xec => _,
+        0xf3 => did_override: u8 { Read, Write },
     }
 }
+
+use ironlake_host_bridge_config::Interface as _;
 
 #[derive(Clone, Copy)]
 pub(crate) struct MchBar(fstart_core::mmio::MmioWindow);
@@ -242,9 +245,9 @@ struct MemoryMap {
 }
 
 impl IntelIronlake {
-    pub(crate) fn hostbridge(&self) -> &'static IronlakeHostBridgeConfig {
+    pub(crate) fn hostbridge(&self) -> ironlake_host_bridge_config::Real {
         // SAFETY: ECAM is enabled in pre_console_init before any access.
-        unsafe { ecam::EcamDevice::new(0, 0, 0).regs::<IronlakeHostBridgeConfig>() }
+        unsafe { ecam::EcamDevice::new(0, 0, 0).reg_map::<ironlake_host_bridge_config::Real>() }
     }
 
     pub(crate) fn mch(&self) -> MchBar {
@@ -291,12 +294,12 @@ impl IntelIronlake {
 
     fn setup_bars(&self) {
         let hb = self.hostbridge();
-        hb.epbar_lo.set(self.config.epbar as u32 | 1);
-        hb.epbar_hi.set(0);
-        hb.mchbar_lo.set(self.config.mchbar as u32 | 1);
-        hb.mchbar_hi.set(0);
-        hb.dmibar_lo.set(self.config.dmibar as u32 | 1);
-        hb.dmibar_hi.set(0);
+        hb.epbar_lo().set(self.config.epbar as u32 | 1);
+        hb.epbar_hi().set(0);
+        hb.mchbar_lo().set(self.config.mchbar as u32 | 1);
+        hb.mchbar_hi().set(0);
+        hb.dmibar_lo().set(self.config.dmibar as u32 | 1);
+        hb.dmibar_hi().set(0);
         // C0000-FFFFF read and write DRAM.
         let sad = self.qpi_sad();
         sad.write8(0x40, 0x30);
@@ -315,12 +318,12 @@ impl IntelIronlake {
     fn early_initialization(&self) {
         let hb = self.hostbridge();
         // Device ID override, very early.
-        if hb.capid0[1].get() & (1 << 10) != 0 {
-            let mut reg8 = hb.did_override.get() & !7;
+        if hb.capid0().at(1).get() & (1 << 10) != 0 {
+            let mut reg8 = hb.did_override().get() & !7;
             if self.config.chipset == IronlakeChipset::Mobile {
                 reg8 |= 1;
             }
-            hb.did_override.set(reg8);
+            hb.did_override().set(reg8);
         }
         self.setup_bars();
         let pm = crate::southbridge::pmio_ich::PmIo::new(self.config.pmbase);
@@ -328,7 +331,7 @@ impl IntelIronlake {
             & crate::southbridge::pmio_ich::WAK_STS
             != 0
             && (pm.read32(crate::southbridge::pmio_ich::PM1_CNT) >> 10) & 7 == 5;
-        hb.deven
+        hb.deven()
             .write(DEVEN::IGD::SET + DEVEN::PEG10::SET + DEVEN::HOST::SET);
         // early_cpu_init(): multicore, quadcore and HT stay enabled.
         self.qpi_non_core()
@@ -344,10 +347,10 @@ impl IntelIronlake {
 
     fn read_memory_map(&self) -> Result<MemoryMap, ServiceError> {
         let hb = self.hostbridge();
-        let tom = u64::from(hb.tom.get()) << 26;
-        let tolud = u32::from(hb.tolud.get() & 0xfff0) << 16;
-        let touud = u64::from(hb.touud.get()) << 20;
-        let tseg = hb.tseg.get() & 0xfff0_0000;
+        let tom = u64::from(hb.tom().get()) << 26;
+        let tolud = u32::from(hb.tolud().get() & 0xfff0) << 16;
+        let touud = u64::from(hb.touud().get()) << 20;
+        let tseg = hb.tseg().get() & 0xfff0_0000;
         if tom <= 0x10_0000
             || tolud <= 0x10_0000
             || tseg <= 0x10_0000
@@ -525,10 +528,10 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             u16::from(self.gms()),
             u8::from(self.config.igd_enabled),
             crate::generic::training::HardwareIdentity {
-                vendor_id: hb.vendor_id.get(),
-                device_id: hb.device_id.get(),
-                revision_id: hb.revision_id.get(),
-                capabilities: [hb.capid0[0].get(), hb.capid0[1].get()],
+                vendor_id: hb.header().vendor_id().get(),
+                device_id: hb.header().device_id().get(),
+                revision_id: hb.header().revision_id().get(),
+                capabilities: [hb.capid0().at(0).get(), hb.capid0().at(1).get()],
                 cpu_signature: fstart_arch::x86::cpuid(1).0,
             },
         ))
@@ -545,7 +548,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
     /// coreboot `ironlake_init()`: hide PEG10 and the IGD per devicetree.
     fn chip_init(&mut self) -> Result<(), ServiceError> {
         let hb = self.hostbridge();
-        let mut deven = hb.deven.extract();
+        let mut deven = hb.deven().extract();
         if !self.config.peg {
             fstart_log::info!("ironlake: disabling PEG10");
             deven.modify(DEVEN::PEG10::CLEAR);
@@ -554,7 +557,7 @@ impl crate::IntelNorthbridgeDriver for IntelIronlake {
             fstart_log::info!("ironlake: disabling IGD");
             deven.modify(DEVEN::IGD::CLEAR);
         }
-        hb.deven.set(deven.get());
+        hb.deven().set(deven.get());
         Ok(())
     }
 

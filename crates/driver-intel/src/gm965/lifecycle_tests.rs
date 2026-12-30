@@ -61,20 +61,20 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
         peg.write16(0xba, if discrete { 1 << 6 } else { 0 });
         let mut bootblock = IntelGm965::new_from_config(config).unwrap();
         let hb = bootblock.hostbridge_regs();
-        hb.ggc.set(0);
-        hb.deven.set(0);
+        hb.ggc().set(0);
+        hb.deven().set(0);
         bootblock.early_init().unwrap();
         assert_eq!(bootblock.peg_display, discrete);
         assert!(bootblock.igd_visible());
         assert!(!bootblock.igd_enabled());
 
-        hb.ggc.set(bootblock.igd_ggc());
-        hb.tolud.set(0x8000);
-        hb.esmramc.set(1); // 1 MiB TSEG.
+        hb.ggc().set(bootblock.igd_ggc());
+        hb.tolud().set(0x8000);
+        hb.esmramc().set(1); // 1 MiB TSEG.
         igd.write32(hostbridge::IGD_BSM, if discrete { 0 } else { 0x7e00_0000 });
         bootblock.hide_unused_igd();
-        let selected = hb.deven.get();
-        let ggc = hb.ggc.get();
+        let selected = hb.deven().get();
+        let ggc = hb.ggc().get();
         let tseg = bootblock.tseg_base();
 
         // The new stage gets a fresh driver, but must not repeat detection:
@@ -82,8 +82,8 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
         peg.write16(0xba, 0);
         let mut ramstage = IntelGm965::new_from_config(config).unwrap();
         ramstage.ramstage_early_init().unwrap();
-        assert_eq!(hb.deven.get(), selected);
-        assert_eq!(hb.ggc.get(), ggc);
+        assert_eq!(hb.deven().get(), selected);
+        assert_eq!(hb.ggc().get(), ggc);
         assert_eq!(ramstage.tseg_base(), tseg);
         assert_eq!(ramstage.igd_enabled(), !discrete);
         assert_eq!(ramstage.peg_display, discrete);
@@ -94,11 +94,11 @@ fn ramstage_keeps_the_gpu_selection_and_memory_map_from_bootblock() {
             ramstage
                 .post_verify_init(&mut |_| panic!("PEG must not allocate an IGD OpRegion"))
                 .unwrap();
-            hb.deven
+            hb.deven()
                 .set(selected | hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1);
             assert!(!ramstage.igd_enabled());
             ramstage.ramstage_early_init().unwrap();
-            assert_eq!(hb.deven.get(), selected);
+            assert_eq!(hb.deven().get(), selected);
         }
     }
 }

@@ -1,10 +1,14 @@
-use tock_registers::interfaces::{Readable, Writeable};
+use fstart_core::mmio::RegisterArrayExt as _;
+use tock_registers::{Read, Write};
 
 use crate::gma::edid::EDID_BLOCK_LEN;
 use crate::gma::error::GmaError;
 use crate::gma::gmbus::DdcBus;
 use crate::gma::mmio::{Mmio, delay_us};
-use crate::gma::regs::{DP_AUX_CTL, DpAuxRegs};
+use crate::gma::regs::{
+    DP_AUX_CTL,
+    dp_aux_regs::{self, Interface as _},
+};
 
 use crate::gma::types::Port;
 
@@ -213,14 +217,14 @@ const fn aux_regs(ctl: usize, first_data: usize, mutex: Option<usize>) -> AuxReg
     }
 }
 
-fn aux_block(mmio: &Mmio, regs: AuxRegs) -> &'static DpAuxRegs {
+fn aux_block(mmio: &Mmio, regs: AuxRegs) -> dp_aux_regs::Real {
     debug_assert_eq!(regs.data[0], regs.ctl + 4);
     debug_assert_eq!(regs.data[4], regs.ctl + 20);
     debug_assert!(regs.mutex.is_none_or(|mutex| mutex == regs.ctl + 0x1c));
     // SAFETY: `AuxRegs` constructors return AUX_CTL-relative register blocks
     // for decoded Intel display MMIO windows. The PCH variants do not expose a
     // mutex architecturally, but this block is only used for ctl/data there.
-    unsafe { mmio.reg_block::<DpAuxRegs>(regs.ctl) }
+    unsafe { mmio.reg_map::<dp_aux_regs::Real>(regs.ctl) }
 }
 
 pub const fn aux_ctl_message_size(message_len: usize) -> Result<u32, GmaError> {
@@ -552,12 +556,12 @@ fn raw_aux_request_once(
     response: &mut [u8; AUX_MAX_MESSAGE_LEN],
 ) -> Result<usize, GmaError> {
     let aux = aux_block(mmio, regs);
-    if aux.ctl.is_set(DP_AUX_CTL::SEND_BUSY) {
+    if aux.ctl().is_set(DP_AUX_CTL::SEND_BUSY) {
         return Err(GmaError::HardwareError);
     }
     let data = pack_aux_data(request)?;
-    for (register, value) in aux.data.iter().zip(data.iter()) {
-        register.set(*value);
+    for (idx, value) in data.iter().enumerate() {
+        aux.data().at(idx).set(*value);
     }
     let start = if regs.gen9 {
         // Gen9 AUX_CTL: 1.6 ms timeout, 18-bit fast-wake and 32-bit sync pulses.
@@ -570,13 +574,13 @@ fn raw_aux_request_once(
             | (17 << 5)
             | 31
     } else {
-        (aux.ctl.get() & !AUX_CTL_START_CLEAR_MASK)
+        (aux.ctl().get() & !AUX_CTL_START_CLEAR_MASK)
             | aux_ctl_start_value_with_timing(request.len(), timing)?
     };
-    aux.ctl.set(start);
+    aux.ctl().set(start);
     let mut timeout = AUX_BUSY_TIMEOUT_POLLS;
     while timeout != 0 {
-        if !aux.ctl.is_set(DP_AUX_CTL::SEND_BUSY) {
+        if !aux.ctl().is_set(DP_AUX_CTL::SEND_BUSY) {
             break;
         }
         timeout -= 1;
@@ -585,7 +589,7 @@ fn raw_aux_request_once(
     if timeout == 0 {
         return Err(GmaError::Timeout);
     }
-    let ctl = aux.ctl.get();
+    let ctl = aux.ctl().get();
     if (ctl & (DP_AUX_CTL_TIME_OUT_ERROR | DP_AUX_CTL_RECEIVE_ERROR)) != 0 {
         return Err(GmaError::HardwareError);
     }
@@ -596,8 +600,8 @@ fn raw_aux_request_once(
         return Err(GmaError::HardwareError);
     }
     let mut response_regs = [0u32; AUX_DATA_REG_COUNT];
-    for (idx, register) in aux.data.iter().enumerate() {
-        response_regs[idx] = register.get();
+    for (idx, slot) in response_regs.iter_mut().enumerate() {
+        *slot = aux.data().at(idx).get();
     }
     unpack_aux_data(response_regs, response_len, response)?;
     Ok(response_len)

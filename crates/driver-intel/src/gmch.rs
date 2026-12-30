@@ -26,8 +26,13 @@ pub mod poll {
         field: Field<T, R>,
         limit: u32,
     ) -> Result<(), ServiceError> {
+        wait_until(limit, || !reg.is_set(field))
+    }
+
+    /// Check `done` up to `limit` times.
+    pub fn wait_until(limit: u32, mut done: impl FnMut() -> bool) -> Result<(), ServiceError> {
         for _ in 0..limit {
-            if !reg.is_set(field) {
+            if done() {
                 return Ok(());
             }
             core::hint::spin_loop();

@@ -20,7 +20,11 @@ use crate::gma::panel::{
 };
 use crate::gma::pipe::PipeConfig;
 use crate::gma::power::{apply_panel_op, panel_power_on};
-use crate::gma::regs::{GMCH_DATA_M, GMCH_M_N, GmchDpMnRegs, GmchPipeTimingRegs};
+use crate::gma::regs::{
+    GMCH_DATA_M, GMCH_M_N,
+    gmch_dp_mn_regs::{self, Interface as _},
+    gmch_pipe_timing_regs::{self, Interface as _},
+};
 use crate::gma::scaler::{DestinationRect, ScalerPlan};
 use crate::gma::types::{Pipe, Port};
 use crate::gma::vbt::Vbt;
@@ -28,7 +32,6 @@ use crate::gma::{GmaContext, GmaError, Mode};
 use fstart_core::mmio::MmioBus;
 
 mod converter;
-use tock_registers::interfaces::Writeable;
 use tock_registers::{Read, Write, register_bitfields, register_map};
 
 const PWR_WELL: usize = 0x45404;
@@ -1114,24 +1117,24 @@ fn program_pipe(
         mmio.write32(out.clock(), ((out.ddi as u32) + 1) << 29);
     }
     // SAFETY: Gen9 timing and DP ratios retain the same 32-bit layouts as the shared blocks.
-    let regs = unsafe { mmio.reg_block::<GmchPipeTimingRegs>(out.timing()) };
-    regs.htotal.set(timing.htotal());
-    regs.hblank.set(timing.hblank());
-    regs.hsync.set(timing.hsync());
-    regs.vtotal.set(timing.vtotal());
-    regs.vblank.set(timing.vblank());
-    regs.vsync.set(timing.vsync());
+    let regs = unsafe { mmio.reg_map::<gmch_pipe_timing_regs::Real>(out.timing()) };
+    regs.htotal().set(timing.htotal());
+    regs.hblank().set(timing.hblank());
+    regs.hsync().set(timing.hsync());
+    regs.vtotal().set(timing.vtotal());
+    regs.vblank().set(timing.vblank());
+    regs.vsync().set(timing.vsync());
     // The pipe source lives on the selected pipe even when using transcoder eDP.
     mmio.write32(TIMING_BASE + out.pipe * 0x1000 + 0x1c, source);
     let link_bits = if let OutputLink::Dp(link, bpc) = link {
         let mn = link.m_n(mode, u64::from(bpc));
-        let ratios = unsafe { mmio.reg_block::<GmchDpMnRegs>(out.timing() + 0x30) };
+        let ratios = unsafe { mmio.reg_map::<gmch_dp_mn_regs::Real>(out.timing() + 0x30) };
         ratios
-            .data_m
+            .data_m()
             .set(GMCH_DATA_M::TU_SIZE.val(63).value | mn.data_m);
-        ratios.data_n.write(GMCH_M_N::VALUE.val(mn.data_n));
-        ratios.link_m.write(GMCH_M_N::VALUE.val(mn.link_m));
-        ratios.link_n.write(GMCH_M_N::VALUE.val(mn.link_n));
+        ratios.data_n().write(GMCH_M_N::VALUE.val(mn.data_n));
+        ratios.link_m().write(GMCH_M_N::VALUE.val(mn.link_m));
+        ratios.link_n().write(GMCH_M_N::VALUE.val(mn.link_n));
         let six_bpc = bpc == 6;
         mmio.write32(out.func() + 0x10, if six_bpc { 1 } else { (1 << 5) | 1 });
         (2 << 24) | (u32::from(six_bpc) << 21) | (u32::from(link.lane_count - 1) << 1)

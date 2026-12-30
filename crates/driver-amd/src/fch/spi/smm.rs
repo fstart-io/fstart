@@ -7,14 +7,16 @@
 //! or panicking slice indexing so the SMM handler links panic-free.
 
 use fstart_core::{mmio::MmioBus, services::timer::Timer};
-use tock_registers::{Read, RegisterArray as _, Write, register_bitfields, register_map};
+use tock_registers::{
+    Read, RegisterArray as _, Write, array::Len as _, register_bitfields, register_map,
+};
 
 use super::{
     ERASE_SIZE, Extent, PAGE_SIZE, PROGRAM_CHUNK, Rpmc, RpmcBusy, SPI_BASE, SpiMode, Status,
     bus::Claim,
 };
 
-const FIFO_DEPTH: usize = 71;
+const FIFO_DEPTH: usize = regs::lengths::fifo::LEN;
 const MAX_READ_CHUNK: usize = 64;
 
 const CMD_WREN: u8 = 0x06;

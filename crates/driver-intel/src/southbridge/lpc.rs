@@ -28,7 +28,8 @@ register_bitfields![u32,
 ];
 
 /// Offset of `BIOS_CNTL` in LPC (or PCH100 SPI) PCI configuration space.
-pub(crate) const BIOS_CONTROL_OFFSET: u8 = 0xdc;
+pub(crate) const BIOS_CONTROL_OFFSET: u8 =
+    <MmioBus as lpc_flash_config::Bus>::bios_control_offset as u8;
 
 register_map! {
     #![bus(MmioBus)]

@@ -1,10 +1,12 @@
-use fstart_core::mmio::MmioReadWrite;
-use tock_registers::LocalRegisterCopy;
-use tock_registers::interfaces::Readable;
+use tock_registers::{LocalRegisterCopy, Read};
 
 use crate::gma::mmio::Mmio;
 use crate::gma::panel::{PanelPowerRegs, PanelRegisterOp};
-use crate::gma::regs::{GCFGC, GMCH_CLKCFG, GMCH_HPLLVCO, GmchClockRegs, PP_CONTROL, PP_STATUS};
+use crate::gma::regs::{
+    GCFGC, GMCH_CLKCFG, GMCH_HPLLVCO, PP_CONTROL, PP_STATUS,
+    gmch_clock_regs::{self, Interface as _},
+    hpllvco_reg,
+};
 use crate::gma::types::Cpu;
 
 pub(crate) fn apply_panel_op(mmio: &Mmio, op: PanelRegisterOp) {
@@ -115,13 +117,19 @@ pub(crate) fn initialize_legacy_gmch(
 }
 
 pub(crate) fn gmch_raw_clock_hz(mmio: &Mmio) -> u64 {
-    raw_clock_from_clkcfg(gmch_clock_regs(mmio).clkcfg.read(GMCH_CLKCFG::FSB_FREQ_SEL))
+    raw_clock_from_clkcfg(
+        gmch_clock_regs(mmio)
+            .clkcfg()
+            .read(GMCH_CLKCFG::FSB_FREQ_SEL),
+    )
 }
 
 pub(crate) fn initialize_i945(mmio: &Mmio, cpu: Cpu, gcfgc: Option<u16>) -> LegacyPowerClocks {
     let cdclk_hz = i945_cdclk(cpu, gcfgc);
     let raw_clock_hz = i945_raw_clock(
-        gmch_clock_regs(mmio).clkcfg.read(GMCH_CLKCFG::FSB_FREQ_SEL),
+        gmch_clock_regs(mmio)
+            .clkcfg()
+            .read(GMCH_CLKCFG::FSB_FREQ_SEL),
         cpu,
     );
     LegacyPowerClocks {
@@ -235,7 +243,7 @@ fn hpll_vco(mmio: &Mmio, cpu: Cpu) -> HpllVco {
             }
         }
         Cpu::G45 => {
-            let selector = gmch_clock_regs(mmio).hpllvco.read(GMCH_HPLLVCO::SELECTOR) as usize;
+            let selector = gmch_clock_regs(mmio).hpllvco().read(GMCH_HPLLVCO::SELECTOR) as usize;
             HpllVco {
                 hz: g45_vco_hz(selector),
                 divisors: g45_divisors(selector),
@@ -258,20 +266,16 @@ fn read_hpllvco_mobile_selector(mmio: &Mmio) -> usize {
     hpllvco_mobile_reg(mmio).read(GMCH_HPLLVCO::MOBILE_SELECTOR) as usize
 }
 
-fn gmch_clock_regs(mmio: &Mmio) -> &'static GmchClockRegs {
+fn gmch_clock_regs(mmio: &Mmio) -> gmch_clock_regs::Real {
     // SAFETY: legacy GMCH clock registers live in the validated display MMIO BAR
     // at the fixed CLKCFG-relative block used by GM965/G45/GM45/Pineview.
-    unsafe { mmio.reg_block::<GmchClockRegs>(GMCH_CLKCFG_OFFSET) }
+    unsafe { mmio.reg_map::<gmch_clock_regs::Real>(GMCH_CLKCFG_OFFSET) }
 }
 
-fn hpllvco_mobile_reg(mmio: &Mmio) -> &'static MmioReadWrite<u32, GMCH_HPLLVCO::Register> {
+fn hpllvco_mobile_reg(mmio: &Mmio) -> hpllvco_reg::Real {
     // SAFETY: the mobile HPLLVCO selector is mirrored in the aligned dword at
     // 0x10c0c; `MOBILE_SELECTOR` extracts the top byte field that contains it.
-    unsafe {
-        mmio.reg_block::<MmioReadWrite<u32, GMCH_HPLLVCO::Register>>(
-            GMCH_HPLLVCO_MOBILE_ALIGNED_OFFSET,
-        )
-    }
+    unsafe { mmio.reg_map::<hpllvco_reg::Real>(GMCH_HPLLVCO_MOBILE_ALIGNED_OFFSET) }
 }
 
 fn cdclk_from_gcfgc(cpu: Cpu, vco: HpllVco, gcfgc: Option<u16>) -> u64 {

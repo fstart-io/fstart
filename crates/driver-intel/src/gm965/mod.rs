@@ -8,16 +8,16 @@ use fstart_core::mmio::{read32, write32};
 
 use crate::gma::types::{Cpu, PciAddress};
 use crate::gmch::{panel, poll};
-use fstart_core::mmio::{BarReg, MmioReadWrite, MmioWindow};
+use fstart_core::mmio::{BarReg, MmioBus, MmioWindow, RegisterArrayExt as _};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
     E820Entry, E820Kind, MemoryDetector, build_pc_compatible_e820,
 };
 use fstart_pci::ecam;
-use fstart_pci::pci_type0_config;
+use fstart_pci::type0_header::{self, Interface as _};
 use fstart_pci::{PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND, PciRootInfo};
-use tock_registers::LocalRegisterCopy;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
+use tock_registers::{LocalRegisterCopy, Read, Write, register_map};
 
 pub mod hostbridge {
     pub const HOST_DEV: u8 = 0;
@@ -489,46 +489,49 @@ unsafe impl Send for IntelGm965 {}
 // SAFETY: the struct contains only immutable config and hardware register bases.
 unsafe impl Sync for IntelGm965 {}
 
-pci_type0_config! {
+register_map! {
+    #![bus(MmioBus)]
     /// GM965 host bridge PCI configuration space.
-    pub struct Gm965HostBridgePciConfig {
-        (0x40 => pub epbar_lo: MmioReadWrite<u32>),
-        (0x44 => pub epbar_hi: MmioReadWrite<u32>),
-        (0x48 => pub mchbar_lo: MmioReadWrite<u32>),
-        (0x4c => pub mchbar_hi: MmioReadWrite<u32>),
-        (0x50 => _reserved_hb0),
-        (0x52 => pub ggc: MmioReadWrite<u16, GGC_REG::Register>),
-        (0x54 => pub deven: MmioReadWrite<u32, DEVEN_REG::Register>),
-        (0x58 => _reserved_hb1),
-        (0x68 => pub dmibar_lo: MmioReadWrite<u32>),
-        (0x6c => pub dmibar_hi: MmioReadWrite<u32>),
-        (0x70 => _reserved_hb2),
-        (0x90 => pub pam: [MmioReadWrite<u8>; 7]),
-        (0x97 => _reserved_hb3),
-        (0x98 => pub remapbase: MmioReadWrite<u16>),
-        (0x9a => pub remaplimit: MmioReadWrite<u16>),
-        (0x9c => _reserved_hb4),
-        (0x9d => pub smram: MmioReadWrite<u8>),
-        (0x9e => pub esmramc: MmioReadWrite<u8>),
-        (0x9f => _reserved_hb5),
-        (0xa0 => pub tom: MmioReadWrite<u16>),
-        (0xa2 => pub touud: MmioReadWrite<u16>),
-        (0xa4 => _reserved_hb6),
-        (0xb0 => pub tolud: MmioReadWrite<u16>),
-        (0xb2 => _reserved_hb7),
-        (0xdc => pub skpd: MmioReadWrite<u32>),
-        (0xe0 => pub capid0: MmioReadWrite<u32>),
-        (0xe4 => pub capid0_hi: MmioReadWrite<u32>),
-        (0xe8 => @END),
+    pub gm965_host_bridge_pci_config {
+        0x00 => header: type0_header,
+        0x40 => epbar_lo: u32 { Read, Write },
+        0x44 => epbar_hi: u32 { Read, Write },
+        0x48 => mchbar_lo: u32 { Read, Write },
+        0x4c => mchbar_hi: u32 { Read, Write },
+        0x50 => _,
+        0x52 => ggc: GGC_REG::Register { Read, Write },
+        0x54 => deven: DEVEN_REG::Register { Read, Write },
+        0x58 => _,
+        0x68 => dmibar_lo: u32 { Read, Write },
+        0x6c => dmibar_hi: u32 { Read, Write },
+        0x70 => _,
+        0x90 => pam: [u8; 7] { Read, Write },
+        0x97 => _,
+        0x98 => remapbase: u16 { Read, Write },
+        0x9a => remaplimit: u16 { Read, Write },
+        0x9c => _,
+        0x9d => smram: u8 { Read, Write },
+        0x9e => esmramc: u8 { Read, Write },
+        0x9f => _,
+        0xa0 => tom: u16 { Read, Write },
+        0xa2 => touud: u16 { Read, Write },
+        0xa4 => _,
+        0xb0 => tolud: u16 { Read, Write },
+        0xb2 => _,
+        0xdc => skpd: u32 { Read, Write },
+        0xe0 => capid0: u32 { Read, Write },
+        0xe4 => capid0_hi: u32 { Read, Write },
     }
 }
 
+use gm965_host_bridge_pci_config::Interface as _;
+
 impl IntelGm965 {
-    fn hostbridge_regs(&self) -> &'static Gm965HostBridgePciConfig {
+    fn hostbridge_regs(&self) -> gm965_host_bridge_pci_config::Real {
         let hb = ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC);
         // SAFETY: GM965 host bridge is fixed at 00:00.0 and ECAM is live
         // before callers use the overlay.
-        unsafe { hb.regs::<Gm965HostBridgePciConfig>() }
+        unsafe { hb.reg_map::<gm965_host_bridge_pci_config::Real>() }
     }
 
     fn mchbar(&self) -> MchBar {
@@ -576,16 +579,16 @@ impl IntelGm965 {
     fn setup_bars_and_pam(&self) {
         let hb = self.hostbridge_regs();
 
-        hb.mchbar_lo.set((self.config.mchbar as u32) | 1);
-        hb.mchbar_hi.set(0);
-        hb.dmibar_lo.set((self.config.dmibar as u32) | 1);
-        hb.dmibar_hi.set(0);
-        hb.epbar_lo.set((self.config.epbar as u32) | 1);
-        hb.epbar_hi.set(0);
+        hb.mchbar_lo().set((self.config.mchbar as u32) | 1);
+        hb.mchbar_hi().set(0);
+        hb.dmibar_lo().set((self.config.dmibar as u32) | 1);
+        hb.dmibar_hi().set(0);
+        hb.epbar_lo().set((self.config.epbar as u32) | 1);
+        hb.epbar_hi().set(0);
 
-        hb.pam[0].set(0x30);
-        for pam in &hb.pam[1..] {
-            pam.set(0x33);
+        hb.pam().at(0).set(0x30);
+        for i in 1..7 {
+            hb.pam().at(i).set(0x33);
         }
     }
 
@@ -602,7 +605,7 @@ impl IntelGm965 {
         if self.config.igd.enable_pipe_b {
             deven |= hostbridge::DEVEN_D2F1;
         }
-        hb.deven.set(deven);
+        hb.deven().set(deven);
     }
 
     fn igd_ggc(&self) -> u16 {
@@ -644,22 +647,22 @@ impl IntelGm965 {
 
     fn tom(&self) -> u64 {
         let hb = self.hostbridge_regs();
-        (u64::from(hb.tom.get() & 0x01ff)) << 27
+        (u64::from(hb.tom().get() & 0x01ff)) << 27
     }
 
     fn touud(&self) -> u64 {
         let hb = self.hostbridge_regs();
-        u64::from(hb.touud.get()) << 20
+        u64::from(hb.touud().get()) << 20
     }
 
     fn tolud(&self) -> u32 {
         let hb = self.hostbridge_regs();
-        (u32::from(hb.tolud.get() & 0xfff0)) << 16
+        (u32::from(hb.tolud().get() & 0xfff0)) << 16
     }
 
     fn igd_stolen_base(&self) -> u32 {
         let hb = self.hostbridge_regs();
-        if (hb.deven.get() & hostbridge::DEVEN_D2F0) == 0 || hb.ggc.get() & 0x70 == 0 {
+        if (hb.deven().get() & hostbridge::DEVEN_D2F0) == 0 || hb.ggc().get() & 0x70 == 0 {
             return 0;
         }
         ecam::EcamDevice::new(0, hostbridge::IGD_DEV, hostbridge::IGD_FUNC)
@@ -667,7 +670,7 @@ impl IntelGm965 {
     }
 
     fn tseg_size(&self) -> u32 {
-        let esmramc = self.hostbridge_regs().esmramc.get();
+        let esmramc = self.hostbridge_regs().esmramc().get();
         super::gmch::tseg_size_bytes(esmramc).unwrap_or_else(|| {
             fstart_log::error!("gm965: bad TSEG size encoding");
             0
@@ -700,7 +703,7 @@ impl IntelGm965 {
     }
 
     fn write_smram(&self, val: u8) {
-        self.hostbridge_regs().smram.set(val);
+        self.hostbridge_regs().smram().set(val);
     }
 
     fn init_egress(&self) -> Result<(), ServiceError> {
@@ -992,16 +995,16 @@ impl IntelGm965 {
     }
 
     fn igd_enabled(&self) -> bool {
-        let ggc = self.hostbridge_regs().ggc.get();
+        let ggc = self.hostbridge_regs().ggc().get();
         // Never build a GTT inside TSEG when no graphics memory was reserved.
         ggc & 2 == 0 && ggc & 0x70 != 0 && self.igd_visible()
     }
 
     fn hide_unused_igd(&self) {
         let hb = self.hostbridge_regs();
-        if hb.ggc.get() & 2 != 0 {
-            hb.deven
-                .set(hb.deven.get() & !(hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1));
+        if hb.ggc().get() & 2 != 0 {
+            hb.deven()
+                .set(hb.deven().get() & !(hostbridge::DEVEN_D2F0 | hostbridge::DEVEN_D2F1));
         }
     }
 
@@ -1345,7 +1348,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         if self.config.enable_peg {
             self.peg_display = peg::has_display();
             if !self.peg_display {
-                let deven = &self.hostbridge_regs().deven;
+                let deven = self.hostbridge_regs().deven();
                 deven.set(deven.get() & !hostbridge::DEVEN_D1F0);
             }
         }
@@ -1358,7 +1361,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
         self.early_mch_dmi_tweaks();
         // DEVEN/GGC already describe the selection used by the memory map.
         // In particular, never re-probe PEG or re-enable a no-stolen-memory IGD.
-        self.peg_display = self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0;
+        self.peg_display = self.hostbridge_regs().deven().get() & hostbridge::DEVEN_D1F0 != 0;
         self.hide_unused_igd();
         Ok(())
     }
@@ -1392,10 +1395,10 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
                 ))
                 .read(CLKCFG_REG::FSB) as u8,
                 crate::generic::training::HardwareIdentity {
-                    vendor_id: hb.vendor_id.get(),
-                    device_id: hb.device_id.get(),
-                    revision_id: hb.revision_id.get(),
-                    capabilities: [hb.capid0.get(), hb.capid0_hi.get()],
+                    vendor_id: hb.header().vendor_id().get(),
+                    device_id: hb.header().device_id().get(),
+                    revision_id: hb.header().revision_id().get(),
+                    capabilities: [hb.capid0().get(), hb.capid0_hi().get()],
                     cpu_signature: fstart_arch::x86::cpuid(1).0,
                 },
             ))
@@ -1422,7 +1425,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm965 {
     fn post_dram_init(&mut self) -> Result<(), ServiceError> {
         // PCI-facing DMA-remap setup stays in ramstage, not DMI/DRAM PM.
         self.init_dma_remap_bars();
-        if self.hostbridge_regs().deven.get() & hostbridge::DEVEN_D1F0 != 0 {
+        if self.hostbridge_regs().deven().get() & hostbridge::DEVEN_D1F0 != 0 {
             peg::init();
         }
         Ok(())
@@ -1683,14 +1686,14 @@ impl fstart_arch::x86::cpu::intel::smm::SmramControl for IntelGm965 {
     }
     fn smram_open(&self) -> bool {
         self.write_smram(crate::gmch::smram::open());
-        crate::gmch::smram::is_open(self.hostbridge_regs().smram.get())
+        crate::gmch::smram::is_open(self.hostbridge_regs().smram().get())
     }
     fn smram_close(&self) {
         self.write_smram(crate::gmch::smram::closed());
     }
     fn smram_lock(&self) -> bool {
         self.write_smram(crate::gmch::smram::locked());
-        crate::gmch::smram::is_locked(self.hostbridge_regs().smram.get()) && self.tseg().is_some()
+        crate::gmch::smram::is_locked(self.hostbridge_regs().smram().get()) && self.tseg().is_some()
     }
 }
 

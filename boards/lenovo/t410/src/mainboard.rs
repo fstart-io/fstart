@@ -6,13 +6,16 @@ use crate::config;
 use crate::ec;
 use embedded_hal::digital::InputPin;
 use fstart_core::services::SmBus;
-use fstart_driver_intel::ironlake::{DEVEN, IronlakeHostBridgeConfig};
+use fstart_driver_intel::ironlake::{
+    DEVEN,
+    ironlake_host_bridge_config::{self, Interface as _},
+};
 use fstart_driver_intel::southbridge::gpio_ich::{IchGpio, IchPin};
 use fstart_driver_lenovo::hybrid_graphics::{
     self, GraphicsSelection, HybridGraphicsMode, HybridGraphicsOptions,
 };
 use fstart_pci::EcamDevice;
-use tock_registers::interfaces::{Readable, Writeable};
+use tock_registers::{Read, Write};
 
 /// coreboot `t410/early_init.c` `bootblock_mainboard_early_init()`: power
 /// the USB ports before the EHCI debug console starts.
@@ -79,8 +82,8 @@ pub fn early_hybrid_graphics_deven(
         }
     };
     // SAFETY: ECAM is enabled by `Bootblock::console()` before this runs.
-    let hb = unsafe { EcamDevice::new(0, 0, 0).regs::<IronlakeHostBridgeConfig>() };
-    let mut deven = hb.deven.extract();
+    let hb = unsafe { EcamDevice::new(0, 0, 0).reg_map::<ironlake_host_bridge_config::Real>() };
+    let mut deven = hb.deven().extract();
     deven.modify(if sel.peg {
         DEVEN::PEG10::SET
     } else {
@@ -90,9 +93,9 @@ pub fn early_hybrid_graphics_deven(
         deven.modify(DEVEN::IGD::SET);
     } else {
         deven.modify(DEVEN::IGD::CLEAR);
-        hb.ggc.set(2);
+        hb.ggc().set(2);
     }
-    hb.deven.set(deven.get());
+    hb.deven().set(deven.get());
     sel
 }
 
@@ -100,8 +103,8 @@ pub fn early_hybrid_graphics_deven(
 /// cleared and `PEG10` is set.
 pub fn is_discrete_only() -> bool {
     // SAFETY: ECAM is enabled before ramstage calls this.
-    let hb = unsafe { EcamDevice::new(0, 0, 0).regs::<IronlakeHostBridgeConfig>() };
-    let deven = hb.deven.extract();
+    let hb = unsafe { EcamDevice::new(0, 0, 0).reg_map::<ironlake_host_bridge_config::Real>() };
+    let deven = hb.deven().extract();
     !deven.is_set(DEVEN::IGD) && deven.is_set(DEVEN::PEG10)
 }
 
