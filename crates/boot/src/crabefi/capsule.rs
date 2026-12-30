@@ -9,7 +9,7 @@ use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
 use fstart_ffs::root::{
     ROOT_SIZE, Root, RootPolicy, StageContract, authenticate_root, verify_digest,
 };
-use fstart_ffs::slot_state::{self, Slot, TrialConfirm};
+use fstart_ffs::slot_state::{self, SECTOR_SIZE, Slot, TrialConfirm};
 
 struct Verified {
     version: u32,
@@ -163,6 +163,37 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
         }
         Some(*root)
     }
+
+    /// Program `data` at `offset` and compare what the flash then holds.
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), ServiceError> {
+        self.flash.program(offset, data)?;
+        let mut found = [0; SECTOR_SIZE];
+        for (at, wanted) in (offset..)
+            .step_by(SECTOR_SIZE)
+            .zip(data.chunks(SECTOR_SIZE))
+        {
+            let found = &mut found[..wanted.len()];
+            self.flash.read(at, found)?;
+            if found != wanted {
+                return Err(ServiceError::HardwareError);
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace the slot at `offset` with `image`. If power fails, the slot
+    /// still has all of its old image, or no valid Root: that goes first, and
+    /// the new one comes when the rest has read back right.
+    fn install(&mut self, offset: u32, image: &[u8]) -> Result<(), ServiceError> {
+        slot_state::erase_sector_verified(&mut self.flash, offset)?;
+        self.flash.erase(
+            offset + SECTOR_SIZE as u32,
+            (image.len() - SECTOR_SIZE) as u32,
+        )?;
+        let (root, body) = image.split_at(ROOT_SIZE);
+        self.write(offset + ROOT_SIZE as u32, body)?;
+        self.write(offset, root)
+    }
 }
 
 impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBackend
@@ -310,15 +341,7 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
             &image.root_digest,
         )
         .map_err(|_| StorageError::IoError)?;
-        self.flash
-            .erase(region.offset, region.size)
-            .map_err(|_| StorageError::IoError)?;
-        // Leave the Root erased until the body is complete.
-        self.flash
-            .program(region.offset + ROOT_SIZE as u32, &data[ROOT_SIZE..])
-            .map_err(|_| StorageError::IoError)?;
-        self.flash
-            .program(region.offset, &data[..ROOT_SIZE])
+        self.install(region.offset, data)
             .map_err(|_| StorageError::IoError)?;
         self.window = Window::Written {
             slot,
@@ -377,10 +400,10 @@ mod tests {
     };
     use fstart_ffs::root::{BootstrapRole, StageStart};
     use fstart_ffs::slot_state::{
-        ERASED_BYTE, Phase, SECTOR_SIZE, SlotExtent, SlotLayout, SlotStateRecord, scan_journal,
+        ERASED_BYTE, Phase, SlotExtent, SlotLayout, SlotStateRecord, scan_journal,
     };
     use p384::ecdsa::{SigningKey, signature::Signer};
-    use std::{string::String, vec, vec::Vec};
+    use std::{cmp::Ordering, string::String, vec, vec::Vec};
 
     const FAMILY: [u8; 16] = *b"CAPSULE-TEST-FAM";
     const STAGE: StageContract = StageContract {
@@ -428,6 +451,55 @@ mod tests {
         }
     }
 
+    /// Flash that loses power in its `at`-th write or sector erase, of which
+    /// `landed` of `of` parts are done. It may erase a range in any order: here
+    /// from the end.
+    struct PowerCut {
+        nor: Nor,
+        operations: usize,
+        at: usize,
+        landed: usize,
+        of: usize,
+    }
+
+    impl PowerCut {
+        /// How much of an operation on `length` bytes is done.
+        fn next(&mut self, length: usize) -> usize {
+            let index = self.operations;
+            self.operations += 1;
+            match index.cmp(&self.at) {
+                Ordering::Less => length,
+                Ordering::Equal => length * self.landed / self.of,
+                Ordering::Greater => 0,
+            }
+        }
+        fn powered(&self) -> Result<(), ServiceError> {
+            (self.operations <= self.at)
+                .then_some(())
+                .ok_or(ServiceError::HardwareError)
+        }
+    }
+
+    impl FlashRegion for PowerCut {
+        fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+            self.powered()?;
+            self.nor.read(offset, bytes)
+        }
+        fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+            let done = self.next(bytes.len());
+            self.nor.program(offset, &bytes[..done])?;
+            self.powered()
+        }
+        fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
+            for sector in (offset..offset + length).step_by(SECTOR_SIZE).rev() {
+                let done = self.next(SECTOR_SIZE);
+                self.nor.erase(sector, done as u32)?;
+                self.powered()?;
+            }
+            Ok(())
+        }
+    }
+
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_slice(&[seed; 48]).unwrap()
     }
@@ -447,7 +519,7 @@ mod tests {
                     segments: vec![InputSegment {
                         name: ".flat".into(),
                         kind: SegmentKind::Code,
-                        data: vec![fw_version as u8; 256],
+                        data: vec![fw_version as u8; STAGE.capacity as usize],
                         mem_size: None,
                         load_addr,
                         compression: Compression::None,
@@ -485,8 +557,13 @@ mod tests {
         trust
     }
 
-    /// Release 5 runs from slot A. CrabEFI applies `capsule` and locks.
-    fn apply(capsule: &[u8], stuck: Option<usize>) -> (CapsuleResultStatus, Nor) {
+    /// Release 5 runs from slot A, and B has it too. CrabEFI applies `capsule`
+    /// on the flash `chip` makes of that, and locks.
+    fn apply_on<F: FlashRegion>(
+        capsule: &[u8],
+        chip: impl FnOnce(Vec<u8>) -> F,
+        lock: fn(&mut F),
+    ) -> (CapsuleResultStatus, F) {
         let running = slot(&key(1), 5, STAGE.load_addr);
         let digest = fstart_crypto::hash_sha256(&running[..ROOT_SIZE]);
         let mut data = vec![ERASED_BYTE; CAPACITY as usize];
@@ -514,20 +591,41 @@ mod tests {
             journal_rebuild: None,
         };
         let trust = trust();
-        let flash = Nor {
+        let lock = |flash: &mut F| {
+            lock(flash);
+            Ok(())
+        };
+        let mut update =
+            SlotUpdate::new(chip(data), CAPACITY, Some(boot), trust, STAGE, lock).unwrap();
+        let status = apply_capsule(capsule, &mut update).status;
+        update.lock_firmware().unwrap();
+        (status, update.flash)
+    }
+
+    fn apply(capsule: &[u8], stuck: Option<usize>) -> (CapsuleResultStatus, Nor) {
+        let chip = |data| Nor {
             data,
             stuck,
             locked: false,
         };
-        let lock = |flash: &mut Nor| {
-            flash.locked = true;
-            Ok(())
+        let (status, flash) = apply_on(capsule, chip, |flash| flash.locked = true);
+        assert!(flash.locked);
+        (status, flash)
+    }
+
+    /// The release in slot B, if it has a valid Root. RO starts nothing else.
+    fn release_in_b(flash: &Nor) -> Option<u32> {
+        let slot = &flash.data[SLOT_B.offset as usize..];
+        let trust = trust();
+        let policy = RootPolicy {
+            image_family: FAMILY,
+            minimum_security_version: 0,
+            image_size: SLOT_SIZE.into(),
+            max_directory_size: fstart_ffs::root::MAX_DIRECTORY_SIZE,
+            keys: trust.valid_keys(),
         };
-        let mut update = SlotUpdate::new(flash, CAPACITY, Some(boot), trust, STAGE, lock).unwrap();
-        let status = apply_capsule(capsule, &mut update).status;
-        update.lock_firmware().unwrap();
-        assert!(update.flash.locked);
-        (status, update.flash)
+        let root = authenticate_root(&policy, &slot[..ROOT_SIZE]).ok()?;
+        Some(root.root().fw_version)
     }
 
     fn phase(flash: &Nor) -> Phase {
@@ -613,13 +711,57 @@ mod tests {
     #[test]
     fn a_slot_that_reads_back_wrong_gets_no_trial() {
         let image = slot(&key(1), 6, STAGE.load_addr);
-        let stuck = image.iter().rposition(|&b| b != ERASED_BYTE).unwrap();
-        let (status, flash) = apply(
-            &capsule(&image, &key(1)),
-            Some(SLOT_B.offset as usize + stuck),
-        );
-        assert_eq!(status, CapsuleResultStatus::ErrorFlashWriteFailed);
-        assert_eq!(phase(&flash), Phase::Installing);
+        let update = capsule(&image, &key(1));
+        let written = |&at: &usize| image[at] != ERASED_BYTE;
+        let first = (ROOT_SIZE..image.len()).find(written).unwrap();
+        let last = (0..image.len()).rfind(written).unwrap();
+        for stuck in [0, first, last] {
+            let (status, flash) = apply(&update, Some(SLOT_B.offset as usize + stuck));
+            assert_eq!(status, CapsuleResultStatus::ErrorFlashWriteFailed);
+            assert_eq!(phase(&flash), Phase::Installing);
+            assert_eq!(release_in_b(&flash), None);
+            // With a bad body the Root is not even written.
+            let root = &flash.data[SLOT_B.offset as usize..][..ROOT_SIZE];
+            assert!(stuck < ROOT_SIZE || root.iter().all(|&b| b == ERASED_BYTE));
+        }
+    }
+
+    #[test]
+    fn after_a_power_cut_a_slot_with_a_valid_root_is_whole() {
+        let old = slot(&key(1), 5, STAGE.load_addr);
+        let new = slot(&key(1), 6, STAGE.load_addr);
+        let update = capsule(&new, &key(1));
+        let run = |at, landed| {
+            let chip = |data| PowerCut {
+                nor: Nor {
+                    data,
+                    stuck: None,
+                    locked: false,
+                },
+                operations: 0,
+                at,
+                landed,
+                of: 1000,
+            };
+            apply_on(&update, chip, |_| ())
+        };
+        let (status, flash) = run(usize::MAX, 0);
+        assert_eq!(status, CapsuleResultStatus::Success);
+        assert_eq!(release_in_b(&flash.nor), Some(6));
+
+        for at in 0..flash.operations {
+            for landed in [0, 1, 500, 999] {
+                let (_, PowerCut { nor, .. }) = run(at, landed);
+                let slot = &nor.data[SLOT_B.offset as usize..];
+                match release_in_b(&nor) {
+                    None => {}
+                    Some(5) => assert!(slot == old, "cut {at}, {landed}"),
+                    Some(_) => assert!(slot == new, "cut {at}, {landed}"),
+                }
+                // RO starts the new release only if the journal says so.
+                assert!(phase(&nor) != Phase::Trial || slot == new);
+            }
+        }
     }
 
     #[test]
