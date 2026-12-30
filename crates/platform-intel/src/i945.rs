@@ -437,7 +437,6 @@ mod stage {
         }
 
         fn init_graphics(&mut self, _opregion: Option<u32>) -> Result<(), ServiceError> {
-            self.gmch.enable_ecam();
             Ok(())
         }
 

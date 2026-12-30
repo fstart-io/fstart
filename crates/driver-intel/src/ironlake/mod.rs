@@ -531,7 +531,6 @@ impl IntelIronlake {
     }
 
     pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
         self.read_memory_map()?;
         self.dram_ready = true;
         self.igd_func0_init();
@@ -572,7 +571,6 @@ impl IntelIronlake {
     }
 
     pub fn resume_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
-        self.enable_ecam();
         self.read_memory_map()?;
         self.dram_ready = true;
         self.igd_resume(opregion);

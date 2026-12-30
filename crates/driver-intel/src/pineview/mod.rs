@@ -241,7 +241,7 @@ impl IntelPineview {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub fn enable_ecam(&self) {
+    fn enable_ecam(&self) {
         // PCIEXBAR value: base address | length encoding | enable.
         // Length encoding 0 selects 256 buses, matching PCI_BUS_END and the
         // 256 MiB ECAM resource published to later stages.
@@ -256,7 +256,7 @@ impl IntelPineview {
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    pub fn enable_ecam(&self) {
+    fn enable_ecam(&self) {
         ecam::init(self.config.ecam_base as usize);
         fstart_log::info!("pineview: ECAM enable (stub, non-x86)");
     }
@@ -422,11 +422,6 @@ impl IntelPineview {
 }
 
 impl IntelPineview {
-    fn pre_console_phase(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
-        Ok(())
-    }
-
     pub fn early_init(&mut self) {
         // Each stage has its own BSS, so the global ECAM accessor must be
         // rebound whenever this phase runs. The hardware PCIEXBAR programming
@@ -544,7 +539,8 @@ impl crate::IntelNorthbridgeDriver for IntelPineview {
     }
 
     fn pre_console_init(&mut self) -> Result<(), ServiceError> {
-        self.pre_console_phase()
+        self.enable_ecam();
+        Ok(())
     }
 }
 
@@ -596,7 +592,6 @@ impl IntelPineview {
     /// Point the IGD back at the OpRegion of the cold boot; the OS restores
     /// the display.
     pub fn restore_opregion(&mut self, opregion: Option<u32>) {
-        self.enable_ecam();
         if let Some(address) = opregion.filter(|_| self.igd_present()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsmisci, address);
         }

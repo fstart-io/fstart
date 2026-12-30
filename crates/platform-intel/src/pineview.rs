@@ -407,8 +407,6 @@ mod stage {
         fn init_graphics(&mut self, opregion: Option<u32>) -> Result<(), ServiceError> {
             if self.resume {
                 self.north.restore_opregion(opregion);
-            } else {
-                self.north.enable_ecam();
             }
             Ok(())
         }

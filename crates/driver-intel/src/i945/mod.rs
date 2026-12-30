@@ -493,7 +493,7 @@ impl IntelI945 {
     }
 
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub fn enable_ecam(&self) {
+    fn enable_ecam(&self) {
         let value = (self.config.ecam_base as u32) | self.pciexbar_length_bits() | 1;
         // SAFETY: one-time legacy PCI config write to enable ECAM before the
         // ECAM MMIO accessor can be used.
@@ -511,7 +511,7 @@ impl IntelI945 {
     }
 
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-    pub fn enable_ecam(&self) {
+    fn enable_ecam(&self) {
         ecam::init(self.config.ecam_base as usize);
         fstart_log::info!("i945: ECAM enable (stub, non-x86)");
     }

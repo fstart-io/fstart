@@ -1423,14 +1423,12 @@ impl IntelGm965 {
     }
 
     pub fn restore_opregion(&mut self, opregion: Option<u32>) {
-        self.enable_ecam();
         if let Some(address) = opregion.filter(|_| self.igd_enabled()) {
             super::igd::register_opregion(&self.igd(), super::igd::OpRegionSci::Swsci, address);
         }
     }
 
     pub fn init_graphics(&mut self) {
-        self.enable_ecam();
         if self.config.igd.display.is_some() && self.igd_enabled() {
             self.igd_bars = super::igd::assigned_bars(&self.igd(), false);
             match &self.igd_bars {

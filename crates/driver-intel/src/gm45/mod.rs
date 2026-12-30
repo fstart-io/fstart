@@ -476,7 +476,6 @@ impl IntelGm45 {
     }
 
     pub fn init_graphics(&mut self) -> Result<(), ServiceError> {
-        self.enable_ecam();
         // Mainstage is authenticated and reached only after bootblock's RAM
         // probes. Recover decode from hardware, never retrain or test live RAM.
         self.memory_map()?;
@@ -504,7 +503,6 @@ impl IntelGm45 {
     }
 
     pub fn resume_graphics(&mut self, opregion: Option<u32>) {
-        self.enable_ecam();
         self.igd_func0_init();
         self.igd_restore_opregion(opregion);
     }
