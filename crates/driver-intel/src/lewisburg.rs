@@ -7,6 +7,7 @@ pub mod smm;
 
 use crate::{
     IntelSouthbridgeDriver,
+    fsp::FspPch,
     pch::{
         Kind,
         gpio::{Family, Gpio, PadConfig},
@@ -113,28 +114,6 @@ impl Lewisburg {
 impl Lewisburg {
     fn function(func: u8) -> EcamDevice {
         EcamDevice::new(0, 0x1f, func)
-    }
-
-    /// Do the reset the FSP asked for. What the platform-specific requests
-    /// mean on this PCH is not public, and coreboot does not handle them
-    /// either, so those halt.
-    pub fn fsp_reset(&self, reset: Reset) -> ! {
-        if let Reset::Platform(request) = reset {
-            fstart_log::error!("Lewisburg: unknown FSP reset request {}", request);
-            fstart_log::flush();
-            fstart_arch::x86::boot::halt()
-        }
-        // Left set, CF9 would also reset the management engine.
-        if pmc::select_cf9_reset(&Self::function(2), false).is_err() {
-            fstart_log::error!("Lewisburg: cannot select a host reset");
-            fstart_log::flush();
-            fstart_arch::x86::boot::halt()
-        }
-        fstart_log::flush();
-        if reset == Reset::Warm {
-            fstart_arch::x86::boot::system_reset(true)
-        }
-        fstart_arch::x86::boot::full_reset()
     }
 }
 
@@ -350,23 +329,9 @@ impl IntelSouthbridgeDriver for Lewisburg {
 }
 
 impl Lewisburg {
-    pub fn bootblock_pre_console_init(&mut self) -> Result<(), ServiceError> {
-        pcr::enable_p2sb(&Self::function(1), pcr::DEFAULT_BASE)
-            .map_err(|_| ServiceError::HardwareError)?;
-        let gpio = Gpio {
-            pcr: &self.pcr,
-            family: Family::Lewisburg,
-            program_itss_polarity: false,
-        };
-        gpio.configure_pads(self.config.pads)
-            .map_err(|_| ServiceError::HardwareError)?;
-        lpc::configure_decodes(&Self::function(0), &self.pcr, &self.config.decodes)
-            .map_err(|_| ServiceError::HardwareError)
-    }
-
     /// The register windows the FSP uses, and the watchdog stopped before
     /// memory training outlasts it.
-    pub fn pre_raminit_init(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_fsp(&mut self) -> Result<(), ServiceError> {
         let spi = Self::function(5);
         // SAFETY: the BSP owns the SPI controller's configuration space.
         let command = unsafe { spi.register::<u16, PCI_COMMAND_BITS::Register>(4) };
@@ -383,14 +348,53 @@ impl Lewisburg {
         })
     }
 
-    pub fn chip_init(&mut self) -> Result<(), ServiceError> {
+    /// Turn the audio controller off if the board has none, before the FSP
+    /// initializes the silicon.
+    pub fn disable_unused_audio(&mut self) -> Result<(), ServiceError> {
         if self.config.hda {
             return Ok(());
         }
         step("audio controller", self.disable_audio())
     }
+}
 
-    pub fn finalize_init(&mut self) -> Result<(), ServiceError> {
+impl FspPch for Lewisburg {
+    fn open_decodes(&mut self) -> Result<(), ServiceError> {
+        pcr::enable_p2sb(&Self::function(1), pcr::DEFAULT_BASE)
+            .map_err(|_| ServiceError::HardwareError)?;
+        let gpio = Gpio {
+            pcr: &self.pcr,
+            family: Family::Lewisburg,
+            program_itss_polarity: false,
+        };
+        gpio.configure_pads(self.config.pads)
+            .map_err(|_| ServiceError::HardwareError)?;
+        lpc::configure_decodes(&Self::function(0), &self.pcr, &self.config.decodes)
+            .map_err(|_| ServiceError::HardwareError)
+    }
+
+    /// What the platform-specific requests mean on this PCH is not public, and
+    /// coreboot does not handle them either, so those halt.
+    fn fsp_reset(&self, reset: Reset) -> ! {
+        if let Reset::Platform(request) = reset {
+            fstart_log::error!("Lewisburg: unknown FSP reset request {}", request);
+            fstart_log::flush();
+            fstart_arch::x86::boot::halt()
+        }
+        // Left set, CF9 would also reset the management engine.
+        if pmc::select_cf9_reset(&Self::function(2), false).is_err() {
+            fstart_log::error!("Lewisburg: cannot select a host reset");
+            fstart_log::flush();
+            fstart_arch::x86::boot::halt()
+        }
+        fstart_log::flush();
+        if reset == Reset::Warm {
+            fstart_arch::x86::boot::system_reset(true)
+        }
+        fstart_arch::x86::boot::full_reset()
+    }
+
+    fn lock(&mut self) -> Result<(), ServiceError> {
         step("TCO lock", tco::lockdown(&Self::function(4), &self.pcr))
     }
 }
