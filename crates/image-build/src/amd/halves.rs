@@ -74,8 +74,8 @@ pub fn check_boot_order(halves: &[AmdAssembly], image: &[u8]) -> Result<(), Stri
 
 /// `plan` with the halves whose firmware the blobs have (`exists` tells which
 /// files do; the PSP directory files are a SoC's own): a donor may carry only
-/// some of the board's SoCs. A dropped half's microcode leaves the FFS step
-/// the flash consumes too. A half with only some of its files fails when it
+/// some of the board's SoCs. Only the retained halves' microcode and reset
+/// bodies belong in the FFS. A half with only some of its files fails when it
 /// is packed. Images of one half are unchanged.
 pub fn keep_present(
     plan: &mut BuildPlan,
@@ -109,11 +109,20 @@ pub fn keep_present(
     if kept.is_empty() {
         return Err("the blobs have firmware for none of the board's SoCs".into());
     }
+    // A donor can drop the first stage, the second, or neither. Both
+    // generations may share a unit, so filter by retained name, not index.
+    plan.stages
+        .retain(|unit| kept.iter().any(|half| &half.stage_unit == unit));
     *halves = kept;
     for step in &mut plan.images {
-        if let ImageOperation::Ffs(ffs) = &mut step.operation
-            && let Some(fstart_core::board::MicrocodeConfig::Amd(microcode)) = &mut ffs.microcode
-        {
+        let ImageOperation::Ffs(ffs) = &mut step.operation else {
+            continue;
+        };
+        // Plain images have an external placeholder, not a copy in the FFS.
+        ffs.stages
+            .retain(|stage| stage.external || plan.stages.contains(&stage.name));
+        ffs.bootstrap.retain(|(unit, _)| plan.stages.contains(unit));
+        if let Some(fstart_core::board::MicrocodeConfig::Amd(microcode)) = &mut ffs.microcode {
             (microcode.files).retain(|file| !dropped.iter().any(|gone| gone == file.as_str()));
         }
     }

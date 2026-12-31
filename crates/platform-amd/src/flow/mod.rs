@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #[cfg(all(feature = "bundle", target_os = "none"))]
+mod boot;
+#[cfg(all(feature = "bundle", target_os = "none"))]
+pub use boot::{Boot, View, Writer};
+#[cfg(all(feature = "bundle", target_os = "none"))]
 mod stage;
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub use stage::{
@@ -28,7 +32,6 @@ pub struct Mapped<S: Soc> {
     pub apob: Option<Apob<'static>>,
     pub tseg: u64,
     pub e820: E820State,
-    pub ffs: core::ops::Range<u64>,
     pub nvram: Option<&'static [u8]>,
     pub options: fstart_options::Report,
     pub flow: S::Flow,
@@ -46,12 +49,14 @@ pub trait Soc: Init {
     type Flow;
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
+    fn flash(config: &Self::Config, board: &crate::board::Facts) -> Result<View, &'static str>;
+    #[cfg(all(feature = "bundle", target_os = "none"))]
     fn map(
         hw: &mut Self::Hw,
         config: &mut Self::Config,
         board: &crate::board::Facts,
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
-        clock: fstart_driver_amd::ccx::tsc::Tsc,
+        boot: &Boot,
     ) -> Result<Mapped<Self>, &'static str>;
     #[cfg(all(feature = "bundle", target_os = "none"))]
     fn smm_memory(
@@ -102,15 +107,13 @@ pub trait Soc: Init {
         Peripherals::new()
     }
     #[cfg(all(feature = "bundle", target_os = "none"))]
-    fn launch(
-        handoff: fstart_payload::Handoff<'_>,
-        _ctx: &Ctx<'_, Self>,
-        _state: &Self::State,
-        _flow: &Self::Flow,
-        _options: &fstart_options::Report,
-    ) -> ! {
-        fstart_payload::boot(handoff)
-    }
+    fn prepare_payload(
+        handoff: &mut fstart_payload::Handoff<'_>,
+        ctx: &Ctx<'_, Self>,
+        state: &Self::State,
+        flow: &Self::Flow,
+        options: &fstart_options::Report,
+    ) -> Option<Writer>;
 }
 
 pub struct Tables {

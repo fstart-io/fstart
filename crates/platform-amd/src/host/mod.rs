@@ -10,14 +10,16 @@ use crate::board::Board;
 use crate::layout::{Layout, Region};
 use fstart_core::board::MicrocodeConfig;
 use fstart_core::{BoardBuildPolicy, FirmwareImagePolicy, PayloadConfig, Platform};
+use fstart_image_build::amd::assembly::FfsWindow;
 use fstart_image_build::build_plan::{
-    BootImageFormat, BuildPlan, CompilationUnit, FfsAssembly, FfsStage, InputFile, SmmRelocation,
-    SmmUnit, StageUnit, UnitOutput,
+    BootImageFormat, BuildPlan, CompilationUnit, FfsAssembly, FfsStage, ImageStep, InputFile,
+    SmmRelocation, SmmUnit, StageUnit, UnitOutput,
 };
 use fstart_image_build::plan::{
     BuildSelection, HostPlan, PlanError, ResolvedPlan, X86LinuxOptions,
 };
 use fstart_image_build::smm_image::ImageOptions;
+use fstart_image_build::x86_flash::{SlotBoot, SlotPlan};
 use fstart_image_build::x86_payload::X86Payload;
 use std::collections::BTreeMap;
 use std::string::String;
@@ -79,7 +81,7 @@ pub(super) fn board_apcb_overlay<B: Board>(
 
 pub enum Image {
     Packed(Vec<packed::Half>),
-    Vendor(vendor::Image),
+    Vendor(Box<vendor::Image>),
 }
 
 impl Host {
@@ -184,17 +186,15 @@ fn ffs(
     window: Region,
     config: Option<PayloadConfig>,
     microcode: Option<MicrocodeConfig>,
-    external: bool,
 ) -> FfsAssembly {
-    let layout = host.layout();
     FfsAssembly {
         platform: Platform::X86_64,
         bootstrap: vec![],
         stages: vec![FfsStage {
             name: STAGE_UNIT.into(),
-            load_addr: layout.image.base,
+            load_addr: host.layout().image.base,
             compression: fstart_core::Compression::None,
-            external,
+            external: true,
             xip: false,
             load_next_stage: None,
         }],
@@ -236,9 +236,41 @@ fn resolve(
     }
     let payload = select_payload(selection, &options.x86_linux)?;
     let config = payload.config(&options.x86_linux, crate::compression::PAYLOAD)?;
-    let window = host.layout().ffs;
-    let inputs = match window {
-        Some(window) if payload == X86Payload::Linux => vec![InputFile {
+    let layout = host.layout();
+    let window = layout.ffs.ok_or("missing AMD FFS window")?;
+    let firmware = FfsWindow {
+        step: ImageStep::FFS.into(),
+        offset: (window.base - layout.flash.base) as u32,
+        size: window.size as u32,
+    };
+    let stages = host.stages();
+    let slots = options.blobs.as_ref().map(|_| {
+        use crate::layout::span;
+        let (flash, area) = match &host.image {
+            Image::Packed(_) => (layout.flash, window),
+            Image::Vendor(image) => (image.flash, image.firmware),
+        };
+        SlotPlan {
+            flash: span(flash),
+            area: span(area),
+            alignment: 4096,
+            boot: SlotBoot::External(
+                stages
+                    .iter()
+                    .map(|&(name, layout)| FfsStage {
+                        name: name.into(),
+                        load_addr: layout.image.base,
+                        compression: crate::compression::STAGE,
+                        external: false,
+                        xip: false,
+                        load_next_stage: None,
+                    })
+                    .collect(),
+            ),
+        }
+    });
+    let inputs = match payload {
+        X86Payload::Linux => vec![InputFile {
             name: "kernel".into(),
             default: None,
             capacity: window.size,
@@ -246,23 +278,26 @@ fn resolve(
         _ => vec![],
     };
     let images = {
-        let ffs = |microcode, external| {
-            window.map(|window| ffs(host, window, config, microcode, external))
-        };
+        let ffs = |microcode| ffs(host, window, config, microcode);
         match &host.image {
-            Image::Packed(halves) => {
-                packed::images(halves, host, selection, options, &board_apcb, ffs)?
-            }
-            Image::Vendor(image) => image.images(host, selection, options, ffs)?,
+            Image::Packed(halves) => packed::images(
+                halves,
+                host,
+                selection,
+                options,
+                &board_apcb,
+                &firmware,
+                ffs,
+            )?,
+            Image::Vendor(image) => image.images(host, selection, options, &firmware, ffs)?,
         }
     };
-    let stages = host.stages();
     let mut units = vec![smm_unit(host.max_cpus)];
     for &stage in &stages {
         units.push(stage_unit(host, stage, payload)?);
     }
     let plan = BuildPlan {
-        slots: None,
+        slots,
         payload: payload.name().into(),
         platform: Platform::X86_64,
         stages: stages.into_iter().map(|(name, _)| name.into()).collect(),
@@ -272,9 +307,8 @@ fn resolve(
         options: Default::default(),
         units,
     };
-    plan.validate()?;
     plan.validate_compiler_selections(selection)?;
-    Ok(plan)
+    plan.place(selection.layout)
 }
 
 pub fn host<B: Board>() -> Result<Host, String> {
@@ -301,12 +335,6 @@ pub fn resolve_board<B: Board>(
     selection: &BuildSelection,
     options: &HostOptions,
 ) -> Result<BuildPlan, PlanError> {
-    if options.layout.is_some() && !B::SOCS.iter().all(|&soc| crate::board::is_sp3(soc)) {
-        return Err(PlanError::unsupported_option(format!(
-            "layout is only supported on SP3 boards, not {}",
-            B::NAME
-        )));
-    }
     let host = host::<B>()?;
     // The placements are those of the vendor's APCBs.
     let vendor_apcb = options.vendor_apcb || !B::PLACEMENTS.is_empty();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use super::{Ctx, Mapped, Memory, Silicon, Soc, Tables};
+use super::{Boot, Ctx, Mapped, Memory, Silicon, Soc, Tables};
 use crate::mp;
 use crate::soc::Entered;
 use fstart_arch::x86::cpu::msr::NativeMsr;
@@ -28,6 +28,7 @@ pub struct Early<S: Soc> {
     config: S::Config,
     msr: NativeMsr,
     entered: Entered<S>,
+    boot: Boot,
 }
 
 #[repr(C, align(8))]
@@ -37,6 +38,19 @@ static mut TIMESTAMPS: TimestampTable = TimestampTable([0; fstart_timestamp::tab
 
 impl<S: Soc> Early<S> {
     fn enter(board: crate::board::Facts, config: S::Config) -> Self {
+        // A slot replaces the reset image, including the BSP's BIST word.
+        let bist = fstart_arch::x86::psp_reset::bsp_bist();
+        if bist != 0 {
+            fstart_log::error!("{}: BSP BIST {}", S::NAME, Hex(bist.into()));
+            fail::<S>("BIST");
+        }
+        let boot = S::flash(&config, &board)
+            .and_then(|view| Boot::enter(S::NAME, view))
+            .unwrap_or_else(|what| {
+                // The console lives in the selected image, not the reset stub.
+                post(0xee);
+                fail::<S>(what)
+            });
         // SAFETY: BSP-only single-threaded entry; BSS table lives for the entire
         // stage lifetime and is never aliased outside `fstart_timestamp`.
         unsafe {
@@ -44,10 +58,6 @@ impl<S: Soc> Early<S> {
             fstart_timestamp::init(ptr, fstart_timestamp::table_size(64), 0);
         }
         fstart_timestamp::add(fstart_timestamp::id::RAMSTAGE_START);
-        // The stage of a slot has no patched locator: RO says where it is.
-        if fstart_arch::x86::psp_reset::slot_handoff().is_none() {
-            fstart_stage::anchor::initial_stage();
-        }
         // SAFETY: BSP only, single-threaded cold boot.
         let msr = unsafe { NativeMsr::new() };
         let entered = S::enter(&config, &msr);
@@ -56,6 +66,7 @@ impl<S: Soc> Early<S> {
             config,
             msr,
             entered,
+            boot,
         }
     }
 
@@ -76,6 +87,7 @@ impl<S: Soc> Early<S> {
             board,
             config: mut soc_config,
             msr,
+            boot,
             entered:
                 Entered {
                     mut hw,
@@ -95,16 +107,21 @@ impl<S: Soc> Early<S> {
         console.discard_input();
         let console = slot.install(console);
         fstart_timestamp::add(fstart_timestamp::id::CONSOLE_READY);
-        fstart_log::info!("{} ramstage: entered", S::NAME);
+        fstart_log::info!("{} ramstage: {}", S::NAME, boot.region.label());
+        if let Some(reason) = boot.region.recovery_reason() {
+            fstart_log::warn!("RO recovery: {}", reason.as_str());
+        } else if let Some(active) = boot.region.handoff() {
+            fstart_log::info!(
+                "boot: fw={} sec={} trial={}",
+                active.fw_version.get(),
+                active.sec_version.get(),
+                active.trial_active
+            );
+        }
         if let Err(what) = pre_init {
             fail::<S>(what);
         }
 
-        let bist = fstart_arch::x86::psp_reset::bsp_bist();
-        if bist != 0 {
-            fstart_log::error!("{}: BSP BIST {}", S::NAME, Hex(bist.into()));
-            fail::<S>("BIST");
-        }
         let identity = match S::identify(&hw, &soc_config, clock) {
             Ok(identity) => identity,
             Err(what) => fail::<S>(what),
@@ -119,11 +136,10 @@ impl<S: Soc> Early<S> {
             apob,
             tseg,
             e820,
-            ffs,
             nvram,
             options,
             flow,
-        } = S::map(&mut hw, &mut soc_config, &board, &msr, clock)
+        } = S::map(&mut hw, &mut soc_config, &board, &msr, &boot)
             .unwrap_or_else(|what| fail::<S>(what));
         post(0x32);
 
@@ -141,7 +157,7 @@ impl<S: Soc> Early<S> {
                 apob,
                 tseg,
                 e820,
-                ffs,
+                boot,
                 nvram,
                 options,
                 flow,
@@ -164,7 +180,7 @@ struct Machine<S: Soc> {
     apob: Option<Apob<'static>>,
     tseg: u64,
     e820: E820State,
-    ffs: core::ops::Range<u64>,
+    boot: Boot,
     nvram: Option<&'static [u8]>,
     options: fstart_options::Report,
     flow: S::Flow,
@@ -208,6 +224,7 @@ impl<S: Soc> Machine<S> {
         Ctx {
             config: &self.config,
             board: &self.board,
+            boot: &self.boot,
             identity: self.identity,
             hw: &self.hw,
             msr: &self.msr,
@@ -554,12 +571,8 @@ impl<S: Soc> Stage<S, Published<S>> {
         fstart_log::info!("{}: starting the payload", S::NAME);
         post(0x44);
         fstart_timestamp::add(fstart_timestamp::id::LOAD_PAYLOAD);
-        use fstart_payload::{AcpiTables, Description, Handoff, Placement, Range};
-        let ffs = &machine.ffs;
-        let mut description = Description::new(
-            machine.e820.entries(),
-            Range::new(ffs.start, ffs.end - ffs.start),
-        );
+        use fstart_payload::{AcpiTables, Description, Handoff, Placement};
+        let mut description = Description::new(machine.e820.entries(), machine.boot.region.ffs);
         description.console = Some(machine.console);
         description.acpi = tables.rsdp.map(AcpiTables::at);
         let acpi_s5 = [tables.s5];
@@ -569,7 +582,7 @@ impl<S: Soc> Stage<S, Published<S>> {
         description.framebuffer = silicon.framebuffer;
         let segments = S::pci_segments(&machine.hw);
         description.pci_roots = &segments;
-        let handoff = Handoff {
+        let mut handoff = Handoff {
             #[cfg(feature = "payload-uefi-basic")]
             uefi: fstart_payload::crabefi::UefiServices {
                 peripherals,
@@ -577,13 +590,14 @@ impl<S: Soc> Stage<S, Published<S>> {
             },
             ..Handoff::new(description, Placement::default())
         };
-        S::launch(
-            handoff,
+        let writer = S::prepare_payload(
+            &mut handoff,
             &ctx,
             &silicon.state,
             &machine.flow,
             &machine.options,
-        )
+        );
+        machine.boot.launch(handoff, writer)
     }
 }
 

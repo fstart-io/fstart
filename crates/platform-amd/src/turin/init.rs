@@ -839,12 +839,17 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
     type Flow = ();
 
+    fn flash(_: &Config, board: &crate::board::Facts) -> Result<crate::flow::View, &'static str> {
+        let placement = board.placement(SocId::Turin).unwrap_or(&super::PLACEMENT);
+        crate::flow::View::rom2(placement.layout())
+    }
+
     fn map(
         hw: &mut Hw,
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
-        _: Tsc,
+        boot: &crate::flow::Boot,
     ) -> Result<Mapped<Self>, &'static str> {
         let placement = board.placement(SocId::Turin).unwrap_or(&super::PLACEMENT);
         let (layout, apob_region) = (placement.layout(), placement.apob());
@@ -877,8 +882,7 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
                 apob_at: crate::memory::Reservation::reserved(apob_region),
                 regions: &regions,
                 booted: booted(),
-                ffs: layout.ffs.ok_or("Brh FFS window")?,
-                slot_root: None,
+                boot,
                 nvram: None,
             },
             board,
@@ -926,6 +930,17 @@ impl<V: Variant> crate::flow::Soc for Brh<V> {
                 .ok();
         }
         Ok(())
+    }
+
+    fn prepare_payload(
+        _: &mut fstart_payload::Handoff<'_>,
+        ctx: &Ctx<'_, Self>,
+        _: &State,
+        (): &(),
+        _: &fstart_options::Report,
+    ) -> Option<crate::flow::Writer> {
+        // SAFETY: BSP only, from DRAM, after parking the APs.
+        unsafe { crate::server::writer(&ctx.hw.fch, ctx.clock, &booted(), ctx.boot.extent()?) }
     }
 
     fn map_payload_ram(

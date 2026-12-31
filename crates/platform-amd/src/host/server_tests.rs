@@ -347,7 +347,7 @@ fn descriptor_decodes_with_the_layout_regions() {
 #[test]
 fn a_slot_layout_splits_the_ffs_window() {
     let mut selection = packed_selection("slots", &["rome"]);
-    selection.options.insert("layout".into(), "ro-a-b".into());
+    selection.layout = fstart_image_build::x86_flash::SlotLayoutKind::RoAB;
     let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
     let half = &sp3(&plan)[0];
     let slots = half.slots.unwrap().to_slot_layout();
@@ -357,8 +357,7 @@ fn a_slot_layout_splits_the_ffs_window() {
     assert_eq!(plan.ffs_assembly().unwrap().bootstrap.len(), 1);
 
     selection.options.remove("blobs");
-    let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
-    assert!(plan.ffs_assembly().unwrap().bootstrap.is_empty());
+    assert!(resolve::<RomeMilanBoard>(&selection).is_err());
 }
 
 /// The halves of a board whose APCBs place its SoCs apart have a stage each,

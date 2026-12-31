@@ -88,6 +88,18 @@ impl Flash {
         self.size
     }
 
+    /// The lower page has room only for the plain FFS and settings. The
+    /// upper page has this common gap between PSP firmware and the reset
+    /// image. The composer checks the entire reservation against each donor.
+    #[cfg(any(feature = "host", all(feature = "bundle", target_os = "none")))]
+    const fn firmware(&self) -> Region {
+        if self.size as u64 == ROM2.size {
+            self.ffs
+        } else {
+            Region::new(0x15e_2000, 0x19a_0000 - 0x15e_2000)
+        }
+    }
+
     pub fn windows(&self, base: u64) -> (Region, Region) {
         let at = |r: Region| Region::new(base + r.base, r.size);
         (at(self.ffs), at(self.nvram))
@@ -102,7 +114,8 @@ pub struct Placement {
 
 impl Placement {
     const DATA: u64 = 0x10_0000;
-    const HEAP: u64 = 0x48_0000;
+    // Before the first allocation, also holds the decoded reset image and input.
+    const HEAP: u64 = 0x88_0000;
     const STACK: u64 = 0xc_0000;
     const DEFERRED: u64 = 0x2_0000;
     const APOB: u64 = 0x4_0000;
@@ -181,26 +194,42 @@ fn locate_ffs_by_unique_lower_page() {
     );
 }
 
-/// The flash copy of the reset image (BIOS directory entry 0x62) for
-/// measured boot. The reset image can lie in the upper 16 MiB, outside
-/// `media.rom`'s lower-page window, so
-/// read it from the linear ROM3 mapping of the whole part (`flash_size`
-/// bytes) when ROM3 starts at flash offset 0.
+/// If ROM2 lacks the EFS it shows the upper page, independent of ROM3's
+/// XOR setting. Otherwise the selector is zero and ROM3 linear.
+#[cfg(all(feature = "bundle", target_os = "none"))]
+fn mapped(lower: u64, extent: Region) -> Option<Region> {
+    let page = if extent.base < ROM2.size {
+        lower
+    } else if lower == ROM2.base {
+        fstart_driver_amd::fch::rom3::BASE + ROM2.size
+    } else {
+        ROM2.base
+    };
+    let at = extent.base % ROM2.size;
+    (extent.size <= ROM2.size - at).then_some(Region::new(page + at, extent.size))
+}
+
+/// The composer records the uncompressed reset image as a flash-relative
+/// entry. Its BIOS directory is on the lower page even when the image is not.
 #[cfg(all(feature = "bundle", target_os = "none"))]
 pub(super) fn reset_image(media: Media, flash_size: u32) -> Option<&'static [u8]> {
-    use fstart_driver_amd::fch::rom3;
-    // SAFETY: ROM3 is mapped by the layout's two PDPTs; probe the EFS magic at +0x20000.
-    if unsafe { fstart_core::mmio::read32((rom3::BASE + 0x2_0000) as *const u32) }
-        == fstart_amdfw_format::efs::SIGNATURE
-    {
-        // SAFETY: ROM3 decodes the full flash linearly from offset 0.
-        let full =
-            unsafe { core::slice::from_raw_parts(rom3::BASE as *const u8, flash_size as usize) };
-        if let Some(img) = (Media { rom: full, ..media }).reset_image() {
-            return Some(img);
-        }
+    use fstart_amdfw_format::directory::{Address, bios};
+    use tock_registers::LocalRegisterCopy;
+    let (directory, reset) = media.find(bios::RESET_IMAGE)?;
+    if let Ok(bytes) = directory.data(reset) {
+        return Some(bytes);
     }
-    media.reset_image()
+    let source = LocalRegisterCopy::new(reset.source.get());
+    let extent = Region::new(reset.location(), reset.size.get().into());
+    if !source.matches_all(Address::MODE::Flash)
+        || reset.compressed()
+        || extent.end() > u64::from(flash_size)
+    {
+        return None;
+    }
+    let image = mapped(media.rom.as_ptr() as u64, extent)?;
+    // SAFETY: this is a bounded subrange of one permanently mapped page.
+    Some(unsafe { image.as_slice() })
 }
 
 /// Reserved DRAM buffer sizes below TSEG for SMU DMA: 256 KiB tools /
@@ -250,12 +279,29 @@ impl crate::flow::Soc for Phoenix {
     type Flow = ();
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
+    fn flash(config: &Config, _: &crate::board::Facts) -> Result<crate::flow::View, &'static str> {
+        // SAFETY: the reset entry maps ROM2 and both ROM3 pages.
+        let lower =
+            lower_page(|address| unsafe { fstart_core::mmio::read32(address as *const u32) })?;
+        let slot = config.flash.firmware();
+        Ok(crate::flow::View {
+            layout: Layout {
+                flash: Region::new(lower, ROM2.size),
+                ffs: Some(config.flash.windows(lower).0),
+                ..config.placement.layout
+            },
+            area: mapped(lower, slot).ok_or("Phoenix firmware window")?,
+            offset: slot.base as u32,
+        })
+    }
+
+    #[cfg(all(feature = "bundle", target_os = "none"))]
     fn map(
         hw: &mut crate::soc::Hw<Self>,
         config: &mut Config,
-        _: &crate::board::Facts,
+        board: &crate::board::Facts,
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
-        _: fstart_driver_amd::ccx::tsc::Tsc,
+        boot: &crate::flow::Boot,
     ) -> Result<crate::flow::Mapped<Self>, &'static str> {
         let crate::noncar::Dram {
             top_mem,
@@ -270,21 +316,22 @@ impl crate::flow::Soc for Phoenix {
             config.placement.layout.early,
         )?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        // SAFETY: the probe only reads aligned EFS words in ROM2 and ROM3.
-        let lower =
-            lower_page(|address| unsafe { fstart_core::mmio::read32(address as *const u32) })?;
-        // SAFETY: `lower` is the mapped lower 16 MiB flash window (ROM2 or ROM3).
+        // SAFETY: the EFS probe identified the mapped lower 16 MiB page.
         let media = unsafe {
             crate::media::Booted::through(
-                Region::new(lower, ROM2.size),
+                boot.flash,
                 fstart_amdfw_format::Soc::Phoenix.profile(),
                 IMAGE_SLOTS,
             )
         };
         let flash = config.flash;
-        let (ffs, store) = flash.windows(lower);
+        let (_, store) = flash.windows(boot.flash.base);
+        if board.discrete_tpm {
+            crate::tpm::start(reset_image(media, flash.size()), false)?;
+            boot.measure_root();
+        }
         let nvram = &media.rom[flash.nvram.base as usize..flash.nvram.end() as usize];
-        crate::media::mount(e820.entries(), &config.placement.layout, ffs)
+        crate::media::mount(e820.entries(), &config.placement.layout, boot.ffs())
             .map_err(|error| error.step())?;
         if let Some(base) = smu_dram_base(tseg.base) {
             crate::media::reserve(&mut e820, base, SMU_DRAM_SIZE)?;
@@ -306,12 +353,10 @@ impl crate::flow::Soc for Phoenix {
             apob,
             tseg: tseg.base,
             e820,
-            ffs: ffs.base..ffs.end(),
             nvram: Some(nvram),
             options,
             flow: Booted {
                 media,
-                ffs,
                 nvram: store,
             },
         })
@@ -359,40 +404,38 @@ impl crate::flow::Soc for Phoenix {
     }
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
-    #[cfg_attr(
-        not(feature = "payload-uefi"),
-        expect(unused_mut, reason = "only the UEFI launcher writes to the handoff")
-    )]
     #[inline]
-    fn launch(
-        mut handoff: fstart_payload::Handoff<'_>,
-        _ctx: &crate::flow::Ctx<'_, Self>,
+    fn prepare_payload(
+        _handoff: &mut fstart_payload::Handoff<'_>,
+        ctx: &crate::flow::Ctx<'_, Self>,
         _state: &State,
         _booted: &Booted,
         _options: &fstart_options::Report,
-    ) -> ! {
+    ) -> Option<crate::flow::Writer> {
+        use fstart_driver_amd::fch::spi::Sharing;
         #[cfg(feature = "payload-uefi")]
         {
-            let flash_base = _booted.media.rom.as_ptr() as u64;
-            let (ffs, nvram) = (_booted.ffs, _booted.nvram);
-            // SAFETY: BSP only, running from DRAM; `nvram` and `ffs` lie
+            let flash_base = ctx.boot.flash.base;
+            let efs = Region::new(flash_base + 0x2_0000, 64);
+            // SAFETY: BSP only, running from DRAM; nvram and the EFS lie
             // within the mapped lower-16 MiB flash window at `flash_base`.
             // `Flash` claims `SPI_MISC_CNTRL.HBIOS_OWNS` around each SPI
             // transaction so SMM P2C arbitrates cleanly with CrabEFI.
             let storage = unsafe {
                 crate::options::spi_store(
-                    &_ctx.hw.fch,
-                    _ctx.clock,
-                    fstart_driver_amd::fch::spi::Sharing::Claimed,
-                    nvram,
-                    ffs,
+                    &ctx.hw.fch,
+                    ctx.clock,
+                    Sharing::Claimed,
+                    _booted.nvram,
+                    efs,
                     flash_base,
                 )
             };
-            let deferred = _ctx.config.placement.deferred_buffer();
-            handoff.attach_uefi_options(storage, Some(deferred.into()), Some((_options, None)));
+            let deferred = ctx.config.placement.deferred_buffer();
+            _handoff.attach_uefi_options(storage, Some(deferred.into()), Some((_options, None)));
         }
-        fstart_payload::boot(handoff)
+        // SAFETY: as for settings, SMM and the payload arbitrate SPI100.
+        unsafe { ctx.boot.writer(&ctx.hw.fch, ctx.clock, Sharing::Claimed) }
     }
 }
 
@@ -401,13 +444,15 @@ pub fn host(max_cpus: u16, config: &Config) -> crate::host::Host {
     use crate::host::{Host, Image, vendor};
     use crate::soc::Init as _;
     let (flash, placement) = (&config.flash, &config.placement);
+    let base = fstart_driver_amd::fch::rom3::BASE;
+    let firmware = flash.firmware();
     Host {
         name: Phoenix::NAME,
         max_cpus,
         tseg_size: crate::noncar::TSEG_SIZE.into(),
         release_only: true,
         i2c_input: false,
-        image: Image::Vendor(vendor::Image {
+        image: Image::Vendor(Box::new(vendor::Image {
             layout: Layout {
                 ffs: Some(flash.windows(ROM2.base).0),
                 ..placement.layout
@@ -416,10 +461,11 @@ pub fn host(max_cpus: u16, config: &Config) -> crate::host::Host {
             soc: Phoenix::NAME,
             bios_directory: IMAGE_SLOTS.into(),
             apob_destination: placement.apob.base,
-            flash_size: flash.size(),
+            flash: Region::new(base, flash.size().into()),
+            firmware: Region::new(base + firmware.base, firmware.size),
             // Prefer the top of the part. The composer checks the retained ranges.
             reset_offset: flash.size() - placement.layout.image.size as u32,
-        }),
+        })),
         option_store: Some(fstart_image_build::options::OptionStore::Varstore {
             offset: flash.nvram.base as u32,
             size: flash.nvram.size as u32,

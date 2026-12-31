@@ -1,8 +1,7 @@
 extern crate alloc;
 
-use crate::silicon::hw::{PrimaryFch, post};
+use crate::silicon::hw::post;
 use crate::sp3::silicon::{self, Generation};
-use fstart_amdfw_format::anchor::FlashAnchor;
 use fstart_amdfw_format::directory::bios;
 use fstart_core::services::memory_detect::E820State;
 use fstart_driver_amd::apob::sysmap;
@@ -11,10 +10,8 @@ use tock_registers::interfaces::Readable;
 
 use crate::layout::Region;
 use crate::media::Booted;
-use crate::sp3::layout;
 
 pub(crate) mod handoff;
-pub(crate) mod slots;
 
 pub(crate) fn fail(step: &str) -> ! {
     fstart_log::error!("sp3: {} failed, halting", step);
@@ -46,71 +43,6 @@ pub(crate) fn step(code: u8, name: &str) {
 pub(crate) struct Ctx<'a> {
     pub soc: &'a silicon::Ctx,
     pub smm: Option<crate::smm::SmmConfig<crate::sp3::smm::Sp3>>,
-}
-
-/// The flash anchor patch site: where the slots of an RO/A or RO/A/B flash
-/// are. The image builder fills it in for those layouts only.
-#[repr(transparent)]
-struct AnchorSite(core::cell::UnsafeCell<FlashAnchor>);
-
-// SAFETY: only the image builder writes it; the reset image only reads.
-unsafe impl Sync for AnchorSite {}
-
-#[used]
-static FLASH_ANCHOR: AnchorSite =
-    AnchorSite(core::cell::UnsafeCell::new(FlashAnchor::placeholder()));
-
-fn read_phys(address: u64, buf: &mut [u8]) {
-    buf.iter_mut().zip(address..).for_each(|(b, a)| {
-        // SAFETY: the ROM2 window, read-only device memory, or the reset
-        // image's own anchor, all identity-mapped by its page tables.
-        *b = unsafe { fstart_core::mmio::read8(a as *const u8) }
-    });
-}
-
-pub(crate) struct Flash {
-    pub booted: Booted,
-    pub ffs: Region,
-    pub slot_root: Option<[u8; fstart_core::ffs::ROOT_SIZE]>,
-    pub slots: Option<(slots::Slots, fstart_stage::slot::BootRegion)>,
-}
-
-pub(crate) fn flash(
-    fch: &PrimaryFch,
-    generation: Generation,
-    timer: fstart_driver_amd::ccx::tsc::Tsc,
-) -> Flash {
-    let booted = crate::server::booted(generation.profile(), generation.bios_directory());
-    let mut ffs = layout::FFS_WINDOW;
-    let mut slot_root = None;
-    let mut found = None;
-    if let Some(anchor) = slots::anchor(|| {
-        // Volatile, so the linked placeholder is not folded into the code.
-        let mut anchor = [0; core::mem::size_of::<FlashAnchor>()];
-        read_phys(FLASH_ANCHOR.0.get() as u64, &mut anchor);
-        FlashAnchor::parse(&anchor)
-    }) {
-        let slots = slots::Slots::of(&anchor).or_halt("slot layout");
-        ffs = Region::new(
-            layout::ROM2.base + u64::from(anchor.ffs_offset.get()),
-            anchor.ffs_size.get().into(),
-        );
-        // SAFETY: the BSP, from DRAM, before anything else uses the engine.
-        let half = || unsafe { crate::server::locate(fch, timer, &booted) };
-        let region = slots::resolve(&slots, &anchor, half, ffs);
-        if region.rw_slot().is_some() {
-            ffs = Region::new(region.ffs.base, region.ffs.size);
-            slot_root = slots::root(&region);
-        }
-        found = Some((slots, region));
-    }
-    fstart_log::info!("sp3: FFS at {:#x}+{:#x}", ffs.base, ffs.size);
-    Flash {
-        booted,
-        ffs,
-        slot_root,
-        slots: found,
-    }
 }
 
 /// The APOB from BIOS directory entry 0x61 (PSP_APOB §3.5); logs the ABL

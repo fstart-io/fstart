@@ -13,7 +13,6 @@ use crate::media::Booted;
 use crate::memory::{self, Reservation, TopOfMemory};
 use fstart_amdfw_format::{HALF_SIZE, Profile, ROM2_BASE, efs::BiosDirectorySlot};
 use fstart_arch::x86::cpu::msr::NativeMsr;
-use fstart_core::ffs::ROOT_SIZE;
 use fstart_driver_amd::apob::{self, Apob, sysmap};
 use fstart_driver_amd::ccx::tsc::Tsc;
 use fstart_driver_amd::fch::{FchHw, spi};
@@ -135,10 +134,7 @@ pub(crate) struct Machine<'a> {
     /// The APOB's memory map.
     pub regions: &'a [sysmap::Region],
     pub booted: Booted,
-    /// The FFS in the ROM window.
-    pub ffs: Region,
-    /// The signed root of the slot the FFS is, if this boot runs from one.
-    pub slot_root: Option<[u8; ROOT_SIZE]>,
+    pub boot: &'a crate::flow::Boot,
     /// The settings store in the ROM window.
     pub nvram: Option<Region>,
 }
@@ -162,7 +158,7 @@ pub(crate) fn map<S: Soc>(
         apob_at,
         regions,
         booted,
-        ffs,
+        boot,
         ..
     } = machine;
     let nvram = machine.nvram.map(|store| {
@@ -197,21 +193,18 @@ pub(crate) fn map<S: Soc>(
     if board.discrete_tpm {
         step(0x16, "TPM");
         crate::tpm::start(booted.reset_image(), true)?;
-        if let Some(root) = &machine.slot_root {
-            crate::tpm::measure_slot(ffs.base, root);
-        }
+        boot.measure_root();
     }
 
     step(0x48, "boot media");
     fstart_arch::x86::boot::enable_boot_media_rom_cache();
-    crate::media::mount(e820.entries(), layout, ffs).map_err(|error| error.step())?;
+    crate::media::mount(e820.entries(), layout, boot.ffs()).map_err(|error| error.step())?;
     Ok(Mapped {
         top_mem: tom,
         top_mem2: tom2,
         apob: Some(apob),
         tseg: tseg.base,
         e820,
-        ffs: ffs.base..ffs.end(),
         nvram,
         options,
         flow,

@@ -98,12 +98,17 @@ impl<S: DieSoc> crate::flow::Soc for S {
     type Flow = ();
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
+    fn flash(_: &S::Config, _: &crate::board::Facts) -> Result<crate::flow::View, &'static str> {
+        crate::flow::View::rom2(S::LAYOUT)
+    }
+
+    #[cfg(all(feature = "bundle", target_os = "none"))]
     fn map(
         hw: &mut Hw<S>,
         _: &mut S::Config,
         board: &crate::board::Facts,
         msr: &fstart_arch::x86::cpu::msr::NativeMsr,
-        _: fstart_driver_amd::ccx::tsc::Tsc,
+        boot: &crate::flow::Boot,
     ) -> Result<crate::flow::Mapped<S>, &'static str> {
         let Dram {
             top_mem,
@@ -120,11 +125,12 @@ impl<S: DieSoc> crate::flow::Soc for S {
                 crate::media::reset_image(flash, S::BIOS_DIRECTORY),
                 S::SERVER,
             )?;
+            boot.measure_root();
         }
 
-        let ffs = S::LAYOUT.ffs.ok_or("boot media")?;
         fstart_arch::x86::boot::enable_boot_media_rom_cache();
-        crate::media::mount(e820.entries(), &S::LAYOUT, ffs).map_err(|error| error.step())?;
+        crate::media::mount(e820.entries(), &S::LAYOUT, boot.ffs())
+            .map_err(|error| error.step())?;
         let nvram = S::NVRAM.map(|region| {
             // SAFETY: the SoC reserves this read-only view of boot flash.
             unsafe { region.as_slice() }
@@ -148,7 +154,6 @@ impl<S: DieSoc> crate::flow::Soc for S {
             apob,
             tseg: tseg.base,
             e820,
-            ffs: ffs.base..ffs.end(),
             nvram,
             options,
             flow: (),
@@ -235,39 +240,36 @@ impl<S: DieSoc> crate::flow::Soc for S {
     }
 
     #[cfg(all(feature = "bundle", target_os = "none"))]
-    #[cfg_attr(
-        not(feature = "payload-uefi"),
-        expect(unused_mut, reason = "only the UEFI launcher writes to the handoff")
-    )]
-    fn launch(
-        mut handoff: fstart_payload::Handoff<'_>,
-        _ctx: &Ctx<'_, S>,
+    fn prepare_payload(
+        _handoff: &mut fstart_payload::Handoff<'_>,
+        ctx: &Ctx<'_, S>,
         _state: &S::State,
         (): &(),
         _options: &fstart_options::Report,
-    ) -> ! {
+    ) -> Option<crate::flow::Writer> {
+        use fstart_driver_amd::fch::spi::Sharing;
         #[cfg(feature = "payload-uefi")]
-        if let (Some(nvram), Some(ffs)) = (S::NVRAM, S::LAYOUT.ffs) {
-            // SAFETY: BSP only, running from DRAM; `S::NVRAM` and `S::LAYOUT.ffs`
-            // are the board's mapped flash regions within `S::LAYOUT.flash.base`,
-            // and launch hands exclusive SPI100 ownership to CrabEFI.
+        if let Some(nvram) = S::NVRAM {
+            // SAFETY: BSP only, running from DRAM. Settings and the active
+            // FFS lie in the same permanent ROM2 mapping.
             let storage = unsafe {
                 crate::options::spi_store(
-                    &_ctx.hw.fch,
-                    _ctx.clock,
-                    fstart_driver_amd::fch::spi::Sharing::Exclusive,
+                    &ctx.hw.fch,
+                    ctx.clock,
+                    Sharing::Exclusive,
                     nvram,
-                    ffs,
+                    ctx.boot.ffs(),
                     S::LAYOUT.flash.base,
                 )
             };
-            handoff.attach_uefi_options(
+            _handoff.attach_uefi_options(
                 storage,
                 S::DEFERRED_BUFFER.map(Into::into),
                 Some((_options, None)),
             );
         }
-        fstart_payload::boot(handoff)
+        // SAFETY: BSP only, from DRAM. The payload serializes SPI100 calls.
+        unsafe { ctx.boot.writer(&ctx.hw.fch, ctx.clock, Sharing::Exclusive) }
     }
 }
 

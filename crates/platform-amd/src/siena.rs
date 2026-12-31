@@ -6,7 +6,8 @@ use tock_registers::interfaces::Readable;
 
 pub enum Dense {}
 
-const EARLY: u64 = 0x7500_0000;
+// The 6 MiB heap holds both the slot input and the decoded stage at entry.
+const EARLY: u64 = 0x74d0_0000;
 const IMAGE: Region = Region::new(0x75d0_0000, 0x30_0000);
 const FLASH: Region = Region::new(0xff00_0000, 0x100_0000);
 pub const PSP_PARTITION_END: u32 = 0x80_0000;
@@ -21,8 +22,8 @@ pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY, IMAGE.end() - EARLY),
     page_tables: EARLY,
     pdpts: 8,
-    data: Region::new(0x7501_0000, 0x3f_0000),
-    heap: Region::new(0x7540_0000, 0x30_0000),
+    data: Region::new(EARLY + 0x1_0000, 0x3f_0000),
+    heap: Region::new(0x7510_0000, 0x60_0000),
     stack: Region::new(0x7570_0000, 0x10_0000),
     store: None,
     image: IMAGE,

@@ -6,7 +6,7 @@ use fstart_amdfw_format::BiosSource;
 use fstart_core::board::MicrocodeConfig;
 use fstart_image_build::{
     amd::{
-        assembly::{AmdAssembly, FfsWindow, Firmware, PspOptions},
+        assembly::{AmdAssembly, Firmware, PspOptions},
         blobs,
     },
     build_plan::{FfsAssembly, ImageOperation, ImageStep},
@@ -20,7 +20,8 @@ pub struct Image {
     pub soc: &'static str,
     pub bios_directory: BiosSource,
     pub apob_destination: u64,
-    pub flash_size: u32,
+    pub flash: crate::layout::Region,
+    pub firmware: crate::layout::Region,
     pub reset_offset: u32,
 }
 
@@ -30,21 +31,19 @@ impl Image {
         host: &Host,
         selection: &BuildSelection,
         options: &HostOptions,
-        ffs: impl FnOnce(Option<MicrocodeConfig>, bool) -> Option<FfsAssembly>,
+        firmware: &super::FfsWindow,
+        ffs: impl FnOnce(Option<MicrocodeConfig>) -> FfsAssembly,
     ) -> Result<Vec<ImageStep>, String> {
         let layout = &self.layout;
         let resolved = match options.blobs {
             Some(_) => Some(self.resolve(host, selection)?),
             None => None,
         };
-        let mut ffs = ffs(
-            super::packed::microcode(resolved.iter().map(|r| &r.files))?,
-            true,
-        );
-        if let (Some(ffs), Some(resolved)) = (&mut ffs, &resolved) {
+        let mut ffs = ffs(super::packed::microcode(resolved.iter().map(|r| &r.files))?);
+        if let Some(resolved) = &resolved {
             ffs.file_assets = resolved.files.assets.clone();
         }
-        let mut steps: Vec<ImageStep> = ffs.iter().cloned().map(ImageStep::from).collect();
+        let mut steps = vec![ImageStep::from(ffs)];
         let Some(resolved) = resolved else {
             return Ok(steps);
         };
@@ -56,11 +55,7 @@ impl Image {
                 image,
                 reset_offset: self.reset_offset,
             },
-            ffs: ffs.as_ref().zip(layout.ffs).map(|(_, window)| FfsWindow {
-                step: ImageStep::FFS.into(),
-                offset: (window.base - layout.flash.base) as u32,
-                size: window.size as u32,
-            }),
+            ffs: Some(firmware.clone()),
             nvram: host.option_store.and_then(|store| match store {
                 fstart_image_build::options::OptionStore::Varstore { offset, size } => {
                     Some(fstart_image_build::amd::FlashRegion { offset, size })
@@ -69,7 +64,7 @@ impl Image {
             }),
             slots: None,
             stage_unit: super::STAGE_UNIT.into(),
-            flash_size: self.flash_size,
+            flash_size: self.flash.size as u32,
             bios_directory: self.bios_directory,
             reset_size: layout.image.size as u32,
             reset_destination: layout.image.base,
@@ -109,7 +104,13 @@ impl Image {
         let name = tables.board["board"]
             .as_str()
             .ok_or("the board table has no board name")?;
-        blobs::resolve(soc, board, name, Path::new(BLOBS_DIR), self.flash_size)
-            .map_err(|e| format!("{}: {e}", host.name))
+        blobs::resolve(
+            soc,
+            board,
+            name,
+            Path::new(BLOBS_DIR),
+            self.flash.size as u32,
+        )
+        .map_err(|e| format!("{}: {e}", host.name))
     }
 }
