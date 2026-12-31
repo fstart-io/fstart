@@ -5,6 +5,7 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+pub mod bank;
 pub mod capsule;
 #[cfg(feature = "directory")]
 pub mod directory;
