@@ -20,8 +20,8 @@ master CI ── fbuild bundle ──> GitHub Release nightly-YYYY-MM-DD-<commit
 
 A bundle (format version 5) is a ZIP containing `manifest.json` (board,
 payload, build plan, required local inputs, SHA-256 of every member), compiled
-stage binaries, redistributable assets (microcode, VBTs, DTBs), and a
-prebuilt image when no local inputs are needed.
+stage binaries, redistributable assets (microcode, public Intel FSPs, VBTs,
+DTBs), and a prebuilt image when no local inputs are needed.
 
 ```sh
 # Export all publishable boards and catalog.json (output dir must be empty):
@@ -37,8 +37,9 @@ fbuild compose-bundle --bundle gigabyte-mj11-ec1-uefi.bundle.zip \
 ```
 
 Common `compose-bundle` flags:
-- `--input kernel=bzImage` for named inputs. `--input fsp=Fsp.fd` is the Intel
-  FSP of a board that needs one; bundles never contain it.
+- `--input kernel=bzImage` for named inputs. `--input fsp=Fsp.fd` is the FSP
+  of a board whose FSP Intel does not publish (Skylake-SP). Bundles contain the
+  public ones, from the `3rdparty/fsp` submodule.
 - `--signing-key key.pem` for an ECDSA P-384 PKCS#8 key (omitting generates a
   throwaway key).
 - `--setting KEY=VALUE` and `--secure-boot` (with key files) to seed flash

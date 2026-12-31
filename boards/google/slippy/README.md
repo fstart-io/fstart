@@ -6,8 +6,8 @@ Chromebooks. **Not boot-tested on hardware.**
 
 ## Build
 
-Requires `intel-microcode/intel-ucode/06-45-01` from the pinned submodule. No
-MRC/PEI binary, VGA ROM, vendor BIOS, or EC firmware replacement is needed.
+Requires `3rdparty/intel-microcode/intel-ucode/06-45-01` from the pinned
+submodule. No MRC/PEI binary, VGA ROM, vendor BIOS, or EC firmware replacement is needed.
 
 ```sh
 cargo fbuild assemble --board google-peppy --release --payload uefi-ui \

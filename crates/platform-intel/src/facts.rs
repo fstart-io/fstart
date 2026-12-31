@@ -39,12 +39,20 @@ pub struct TempRamFacts {
     pub car: (u32, u32),
 }
 
+/// Where a build finds a combined FSP image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FspSource {
+    /// A path in Intel's public FSP repository, the `3rdparty/fsp` submodule.
+    Public(&'static str),
+    /// A name in the build's blob directory: an FSP the user has to supply.
+    Supplied(&'static str),
+}
+
 /// The Intel FSP a platform runs on, and the addresses its build was linked
 /// to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FspFacts {
-    /// Name of the combined image in the build's blob directory.
-    pub image: &'static str,
+    pub image: FspSource,
     /// `None` where fstart sets up cache-as-RAM itself.
     pub temp_ram: Option<TempRamFacts>,
     pub memory_base: u32,

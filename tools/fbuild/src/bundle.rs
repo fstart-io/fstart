@@ -9,7 +9,7 @@ use crate::{
     plan_executor::Resolved,
 };
 use fstart_image_build::{
-    build_plan::{BuildPlan, ImageOperation, InputFile},
+    build_plan::{BuildPlan, FspImage, ImageOperation, InputFile},
     bundle::{
         BLOBS_DIR, Bundle, BundledPayload, Manifest, PackedDonor, Supplied, VERSION, WORKSPACE,
         sha256,
@@ -468,9 +468,10 @@ fn export_one(
 
 /// Put the workspace files the plan's image steps read into `files`, at
 /// their bundle paths, and return the plan's inputs plus the board files
-/// that are not redistributed (an Intel FSP, or a DTB or runtime firmware
-/// the board names but does not ship). Default kernel and runtime firmware
-/// bytes stay external: publishing a build must not distribute board dumps.
+/// that are not redistributed (an FSP Intel does not publish, or a DTB or
+/// runtime firmware the board names but does not ship). Default kernel and
+/// runtime firmware bytes stay external: publishing a build must not
+/// distribute board dumps.
 fn include_inputs(
     files: &MemoryFiles,
     root: &Path,
@@ -480,7 +481,7 @@ fn include_inputs(
 ) -> Result<Vec<InputFile>, String> {
     let workspace = Path::new(WORKSPACE);
     let mut inputs = plan.inputs.clone();
-    // From the user's donor, at assembly.
+    // From the user, at assembly.
     let donated = |path: &str| Path::new(path).starts_with(BLOBS_DIR);
     for step in &plan.images {
         let ImageOperation::Ffs(assembly) = &step.operation else {
@@ -490,7 +491,7 @@ fn include_inputs(
             Some(fstart_core::board::MicrocodeConfig::Intel(microcode)) => {
                 include(
                     files,
-                    &root.join("intel-microcode/license"),
+                    &root.join("3rdparty/intel-microcode/license"),
                     Path::new("/licenses/intel-microcode"),
                 )?;
                 for file in &microcode.files {
@@ -527,11 +528,20 @@ fn include_inputs(
             )?;
         }
         if let Some(fsp) = &assembly.fsp {
-            inputs.push(InputFile {
-                name: "fsp".into(),
-                default: Some(fsp.path.clone()),
-                capacity: 16 << 20,
-            });
+            if donated(&fsp.path) {
+                inputs.push(InputFile {
+                    name: "fsp".into(),
+                    default: Some(fsp.path.clone()),
+                    capacity: 16 << 20,
+                });
+            } else {
+                include(
+                    files,
+                    &root.join(FspImage::PUBLIC).join("FSP_License.pdf"),
+                    Path::new("/licenses/intel-fsp.pdf"),
+                )?;
+                include(files, &root.join(&fsp.path), &workspace.join(&fsp.path))?;
+            }
         }
         let Some(payload) = &assembly.payload else {
             continue;

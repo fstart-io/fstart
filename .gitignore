@@ -54,3 +54,6 @@ boards/*/*/Cargo.lock
 # Vendor firmware inputs are supplied by the user, never committed.
 boards/*/*/vendor/*
 !boards/*/*/vendor/README.md
+
+# Where the microcode submodule was before 3rdparty/: old checkouts keep it.
+/intel-microcode/

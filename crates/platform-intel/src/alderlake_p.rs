@@ -2,7 +2,10 @@
 //! Alder Lake-P / Raptor Lake-P / Raptor Lake-S on native enhanced NEM CAR
 //! with Intel's 32-bit FSP-M and FSP-S.
 
-use crate::{IntelPlatform, IntelPlatformConfig, facts::FspFacts};
+use crate::{
+    IntelPlatform, IntelPlatformConfig,
+    facts::{FspFacts, FspSource},
+};
 use core::marker::PhantomData;
 use fstart_driver_intel::{alderlake as cpu, alderlake::FspRevision, alderlake_pch as pch};
 
@@ -74,7 +77,7 @@ impl<V: Variant> IntelPlatform for AlderLakePlatform<V> {
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
     const MICROCODE_SIGNATURES: &'static [&'static str] = V::MICROCODE;
     const FSP: Option<FspFacts> = Some(FspFacts {
-        image: V::FspRev::IMAGE,
+        image: FspSource::Public(V::FspRev::IMAGE),
         temp_ram: None,
         memory_base: V::FspRev::MEMORY_BASE,
         memory_build: V::FspRev::FSPM_BUILD,
