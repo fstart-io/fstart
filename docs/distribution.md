@@ -37,7 +37,8 @@ fbuild compose-bundle --bundle gigabyte-mj11-ec1-uefi.bundle.zip \
 ```
 
 Common `compose-bundle` flags:
-- `--input kernel=bzImage` for named inputs.
+- `--input kernel=bzImage` for named inputs. `--input fsp=Fsp.fd` is the Intel
+  FSP of a board that needs one; bundles never contain it.
 - `--signing-key key.pem` for an ECDSA P-384 PKCS#8 key (omitting generates a
   throwaway key).
 - `--setting KEY=VALUE` and `--secure-boot` (with key files) to seed flash

@@ -71,7 +71,7 @@ pub struct Manifest {
     /// Standalone `FSMM` images keyed by unit name, at their paths in the bundle.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub smm_images: BTreeMap<String, PathBuf>,
-    /// Kernel/runtime firmware inputs intentionally not redistributed here.
+    /// Files not redistributed here, such as a kernel, runtime firmware or an FSP.
     pub inputs: Vec<InputFile>,
     pub packed_donor: Option<PackedDonor>,
     /// A payload CI built and shipped in the bundle (SeaBIOS for the coreboot

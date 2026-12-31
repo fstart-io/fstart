@@ -24,6 +24,7 @@ const INPUTS = {
   kernel: { title: "Linux kernel", noun: "the Linux kernel", help: "bzImage on x86, Image on Arm and RISC-V." },
   firmware: { title: "Runtime firmware", noun: "the runtime firmware", help: "For example OpenSBI or TF-A, as the board's payload expects." },
   dtb: { title: "Device tree", noun: "the device tree", help: "The board's device tree blob." },
+  fsp: { title: "Intel FSP", noun: "the Intel FSP", help: "FSP-M and FSP-S, and FSP-T if the board uses it, in one file. The board's README says which." },
   fit: { title: "FIT image", noun: "the FIT image", help: "Kernel and device tree in one FIT." },
   flash: { title: "Dump of your board's flash", noun: "the flash dump", help: "All 32 MiB of this board's own flash, read with a programmer. The image keeps its TF-A, board settings and variables, so it only fits this board." },
 };
@@ -1440,7 +1441,7 @@ function inputRow(input) {
   return row({
     title,
     help: h("span", {}, help ? `${help} ` : "",
-      input.default ? ["CI's reference build used ", h("code", {}, input.default.split("/").pop()), ". "] : null,
+      input.default ? ["The build calls it ", h("code", {}, input.default.split("/").pop()), ". "] : null,
       `At most ${bytes(input.capacity)}.`),
     status: current ? { ok: true, text: "Added" } : bundled ? { ok: true, text: `Using ${bundled.name}` } : { text: "Needed" },
     body: h("div", {}, filePicker({
