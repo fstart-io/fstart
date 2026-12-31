@@ -152,7 +152,10 @@ impl Resolved {
         &self.plan.options
     }
     pub fn artifact_dir(&self, root: &Path, board: &str, release: bool) -> Result<PathBuf, String> {
-        let digest = crate::hex_digest(Sha256::digest(self.json()?));
+        // Compiler bindings include paths to preceding units. Keep those
+        // paths stable across placements, not just the rustc flags.
+        let units = serde_json::to_vec(&self.plan.units).map_err(|e| e.to_string())?;
+        let digest = crate::hex_digest(Sha256::digest(units));
         Ok(root
             .join("target/fstart-build")
             .join(board)
@@ -510,6 +513,8 @@ impl Resolved {
         }
         let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
         let mut hash = Sha256::new();
+        // Unlike compiler outputs, images are specific to their placement.
+        field(&mut hash, self.json()?.as_bytes());
         let plan = serde_json::to_value(&self.plan).map_err(|e| e.to_string())?;
         let mut blobs = BTreeSet::new();
         named_blobs(&plan, &mut blobs);

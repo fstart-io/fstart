@@ -17,6 +17,7 @@ pub(crate) mod tests;
 
 pub(crate) struct Selection {
     pub directory: PathBuf,
+    pub resolved_build: PathBuf,
     pub manifest: PathBuf,
     /// RUSTFLAGS for every crate in the unit, core and dependencies included.
     pub flags: Vec<String>,
@@ -76,8 +77,9 @@ impl Selection {
             .cloned()
             .collect();
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-        fs::write(directory.join("resolved-build.json"), resolved_json)
-            .map_err(|e| e.to_string())?;
+        let plan_id = crate::hex_digest(Sha256::digest(resolved_json));
+        let resolved_build = directory.join(format!("resolved-build-{plan_id}.json"));
+        fs::write(&resolved_build, resolved_json).map_err(|e| e.to_string())?;
         fs::write(
             directory.join("compiler-selection.json"),
             serde_json::to_vec_pretty(
@@ -181,6 +183,7 @@ impl Selection {
         }
         Ok(Self {
             directory,
+            resolved_build,
             manifest,
             flags,
             build_remap_flags,
