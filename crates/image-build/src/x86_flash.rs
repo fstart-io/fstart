@@ -1241,28 +1241,33 @@ pub fn apply_slot_damage(
             let bytes = &mut flash[base..end];
             let root = Root::parse(bytes.get(..ROOT_SIZE).ok_or("truncated slot root")?)
                 .map_err(|e| format!("slot {} Root parse failed: {e:?}", slot.name()))?;
-            let (offset, size) = if damage == SlotDamage::CorruptDirectory {
-                (root.directory.offset, root.directory.size)
-            } else {
-                let role = if damage == SlotDamage::CorruptPostcar {
-                    BootstrapRole::Postcar
-                } else {
-                    BootstrapRole::Mainstage
-                };
-                let desc = root
-                    .descriptors
-                    .iter()
-                    .flatten()
-                    .find(|d| d.role == role)
-                    .ok_or_else(|| format!("slot {} has no {role:?}", slot.name()))?;
-                (desc.offset, desc.stored_size)
+            let mut flip = |offset: u64, size: u64| -> Result<(), String> {
+                let byte = offset
+                    .checked_add(size / 2)
+                    .and_then(|at| usize::try_from(at).ok())
+                    .and_then(|at| bytes.get_mut(at))
+                    .ok_or_else(|| format!("slot {} {damage:?} out of bounds", slot.name()))?;
+                *byte ^= 0xff;
+                Ok(())
             };
-            let byte = offset
-                .checked_add(size / 2)
-                .and_then(|at| usize::try_from(at).ok())
-                .and_then(|at| bytes.get_mut(at))
-                .ok_or_else(|| format!("slot {} {damage:?} out of bounds", slot.name()))?;
-            *byte ^= 0xff;
+            if damage == SlotDamage::CorruptDirectory {
+                return flip(root.directory.offset, root.directory.size);
+            }
+            let role = if damage == SlotDamage::CorruptPostcar {
+                BootstrapRole::Postcar
+            } else {
+                BootstrapRole::Mainstage
+            };
+            // A shared filesystem can carry an alternative main stage per
+            // CPU generation. The first descriptor is not always the one run.
+            let mut found = false;
+            for stage in root.descriptors.iter().flatten().filter(|d| d.role == role) {
+                flip(stage.offset, stage.stored_size)?;
+                found = true;
+            }
+            if !found {
+                return Err(format!("slot {} has no {role:?}", slot.name()));
+            }
         }
         SlotDamage::CorruptPayload => {
             let ffs = &flash[base..end];

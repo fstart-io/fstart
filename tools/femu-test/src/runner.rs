@@ -47,6 +47,12 @@ impl<'a> Case<'a> {
     }
 
     pub fn boot<'b>(&'b self, machine: &str, image: &'b Path, marker: &str) -> Result<Boot<'b>> {
+        let mut boot = self.emulate(machine, image)?;
+        boot.command.args(["--expect-serial", marker]);
+        Ok(boot)
+    }
+
+    pub fn emulate<'b>(&'b self, machine: &str, image: &'b Path) -> Result<Boot<'b>> {
         let mut command = self.command(&self.dist.options.femu_dir.join("femu"))?;
         command.arg(image).args([
             "--machine",
@@ -54,8 +60,6 @@ impl<'a> Case<'a> {
             "--no-trace",
             "--max-instructions",
             "1400000000",
-            "--expect-serial",
-            marker,
         ]);
         Ok(Boot {
             case: self,
@@ -77,13 +81,16 @@ pub struct Evidence {
 }
 
 impl Boot<'_> {
-    pub fn run(mut self) -> Result<String> {
-        const LIMIT: Duration = Duration::from_secs(360);
+    pub fn run(self) -> Result<String> {
+        self.run_for(Duration::from_secs(360))
+    }
+
+    pub fn run_for(mut self, limit: Duration) -> Result<String> {
         let mut log = &self.case.log;
         writeln!(log, "\n{:?}", self.command)?;
         let start = log.stream_position()?;
         let mut child = self.command.spawn()?;
-        let deadline = Instant::now() + LIMIT;
+        let deadline = Instant::now() + limit;
         loop {
             if let Some(status) = child.try_wait()? {
                 if !status.success() {
@@ -94,7 +101,7 @@ impl Boot<'_> {
             if Instant::now() >= deadline {
                 let _ = child.kill();
                 child.wait()?;
-                return Err(format!("{:?}: timed out after {LIMIT:?}", self.command).into());
+                return Err(format!("{:?}: timed out after {limit:?}", self.command).into());
             }
             thread::sleep(Duration::from_millis(100));
         }

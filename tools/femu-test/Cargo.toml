@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 clap.workspace = true
+fstart-amdfw-format.workspace = true
 fstart-image-build.workspace = true
 tempfile = "3.27"
 tock-registers.workspace = true
