@@ -61,10 +61,11 @@ Persistent data (EFI variable store, MRC/APOB cache)
 - The first 4 KiB of a slot belong to its `Root` and, in the last 256 bytes,
   to the marks of a slot that has booted well (`crates/ffs/src/mark.rs`). The image
   builder keeps them erased and no digest covers them. In an image of the whole
-  flash it marks the slots. Later the running firmware marks its slot: on q35 with
-  the UEFI payload where it confirms a trial, else when the payload is loaded
-  and verified, just before it starts. So far RO reads the marks only for the
-  TPM rollback floor.
+  flash it marks the slots. Later the running firmware marks its slot. With the
+  `uefi` and `uefi-ui` payloads CrabEFI does it, once storage is up and before
+  its boot manager starts. Any other payload is loaded and verified, and the slot
+  is marked just before it starts. So far RO reads the marks only for the TPM
+  rollback floor.
 - Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
   stay in RO.
 - RO is never updated in the field, so newer RW builds must remain backward-compatible
@@ -139,8 +140,8 @@ Selection, authentication, journal state, trials, and fallback live in
       turns it on.
     - An SP3 part booted from the upper half goes to recovery without
       `slot::ro::run`. Its TPM stays open there.
-    - On SP3 with UEFI, a slot is marked before CrabEFI starts. The floor never
-      goes down again.
+    - The floor never goes down again. With `uefi-basic` a slot is marked before
+      CrabEFI starts, so its mark says less.
 - **S3 resume**: RO must select the exact same slot as cold boot (pinned via
   RTC-well CMOS + `Root` digest), re-apply SPI and TPM locks, and never
   decrement trials, install capsules, or advance the floor. On mismatch, cold

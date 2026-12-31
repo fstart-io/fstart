@@ -10,6 +10,7 @@ use fstart_ffs::root::{
     ROOT_SIZE, Root, RootPolicy, StageContract, authenticate_root, verify_digest,
 };
 use fstart_ffs::slot_state::{self, SECTOR_SIZE, Slot, TrialConfirm};
+use fstart_log::Level;
 
 struct Verified {
     version: u32,
@@ -35,6 +36,9 @@ enum Window {
         region: FmapRegion,
         image: Verified,
     },
+    /// The platform takes no capsules. The running slot gets its mark, and
+    /// nothing else is written.
+    Confirm,
     /// Leave the journal alone: an install was attempted, or RO allows none.
     Closed,
 }
@@ -88,6 +92,17 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> SlotUpdate<F,
             window,
             capacity,
         })
+    }
+
+    /// For a platform that takes no capsules, so that CrabEFI offers none. It
+    /// still confirms the running slot and locks the flash.
+    #[must_use]
+    pub fn without_capsules(self) -> Self {
+        Self {
+            info: None,
+            window: Window::Confirm,
+            ..self
+        }
     }
 
     fn open(
@@ -210,17 +225,29 @@ impl<F: FlashRegion, L: FnMut(&mut F) -> Result<(), ServiceError>> CapsuleBacken
     fn lock_firmware(&mut self) -> Result<(), StorageError> {
         // A rejected update must not prevent protection. Do not repair a
         // fresh Installing record until RO has seen it on reset.
-        if matches!(self.window, Window::Maintenance | Window::Ready { .. })
+        let journal = match self.window {
+            Window::Maintenance | Window::Ready { .. } => Some(true),
+            Window::Confirm => Some(false),
+            Window::Written { .. } | Window::Closed => None,
+        };
+        if let Some(journal) = journal
             && let Some(boot) = &mut self.boot
             && boot.running_slot != Slot::Recovery
         {
-            let done = slot_state::confirm_trial(&mut self.flash, boot);
-            if done.and_then(|_| boot.mark(&mut self.flash)).is_err() {
-                fstart_log::log_str(
-                    fstart_log::Level::Warn,
+            let done = if journal {
+                slot_state::confirm_trial(&mut self.flash, boot).map(|_| ())
+            } else {
+                Ok(())
+            };
+            let (level, what) = match done.and_then(|()| boot.mark(&mut self.flash)) {
+                Ok(()) if boot.running_slot == Slot::A => (Level::Info, "slot A: confirmed"),
+                Ok(()) => (Level::Info, "slot B: confirmed"),
+                Err(_) => (
+                    Level::Warn,
                     "slot maintenance or its mark failed; retry on next boot",
-                );
-            }
+                ),
+            };
+            fstart_log::log_str(level, what);
         }
         self.window = Window::Closed;
         (self.lock)(&mut self.flash).map_err(|_| StorageError::IoError)
@@ -577,13 +604,8 @@ mod tests {
         trust
     }
 
-    /// Release 5 runs from slot A, and B has it too. CrabEFI applies `capsule`
-    /// on the flash `chip` makes of that, and locks.
-    fn apply_on<F: FlashRegion>(
-        capsule: &[u8],
-        chip: impl FnOnce(Vec<u8>) -> F,
-        lock: fn(&mut F),
-    ) -> (CapsuleResultStatus, F) {
+    /// Release 5 runs from slot A, and B has it too.
+    fn release_5() -> (Vec<u8>, TrialConfirm) {
         let running = slot(&key(1), 5, STAGE.load_addr);
         let digest = fstart_crypto::hash_sha256(&running[..ROOT_SIZE]);
         let mut data = vec![ERASED_BYTE; CAPACITY as usize];
@@ -607,6 +629,17 @@ mod tests {
             trial_active: false,
             journal_rebuild: None,
         };
+        (data, boot)
+    }
+
+    /// CrabEFI applies `capsule` on the flash `chip` makes of [`release_5`],
+    /// and locks.
+    fn apply_on<F: FlashRegion>(
+        capsule: &[u8],
+        chip: impl FnOnce(Vec<u8>) -> F,
+        lock: fn(&mut F),
+    ) -> (CapsuleResultStatus, F) {
+        let (data, boot) = release_5();
         let trust = trust();
         let lock = |flash: &mut F| {
             lock(flash);
@@ -648,6 +681,46 @@ mod tests {
     fn phase(flash: &Nor) -> Phase {
         let (first, second) = flash.data[..2 * SECTOR_SIZE].split_at(SECTOR_SIZE);
         scan_journal(first, second).record().unwrap().phase
+    }
+
+    #[test]
+    fn without_capsules_only_the_mark_is_written() {
+        let image = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
+        let (mut data, boot) = release_5();
+        // A damaged journal, which the update writer would start anew.
+        data[0] = 0;
+        let marks = SLOT_A.offset as usize + fstart_ffs::mark::MARKS_OFFSET;
+        for (running_slot, marked) in [(Slot::A, true), (Slot::Recovery, false)] {
+            let boot = TrialConfirm {
+                running_slot,
+                journal_rebuild: Some(Slot::B),
+                ..boot
+            };
+            let flash = Nor {
+                data: data.clone(),
+                stuck: None,
+                locked: false,
+            };
+            let lock = |flash: &mut Nor| {
+                flash.locked = true;
+                Ok(())
+            };
+            let mut update =
+                SlotUpdate::new(flash, CAPACITY, Some(boot), trust(), STAGE, lock).unwrap();
+            assert!(update.firmware_info().is_some());
+            update = update.without_capsules();
+            assert!(update.firmware_info().is_none());
+            let status = apply_capsule(&image, &mut update).status;
+            assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);
+            assert_eq!(update.flash.data, data);
+
+            update.lock_firmware().unwrap();
+            assert!(update.flash.locked);
+            let mut flash = update.flash.data;
+            assert_eq!(flash != data, marked);
+            flash[marks..][..fstart_ffs::mark::MARK_SIZE].fill(ERASED_BYTE);
+            assert_eq!(flash, data, "written beside the mark");
+        }
     }
 
     #[test]
