@@ -18,6 +18,18 @@ pub trait ConsoleDevice: Console + Sized {
 
     /// Initialize the console hardware.
     fn init(&mut self) -> Result<(), ServiceError>;
+
+    /// Drop the input received so far, at most 256 bytes. Call this early in the
+    /// boot: a UART with standby power keeps bytes from before it, and a boot
+    /// menu would take them for a key press.
+    fn discard_input(&self) {
+        // More than a UART FIFO holds, and an end if input never stops.
+        for _ in 0..256 {
+            if !matches!(self.read_byte(), Ok(Some(_))) {
+                break;
+            }
+        }
+    }
 }
 
 /// A console UART as payloads and OSes need to find it.
