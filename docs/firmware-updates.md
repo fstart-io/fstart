@@ -50,8 +50,6 @@ updater or flash lock yet.
 
 ```text
 RO (hardware write-protected: reset vector, RO bootblock, TrustBlock, slot table, recovery FFS)
-SLOT_STATE_0 (4 KiB, unused)
-SLOT_STATE_1 (4 KiB, unused)
 RW_A (self-contained FFS image, Root at offset 0)
 RW_B (optional; identical format/size to RW_A)
 Persistent data (EFI variable store, MRC/APOB cache)
@@ -64,15 +62,13 @@ Persistent data (EFI variable store, MRC/APOB cache)
   flash it marks the slots. Later the running firmware marks its slot. With the
   `uefi` and `uefi-ui` payloads CrabEFI does it, once storage is up and before
   its boot manager starts. Any other payload is loaded and verified, and the slot
-  is marked just before it starts. A q35 with an older RO, whose journal is at
-  offset 0, gets no mark with the UEFI payloads: the launcher leaves the updater
-  out there.
+  is marked just before it starts.
 - Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
   stay in RO.
-- RO is never updated in the field, so newer RW builds must remain backward-compatible
-  with every fielded RO ABI version:
-  - `PrologConfig` (`crates/core/src/prolog.rs`, magic `b"FSTPROLG"`, v1)
-  - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v1)
+- RO is never updated in the field. A new slot must work with the RO that is there,
+  or be refused by it ([which images fit together](#which-images-fit-together)):
+  - `PrologConfig` (`crates/core/src/prolog.rs`, magic `b"FSTPROLG"`, v2)
+  - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v2)
 
 ## Which slot RO starts
 
@@ -118,18 +114,22 @@ starting slot A, confirmed (A: fw=6 sec=0, confirmed (3); B: fw=7 sec=0, not con
 - **RO/A**: a slot cannot replace itself. Updates go in from RO, which starts only
   when no slot does. In `ro-a-b` RO replaces a slot that can't start, or else the
   older.
-- **`SLOT_STATE_0` and `SLOT_STATE_1`** are unused. RO images before this kept a
-  journal there.
 
-A board whose RO is older than this needs an image of the whole flash once. Until
-then no mix of old and new stops it from starting, but updates may not stick:
+### Which images fit together
 
-- **Older RO, new slot:** the RO waits for a journal entry that the new firmware
-  does not write. After three boots it returns to the old slot, or in `ro-a`,
-  where there is none, to RO recovery.
-- **New RO, older slot with the UEFI payload that is not confirmed:** if the
-  journal still has a record of something else, that firmware fails to update it
-  and does not mark its slot. After three boots RO no longer tries it.
+An image's family is the board, and with slots also `HANDOFF_VERSION`
+(`crates/ffs/src/slot_state.rs`): what RO and a slot agree on. RO starts only
+slots of its own family, the updater installs only those, and CrabEFI knows
+them by the GUID of the capsule. Raise `HANDOFF_VERSION` when the handoff, the
+place of the slots or `PrologConfig` changes.
+
+Then a board needs an image of the whole flash once. Until then it keeps running
+what it has. The updater refuses a capsule of another version. If such a slot was
+written in some other way, RO does not enter it, marked or not: it logs `can't
+start`, and starts the other slot or itself.
+
+Version 2 dropped the journal and its two sectors, so slot A now starts where they
+were. Before it, the family was the board alone.
 
 ## Capsule delivery, lockdown, and TPM rollback
 

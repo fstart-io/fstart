@@ -5,7 +5,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 /// Magic and version of [`FlashAnchor`].
 pub const ANCHOR_MAGIC: [u8; 8] = *b"SP3FLASH";
-pub const ANCHOR_VERSION: u32 = 2;
+pub const ANCHOR_VERSION: u32 = 3;
 pub const ANCHOR_SIZE: usize = 40;
 
 /// Where the reset image's FFS lives in the SPI flash, as absolute flash
@@ -22,11 +22,11 @@ pub struct FlashAnchor {
     /// FFS start, flash offset.
     pub ffs_offset: U32,
     pub ffs_size: U32,
-    /// The slots of an RO/A or RO/A/B flash: how many (0: none), where
-    /// their state starts and the size of each. They follow the two state
-    /// sectors, and the FFS above is RO's.
+    /// The slots of an RO/A or RO/A/B flash: how many (0: none), where slot
+    /// A starts and the size of each. Slot B follows A, and the FFS above is
+    /// RO's.
     pub slot_count: U32,
-    pub slot_state: U32,
+    pub slot_start: U32,
     pub slot_size: U32,
     pub reserved: U32,
 }
@@ -47,16 +47,16 @@ impl FlashAnchor {
             ffs_offset: U32::new(ffs_offset),
             ffs_size: U32::new(ffs_size),
             slot_count: U32::ZERO,
-            slot_state: U32::ZERO,
+            slot_start: U32::ZERO,
             slot_size: U32::ZERO,
             reserved: U32::ZERO,
         }
     }
 
     #[must_use]
-    pub const fn with_slots(mut self, count: u32, state: u32, size: u32) -> Self {
+    pub const fn with_slots(mut self, count: u32, start: u32, size: u32) -> Self {
         self.slot_count = U32::new(count);
-        self.slot_state = U32::new(state);
+        self.slot_start = U32::new(start);
         self.slot_size = U32::new(size);
         self
     }
@@ -67,20 +67,20 @@ impl FlashAnchor {
         let anchor = Self::read_from_bytes(bytes.get(..ANCHOR_SIZE)?).ok()?;
         let flash = anchor.flash_size.get();
         let end = anchor.ffs_offset.get().checked_add(anchor.ffs_size.get())?;
-        let (count, state, size) = (
+        let (count, start, size) = (
             u64::from(anchor.slot_count.get()),
-            u64::from(anchor.slot_state.get()),
+            u64::from(anchor.slot_start.get()),
             u64::from(anchor.slot_size.get()),
         );
-        // The state sectors, the slots and RO's FFS, all in the lower half and
+        // The slots and RO's FFS, all in the lower half and
         // on the part's 4 KiB sectors.
         let slots = match count {
-            0 => state == 0 && size == 0,
+            0 => start == 0 && size == 0,
             1 | 2 => {
                 size != 0
-                    && state.is_multiple_of(0x1000)
+                    && start.is_multiple_of(0x1000)
                     && size.is_multiple_of(0x1000)
-                    && state + 0x2000 + count * size <= u64::from(anchor.ffs_offset.get())
+                    && start + count * size <= u64::from(anchor.ffs_offset.get())
                     && end as usize <= crate::HALF_SIZE
             }
             _ => false,
@@ -113,19 +113,19 @@ mod tests {
         let outside = FlashAnchor::new(HALF, 0xf0_0000, 0x20_0000);
         assert!(FlashAnchor::parse(outside.as_bytes()).is_none());
         let parses = |anchor: FlashAnchor| FlashAnchor::parse(anchor.as_bytes()).is_some();
-        let ro = FlashAnchor::new(2 * HALF, 0xa8_1000, 0x10_0000);
-        let slots = |count, state, size| parses(ro.with_slots(count, state, size));
-        assert!(slots(2, 0x60_0000, 0x23_f000));
-        for (count, state, size) in [
+        let ro = FlashAnchor::new(2 * HALF, 0xa8_0000, 0x10_0000);
+        let slots = |count, start, size| parses(ro.with_slots(count, start, size));
+        assert!(slots(2, 0x60_0000, 0x24_0000));
+        for (count, start, size) in [
             (0, 0x60_0000, 0),
             (2, 0x60_0000, 0),
             (3, 0x60_0000, 0x1000),
-            (2, 0x60_0000, 0x24_0000),
+            (2, 0x60_0000, 0x24_1000),
             (2, 0x60_0000, 0xffff_f000),
-            (2, 0x60_0100, 0x23_e000),
-            (2, 0x60_0000, 0x23_e800),
+            (2, 0x60_0100, 0x23_f000),
+            (2, 0x60_0000, 0x23_f800),
         ] {
-            assert!(!slots(count, state, size), "{count} {state:#x} {size:#x}");
+            assert!(!slots(count, start, size), "{count} {start:#x} {size:#x}");
         }
         // RO's FFS reaches into the upper half, which slots do not allow.
         let upper = FlashAnchor::new(2 * HALF, 0xf8_0000, 0x10_0000);

@@ -46,7 +46,7 @@ pub fn check_update(
     use fstart_ffs::root::{ROOT_MAGIC, ROOT_SIZE};
     use fstart_ffs::slot_state::SlotLayout;
     let layout = plan.slot_layout().ok_or("missing update layout")?;
-    let mutable_end = layout.state_sectors().0 as usize;
+    let mutable_end = layout.start() as usize;
     if before.len() != flash.len() || mutable_end > flash.len() {
         return Err("invalid pflash size".into());
     }

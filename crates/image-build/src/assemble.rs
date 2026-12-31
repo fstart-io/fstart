@@ -37,8 +37,21 @@ pub(crate) struct FfsStep<'a> {
     pub smm_image: Option<&'a [u8]>,
     /// The signed root opens the image, where an x86 prolog looks for it.
     pub root_at_start: bool,
+    /// The image goes into slots.
+    pub slots: bool,
     /// Release and deployed slot capacity for a signed update.
     pub capsule: Option<(crate::image_steps::Release, u32)>,
+}
+
+/// Who can start or install this image: the same board, and with slots, the
+/// same [`HANDOFF_VERSION`](fstart_ffs::slot_state::HANDOFF_VERSION).
+fn image_family(board: &str, slots: bool) -> [u8; 16] {
+    let mut name = board.to_owned();
+    if slots {
+        name += &format!("\0slots {}", fstart_ffs::slot_state::HANDOFF_VERSION);
+    }
+    let digest = fstart_crypto::digest::hash_sha256(name.as_bytes());
+    digest[..16].try_into().expect("half of a SHA-256")
 }
 
 impl FfsStep<'_> {
@@ -78,9 +91,8 @@ impl FfsStep<'_> {
             crate::fsp::place(&mut image_config.regions, fsp, &fd)?;
         }
 
-        let family_digest = fstart_crypto::digest::hash_sha256(ctx.board_name.as_bytes());
         let root_config = BootRootConfig {
-            image_family: family_digest[..16].try_into().unwrap(),
+            image_family: image_family(ctx.board_name, self.slots),
             security_version: self.capsule.map_or(0, |(v, _)| v.security),
             fw_version: self.capsule.map_or(0, |(v, _)| v.firmware.get()),
             bootstrap: (image.bootstrap.iter())
@@ -1206,6 +1218,16 @@ fn sign_with_p384(
 mod trust_copy_tests {
     use super::*;
     use fstart_core::ffs::trust::{TRUST_SIZE, TrustBlock};
+
+    /// Boards without slots keep the family they always had.
+    #[test]
+    fn images_with_slots_have_a_family_of_their_own() {
+        let old = fstart_crypto::digest::hash_sha256(b"qemu-q35");
+        assert_eq!(image_family("qemu-q35", false), old[..16]);
+        let slots = image_family("qemu-q35", true);
+        assert_ne!(slots, old[..16]);
+        assert_ne!(slots, image_family("qemu-q36", true));
+    }
 
     #[test]
     fn physical_reset_copy_uses_builder_policy_not_an_image_record() {

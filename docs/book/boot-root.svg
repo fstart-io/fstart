@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 1200" role="img" aria-labelledby="slots-title slots-desc">
   <title id="slots-title">Each slot has its own FFS manifest</title>
-  <desc id="slots-desc">RO has its own bootable recovery image, locates each writable slot using the slot table and verifies its root using protected keys. RO/A has slot A only. RO/A/B adds slot B. Each signed root identifies a manifest in the same slot. Orange arrows connect each entry to that slot’s file. The labels show example segment compression: LZMA for the payload, LZ4 for the stage, and none for the other files. B has an updated payload. The journal, UEFI variables and training cache are outside the slots.</desc>
+  <desc id="slots-desc">RO has its own bootable recovery image, locates each writable slot using the slot table and verifies its root using protected keys. RO/A has slot A only. RO/A/B adds slot B. Each signed root identifies a manifest in the same slot. Orange arrows connect each entry to that slot’s file. The labels show example segment compression: LZMA for the payload, LZ4 for the stage, and none for the other files. B has an updated payload. UEFI variables and the training cache are outside the slots.</desc>
   <defs>
     <marker id="ptr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L10 5 0 10Z" fill="#b83d0b"/></marker>
     <g id="index" text-anchor="middle">
@@ -70,8 +70,8 @@
       <rect x="12" y="397" width="211" height="40" fill="#faf9f6" stroke="#c3bfb4"/><text x="117" y="423">CPU microcode</text>
       <g stroke="#b83d0b" stroke-width="2" fill="none" marker-end="url(#ptr)"><path d="M223 214H251V353H225"/><path d="M223 186H264V417H225"/></g>
     </g>
-    <g fill="white" stroke="#c3bfb4"><rect x="18" y="656" width="195" height="38"/><rect x="222" y="656" width="196" height="38"/><rect x="427" y="656" width="195" height="38"/></g>
-    <text x="115" y="681">Slot journal</text><text x="320" y="681">UEFI NVRAM</text><text x="524" y="681">MRC cache</text>
+    <g fill="white" stroke="#c3bfb4"><rect x="18" y="656" width="298" height="38"/><rect x="324" y="656" width="298" height="38"/></g>
+    <text x="167" y="681">UEFI NVRAM</text><text x="473" y="681">MRC cache</text>
     <text x="320" y="724" font-size="16" fill="#5b5850">RO/A uses one writable slot. RO/A/B adds slot B.</text>
     </g>
   </g>

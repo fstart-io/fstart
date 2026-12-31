@@ -195,6 +195,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     flash_layout: flash_layout.as_ref(),
                     smm_image: smm_bytes.as_deref(),
                     root_at_start,
+                    slots: plan.slot_layout().is_some(),
                     capsule,
                 }
                 .assemble()?;

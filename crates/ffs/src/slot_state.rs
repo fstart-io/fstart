@@ -11,6 +11,10 @@ pub const MARKS_SIZE: usize = 256;
 /// From the start of the slot: the end of its first sector.
 pub const MARKS_OFFSET: usize = SECTOR_SIZE - MARKS_SIZE;
 pub const ERASED_BYTE: u8 = 0xff;
+/// What RO and a slot agree on: the handoff, where the slots are, and what the
+/// running firmware reads of RO's flash. Images with slots have it in their
+/// image family, so RO and the updater refuse one that does not fit.
+pub const HANDOFF_VERSION: u8 = 2;
 /// How often RO starts an image that is not confirmed.
 pub const DEFAULT_TRIAL_ATTEMPTS: u8 = 3;
 
@@ -97,33 +101,19 @@ impl SlotExtent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotLayout {
     /// Single RW slot (`RW_A`) with RO recovery fallback.
-    RoA {
-        state_sector_0: u32,
-        state_sector_1: u32,
-        slot_a: SlotExtent,
-    },
+    RoA { slot_a: SlotExtent },
     /// Dual RW slots (`RW_A` and `RW_B`) with automatic fallback and RO recovery.
     RoAB {
-        state_sector_0: u32,
-        state_sector_1: u32,
         slot_a: SlotExtent,
         slot_b: SlotExtent,
     },
 }
 
 impl SlotLayout {
-    pub const fn state_sectors(&self) -> (u32, u32) {
-        match *self {
-            Self::RoA {
-                state_sector_0,
-                state_sector_1,
-                ..
-            }
-            | Self::RoAB {
-                state_sector_0,
-                state_sector_1,
-                ..
-            } => (state_sector_0, state_sector_1),
+    /// Where slot A starts, and what is writable besides the slots ends.
+    pub const fn start(&self) -> u32 {
+        match self {
+            Self::RoA { slot_a } | Self::RoAB { slot_a, .. } => slot_a.offset,
         }
     }
 
@@ -140,45 +130,18 @@ impl SlotLayout {
     }
 
     /// Validate alignment, non-zero sizes, flash bounds, A/B size equality,
-    /// and pairwise non-overlap across both state sectors and all RW slots.
+    /// and that the RW slots do not overlap.
     pub fn validate(&self, flash_capacity: u32) -> Result<(), LayoutError> {
-        let (s0, s1) = self.state_sectors();
-        let e0 = SlotExtent {
-            offset: s0,
-            size: SECTOR_SIZE as u32,
-        };
-        let e1 = SlotExtent {
-            offset: s1,
-            size: SECTOR_SIZE as u32,
-        };
-        e0.validate(flash_capacity)?;
-        e1.validate(flash_capacity)?;
-
         match *self {
-            Self::RoA { slot_a, .. } => {
-                slot_a.validate(flash_capacity)?;
-                let regions = [e0, e1, slot_a];
-                for i in 0..regions.len() {
-                    for j in (i + 1)..regions.len() {
-                        if regions[i].overlaps(regions[j]) {
-                            return Err(LayoutError::OverlappingRegions);
-                        }
-                    }
-                }
-            }
-            Self::RoAB { slot_a, slot_b, .. } => {
+            Self::RoA { slot_a } => slot_a.validate(flash_capacity)?,
+            Self::RoAB { slot_a, slot_b } => {
                 slot_a.validate(flash_capacity)?;
                 slot_b.validate(flash_capacity)?;
                 if slot_a.size != slot_b.size {
                     return Err(LayoutError::MismatchedSlotSizes);
                 }
-                let regions = [e0, e1, slot_a, slot_b];
-                for i in 0..regions.len() {
-                    for j in (i + 1)..regions.len() {
-                        if regions[i].overlaps(regions[j]) {
-                            return Err(LayoutError::OverlappingRegions);
-                        }
-                    }
+                if slot_a.overlaps(slot_b) {
+                    return Err(LayoutError::OverlappingRegions);
                 }
             }
         }
@@ -186,40 +149,21 @@ impl SlotLayout {
     }
 
     /// Encode an optional slot layout into a [`fstart_core::prolog::PrologConfig`]'s
-    /// wire fields (`None` zeroes all seven slot fields for a plain image).
+    /// wire fields (`None` zeroes all five slot fields for a plain image).
     pub fn encode_into_prolog(
         layout: Option<Self>,
         prolog: &mut fstart_core::prolog::PrologConfig,
     ) {
-        let (slot_count, s0, s1, slot_a, slot_b) = match layout {
+        let (slot_count, slot_a, slot_b) = match layout {
             None => (
                 0u32,
-                0u32,
-                0u32,
                 SlotExtent { offset: 0, size: 0 },
                 SlotExtent { offset: 0, size: 0 },
             ),
-            Some(Self::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-            }) => (
-                1u32,
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                SlotExtent { offset: 0, size: 0 },
-            ),
-            Some(Self::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                slot_b,
-            }) => (2u32, state_sector_0, state_sector_1, slot_a, slot_b),
+            Some(Self::RoA { slot_a }) => (1u32, slot_a, SlotExtent { offset: 0, size: 0 }),
+            Some(Self::RoAB { slot_a, slot_b }) => (2u32, slot_a, slot_b),
         };
         prolog.slot_count = U32::new(slot_count);
-        prolog.state_sector_0 = U32::new(s0);
-        prolog.state_sector_1 = U32::new(s1);
         prolog.slot_a_offset = U32::new(slot_a.offset);
         prolog.slot_a_size = U32::new(slot_a.size);
         prolog.slot_b_offset = U32::new(slot_b.offset);
@@ -230,8 +174,6 @@ impl SlotLayout {
     /// returning `None` for a plain (non-slot) image or a malformed encoding.
     #[must_use]
     pub const fn from_prolog(prolog: &fstart_core::prolog::PrologConfig) -> Option<Self> {
-        let state_sector_0 = prolog.state_sector_0.get();
-        let state_sector_1 = prolog.state_sector_1.get();
         let slot_a = SlotExtent {
             offset: prolog.slot_a_offset.get(),
             size: prolog.slot_a_size.get(),
@@ -241,17 +183,12 @@ impl SlotLayout {
             size: prolog.slot_b_size.get(),
         };
         match prolog.slot_count.get() {
-            1 if slot_a.size != 0 && slot_b.offset == 0 && slot_b.size == 0 => Some(Self::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-            }),
-            2 if slot_a.size != 0 && slot_b.size == slot_a.size => Some(Self::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                slot_b,
-            }),
+            1 if slot_a.size != 0 && slot_b.offset == 0 && slot_b.size == 0 => {
+                Some(Self::RoA { slot_a })
+            }
+            2 if slot_a.size != 0 && slot_b.size == slot_a.size => {
+                Some(Self::RoAB { slot_a, slot_b })
+            }
             _ => None,
         }
     }
@@ -331,8 +268,6 @@ mod tests {
     #[test]
     fn layout_validation_rejects_overlap_unaligned_and_mismatched_sizes() {
         let good = SlotLayout::RoAB {
-            state_sector_0: 0x0000,
-            state_sector_1: 0x1000,
             slot_a: SlotExtent {
                 offset: 0x2000,
                 size: 0x4000,
@@ -345,22 +280,22 @@ mod tests {
         assert_eq!(good.validate(0xa000), Ok(()));
         assert_eq!(good.validate(0x9000), Err(LayoutError::OutOfBounds));
 
-        let same_state = SlotLayout::RoA {
-            state_sector_0: 0x0000,
-            state_sector_1: 0x0000,
+        let overlap = SlotLayout::RoAB {
             slot_a: SlotExtent {
                 offset: 0x2000,
                 size: 0x4000,
             },
+            slot_b: SlotExtent {
+                offset: 0x5000,
+                size: 0x4000,
+            },
         };
         assert_eq!(
-            same_state.validate(0xa000),
+            overlap.validate(0xa000),
             Err(LayoutError::OverlappingRegions)
         );
 
         let mismatch = SlotLayout::RoAB {
-            state_sector_0: 0x0000,
-            state_sector_1: 0x1000,
             slot_a: SlotExtent {
                 offset: 0x2000,
                 size: 0x4000,
@@ -376,8 +311,6 @@ mod tests {
         );
 
         let unaligned = SlotLayout::RoA {
-            state_sector_0: 0x0000,
-            state_sector_1: 0x1000,
             slot_a: SlotExtent {
                 offset: 0x2000,
                 size: 0x1800,
@@ -402,8 +335,6 @@ mod tests {
             flash_base: U64::new(0xff80_0000),
             flash_size: U64::new(0x0080_0000),
             slot_count: U32::new(0),
-            state_sector_0: U32::new(0),
-            state_sector_1: U32::new(0),
             slot_a_offset: U32::new(0),
             slot_a_size: U32::new(0),
             slot_b_offset: U32::new(0),
@@ -411,16 +342,12 @@ mod tests {
             prolog_ram_size: U32::new(0x1_0000),
         };
         let ro_a = SlotLayout::RoA {
-            state_sector_0: 0,
-            state_sector_1: 0x1000,
             slot_a: SlotExtent {
                 offset: 0x2000,
                 size: 0x20_0000,
             },
         };
         let ro_ab = SlotLayout::RoAB {
-            state_sector_0: 0,
-            state_sector_1: 0x1000,
             slot_a: SlotExtent {
                 offset: 0x2000,
                 size: 0x20_0000,

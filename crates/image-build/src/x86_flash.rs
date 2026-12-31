@@ -12,7 +12,7 @@ use fstart_core::ffs::trust::TRUST_SIZE;
 use fstart_core::memory::FlashLayout;
 use fstart_core::prolog::{PROLOG_CONFIG_MAGIC, PROLOG_CONFIG_VERSION, PrologConfig};
 use fstart_ffs::builder::FinalizedExternalFile;
-use fstart_ffs::slot_state::{ERASED_BYTE, SECTOR_SIZE, SlotExtent, SlotLayout};
+use fstart_ffs::slot_state::{SECTOR_SIZE, SlotExtent, SlotLayout};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use zerocopy::IntoBytes;
@@ -66,13 +66,9 @@ impl From<X86SlotExtent> for SlotExtent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum X86SlotLayout {
     RoA {
-        state_sector_0: u32,
-        state_sector_1: u32,
         slot_a: X86SlotExtent,
     },
     RoAB {
-        state_sector_0: u32,
-        state_sector_1: u32,
         slot_a: X86SlotExtent,
         slot_b: X86SlotExtent,
     },
@@ -90,23 +86,10 @@ impl X86SlotLayout {
     #[must_use]
     pub fn to_slot_layout(self) -> SlotLayout {
         match self {
-            Self::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-            } => SlotLayout::RoA {
-                state_sector_0,
-                state_sector_1,
+            Self::RoA { slot_a } => SlotLayout::RoA {
                 slot_a: slot_a.into(),
             },
-            Self::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                slot_b,
-            } => SlotLayout::RoAB {
-                state_sector_0,
-                state_sector_1,
+            Self::RoAB { slot_a, slot_b } => SlotLayout::RoAB {
                 slot_a: slot_a.into(),
                 slot_b: slot_b.into(),
             },
@@ -116,23 +99,10 @@ impl X86SlotLayout {
     #[must_use]
     pub fn from_slot_layout(layout: SlotLayout) -> Self {
         match layout {
-            SlotLayout::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-            } => Self::RoA {
-                state_sector_0,
-                state_sector_1,
+            SlotLayout::RoA { slot_a } => Self::RoA {
                 slot_a: slot_a.into(),
             },
-            SlotLayout::RoAB {
-                state_sector_0,
-                state_sector_1,
-                slot_a,
-                slot_b,
-            } => Self::RoAB {
-                state_sector_0,
-                state_sector_1,
+            SlotLayout::RoAB { slot_a, slot_b } => Self::RoAB {
                 slot_a: slot_a.into(),
                 slot_b: slot_b.into(),
             },
@@ -183,8 +153,8 @@ pub(crate) fn place_slot(flash: &mut [u8], extent: SlotExtent, ffs: &[u8]) -> Re
 /// flash whose top `prolog_size` bytes hold RO's reset code (and what else the
 /// platform keeps up there).
 ///
-/// Places `SLOT_STATE_0/1` after the platform's reserved prefix, `RW_A` (and `RW_B`)
-/// immediately after the journal, and RO's FFS contiguously below the prolog so
+/// Places `RW_A` (and `RW_B`) after the platform's reserved prefix, and RO's FFS
+/// contiguously below the prolog so
 /// `layout.validate(ro_offset)` excludes RO from all writable extents.
 pub fn compute_slot_layout(
     flash_size: u64,
@@ -215,7 +185,7 @@ pub fn compute_slot_layout(
     if !u64::from(reserved_prefix).is_multiple_of(sector) {
         return Err("reserved flash prefix is not sector aligned".into());
     }
-    let slot_start = u64::from(reserved_prefix) + 2 * sector;
+    let slot_start = u64::from(reserved_prefix);
     let copies: u64 = match kind {
         SlotLayoutKind::RoA => 2,
         SlotLayoutKind::RoAB => 3,
@@ -227,28 +197,20 @@ pub fn compute_slot_layout(
         .unwrap_or(0);
     if region_size == 0 {
         return Err(format!(
-            "no room for {} slots after the reserved prefix and journal",
+            "no room for {} slots after the reserved prefix",
             kind.name()
         ));
     }
     let slot_size = u32::try_from(region_size).map_err(|_| "slot size exceeds u32")?;
     let ro_offset = usable - region_size;
     let ro_offset_u32 = u32::try_from(ro_offset).map_err(|_| "RO offset exceeds u32")?;
-    let state_sector_0 = reserved_prefix;
-    let state_sector_1 = reserved_prefix + SECTOR_SIZE as u32;
     let slot_a = SlotExtent {
-        offset: slot_start as u32,
+        offset: reserved_prefix,
         size: slot_size,
     };
     let layout = match kind {
-        SlotLayoutKind::RoA => SlotLayout::RoA {
-            state_sector_0,
-            state_sector_1,
-            slot_a,
-        },
+        SlotLayoutKind::RoA => SlotLayout::RoA { slot_a },
         SlotLayoutKind::RoAB => SlotLayout::RoAB {
-            state_sector_0,
-            state_sector_1,
             slot_a,
             slot_b: SlotExtent {
                 offset: slot_a.offset + slot_size,
@@ -753,7 +715,7 @@ impl X86FlashAssembly {
                 flash_size,
                 cfg.prolog.size,
                 cfg.slot_layout
-                    .map_or(0, |layout| layout.to_slot_layout().state_sectors().0),
+                    .map_or(0, |layout| layout.to_slot_layout().start()),
                 requested,
                 cfg.region_size,
             ));
@@ -786,23 +748,12 @@ impl X86FlashAssembly {
                         ffs.len() as u64,
                         flash_size,
                         cfg.prolog.size,
-                        layout.state_sectors().0,
+                        layout.start(),
                         slot_layout.kind(),
                         u64::from(extent.size),
                     ));
                 }
                 place_slot(&mut flash, extent, ffs)?;
-            }
-            let (s0, s1) = layout.state_sectors();
-            for sector_off in [s0 as usize, s1 as usize] {
-                if !flash[sector_off..sector_off + SECTOR_SIZE]
-                    .iter()
-                    .all(|&b| b == ERASED_BYTE)
-                {
-                    return Err(format!(
-                        "SLOT_STATE sector at {sector_off:#x} was not left erased"
-                    ));
-                }
             }
         }
 
@@ -985,8 +936,6 @@ impl X86FlashAssembly {
             flash_base: U64::new(flash_base),
             flash_size: U64::new(flash_size),
             slot_count: U32::new(0),
-            state_sector_0: U32::new(0),
-            state_sector_1: U32::new(0),
             slot_a_offset: U32::new(0),
             slot_a_size: U32::new(0),
             slot_b_offset: U32::new(0),
@@ -1199,6 +1148,7 @@ pub fn apply_slot_damage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fstart_ffs::slot_state::ERASED_BYTE;
 
     #[test]
     fn a_slot_of_a_new_flash_image_is_marked() {
@@ -1232,23 +1182,16 @@ mod tests {
     }
 
     #[test]
-    fn compute_slot_layout_places_journal_slots_and_ro_below_prolog() {
+    fn compute_slot_layout_places_slots_and_ro_below_prolog() {
         let flash = 8 * 1024 * 1024;
         let prolog = 32 * 1024;
         let prefix = 0x40000;
         let ab = compute_slot_layout(flash, prolog, prefix, SlotLayoutKind::RoAB).unwrap();
         assert_eq!(ab.ro_offset + ab.region_size, flash - prolog);
-        let SlotLayout::RoAB {
-            state_sector_0,
-            state_sector_1,
-            slot_a,
-            slot_b,
-        } = ab.slot_layout.unwrap().to_slot_layout()
-        else {
+        let SlotLayout::RoAB { slot_a, slot_b } = ab.slot_layout.unwrap().to_slot_layout() else {
             panic!("expected RoAB");
         };
-        assert_eq!((state_sector_0, state_sector_1), (prefix, prefix + 0x1000));
-        assert_eq!(slot_a.offset, prefix + 0x2000);
+        assert_eq!(slot_a.offset, prefix);
         assert_eq!(slot_a.size, slot_b.size);
         assert_eq!(u64::from(slot_a.size), ab.region_size);
         assert!(u64::from(slot_b.offset + slot_b.size) <= ab.ro_offset);

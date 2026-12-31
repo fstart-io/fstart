@@ -526,6 +526,10 @@ mod tests {
     }
 
     fn slot(key: &SigningKey, fw_version: u32, load_addr: u64) -> Vec<u8> {
+        slot_of(FAMILY, key, fw_version, load_addr)
+    }
+
+    fn slot_of(family: [u8; 16], key: &SigningKey, fw_version: u32, load_addr: u64) -> Vec<u8> {
         let point = key.verifying_key().to_sec1_point(false);
         let config = FfsImageConfig {
             keys: vec![VerificationKey::ecdsa_p384(
@@ -550,7 +554,7 @@ mod tests {
             )],
         };
         let root = BootRootConfig {
-            image_family: FAMILY,
+            image_family: family,
             security_version: 0,
             fw_version,
             bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
@@ -592,8 +596,6 @@ mod tests {
         }
         let boot = UpdateContext {
             layout: SlotLayout::RoAB {
-                state_sector_0: 0,
-                state_sector_1: SECTOR_SIZE as u32,
                 slot_a: SLOT_A,
                 slot_b: SLOT_B,
             },
@@ -657,12 +659,12 @@ mod tests {
     fn apply(capsule: &[u8], stuck: Option<usize>) -> (CapsuleResultStatus, Nor) {
         let (status, flash) = apply_on(capsule, chip(stuck), |flash| flash.locked = true);
         assert!(flash.locked);
-        assert!(journal(&flash).iter().all(|&byte| byte == ERASED_BYTE));
+        assert!(before_slots(&flash).iter().all(|&byte| byte == ERASED_BYTE));
         (status, flash)
     }
 
-    /// Where older releases kept the journal. Nothing writes there.
-    fn journal(flash: &Nor) -> &[u8] {
+    /// What lies before the slots belongs to others, as the variable store.
+    fn before_slots(flash: &Nor) -> &[u8] {
         &flash.data[..SLOT_A.offset as usize]
     }
 
@@ -686,7 +688,7 @@ mod tests {
         use fstart_ffs::mark::{self, MARK_SIZE, MARKS_OFFSET, MARKS_SIZE};
         let image = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
         let (mut data, boot) = release_5();
-        // A journal of an older release.
+        // Something before the slots.
         data[0] = 0;
         let whole = Some(1);
         // The running slot, its trial, whether a byte of its mark does not
@@ -773,6 +775,38 @@ mod tests {
         assert_eq!(status, CapsuleResultStatus::ErrorAuthFailed);
         assert_eq!(release_in_b(&flash), Some(5));
         assert!(tries.0.is_empty());
+    }
+
+    /// A release from before the last change of the handoff has another family,
+    /// and its slot can be a sector shorter.
+    #[test]
+    fn a_release_for_other_slots_is_refused() {
+        let other = slot_of(*b"CAPSULE-TEST-OLD", &key(1), 6, STAGE.load_addr);
+        let mut short = slot(&key(1), 6, STAGE.load_addr);
+        assert!(
+            short[SLOT_SIZE as usize - SECTOR_SIZE..]
+                .iter()
+                .all(|&b| b == ERASED_BYTE)
+        );
+        short.truncate(SLOT_SIZE as usize - SECTOR_SIZE);
+        let mut long = slot(&key(1), 6, STAGE.load_addr);
+        long.resize(SLOT_SIZE as usize + SECTOR_SIZE, ERASED_BYTE);
+        for (what, image) in [("family", other), ("short", short), ("long", long)] {
+            for running_slot in [Slot::A, Slot::Recovery] {
+                let from = |boot| UpdateContext {
+                    running_slot,
+                    ..boot
+                };
+                let mut tries = (Vec::new(), true);
+                let update = capsule(&image, &key(1));
+                let (status, flash) = apply_as(from, &update, chip(None), |_| (), &mut tries);
+                assert_ne!(status, CapsuleResultStatus::Success, "{what}");
+                let (before, _) = release_5();
+                let b = SLOT_B.offset as usize..;
+                assert_eq!(flash.data[b.clone()], before[b], "{what}");
+                assert!(tries.0.is_empty(), "{what}");
+            }
+        }
     }
 
     /// RO would call it older than the running one and never start it.
