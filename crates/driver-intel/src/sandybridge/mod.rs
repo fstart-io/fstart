@@ -10,6 +10,7 @@ pub mod raminit;
 pub mod regs;
 
 use crate::BootPath;
+use crate::restart::{Restart, Stop, Training};
 use fstart_arch::x86::cpu::intel::model_206ax;
 use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_core::services::memory_detect::{
@@ -508,11 +509,6 @@ impl IntelSandybridge {
         }
     }
 
-    fn reset(&self) -> ! {
-        fstart_log::flush();
-        fstart_arch::x86::boot::system_reset(true)
-    }
-
     /// The memory map from the host bridge (coreboot `mc_read_resources`).
     fn memory_map(&self) -> Result<MemoryMap, ServiceError> {
         let hb = self.host();
@@ -679,7 +675,7 @@ impl IntelSandybridge {
         s3: bool,
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
-    ) -> Result<Option<raminit::TrainingRecord>, ServiceError> {
+    ) -> Result<Option<raminit::TrainingRecord>, Stop> {
         let cpuid = self.cpuid();
         let spds = raminit::read_spds(smbus, &self.config.spd_addresses)?;
         let crcs = raminit::spd_crcs(&spds);
@@ -695,8 +691,8 @@ impl IntelSandybridge {
                     // Dynamic fusing: DRAM init not done for the MRC, reset.
                     let lpc = ecam::EcamDevice::new(0, 0x1f, 0);
                     lpc.and8(0xa2, 0x7f);
-                    crate::bd82x6x::me::perform_action(action);
-                    self.reset();
+                    crate::bd82x6x::me::perform_action(action)?;
+                    return Err(Restart::system().into());
                 }
             }
         }
@@ -720,14 +716,14 @@ impl IntelSandybridge {
             (true, Some(record)) => raminit::BootMode::S3Resume(record),
             (true, None) => {
                 fstart_log::error!("sandybridge: S3 resume without matching training");
-                return Err(ServiceError::HardwareError);
+                return Err(ServiceError::HardwareError.into());
             }
             (false, cached) => raminit::BootMode::Cold { cached },
         };
         let outcome = init.init(cpuid, &spds, mode)?;
         init.finish(s3);
         let action = me.init_done(init.me_uma_base_mib());
-        crate::bd82x6x::me::perform_action(action);
+        crate::bd82x6x::me::perform_action(action)?;
         me.log_status();
         init.report();
         self.record_memory_info(&init, &spds);
@@ -878,7 +874,7 @@ impl crate::IntelNorthbridgeDriver for IntelSandybridge {
 impl IntelSandybridge {
     /// Bring up the DMI link before DRAM training, after the PCH prepared its
     /// side (coreboot trains DMI from inside raminit, before the controller).
-    pub fn train_dmi(&mut self, boot_path: BootPath) -> Result<(), ServiceError> {
+    pub fn train_dmi(&mut self, boot_path: BootPath) -> Result<(), Stop> {
         if self.dram_ready {
             fstart_log::info!("sandybridge: keeping initialized DMI/ME links after CPU reset");
             return Ok(());
@@ -897,7 +893,7 @@ impl IntelSandybridge {
             && boot_path != BootPath::S3Resume
         {
             mch.sskpd.set(0);
-            self.reset();
+            return Err(Restart::system().into());
         }
         // coreboot `early_init_dmi`, after the PCH's DMI pre-init.
         self.dmi_recipe();
@@ -915,7 +911,7 @@ impl IntelSandybridge {
             let done = fstart_arch::x86::wait_us(100_000, || !d.lsts.is_set(DMI_LSTS::TRAINING));
             if !done {
                 fstart_log::error!("sandybridge: DMI link training timeout");
-                return Err(ServiceError::Timeout);
+                return Err(ServiceError::Timeout.into());
             }
         }
         let lsts = d.lsts.extract();
@@ -956,7 +952,7 @@ impl IntelSandybridge {
 impl IntelSandybridge {
     /// Bootblock: check the pre-MCHBAR raminit marker (matching coreboot
     /// `romstage.c`) and run system-agent early init.
-    pub fn early_init(&mut self) -> Result<(), ServiceError> {
+    pub fn early_init(&mut self) -> Result<(), Restart> {
         self.enable_ecam();
         // MCHBAR still decoding with the raminit marker set means a CPU-only
         // reset after raminit. Keep the live DRAM controller and memory map
@@ -970,7 +966,7 @@ impl IntelSandybridge {
                 return Ok(());
             }
             fstart_log::info!("sandybridge: raminit marker set, resetting");
-            self.reset();
+            return Err(Restart::system());
         }
         self.systemagent_early_init();
         Ok(())
@@ -1089,11 +1085,17 @@ impl IntelSandybridge {
 
 impl fstart_core::services::MemoryInit for IntelSandybridge {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
     /// Train, or replay the cached training on a matching fast boot or S3
     /// resume; capture the training, replayed or fresh, for the cache.
-    fn bring_up(
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl IntelSandybridge {
+    fn train(
         &mut self,
         crate::SpdTraining {
             boot_path,
@@ -1101,7 +1103,7 @@ impl fstart_core::services::MemoryInit for IntelSandybridge {
             cached,
             capture,
         }: crate::SpdTraining<'_>,
-    ) -> Result<Option<usize>, ServiceError> {
+    ) -> Result<Option<usize>, Stop> {
         use zerocopy::IntoBytes;
         if self.dram_ready && boot_path == BootPath::WarmReset {
             self.memory_map()?;

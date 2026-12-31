@@ -6,6 +6,7 @@
 use super::fields::*;
 use super::{I945Variant, IntelI945, MchBar, hostbridge, mchbar};
 use crate::generic::spd::ddr2;
+use crate::restart::{Restart, Stop};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::ReadWriteable;
@@ -803,7 +804,7 @@ fn normalize_tck(tclk: &mut u32) {
     }
 }
 
-fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
+fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), Restart> {
     let mut do_reset = false;
 
     let pmcon2 = ctx.lpc.read8(GEN_PMCON_2);
@@ -824,7 +825,7 @@ fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
 
         if do_reset {
             fstart_log::debug!("i945: reset required");
-            fstart_arch::x86::boot::full_reset();
+            return Err(Restart::power_cycle());
         }
     }
 
@@ -835,10 +836,6 @@ fn detect_errors(ctx: &mut Ctx<'_>, sys: &SysInfo) -> Result<(), ServiceError> {
         (SLFRCS_REG::SR_CH1::SET + SLFRCS_REG::SR_CH0::SET).value,
     );
 
-    if do_reset {
-        fstart_log::debug!("i945: reset required");
-        fstart_arch::x86::boot::full_reset();
-    }
     let _ = sys;
     Ok(())
 }
@@ -2403,12 +2400,12 @@ pub fn sdram_initialize(
     nb: &IntelI945,
     boot_path: crate::BootPath,
     smbus: &mut dyn SmBus,
-) -> Result<fstart_core::memory_info::MemoryInfo, ServiceError> {
+) -> Result<fstart_core::memory_info::MemoryInfo, Stop> {
     if boot_path != crate::BootPath::Normal {
         fstart_log::info!("i945: non-cold boot path, issuing reset");
         // The SSKPD marker survives a system reset; only a power cycle
         // clears it, so anything less would land here again.
-        fstart_arch::x86::boot::full_reset();
+        return Err(Restart::power_cycle().into());
     }
 
     fstart_log::info!("i945: setting up RAM controller");

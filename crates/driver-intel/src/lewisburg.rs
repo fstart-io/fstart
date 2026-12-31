@@ -5,6 +5,7 @@
 mod acpi;
 pub mod smm;
 
+use crate::restart::Restart;
 use crate::{
     IntelSouthbridgeDriver,
     fsp::FspPch,
@@ -370,24 +371,22 @@ impl FspPch for Lewisburg {
     }
 
     /// What the platform-specific requests mean on this PCH is not public, and
-    /// coreboot does not handle them either, so those halt.
-    fn fsp_reset(&self, reset: Reset) -> ! {
+    /// coreboot does not handle them either, so those fail.
+    fn fsp_restart(&self, reset: Reset) -> Result<Restart, ServiceError> {
         if let Reset::Platform(request) = reset {
             fstart_log::error!("Lewisburg: unknown FSP reset request {}", request);
-            fstart_log::flush();
-            fstart_arch::x86::boot::halt()
+            return Err(ServiceError::NotSupported);
         }
         // Left set, CF9 would also reset the management engine.
         if pmc::select_cf9_reset(&Self::function(2), false).is_err() {
             fstart_log::error!("Lewisburg: cannot select a host reset");
-            fstart_log::flush();
-            fstart_arch::x86::boot::halt()
+            return Err(ServiceError::HardwareError);
         }
-        fstart_log::flush();
-        if reset == Reset::Warm {
-            fstart_arch::x86::boot::system_reset(true)
-        }
-        fstart_arch::x86::boot::full_reset()
+        Ok(if reset == Reset::Warm {
+            Restart::system()
+        } else {
+            Restart::power_cycle()
+        })
     }
 
     fn lock(&mut self) -> Result<(), ServiceError> {

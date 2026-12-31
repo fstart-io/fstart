@@ -401,6 +401,7 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for Gm45Ich9<C> {
 }
 
 impl crate::IntelPlatformConfig for Gm45Ich9Platform {
+    type Southbridge = fstart_driver_intel::ich9::IntelIch9;
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
         crate::facts::describe_chipset::<
             fstart_driver_intel::gm45::IntelGm45,
@@ -443,6 +444,7 @@ mod stage {
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
     };
+    use fstart_driver_intel::restart::Stop;
     use fstart_driver_intel::{gm45::IntelGm45, ich9::IntelIch9};
     use fstart_pci::PciEcam;
     use fstart_store::Store;
@@ -511,9 +513,9 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.gmch.early_init();
-            self.ich.early_init()
+            Ok(self.ich.early_init()?)
         }
 
         /// Nothing tells whether DRAM kept its content over a warm reset.
@@ -525,9 +527,10 @@ mod stage {
             &mut self,
             _boot_path: BootPath,
             windows: BootstrapWindows,
-        ) -> Result<(), ServiceError> {
-            self.gmch
-                .set_bootstrap_windows(windows.postcar, windows.ramstage)
+        ) -> Result<(), Stop> {
+            Ok(self
+                .gmch
+                .set_bootstrap_windows(windows.postcar, windows.ramstage)?)
         }
 
         unsafe fn train_memory(
@@ -535,16 +538,16 @@ mod stage {
             boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, ServiceError> {
+        ) -> Result<Option<usize>, Stop> {
             crate::train_from_spds(&mut self.gmch, &mut self.ich, boot_path, cached, capture)
         }
 
         /// The two ends of DMI wait for each other.
-        fn post_dram(&mut self) -> Result<(), ServiceError> {
+        fn post_dram(&mut self) -> Result<(), Stop> {
             self.ich.setup_dmi();
             self.gmch.negotiate_dmi()?;
             self.ich.poll_vc1()?;
-            self.gmch.init_iommu()
+            Ok(self.gmch.init_iommu()?)
         }
 
         fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -567,16 +570,16 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.gmch.ramstage_early_init();
-            self.ich.early_init()
+            Ok(self.ich.early_init()?)
         }
 
         unsafe fn detect_memory(
             &mut self,
             e820: &mut E820State,
             _store: &mut Store,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             detect_dram(Gm45Ich9::<C>::NAME, &self.gmch, e820)?;
             self.gmch.bound_pci_memory(e820);
             self.gmch.hide_me_functions();
@@ -587,10 +590,7 @@ mod stage {
             self.ich.set_s3_enabled(enabled);
         }
 
-        unsafe fn start_cpus(
-            &mut self,
-            smm_image: Option<Vec<u8>>,
-        ) -> Result<Self::Cpus, ServiceError> {
+        unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>) -> Result<Self::Cpus, Stop> {
             let driver = C::cpu_driver(
                 ICH9_PMBASE as u32,
                 fstart_stage::microcode_blob(),
@@ -600,14 +600,19 @@ mod stage {
                     slfm: self.config.northbridge.slfm,
                 },
             );
-            Cpus::start::<Gm45Ich9<C>, _>(driver, &self.ich, self.config.max_cpus, smm_image)
+            Ok(Cpus::start::<Gm45Ich9<C>, _>(
+                driver,
+                &self.ich,
+                self.config.max_cpus,
+                smm_image,
+            )?)
         }
 
-        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-            crate::pci::scan(&self.gmch, &self.ich, &[])
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, Stop> {
+            Ok(crate::pci::scan(&self.gmch, &self.ich, &[])?)
         }
 
-        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), Stop> {
             crate::pci::set_subsystem_ids(
                 self.config.pci_subsystem_ids,
                 fstart_driver_intel::southbridge::set_subsystem,
@@ -646,7 +651,7 @@ mod stage {
             Ok(())
         }
 
-        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, Stop> {
             self.ich.lock();
             Ok(park(self, mp))
         }
@@ -654,7 +659,6 @@ mod stage {
 
     impl IntelChipsetConfig for Gm45Ich9Platform {
         type Northbridge = IntelGm45;
-        type Southbridge = IntelIch9;
         fn northbridge(&'static self) -> &'static IntelGm45Config {
             &self.northbridge
         }

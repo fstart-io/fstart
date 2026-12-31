@@ -4,6 +4,7 @@ use super::{FsbClock, PlatformType, SysInfo};
 use crate::generic::spd::MemClock;
 use crate::ich7::ich7;
 use crate::pineview::regs::{CLKCFG_REG, MchBar, PMSTS_REG, mchbar};
+use crate::restart::Restart;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam;
 use tock_registers::interfaces::{ReadWriteable, Readable};
@@ -399,9 +400,9 @@ pub fn clkmode(si: &SysInfo, mch: &MchBar) {
 }
 
 /// Check for warm reset condition. If the PMCON bits indicate a
-/// reset is needed (first pass of raminit on fresh power), trigger
+/// reset is needed (first pass of raminit on fresh power), ask for
 /// a full platform reset.
-pub fn check_reset(_si: &SysInfo) {
+pub fn check_reset(_si: &SysInfo) -> Result<(), Restart> {
     let lpc = ecam::EcamDevice::new(0, ich7::LPC_DEV, ich7::LPC_FUNC);
 
     let mut pmcon2 = lpc.read8(0xA2);
@@ -433,17 +434,9 @@ pub fn check_reset(_si: &SysInfo) {
 
     if reset {
         fstart_log::info!("raminit: triggering full reset (PMCON2 bit 7 set)");
-        // Match coreboot full_reset(): arm the reset controller before
-        // requesting CPU + system + full reset.
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        unsafe {
-            fstart_core::pio::outb(0xCF9, 0x0A);
-            fstart_core::pio::outb(0xCF9, 0x0E);
-        }
-        loop {
-            core::hint::spin_loop();
-        }
+        return Err(Restart::power_cycle());
     }
+    Ok(())
 }
 
 pub fn sdram_timings(si: &SysInfo, mch: &MchBar) {

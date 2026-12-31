@@ -22,7 +22,10 @@ use fstart_arch::x86::{
     mp::MpHandle,
 };
 use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
-use fstart_driver_intel::fsp::{FspPch, FspProcessor, check_memory};
+use fstart_driver_intel::{
+    fsp::{FspPch, FspProcessor, check_memory},
+    restart::Stop,
+};
 use fstart_fsp::{
     Component, Kind,
     api::{Failure, Progress, Silicon},
@@ -61,7 +64,7 @@ pub trait FspPlatform:
     unsafe fn start_cpus(
         chipset: &mut Fsp<Self>,
         smm_image: Option<Vec<u8>>,
-    ) -> Result<(Self::Cpus, Silicon), ServiceError>;
+    ) -> Result<(Self::Cpus, Silicon), Stop>;
     /// The interrupt controllers and the devices the FSP leaves to us.
     fn init_devices(chipset: &mut Fsp<Self>, pci: &PciEcam) -> Result<(), ServiceError>;
     /// As [`RamstageChipset::finish_cpus`].
@@ -100,7 +103,7 @@ impl<P: FspPlatform> Fsp<P> {
     /// # Safety
     /// Only once in the ramstage, on the BSP, before the PCI scan. No other
     /// processor may run code that needs what the FSP changes.
-    pub(crate) unsafe fn init_silicon(&mut self) -> Result<Silicon, ServiceError> {
+    pub(crate) unsafe fn init_silicon(&mut self) -> Result<Silicon, Stop> {
         use sha2::{Digest, Sha256};
         let base = const { P::FSP.expect("the platform describes its FSP").fixed_base };
         // SAFETY: the PCH maps the fixed RO components through the reset page.
@@ -109,26 +112,26 @@ impl<P: FspPlatform> Fsp<P> {
             .ok_or(ServiceError::NotInitialized)?;
         if Sha256::digest(fsp_s.bytes()).as_slice() != digest {
             fstart_log::error!("FSP-S does not match the signed image");
-            return Err(ServiceError::HardwareError);
+            return Err(ServiceError::HardwareError.into());
         }
         // SAFETY: the caller's contract; flash stays mapped.
         let initialized = unsafe { self.processor.init_silicon(fsp_s) };
         self.check("FSP-S", initialized)
     }
 
-    /// Go on after the FSP call `what`, or do the reset it asks for, which any
-    /// call may.
-    fn check<T, E: Failure>(&self, what: &str, result: Result<T, E>) -> Result<T, ServiceError> {
+    /// Go on after the FSP call `what`, or prepare the reset it asks for, which
+    /// any call may.
+    fn check<T, E: Failure>(&self, what: &str, result: Result<T, E>) -> Result<T, Stop> {
         let error = match result {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
         if let Some(kind) = error.reset() {
             fstart_log::info!("{} asks for a reset", what);
-            self.pch.fsp_reset(kind)
+            return Err(self.pch.fsp_restart(kind)?.into());
         }
         fstart_log::error!("{}: {:?}", what, fstart_log::DebugValue(&error));
-        Err(ServiceError::HardwareError)
+        Err(ServiceError::HardwareError.into())
     }
 }
 
@@ -162,8 +165,8 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
         Ok(this)
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
-        P::early_init(self)
+    fn early_init(&mut self) -> Result<(), Stop> {
+        Ok(P::early_init(self)?)
     }
 
     fn boot_path(&mut self) -> BootPath {
@@ -174,7 +177,7 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
         &mut self,
         _boot_path: BootPath,
         _windows: BootstrapWindows,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<(), Stop> {
         Ok(())
     }
 
@@ -183,7 +186,7 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
         _boot_path: BootPath,
         _cached: Option<&[u8]>,
         _capture: &mut [u8],
-    ) -> Result<Option<usize>, ServiceError> {
+    ) -> Result<Option<usize>, Stop> {
         let base = const { P::FSP.expect("the platform describes its FSP").memory_base };
         // SAFETY: the PCH decodes the last 16 MiB below 4 GiB to the flash.
         let fsp_m = unsafe { component(base, Kind::Memory) }?;
@@ -193,12 +196,12 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
         Ok(None)
     }
 
-    fn post_dram(&mut self) -> Result<(), ServiceError> {
+    fn post_dram(&mut self) -> Result<(), Stop> {
         if let Some((base, size)) = self.processor.tseg() {
             fstart_log::info!("TSEG: {:#x}+{:#x}", base, size);
         }
         // SAFETY: DRAM the FSP reported as free, and nothing is in it yet.
-        unsafe { check_memory(self.processor.bootstrap_ram_end()?) }
+        Ok(unsafe { check_memory(self.processor.bootstrap_ram_end()?) }?)
     }
 
     fn ram_end(&self) -> Result<u64, ServiceError> {
@@ -218,7 +221,7 @@ impl<P: FspPlatform> RamstageChipset for Fsp<P> {
         Self::bind(config)
     }
 
-    fn early_init(&mut self) -> Result<(), ServiceError> {
+    fn early_init(&mut self) -> Result<(), Stop> {
         Ok(())
     }
 
@@ -226,35 +229,32 @@ impl<P: FspPlatform> RamstageChipset for Fsp<P> {
         &mut self,
         e820: &mut E820State,
         store: &mut Store,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<(), Stop> {
         let handoff = crate::memory_info::handed_off(store)?.ok_or(ServiceError::NotInitialized)?;
         // SAFETY: the caller's store has the entry from the bootblock's driver,
         // and memory kept its content since.
         unsafe { self.processor.adopt_memory(handoff)? };
-        detect_dram(P::NAME, &self.processor, e820)
+        Ok(detect_dram(P::NAME, &self.processor, e820)?)
     }
 
     fn set_s3(&mut self, _enabled: bool) {}
 
-    unsafe fn start_cpus(
-        &mut self,
-        smm_image: Option<Vec<u8>>,
-    ) -> Result<Self::Cpus, ServiceError> {
+    unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>) -> Result<Self::Cpus, Stop> {
         // SAFETY: the caller's contract.
         let (cpus, silicon) = unsafe { P::start_cpus(self, smm_image)? };
         self.silicon = Progress::Initialized(silicon);
         Ok(cpus)
     }
 
-    fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
+    fn scan_pci(&mut self) -> Result<Box<PciEcam>, Stop> {
         let pci = crate::pci::scan(&self.processor, &self.pch, &[])?;
         let told = self.silicon.pci_enumerated();
         self.check("FSP-S after PCI enumeration", told)?;
         Ok(pci)
     }
 
-    fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
-        P::init_devices(self, pci)
+    fn init_devices(&mut self, pci: &PciEcam, _store: &mut Store) -> Result<(), Stop> {
+        Ok(P::init_devices(self, pci)?)
     }
 
     fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
@@ -273,7 +273,7 @@ impl<P: FspPlatform> RamstageChipset for Fsp<P> {
     }
 
     /// The processor locks its decoders and the FSP ends with the others parked.
-    unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
+    unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, Stop> {
         self.pch.lock()?;
         let parked = park(self, mp);
         // SAFETY: the caller's contract, and the others are parked.

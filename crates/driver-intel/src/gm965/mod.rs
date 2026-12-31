@@ -4,6 +4,7 @@ pub mod raminit;
 
 use self::fields::*;
 
+use crate::restart::{Stop, Training};
 use fstart_core::mmio::{read32, write32};
 
 use crate::gma::types::{Cpu, PciAddress};
@@ -1578,9 +1579,15 @@ impl MemoryDetector for IntelGm965 {
 
 impl fstart_core::services::MemoryInit for IntelGm965 {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
-    fn bring_up(
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl IntelGm965 {
+    fn train(
         &mut self,
         crate::SpdTraining {
             boot_path,
@@ -1588,7 +1595,7 @@ impl fstart_core::services::MemoryInit for IntelGm965 {
             cached,
             capture,
         }: crate::SpdTraining<'_>,
-    ) -> Result<Option<usize>, ServiceError> {
+    ) -> Result<Option<usize>, Stop> {
         let mut info = raminit::probe_dimms(&mut *smbus, &self.config.spd_addresses, cached)?;
         self.detected_size = info.total_bytes();
         raminit::initialize(&mut info, &self.mchbar(), self.igd_ggc(), boot_path, cached)?;

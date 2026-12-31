@@ -97,6 +97,7 @@ impl<V: Variant> fstart_acpi::PcNamespace for AlderLakePlatform<V> {
 }
 
 impl<V: Variant> IntelPlatformConfig for Config<V> {
+    type Southbridge = pch::AlderLakePch<V::Pch>;
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
         crate::facts::describe_chipset::<cpu::AlderLake<V::FspRev>, pch::AlderLakePch<V::Pch>>(
             self.northbridge,
@@ -124,6 +125,7 @@ mod stage {
     use fstart_arch::x86::{cpu::intel::alderlake::AlderLakeCpuDriver, mp::MpHandle};
     use fstart_core::services::ServiceError;
     use fstart_driver_intel::IntelSouthbridgeDriver as _;
+    use fstart_driver_intel::restart::Stop;
     use fstart_fsp::{Component, api::Silicon};
     use fstart_pci::PciEcam;
     use spin::mutex::{SpinMutex, SpinMutexGuard};
@@ -171,12 +173,12 @@ mod stage {
         unsafe fn start_cpus(
             chipset: &mut Fsp<Self>,
             smm_image: Option<Vec<u8>>,
-        ) -> Result<(Self::Cpus, Silicon), ServiceError> {
+        ) -> Result<(Self::Cpus, Silicon), Stop> {
             chipset.processor.reopen_sa_bars();
             chipset.pch.rebind()?;
             if smm_image.is_none() {
                 fstart_log::error!("{}: FSP-S needs an SMM handler", Self::NAME);
-                return Err(ServiceError::NotInitialized);
+                return Err(ServiceError::NotInitialized.into());
             }
             let driver = AlderLakeCpuDriver::new(fstart_stage::microcode_blob());
             let cpus =
@@ -211,7 +213,6 @@ mod stage {
 
     impl<V: Variant> IntelChipsetConfig for Config<V> {
         type Northbridge = cpu::AlderLake<V::FspRev>;
-        type Southbridge = pch::AlderLakePch<V::Pch>;
 
         fn northbridge(&'static self) -> &'static cpu::Config {
             self.northbridge

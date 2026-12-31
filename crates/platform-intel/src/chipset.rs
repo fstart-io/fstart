@@ -22,7 +22,7 @@ use fstart_core::services::{
     FramebufferInfo, ServiceError,
     memory_detect::{E820State, MemoryDetector},
 };
-use fstart_driver_intel::{BootPath, igd::OpRegionMemory};
+use fstart_driver_intel::{BootPath, igd::OpRegionMemory, restart::Stop};
 use fstart_pci::PciEcam;
 use fstart_store::Store;
 
@@ -78,12 +78,13 @@ pub enum Graphics<'a> {
     Resume(Option<u32>),
 }
 
-/// A chipset in the bootblock, in the order of the calls.
+/// A chipset in the bootblock, in the order of the calls. A reset that is a step
+/// of the setup is a [`Stop::Restart`], which the bootblock executes.
 pub trait BootblockChipset: Chipset {
     /// Open the decodes the console needs.
     fn open(config: &'static Self::Config) -> Result<Self, ServiceError>;
     /// The setup up to the SMBus, with the console and the user's options.
-    fn early_init(&mut self) -> Result<(), ServiceError>;
+    fn early_init(&mut self) -> Result<(), Stop>;
     /// Observe the ACPI wake without clearing SLP_TYP. The southbridge's
     /// first decoded I/O block is the PM window. `boot_path` will also check
     /// chipset-specific retention conditions before allowing a resume.
@@ -98,7 +99,7 @@ pub trait BootblockChipset: Chipset {
         &mut self,
         boot_path: BootPath,
         windows: BootstrapWindows,
-    ) -> Result<(), ServiceError>;
+    ) -> Result<(), Stop>;
     /// Train DRAM, or replay `cached`, and report the bytes captured, if any.
     ///
     /// # Safety
@@ -109,9 +110,9 @@ pub trait BootblockChipset: Chipset {
         boot_path: BootPath,
         cached: Option<&[u8]>,
         capture: &mut [u8],
-    ) -> Result<Option<usize>, ServiceError>;
+    ) -> Result<Option<usize>, Stop>;
     /// Finish the chipset now that DRAM works.
-    fn post_dram(&mut self) -> Result<(), ServiceError>;
+    fn post_dram(&mut self) -> Result<(), Stop>;
     /// Where the DRAM ends that stages and the store may use.
     fn ram_end(&self) -> Result<u64, ServiceError>;
     /// Leave in the store what only the memory init knows.
@@ -119,14 +120,15 @@ pub trait BootblockChipset: Chipset {
 }
 
 /// A chipset in the ramstage, in the order of the calls. An S3 resume makes
-/// the same calls.
+/// the same calls. A reset that is a step of the setup is a [`Stop::Restart`],
+/// which the ramstage executes.
 pub trait RamstageChipset: Chipset {
     /// The started processors, as [`Self::finish_cpus`] takes them.
     type Cpus: AsRef<MpHandle>;
 
     /// Bind the chips again and open the decodes the console needs.
     fn open(config: &'static Self::Config, resume: bool) -> Result<Self, ServiceError>;
-    fn early_init(&mut self) -> Result<(), ServiceError>;
+    fn early_init(&mut self) -> Result<(), Stop>;
     /// Fill in the memory map ([`detect_dram`]) and hide the functions the
     /// board does not use.
     ///
@@ -135,11 +137,8 @@ pub trait RamstageChipset: Chipset {
     /// still hold what its addresses point at: a chipset can follow an address
     /// it finds there ([`BootblockChipset::publish_memory`]). The store of a
     /// resume is older, so a chipset with [`Chipset::S3_RESUME`] must not.
-    unsafe fn detect_memory(
-        &mut self,
-        e820: &mut E820State,
-        store: &mut Store,
-    ) -> Result<(), ServiceError>;
+    unsafe fn detect_memory(&mut self, e820: &mut E820State, store: &mut Store)
+    -> Result<(), Stop>;
     /// Whether the OS may be offered S3.
     fn set_s3(&mut self, enabled: bool);
     /// Start the processors ([`crate::mp::Cpus::start`]), which then wait for
@@ -148,12 +147,11 @@ pub trait RamstageChipset: Chipset {
     ///
     /// # Safety
     /// Only once in the ramstage, on the BSP, with no other processor started.
-    unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>)
-    -> Result<Self::Cpus, ServiceError>;
+    unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>) -> Result<Self::Cpus, Stop>;
     /// Enumerate PCI and assign its resources ([`crate::pci::scan`]).
-    fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError>;
+    fn scan_pci(&mut self) -> Result<Box<PciEcam>, Stop>;
     /// Program the devices, now that their BARs are assigned.
-    fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError>;
+    fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), Stop>;
     /// Set up the processors and install the SMM handler
     /// ([`crate::mp::Cpus::finish`]), then what waits for that.
     fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError>;
@@ -170,7 +168,7 @@ pub trait RamstageChipset: Chipset {
     ///
     /// # Safety
     /// [`Self::init_devices`] succeeded on this boot.
-    unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError>;
+    unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, Stop>;
 }
 
 /// Which boot this is, of a chipset that resumes. A wake from S3 comes first:

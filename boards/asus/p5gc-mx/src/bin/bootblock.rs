@@ -20,8 +20,8 @@ fn main() -> ! {
     }
     let bb = bb.console(&CONSOLE, mainboard::console());
     // Preserve live strap outputs and do not read the BSEL MSR on S3.
-    if bb.boot_path() != BootPath::S3Resume && mainboard::configure_cpu_straps().is_err() {
-        bb.fail("CPU strap setup");
+    if bb.boot_path() != BootPath::S3Resume {
+        bb.check("CPU strap setup", mainboard::configure_cpu_straps());
     }
     bb.train_memory().post_dram().load_postcar()
 }

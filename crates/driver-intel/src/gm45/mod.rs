@@ -6,6 +6,7 @@ mod ramtest;
 mod regs;
 mod reset;
 
+use crate::restart::{Stop, Training};
 use core::num::NonZeroU16;
 use fstart_core::mmio::MmioReadOnly;
 use fstart_core::services::memory_detect::{
@@ -587,13 +588,13 @@ impl IntelGm45 {
         resume: bool,
         smbus: &mut dyn SmBus,
         cached: Option<&[u8]>,
-    ) -> Result<raminit::TrainingRecord, ServiceError> {
+    ) -> Result<raminit::TrainingRecord, Stop> {
         self.dram = DramState::Unavailable;
         if self.bootstrap_windows.is_none() {
-            return Err(ServiceError::NotInitialized);
+            return Err(ServiceError::NotInitialized.into());
         }
         // Coreboot romstage/raminit order: soft-reset recovery, then TXT.
-        self.recover_early_reset();
+        self.recover_early_reset()?;
         self.wait_for_txt_clear()?;
         // Coreboot gm45/get_gmch_info accepts B1/B2/B3 and conversion A1.
         // No supported stepping may skip its electrical calibration.
@@ -605,12 +606,12 @@ impl IntelGm45 {
         let max_ddr3_mt = match capid0.read(Capid0::MAX_DDR3) {
             0 => 1067,
             1 => 800,
-            _ => return Err(ServiceError::HardwareError),
+            _ => return Err(ServiceError::HardwareError.into()),
         };
         let max_fsb = FsbClock::from_capid_max(capid0.read(Capid0::MAX_FSB))
             .ok_or(ServiceError::HardwareError)?;
         if fsb > max_fsb {
-            return Err(ServiceError::HardwareError);
+            return Err(ServiceError::HardwareError.into());
         }
         let cores = CpuCores::detect().ok_or(ServiceError::HardwareError)?;
         let channels = raminit::probe_ddr3(smbus, &self.config.spd_addresses)?;
@@ -635,7 +636,7 @@ impl IntelGm45 {
         } else {
             None
         };
-        self.enter_raminit();
+        self.enter_raminit()?;
         let record = raminit::prepare_ddr3(&raminit::RaminitInputs {
             mch,
             ep: self.epbar(),
@@ -674,12 +675,18 @@ impl IntelGm45 {
 
 impl fstart_core::services::MemoryInit for IntelGm45 {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
     /// Read the SPDs and train, or on S3 resume replay the cached training
     /// the SPDs still match. Cold boots always train, like coreboot, and
     /// capture the training only after the post-map memory probe passed.
-    fn bring_up(
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl IntelGm45 {
+    fn train(
         &mut self,
         crate::SpdTraining {
             boot_path,
@@ -687,7 +694,7 @@ impl fstart_core::services::MemoryInit for IntelGm45 {
             cached,
             capture,
         }: crate::SpdTraining<'_>,
-    ) -> Result<Option<usize>, ServiceError> {
+    ) -> Result<Option<usize>, Stop> {
         use zerocopy::IntoBytes;
         let resume = boot_path == crate::BootPath::S3Resume;
         let record = self.raminit(resume, smbus, cached)?;

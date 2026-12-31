@@ -163,6 +163,8 @@ pub mod postcar;
 #[cfg(feature = "bundle")]
 pub mod ramstage;
 #[cfg(feature = "bundle")]
+mod restart;
+#[cfg(feature = "bundle")]
 mod store;
 #[cfg(any(test, feature = "bundle"))]
 pub mod tpm;
@@ -231,23 +233,24 @@ pub(crate) fn train_from_spds<N, S>(
     boot_path: BootPath,
     cached: Option<&[u8]>,
     capture: &mut [u8],
-) -> Result<Option<usize>, fstart_core::services::ServiceError>
+) -> Result<Option<usize>, fstart_driver_intel::restart::Stop>
 where
     N: for<'a> fstart_core::services::MemoryInit<
             Input<'a> = fstart_driver_intel::SpdTraining<'a>,
-            Output = Option<usize>,
+            Output = fstart_driver_intel::restart::Training,
         >,
     S: IntelSouthbridgeDriver,
 {
     let smbus = southbridge
         .smbus_mut()
         .ok_or(fstart_core::services::ServiceError::NotInitialized)?;
-    northbridge.bring_up(fstart_driver_intel::SpdTraining {
+    let training = northbridge.bring_up(fstart_driver_intel::SpdTraining {
         boot_path,
         smbus,
         cached,
         capture,
-    })
+    })?;
+    training.into()
 }
 
 #[cfg(feature = "bundle")]
@@ -279,7 +282,6 @@ where
 #[cfg(feature = "bundle")]
 pub trait IntelChipsetConfig: IntelPlatformConfig {
     type Northbridge: IntelNorthbridgeDriver;
-    type Southbridge: IntelSouthbridgeDriver;
     fn northbridge(&'static self)
     -> &'static <Self::Northbridge as IntelNorthbridgeDriver>::Config;
     fn southbridge(&'static self)

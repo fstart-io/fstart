@@ -1,7 +1,7 @@
 use super::{dev, did, pmc};
 use crate::me::boot::DidAction;
 use crate::me::status::{HFS, PCI_ME_GMES, PCI_ME_HFS, PCI_ME_UMA};
-use fstart_core::services::ServiceError;
+use crate::restart::Restart;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::ReadWriteable;
 use tock_registers::{LocalRegisterCopy, register_bitfields};
@@ -89,7 +89,7 @@ fn set_global_reset(enable: bool) {
     });
 }
 
-pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
+pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), Restart> {
     if size_mb == 0 {
         return Ok(());
     }
@@ -125,6 +125,5 @@ pub fn dram_init_done(base_mb: u32, size_mb: u32) -> Result<(), ServiceError> {
         "baytrail: TXE DID ACK, BIOS action {}",
         HFS::ACK_DATA.read(raw)
     );
-    DidAction::from_hfs(raw).execute(set_global_reset);
-    Ok(())
+    DidAction::from_hfs(raw).perform(set_global_reset)
 }

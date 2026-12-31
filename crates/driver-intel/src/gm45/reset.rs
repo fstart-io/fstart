@@ -3,6 +3,7 @@
 
 use super::IntelGm45;
 use super::regs::{Channel, ClkCfg, Dcc, Drc0, Drc1, Drc2, JedecControl, MchBar, PmStatus};
+use crate::restart::Restart;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 
@@ -34,9 +35,9 @@ impl IntelGm45 {
         mch.reg(MchBar::DCC).modify(Dcc::INITIALIZED::SET);
     }
 
-    fn cold_reset(&self) -> ! {
+    fn cold_restart(&self) -> Restart {
         self.prepare_reset_geometry();
-        fstart_arch::x86::boot::system_reset(true)
+        Restart::system()
     }
 
     /// Bootblock raminit finished and left its scratchpad marker, with no RAM
@@ -48,23 +49,24 @@ impl IntelGm45 {
 
     /// Coreboot romstage soft-reset and interrupted-raminit checks. Bootblock
     /// only: later stages see the same marker without GEN_RST_STS.
-    pub(super) fn recover_early_reset(&self) {
+    pub(super) fn recover_early_reset(&self) -> Result<(), Restart> {
         let lpc = EcamDevice::new(0, 0x1f, 0);
         let power = lpc.read16(0xa4);
         lpc.write16(0xa4, power); // acknowledge sticky W1C reset status
         if self.mchbar().reg(MchBar::SCRATCHPAD).get() == 0xcafe && power & (1 << 9) == 0 {
             fstart_log::info!("gm45: completed warm boot needs a prepared reset");
-            self.cold_reset();
+            return Err(self.cold_restart());
         }
         let progress = lpc.read8(0xa2);
         if progress & (1 << 7) != 0 {
             lpc.write8(0xa2, progress & !(1 << 7));
             fstart_log::info!("gm45: interrupted RAM initialization, resetting");
-            self.cold_reset();
+            return Err(self.cold_restart());
         }
+        Ok(())
     }
 
-    pub(super) fn enter_raminit(&self) {
+    pub(super) fn enter_raminit(&self) -> Result<(), Restart> {
         let lpc = EcamDevice::new(0, 0x1f, 0);
         lpc.or8(0xa2, 1 << 7);
         let pm_status = self.mchbar().reg(MchBar::PM_STATUS);
@@ -72,8 +74,9 @@ impl IntelGm45 {
         pm_status.set(status.get()); // W1C: write back read bits
         if status.is_set(PmStatus::WARM_RESET) && !status.is_set(PmStatus::SELF_REFRESH) {
             lpc.and8(0xa2, !(1 << 7));
-            self.cold_reset();
+            return Err(self.cold_restart());
         }
+        Ok(())
     }
 
     pub(super) fn finish_raminit(&self) {

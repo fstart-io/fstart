@@ -13,6 +13,7 @@ mod timing;
 mod training;
 
 use super::{DmiBar, EpBar, MchBar};
+use crate::restart::{Restart, Stop};
 use fstart_arch::x86::cpu::intel::model_2065x::{TEMPERATURE_TARGET, TURBO_POWER_CURRENT_LIMIT};
 use fstart_arch::x86::mtrr::{IA32_MTRR_PHYSBASE0, IA32_MTRR_PHYSMASK0};
 use fstart_core::services::{ServiceError, SmBus};
@@ -882,12 +883,12 @@ impl Raminit<'_> {
 
     /// coreboot `chipset_init()`: soft-reset detection, DMI, IGD stolen
     /// memory and the graphics clock setup.
-    fn chipset_init(&self, s3resume: bool, gfx_uma_size: u8) {
+    fn chipset_init(&self, s3resume: bool, gfx_uma_size: u8) -> Result<(), Restart> {
         let x2ca8 = self.mch.read8(0x2ca8);
         if x2ca8 & 1 != 0 || (x2ca8 == 8 && !s3resume) {
             fstart_log::info!("ironlake: soft reset detected, rebooting properly");
             self.mch.write8(0x2ca8, 0);
-            fstart_arch::x86::boot::system_reset(true);
+            return Err(Restart::system());
         }
         self.dmi_setup();
         self.mch.write16(0x1170, 0xa880);
@@ -921,12 +922,13 @@ impl Raminit<'_> {
         let rcba = unsafe { fstart_core::mmio::MmioWindow::new(self.rcba, 0x4000) };
         let _ = rcba.read32(0x3428);
         rcba.write32(0x3428, 0x1d);
+        Ok(())
     }
 }
 
-/// coreboot `raminit()`. Never returns on the cold path's first pass: the
-/// QuickPath reconfiguration needs a CPU-only reset, after which the
-/// bootblock runs again and this resumes with `MCHBAR 0x2ca8 != 0`.
+/// coreboot `raminit()`. The first pass ends in a [`Restart`]: the QuickPath
+/// reconfiguration needs a CPU-only reset, after which the bootblock runs
+/// again and this resumes with `MCHBAR 0x2ca8 != 0`.
 pub(super) fn run(
     state: &mut RamState,
     config: &RaminitConfig,
@@ -934,13 +936,13 @@ pub(super) fn run(
     spd_map: &[u8; 4],
     s3resume: bool,
     cached: Option<&[u8]>,
-) -> Result<Trained, ServiceError> {
+) -> Result<Trained, Stop> {
     state.info = RamInfo::new();
     let RamState { info, timings } = state;
     let mut ram = Raminit::new(info, config);
     // coreboot romstage: chipset_init() right before raminit(); the board's
     // pre-raminit clock programming ran before this phase.
-    ram.chipset_init(s3resume, config.gfx_uma_size);
+    ram.chipset_init(s3resume, config.gfx_uma_size)?;
     ram.raminit(smbus, spd_map, s3resume, cached, timings)
 }
 
@@ -956,7 +958,7 @@ impl Raminit<'_> {
         s3resume: bool,
         cached: Option<&[u8]>,
         timings: &mut [TimingBounds; 64],
-    ) -> Result<Trained, ServiceError> {
+    ) -> Result<Trained, Stop> {
         let x2ca8 = self.mch.read8(0x2ca8);
         fstart_log::info!(
             "ironlake: scratchpad MCHBAR 0x2ca8 = {:#x}",
@@ -969,7 +971,7 @@ impl Raminit<'_> {
             || unsafe { fstart_core::mmio::read8(0xfed4_0000usize as *const u8) } & (1 << 7) != 0;
         if !fstart_arch::wait_us(1_000_000, txt) {
             fstart_log::error!("ironlake: TXT/TPM access bit never set");
-            return Err(ServiceError::Timeout);
+            return Err(ServiceError::Timeout.into());
         }
 
         // Wait for the ME.
@@ -992,7 +994,7 @@ impl Raminit<'_> {
                 // Don't enable S4-assertion stretch; clear bit 7.
                 southbridge().write8(GEN_PMCON_2, pmcon2 & !(1 << 7));
                 fstart_log::info!("ironlake: interrupted RAM init, reset required");
-                fstart_arch::x86::boot::system_reset(true);
+                return Err(Restart::system().into());
             }
         }
         if !s3resume && x2ca8 == 0 {
@@ -1028,9 +1030,7 @@ impl Raminit<'_> {
                     pm.read32(crate::southbridge::pmio_ich::PM1_CNT) | (5 << 10),
                 );
             }
-            fstart_log::flush();
-            self.mch.setbits32(0x1af0, 1 << 4);
-            fstart_arch::x86::boot::halt();
+            return Err(Restart::register(*self.mch, 0x1af0, 1 << 4).into());
         }
 
         self.mch.clrbits8(0x2ca8, 0);

@@ -250,6 +250,7 @@ impl<C: crate::legacy_cpu::LegacyCpu> crate::IntelPlatform for I945Ich7<C> {
 }
 
 impl crate::IntelPlatformConfig for I945Ich7Platform {
+    type Southbridge = fstart_driver_intel::ich7::IntelIch7;
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
         crate::facts::describe_chipset::<
             fstart_driver_intel::i945::IntelI945,
@@ -283,6 +284,7 @@ mod stage {
         FramebufferInfo, ServiceError,
         memory_detect::{E820State, MemoryDetector as _},
     };
+    use fstart_driver_intel::restart::Stop;
     use fstart_driver_intel::{i945::IntelI945, ich7::IntelIch7};
     use fstart_pci::PciEcam;
     use fstart_store::Store;
@@ -344,7 +346,7 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.gmch.early_init();
             self.ich.early_init();
             Ok(())
@@ -360,7 +362,7 @@ mod stage {
             &mut self,
             _boot_path: BootPath,
             _windows: BootstrapWindows,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             Ok(())
         }
 
@@ -369,12 +371,12 @@ mod stage {
             boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, ServiceError> {
+        ) -> Result<Option<usize>, Stop> {
             crate::train_from_spds(&mut self.gmch, &mut self.ich, boot_path, cached, capture)
         }
 
-        fn post_dram(&mut self) -> Result<(), ServiceError> {
-            self.gmch.late_initialization();
+        fn post_dram(&mut self) -> Result<(), Stop> {
+            self.gmch.late_initialization()?;
             self.ich.route_interrupts();
             Ok(())
         }
@@ -399,7 +401,7 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.gmch.early_init();
             self.ich.early_init();
             Ok(())
@@ -409,7 +411,7 @@ mod stage {
             &mut self,
             e820: &mut E820State,
             _store: &mut Store,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             detect_dram(I945Ich7::<C>::NAME, &self.gmch, e820)?;
             self.gmch.bound_pci_memory(e820);
             Ok(())
@@ -419,23 +421,25 @@ mod stage {
             self.ich.set_s3_enabled(enabled);
         }
 
-        unsafe fn start_cpus(
-            &mut self,
-            smm_image: Option<Vec<u8>>,
-        ) -> Result<Self::Cpus, ServiceError> {
+        unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>) -> Result<Self::Cpus, Stop> {
             let driver = C::cpu_driver(
                 ICH7_PMBASE,
                 fstart_stage::microcode_blob(),
                 CpuPowerPolicy::default(),
             );
-            Cpus::start::<I945Ich7<C>, _>(driver, &self.ich, self.config.max_cpus, smm_image)
+            Ok(Cpus::start::<I945Ich7<C>, _>(
+                driver,
+                &self.ich,
+                self.config.max_cpus,
+                smm_image,
+            )?)
         }
 
-        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-            crate::pci::scan(&self.gmch, &self.ich, &[])
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, Stop> {
+            Ok(crate::pci::scan(&self.gmch, &self.ich, &[])?)
         }
 
-        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), Stop> {
             self.ich.init_devices();
             Ok(())
         }
@@ -464,7 +468,7 @@ mod stage {
             Ok(())
         }
 
-        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, Stop> {
             self.ich.lock();
             Ok(park(self, mp))
         }
@@ -472,7 +476,6 @@ mod stage {
 
     impl IntelChipsetConfig for I945Ich7Platform {
         type Northbridge = IntelI945;
-        type Southbridge = IntelIch7;
         fn northbridge(&'static self) -> &'static IntelI945Config {
             &self.northbridge
         }

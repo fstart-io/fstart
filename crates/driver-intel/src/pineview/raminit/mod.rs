@@ -16,6 +16,7 @@ mod timing;
 
 use crate::generic::spd::{DimmInfo, MemClock};
 use crate::pineview::regs::{MchBar, mchbar};
+use crate::restart::Stop;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam;
 
@@ -284,7 +285,7 @@ pub(super) fn sdram_initialize<B: fstart_core::services::SmBus + ?Sized>(
     spd_addresses: &[u8; 4],
     cached: Option<&[u8]>,
     capture: &mut [u8],
-) -> Result<Initialized, ServiceError> {
+) -> Result<Initialized, Stop> {
     fstart_log::info!("raminit: starting DDR2 initialization");
 
     let mut si = SysInfo::new(boot_path, platform_type, *spd_addresses);
@@ -299,7 +300,7 @@ pub(super) fn sdram_initialize<B: fstart_core::services::SmBus + ?Sized>(
     let replay = cached.is_some_and(|bytes| si.restore_training(bytes));
     if boot_path == crate::BootPath::S3Resume && !replay {
         fstart_log::error!("pineview: S3 requires matching SPD/timings and training cache");
-        return Err(ServiceError::HardwareError);
+        return Err(ServiceError::HardwareError.into());
     }
     fstart_log::info!(
         "pineview: training cache {}",
@@ -311,7 +312,7 @@ pub(super) fn sdram_initialize<B: fstart_core::services::SmBus + ?Sized>(
     mch.setbits32(mchbar::CPCTL, 1 << 15);
     timing::clk_crossing(&si, mch);
 
-    timing::check_reset(&si);
+    timing::check_reset(&si)?;
 
     timing::clkmode(&si, mch);
 
@@ -333,7 +334,7 @@ pub(super) fn sdram_initialize<B: fstart_core::services::SmBus + ?Sized>(
             timeout -= 1;
             if timeout == 0 {
                 fstart_log::error!("raminit: RCOMP timeout");
-                return Err(ServiceError::Timeout);
+                return Err(ServiceError::Timeout.into());
             }
             core::hint::spin_loop();
         }

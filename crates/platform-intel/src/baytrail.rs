@@ -220,6 +220,7 @@ impl crate::IntelPlatform for Baytrail {
 }
 
 impl crate::IntelPlatformConfig for BaytrailPlatform {
+    type Southbridge = fstart_driver_intel::baytrail::BaytrailSouth;
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
         crate::facts::describe_chipset::<
             fstart_driver_intel::baytrail::BaytrailNorth,
@@ -249,6 +250,7 @@ mod stage {
     use fstart_arch::x86::{cpu::intel::silvermont::SilvermontCpuDriver, mp::MpHandle};
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
     use fstart_driver_intel::baytrail::{BaytrailNorth, BaytrailSouth};
+    use fstart_driver_intel::restart::Stop;
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -317,7 +319,7 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.south.early_init();
             Ok(())
         }
@@ -332,7 +334,7 @@ mod stage {
             &mut self,
             _boot_path: BootPath,
             _windows: BootstrapWindows,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             Ok(())
         }
 
@@ -341,11 +343,11 @@ mod stage {
             boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, ServiceError> {
+        ) -> Result<Option<usize>, Stop> {
             crate::train_from_spds(&mut self.north, &mut self.south, boot_path, cached, capture)
         }
 
-        fn post_dram(&mut self) -> Result<(), ServiceError> {
+        fn post_dram(&mut self) -> Result<(), Stop> {
             Ok(())
         }
 
@@ -369,7 +371,7 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.south.early_init();
             Ok(())
         }
@@ -378,7 +380,7 @@ mod stage {
             &mut self,
             e820: &mut E820State,
             _store: &mut Store,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             detect_dram(Baytrail::NAME, &self.north, e820)?;
             self.north.read_memory_limits();
             self.north.set_refresh_rate();
@@ -390,22 +392,24 @@ mod stage {
             self.south.set_s3_enabled(enabled);
         }
 
-        unsafe fn start_cpus(
-            &mut self,
-            smm_image: Option<Vec<u8>>,
-        ) -> Result<Self::Cpus, ServiceError> {
+        unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>) -> Result<Self::Cpus, Stop> {
             let driver = SilvermontCpuDriver::new(fstart_stage::microcode_blob());
-            Cpus::start::<Baytrail, _>(driver, &self.south, self.config.max_cpus, smm_image)
+            Ok(Cpus::start::<Baytrail, _>(
+                driver,
+                &self.south,
+                self.config.max_cpus,
+                smm_image,
+            )?)
         }
 
-        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-            crate::pci::scan(&self.north, &self.south, &[])
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, Stop> {
+            Ok(crate::pci::scan(&self.north, &self.south, &[])?)
         }
 
-        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), ServiceError> {
+        fn init_devices(&mut self, _pci: &PciEcam, _store: &mut Store) -> Result<(), Stop> {
             self.north.allow_smm_evictions();
             self.north.init_graphics()?;
-            self.south.init_devices()
+            Ok(self.south.init_devices()?)
         }
 
         fn finish_cpus(&mut self, cpus: Self::Cpus) -> Result<MpHandle, ServiceError> {
@@ -437,7 +441,7 @@ mod stage {
             Ok(())
         }
 
-        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, Stop> {
             self.south.lock();
             Ok(park(self, mp))
         }
@@ -445,7 +449,6 @@ mod stage {
 
     impl IntelChipsetConfig for BaytrailPlatform {
         type Northbridge = BaytrailNorth;
-        type Southbridge = BaytrailSouth;
         fn northbridge(&'static self) -> &'static NorthConfig {
             &self.north
         }

@@ -1,5 +1,6 @@
 //! Attached Super I/O resources and CPU strap sequencing.
 use fstart_core::services::ServiceError;
+use fstart_driver_intel::restart::{Restart, Stop};
 use fstart_driver_superio::w83627dhg::W83627dhg;
 use fstart_driver_uart::ns16550::{AccessMode, Ns16550Config};
 
@@ -21,15 +22,16 @@ pub fn setup_early_superio() -> Result<(), ServiceError> {
 
 /// Drive the SuperIO GPIOs that strap the CPU bus select to what the CPU
 /// reports, resetting once if they changed. Cold and warm boots only.
-pub fn configure_cpu_straps() -> Result<(), ServiceError> {
+pub fn configure_cpu_straps() -> Result<(), Stop> {
     let bsel = fstart_arch::x86::cpu::intel::core2_cpu::Core2CpuDriver::bus_select()
         .ok_or(ServiceError::NotSupported)?;
-    let mut sio = W83627dhg::new_at_base(crate::early_superio_config(), crate::SUPERIO_PNP_BASE)?;
+    let mut sio = W83627dhg::new_at_base(crate::early_superio_config(), crate::SUPERIO_PNP_BASE)
+        .map_err(ServiceError::from)?;
     sio.set_vid_input_gtl(true);
     let update = sio.configure_gpio(&crate::bsel_gpio_pins(bsel));
     if update.output_or_routing_changed {
         fstart_log::info!("p5gc-mx: reset to latch CPU BSEL straps");
-        fstart_driver_intel::i945::cf9_full_reset();
+        return Err(Restart::power_cycle().into());
     }
     Ok(())
 }
