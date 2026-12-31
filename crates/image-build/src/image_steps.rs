@@ -83,12 +83,26 @@ pub struct ImageContext<'a> {
 
 impl ImageContext<'_> {
     fn check_release(&self, plan: &BuildPlan) -> Result<(), String> {
-        if self.mode.release().is_some() {
+        if let Some(release) = self.mode.release() {
             if self.signing_key.is_none() {
                 return Err("a versioned update requires a persistent signing key".into());
             }
             if plan.slot_layout().is_none() {
                 return Err("a versioned update requires an RO/A or RO/A/B layout".into());
+            }
+            let support = plan.slot_support();
+            let consumer = match self.mode {
+                ImageMode::Factory(_) => Some(plan.payload.as_str()),
+                ImageMode::Update { .. } if support.can_update() => None,
+                ImageMode::Update { .. } => {
+                    return Err(
+                        "factory slots only: this boot path cannot try and confirm an update"
+                            .into(),
+                    );
+                }
+            };
+            if release.capsule && !support.offers_capsule(consumer) {
+                return Err("no capsule installer for this platform or factory payload".into());
             }
         }
         Ok(())

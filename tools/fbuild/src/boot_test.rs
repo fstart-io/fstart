@@ -340,6 +340,7 @@ fn build_update(
     // Exercise the field-release path against the exact ROM the guest boots.
     // External media belong to the guest, not to the update image.
     args.release.fw_version = std::num::NonZeroU32::new(2);
+    args.release.capsule = Some(true);
     args.release.deployed = Some(installed.image.image.clone());
     let mut inputs = supplied;
     inputs.retain(|name, _| !installed.external.contains_key(name));

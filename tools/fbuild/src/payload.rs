@@ -194,7 +194,7 @@ pub struct ReleaseArgs {
     /// Anti-rollback version of the signed slot, independent of the release.
     #[arg(long, requires = "fw_version")]
     pub security_version: Option<u64>,
-    /// Also wrap the slot in a CrabEFI capsule (default true; --capsule=false for raw only).
+    /// Also wrap the slot for an installed full CrabEFI capsule installer (default: raw only).
     #[arg(long, requires = "fw_version", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     pub capsule: Option<bool>,
     /// Build only an update, checked against this installed ROM or deployment JSON.
@@ -207,7 +207,7 @@ impl ReleaseArgs {
         self.fw_version.map(|firmware| Release {
             firmware,
             security: self.security_version.unwrap_or_default(),
-            capsule: self.capsule.unwrap_or(true),
+            capsule: self.capsule.unwrap_or(false),
         })
     }
 

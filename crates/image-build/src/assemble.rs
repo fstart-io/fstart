@@ -271,7 +271,9 @@ impl FfsStep<'_> {
             .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?;
         let deployment = if let Some((contract, manifest)) = deployment {
             contract.check_slot(image_bytes)?;
-            let update = if let Some(release) = release {
+            let update = if let Some(release) = release
+                && self.plan.slot_support().can_update()
+            {
                 let mut slot = image_bytes.to_vec();
                 slot.resize(contract.slot_size(), fstart_ffs::slot_state::ERASED_BYTE);
                 let capsule = release
