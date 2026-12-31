@@ -5,11 +5,7 @@ use fstart_arch::x86::{boot::prolog, psp_reset};
 use fstart_core::description::Range;
 use fstart_core::ffs::locator::{LocatorBlock, ROOT_SIZE};
 use fstart_core::services::MemoryMapped;
-use fstart_driver_amd::ccx::tsc::Tsc;
-use fstart_driver_amd::fch::spi::{
-    Sharing,
-    flash::{Extent, Flash},
-};
+use fstart_driver_amd::fch::spi::flash::Extent;
 use fstart_stage::slot::ro::{
     self, RoBoot, RoPolicy, RoRecovery, StageContract, StageStart, TpmFloorPolicy,
 };
@@ -93,7 +89,6 @@ pub(crate) fn resolve(
     slots: &Slots,
     anchor: &FlashAnchor,
     half: impl FnOnce() -> Option<u32>,
-    timer: Tsc,
     ro_ffs: Region,
 ) -> BootRegion {
     let window = slots.window();
@@ -134,38 +129,18 @@ pub(crate) fn resolve(
     };
     // The slots are in the lower half.
     if half() != Some(0) {
-        fstart_log::warn!("sp3 ro: the slots' state is out of reach: recovery");
+        fstart_log::warn!("sp3 ro: the slots are out of reach: recovery");
         let version = trust.minimum_security_version.get();
         return recovery(RoRecovery {
-            reason: RecoveryReason::JournalReadError,
-            record: None,
+            reason: RecoveryReason::SlotsOutOfReach,
             effective_floor: version,
             ro_security_version: version,
         });
     }
-    let probe = super::flash_slice(ro_ffs.base, 64);
-    // SAFETY: the FCH decodes SPI100 at its fixed base and nothing else uses
-    // it this early; RO runs from DRAM.
-    // RO writes the slots' state, never a slot.
-    let state = Extent {
-        offset: slots.extent.offset,
-        size: 2 * SECTOR_SIZE as u32,
-    };
-    let mut flash = unsafe {
-        Flash::new(
-            timer,
-            Sharing::Exclusive,
-            state,
-            anchor.ffs_offset.get(),
-            probe,
-        )
-    }
-    .or_halt("SPI100");
     // SAFETY: ROM2 shows these bytes for the whole boot.
     let media = unsafe { MemoryMapped::from_raw_addr(window.base, window.size as usize) };
     let policy = RoPolicy {
         flash_capacity: slots.extent.size,
-        provisioned: false,
         tpm: TpmFloorPolicy::Disabled,
         rollback_nv_index: 0,
         stage: STAGE,
@@ -187,7 +162,7 @@ pub(crate) fn resolve(
         &trust,
         trust.minimum_security_version.get(),
         &policy,
-        &mut flash,
+        &fstart_driver_rtc::Cmos,
         &media,
         None::<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>>,
         &mut |slot, stage, _| {

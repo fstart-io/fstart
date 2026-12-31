@@ -636,23 +636,26 @@ pub fn boot_and_confirm(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
     }
 }
 
-/// What a platform supplies to update its slots. Selection, authentication,
-/// the journal and trials are the same everywhere.
+/// What a platform supplies to update its slots. Selection, authentication
+/// and trials are the same everywhere.
 #[cfg(feature = "crabefi")]
-pub struct SlotFlash<F, L> {
+pub struct SlotFlash<F, L, C> {
     /// The flash from offset 0, as RO's slot layout counts.
     pub flash: F,
     /// Where the protected RO image starts.
     pub capacity: u32,
     /// The contract RO selected this boot with.
     pub stage: fstart_stage::slot::ro::StageContract,
+    /// Where RO counts the tries of a slot.
+    pub cmos: C,
     /// End firmware writes before external code runs. An error stops the boot.
     pub lock: L,
 }
 
 #[cfg(feature = "crabefi")]
-impl<F, L> SlotFlash<F, L>
+impl<F, L, C> SlotFlash<F, L, C>
 where
+    C: fstart_options::cmos::Ram,
     F: fstart_core::services::FlashRegion,
     L: FnMut(&mut F) -> Result<(), fstart_core::services::ServiceError>,
 {
@@ -667,7 +670,13 @@ where
     pub fn updater(
         self,
         context: Option<fstart_stage::slot::TrialConfirm>,
-    ) -> crabefi::capsule::SlotUpdate<F, L> {
+    ) -> crabefi::capsule::SlotUpdate<
+        F,
+        L,
+        impl FnMut(fstart_stage::slot::Slot, &[u8; 32]) -> bool + use<F, L, C>,
+    > {
+        use fstart_stage::slot::{RwSlot, tries};
+        let cmos = self.cmos;
         let update = fstart_stage::anchor::trust().and_then(|trust| {
             crabefi::capsule::SlotUpdate::new(
                 self.flash,
@@ -676,6 +685,10 @@ where
                 trust,
                 self.stage,
                 self.lock,
+                move |slot, root_digest: &[u8; 32]| {
+                    RwSlot::from_slot(slot)
+                        .is_some_and(|slot| tries::renew(&cmos, slot, root_digest))
+                },
             )
             .ok()
         });

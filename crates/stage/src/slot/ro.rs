@@ -2,7 +2,7 @@
 //! RO stage of RO/A/B firmware updates.
 
 use fstart_core::ffs::trust::TrustBlock;
-use fstart_core::services::{BootMedia, FlashRegion};
+use fstart_core::services::BootMedia;
 use fstart_crypto::digest::Sha256Hasher;
 use fstart_driver_tpm::Transport;
 use fstart_driver_tpm::tpm20::{self, StartupType};
@@ -10,14 +10,11 @@ use fstart_ffs::mark;
 pub use fstart_ffs::root::BootstrapDescriptor;
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
 pub use fstart_ffs::root::{StageContract, StageStart};
-use fstart_ffs::slot_state::{
-    JournalScan, Slot, SlotExtent, SlotLayout, SlotStateRecord, scan_journal_flash,
-};
+use fstart_ffs::slot_state::{SlotExtent, SlotLayout};
+use fstart_options::cmos::Ram;
 
-use super::{
-    ActiveSlotHandoff, RecoveryReason, RwSlot, SelectorPolicy, SlotDecision, append_ro,
-    select_slot_scanned,
-};
+use super::choice::{self, Candidate, Shown};
+use super::{ActiveSlotHandoff, RecoveryReason, RwSlot, tries};
 use crate::boot::{LoadError, MemoryPolicy, MemoryWindow};
 use crate::root::{MAX_DIRECTORY_SIZE, SliceBootMedia, read_boot_root_with_digest};
 
@@ -49,7 +46,6 @@ pub enum RoBelowFloorPolicy {
 pub struct RoPolicy {
     /// Flash bytes the slot layout must fit in (RO excluded).
     pub flash_capacity: u32,
-    pub provisioned: bool,
     pub tpm: TpmFloorPolicy,
     pub rollback_nv_index: u32,
     pub stage: StageContract,
@@ -84,9 +80,8 @@ pub struct RwBoot<E> {
     pub extent: SlotExtent,
     pub root: AuthenticatedRoot,
     pub root_digest: [u8; 32],
-    pub record: Option<SlotStateRecord>,
+    /// The slot is not confirmed, and this start took one of its tries.
     pub trial_active: bool,
-    pub journal_rebuild: Option<Slot>,
     pub effective_floor: u64,
     /// What the platform's loader returned for the stage.
     pub stage: E,
@@ -100,9 +95,7 @@ impl<E> RwBoot<E> {
             self.slot,
             &self.root,
             self.root_digest,
-            self.record,
             self.trial_active,
-            self.journal_rebuild,
         )
     }
 }
@@ -110,19 +103,13 @@ impl<E> RwBoot<E> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoRecovery {
     pub reason: RecoveryReason,
-    pub record: Option<SlotStateRecord>,
     pub effective_floor: u64,
     pub ro_security_version: u64,
 }
 
 impl RoRecovery {
     pub fn handoff(&self, layout: SlotLayout) -> ActiveSlotHandoff {
-        ActiveSlotHandoff::from_recovery(
-            layout,
-            self.effective_floor,
-            self.ro_security_version,
-            self.record,
-        )
+        ActiveSlotHandoff::from_recovery(layout, self.effective_floor, self.ro_security_version)
     }
 }
 
@@ -172,7 +159,6 @@ fn tpm_policy_halt(label: &str, what: &'static str) -> Halt {
 fn boot_ro(
     label: &str,
     reason: RecoveryReason,
-    record: Option<SlotStateRecord>,
     effective_floor: u64,
     ro_security_version: u64,
     policy: &RoPolicy,
@@ -204,7 +190,6 @@ fn boot_ro(
     }
     Ok(RoRecovery {
         reason,
-        record,
         effective_floor,
         ro_security_version,
     })
@@ -257,34 +242,51 @@ pub fn verify_stored_stage<M: BootMedia + ?Sized>(
     Ok(*descriptor)
 }
 
-/// Authenticate a slot's `Root` (at least `min_sec_version`, and
-/// `expected_digest` when given), check its mainstage descriptor against
-/// `stage`, and stream-hash the stored stage against its digest.
-fn verify_slot_bootable<M: BootMedia + ?Sized>(
+/// A slot with a valid root for a stage this platform can start.
+struct Found {
+    extent: SlotExtent,
+    root: AuthenticatedRoot,
+    root_digest: [u8; 32],
+    stage: BootstrapDescriptor,
+    /// The counter of its mark.
+    mark: Option<u32>,
+}
+
+impl Found {
+    fn version(&self) -> u64 {
+        self.root.root().security_version
+    }
+}
+
+/// Read a slot's root, versions and mark, for the choice and for the TPM floor.
+/// The stage itself is not checked: loading it does that.
+fn read_slot<M: BootMedia + ?Sized>(
     media: &M,
     extent: SlotExtent,
-    base_policy: &RootPolicy<'_>,
-    min_sec_version: u64,
-    expected_digest: Option<&[u8; 32]>,
-    stage: &StageContract,
-) -> Option<(AuthenticatedRoot, [u8; 32], BootstrapDescriptor)> {
-    let slice = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)?;
+    trust: &TrustBlock,
+    contract: &StageContract,
+) -> Option<Found> {
+    let slot = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)?;
     let policy = RootPolicy {
-        image_family: base_policy.image_family,
-        minimum_security_version: base_policy.minimum_security_version.max(min_sec_version),
-        image_size: extent.size as u64,
-        max_directory_size: base_policy.max_directory_size,
-        keys: base_policy.keys,
+        image_family: trust.image_family,
+        minimum_security_version: trust.minimum_security_version.get(),
+        image_size: extent.size.into(),
+        max_directory_size: MAX_DIRECTORY_SIZE,
+        keys: trust.valid_keys(),
     };
-    let (root, digest) = read_boot_root_with_digest(&slice, 0, &policy).ok()?;
-    if root.root().security_version < min_sec_version
-        || expected_digest.is_some_and(|expected| digest != *expected)
-    {
-        return None;
-    }
-    let descriptor = stage.mainstage(root.root())?;
-    verify_stage_digest(&slice, &descriptor).ok()?;
-    Some((root, digest, descriptor))
+    let (root, root_digest) = read_boot_root_with_digest(&slot, 0, &policy).ok()?;
+    let stage = contract.mainstage(root.root())?;
+    let mut marks = [0; mark::MARKS_SIZE];
+    let read = slot.read_at(mark::MARKS_OFFSET, &mut marks).ok()?;
+    Some(Found {
+        extent,
+        root,
+        root_digest,
+        stage,
+        mark: (read == marks.len())
+            .then(|| mark::counter(&marks, &root_digest))
+            .flatten(),
+    })
 }
 
 fn load_slot<M: BootMedia + ?Sized, E>(
@@ -308,37 +310,28 @@ fn load_slot<M: BootMedia + ?Sized, E>(
     load(&slice, descriptor, &policy)
 }
 
-fn trust_policy(trust: &TrustBlock, floor: u64) -> RootPolicy<'_> {
-    RootPolicy {
-        image_family: trust.image_family,
-        minimum_security_version: trust.minimum_security_version.get().max(floor),
-        image_size: 0,
-        max_directory_size: MAX_DIRECTORY_SIZE,
-        keys: trust.valid_keys(),
-    }
-}
-
 /// The lowest security version of the slots, if every one of them is valid,
 /// marked as booted well, and at least at `minimum`.
 fn confirmed_version<M: BootMedia + ?Sized>(
     media: &M,
     layout: SlotLayout,
-    trust: &TrustBlock,
-    stage: &StageContract,
+    slots: &[Option<Found>; 2],
     minimum: u64,
 ) -> Option<u64> {
-    let policy = trust_policy(trust, minimum);
+    let count = if layout.is_ab() { 2 } else { 1 };
     let mut lowest = u64::MAX;
-    for extent in [Slot::A, Slot::B].map(|slot| layout.extent(slot)) {
-        let Some(extent) = extent else { continue };
-        // The version is checked first: a boot with nothing to raise does not
-        // hash the stages.
-        let (root, digest, _) = verify_slot_bootable(media, extent, &policy, minimum, None, stage)?;
-        let mut marks = [0; mark::MARKS_SIZE];
-        let at = extent.offset as usize + mark::MARKS_OFFSET;
-        let read = media.read_at(at, &mut marks).ok()?;
-        (read == marks.len()).then(|| mark::counter(&marks, &digest))??;
-        lowest = lowest.min(root.root().security_version);
+    for slot in &slots[..count] {
+        let version = slot.as_ref().filter(|slot| slot.mark.is_some())?.version();
+        lowest = lowest.min(version);
+    }
+    // The versions are checked first: a boot with nothing to raise does not
+    // hash the stages.
+    if lowest < minimum {
+        return None;
+    }
+    for slot in slots[..count].iter().flatten() {
+        let (at, size) = (slot.extent.offset as usize, slot.extent.size as usize);
+        verify_stage_digest(&SliceBootMedia::new(media, at, size)?, &slot.stage).ok()?;
     }
     Some(lowest)
 }
@@ -349,12 +342,14 @@ fn confirmed_version<M: BootMedia + ?Sized>(
 ///
 /// No slot is refused by a raise, as each has at least that version. `None`
 /// without a TPM. The caller releases the TPM.
+#[expect(clippy::too_many_arguments, reason = "RO's slots and policy")]
 fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
     label: &str,
     policy: &RoPolicy,
     trust: &TrustBlock,
     ro_security_version: u64,
-    layout: Option<SlotLayout>,
+    layout: SlotLayout,
+    slots: &[Option<Found>; 2],
     media: &M,
     tpm: Option<&mut T>,
 ) -> Result<Option<u64>, Halt> {
@@ -395,8 +390,7 @@ fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
         RoBelowFloorPolicy::Halt => ro_security_version,
     };
     if floor < limit
-        && let Some(layout) = layout
-        && let Some(version) = confirmed_version(media, layout, trust, &policy.stage, floor + 1)
+        && let Some(version) = confirmed_version(media, layout, slots, floor + 1)
     {
         floor = match tpm20::advance_rollback_floor(tpm, index, version.min(limit)) {
             Ok(floor) => floor,
@@ -415,282 +409,146 @@ fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
     Ok(Some(floor))
 }
 
-/// Run the RO stage: TPM floor, slot selection, stage loading and RO fallback.
+/// Run the RO stage: the TPM floor, the choice of a slot, and loading it.
+/// Writes no flash.
+///
+/// The platform enters the slot right after this returns: if the slot is not
+/// confirmed, the start is counted.
 ///
 /// `ro_security_version` is RO's own security version, checked against the
 /// effective rollback floor if RO must boot itself ([`RoBelowFloorPolicy`]).
-/// `flash` addresses the `SLOT_STATE` sectors by absolute flash offset and
-/// `media` maps the slots. `tpm` is the probed TPM 2.0 FIFO transport, if
-/// one answered. `load` places the stage ([`LoadStage`]).
+/// `cmos` counts the tries ([`tries`]) and `media` maps the slots. `tpm` is the
+/// probed TPM 2.0 FIFO transport, if one answered. `load` places the stage
+/// ([`LoadStage`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the RO stage's devices and policy"
 )]
-pub fn run<F, M, T, E>(
+pub fn run<M, T, E>(
     label: &str,
     layout: SlotLayout,
     trust: &TrustBlock,
     ro_security_version: u64,
     policy: &RoPolicy,
-    flash: &mut F,
+    cmos: &(impl Ram + ?Sized),
     media: &M,
     mut tpm: Option<&mut T>,
     load: &mut LoadStage<'_, M, E>,
 ) -> Result<RoBoot<E>, Halt>
 where
-    F: FlashRegion + ?Sized,
     M: BootMedia + ?Sized,
     T: Transport + ?Sized,
 {
-    let scan: Result<JournalScan, RecoveryReason> =
-        if layout.validate(policy.flash_capacity).is_err() {
-            fstart_log::error!("{}: invalid A/B slot layout", label);
-            Err(RecoveryReason::InvalidLayout)
-        } else {
-            let (s0, s1) = layout.state_sectors();
-            scan_journal_flash(flash, s0, s1).map_err(|_| {
-                fstart_log::error!("{}: SLOT_STATE read failed", label);
-                RecoveryReason::JournalReadError
-            })
-        };
+    let valid_layout = layout.validate(policy.flash_capacity).is_ok();
+    if !valid_layout {
+        fstart_log::error!("{}: invalid A/B slot layout", label);
+    }
+    let mut found = [RwSlot::A, RwSlot::B].map(|slot| {
+        let extent = layout.extent(slot.as_slot()).filter(|_| valid_layout)?;
+        read_slot(media, extent, trust, &policy.stage)
+    });
 
-    let mut tpm_floor = 0;
+    let mut floor = trust.minimum_security_version.get();
     if policy.tpm == TpmFloorPolicy::Disabled {
         fstart_log::info!("{}: TPM rollback floor disabled by board policy", label);
     } else {
-        // An unreadable journal says nothing about the slots.
-        let bad_layout = scan.as_ref().err() == Some(&RecoveryReason::InvalidLayout);
-        let slots = (!bad_layout).then_some(layout);
         let ro = ro_security_version;
-        let floor = init_tpm(label, policy, trust, ro, slots, media, tpm.as_deref_mut());
+        let tpm_floor = init_tpm(
+            label,
+            policy,
+            trust,
+            ro,
+            layout,
+            &found,
+            media,
+            tpm.as_deref_mut(),
+        );
         // The slot or the payload claims it again.
         if let Some(tpm) = tpm {
             tpm.release();
         }
-        tpm_floor = floor?.unwrap_or_default();
+        floor = floor.max(tpm_floor?.unwrap_or_default());
+    }
+    for (slot, name) in found.iter_mut().zip(["A", "B"]) {
+        if slot.as_ref().is_some_and(|slot| slot.version() < floor) {
+            fstart_log::warn!(
+                "{}: slot {} is below security version {}",
+                label,
+                name,
+                floor
+            );
+            *slot = None;
+        }
     }
 
-    let effective_floor = trust.minimum_security_version.get().max(tpm_floor);
-    let mut scan = match scan {
-        Ok(scan) => scan,
-        Err(reason) => {
-            return boot_ro(
-                label,
-                reason,
-                None,
-                effective_floor,
-                ro_security_version,
-                policy,
-            )
-            .map(RoBoot::Ro);
-        }
-    };
-
-    let root_policy = trust_policy(trust, tpm_floor);
-    let decision = select_slot_scanned(
-        layout,
-        SelectorPolicy {
-            provisioned: policy.provisioned,
+    let mut slots = [RwSlot::A, RwSlot::B].map(|slot| {
+        let found = found[slot.index()].as_ref()?;
+        Some(Candidate {
+            fw_version: found.root.root().fw_version,
+            security_version: found.version(),
+            mark: found.mark,
+            tries: tries::left(cmos, slot, &found.root_digest),
+        })
+    });
+    let started = choice::start(
+        &mut slots,
+        |slot| {
+            let found = found[slot.index()].as_ref()?;
+            load_slot(media, found.extent, &found.stage, &policy.stage, load)
+                .inspect_err(|error| {
+                    fstart_log::error!("{}: slot {}: {:?}", label, slot.name(), *error);
+                })
+                .ok()
         },
-        flash,
-        media,
-        &root_policy,
-        &mut scan,
+        |slot| {
+            let found = found[slot.index()].as_ref();
+            found.is_some_and(|found| tries::take(cmos, slot, &found.root_digest))
+        },
     );
-    let (slot, extent, root, root_digest, mut record, trial_active, journal_rebuild) =
-        match decision {
-            SlotDecision::BootRw {
-                slot,
-                extent,
-                root,
-                root_digest,
-                record,
-                trial_active,
-                journal_rebuild,
-            } => (
-                slot,
-                extent,
-                root,
-                root_digest,
-                record,
-                trial_active,
-                journal_rebuild,
-            ),
-            SlotDecision::BootRecovery(reason) => {
-                return boot_ro(
-                    label,
-                    reason,
-                    scan.record(),
-                    effective_floor,
-                    ro_security_version,
-                    policy,
-                )
-                .map(RoBoot::Ro);
-            }
-        };
-    fstart_log::info!(
-        "{}: selected slot {} fw={} sec={} floor={} trial={}",
-        label,
-        slot.name(),
-        root.root().fw_version,
-        root.root().security_version,
-        effective_floor,
-        u8::from(trial_active),
-    );
-    if journal_rebuild.is_some() {
-        fstart_log::warn!(
-            "{}: SLOT_STATE unusable; booting the only unambiguous slot, RW rebuilds the journal",
-            label,
-        );
-    }
 
-    let contract = &policy.stage;
-    let primary = contract
-        .mainstage(root.root())
-        .ok_or(LoadError::Bounds)
-        .and_then(|descriptor| load_slot(media, extent, &descriptor, contract, load));
-    let primary_err = match primary {
-        Ok(stage) => {
-            return Ok(RoBoot::Rw(RwBoot {
-                slot,
-                extent,
-                root,
-                root_digest,
-                record,
-                trial_active,
-                journal_rebuild,
-                effective_floor,
-                stage,
-            }));
-        }
-        Err(err) => err,
-    };
-
-    fstart_log::error!(
-        "{}: slot {} stage load failed ({:?}); checking journal fallback",
-        label,
-        slot.name(),
-        primary_err,
-    );
-    // Active slot failed at load: try the journal-permitted RW fallback slot
-    // next (never past `Recovery`, never below the record's own
-    // version outside a trial), then fall back to RO if none is usable.
-    if let Some(current) = record
-        && let Some(fallback) = RwSlot::from_slot(current.fallback_slot)
-        && layout.is_ab()
-        && fallback != slot
-        && let Some(fb_extent) = layout.extent(fallback.as_slot())
-    {
-        let fallback_floor = if trial_active {
-            effective_floor
+    let started =
+        started.and_then(|(slot, stage)| Some((slot, stage, found[slot.index()].take()?)));
+    let [a, b] = slots.map(Shown::Slot);
+    let b = if layout.is_ab() { b } else { Shown::Absent };
+    let Some((slot, stage, found)) = started else {
+        let reason = if valid_layout {
+            let replace = choice::replace(&slots, layout.is_ab());
+            RecoveryReason::NoValidRwSlot { replace }
         } else {
-            effective_floor.max(current.sec_version)
+            RecoveryReason::InvalidLayout
         };
-        if let Some((fb_root, fb_digest, fb_descriptor)) = verify_slot_bootable(
-            media,
-            fb_extent,
-            &root_policy,
-            fallback_floor,
-            None,
-            contract,
-        ) && let Some(fb_record) = current.next_load_fallback(
-            fb_root.root().fw_version,
-            fb_root.root().security_version,
-            &fb_digest,
-        ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, contract, load)
-        {
-            if !append_ro(flash, layout, &mut scan, &fb_record) {
-                fstart_log::error!("{}: failed to persist fallback SLOT_STATE record", label);
-                return boot_ro(
-                    label,
-                    RecoveryReason::JournalWriteError,
-                    record,
-                    effective_floor,
-                    ro_security_version,
-                    policy,
-                )
-                .map(RoBoot::Ro);
-            }
-            fstart_log::warn!(
-                "{}: fell back to journal slot {} fw={} sec={}",
-                label,
-                fallback.name(),
-                fb_root.root().fw_version,
-                fb_root.root().security_version,
-            );
-            return Ok(RoBoot::Rw(RwBoot {
-                slot: fallback,
-                extent: fb_extent,
-                root: fb_root,
-                root_digest: fb_digest,
-                record: Some(fb_record),
-                trial_active: false,
-                journal_rebuild: None,
-                effective_floor,
-                stage,
-            }));
-        }
-    } else if record.is_none()
-        && layout.is_ab()
-        && let Some(fallback) = match journal_rebuild {
-            // Factory bring-up with a blank journal: Slot A failed stage
-            // verification/load, so try Slot B next.
-            None if slot == RwSlot::A => Some(RwSlot::B),
-            // Unusable journal where both slots held the same Root: Slot A's
-            // stage was damaged, so fall back to Slot B without an RW fallback.
-            Some(peer) => RwSlot::from_slot(peer).filter(|&fb| fb != slot),
-            _ => None,
-        }
-        && let Some(fb_extent) = layout.extent(fallback.as_slot())
-    {
-        let expected_digest = journal_rebuild.map(|_| &root_digest);
-        if let Some((fb_root, fb_digest, fb_descriptor)) = verify_slot_bootable(
-            media,
-            fb_extent,
-            &root_policy,
-            effective_floor,
-            expected_digest,
-            contract,
-        ) && let Ok(stage) = load_slot(media, fb_extent, &fb_descriptor, contract, load)
-        {
-            fstart_log::warn!(
-                "{}: fell back to slot {} fw={} sec={}",
-                label,
-                fallback.name(),
-                fb_root.root().fw_version,
-                fb_root.root().security_version,
-            );
-            return Ok(RoBoot::Rw(RwBoot {
-                slot: fallback,
-                extent: fb_extent,
-                root: fb_root,
-                root_digest: fb_digest,
-                record: None,
-                trial_active: false,
-                journal_rebuild: journal_rebuild.map(|_| Slot::Recovery),
-                effective_floor,
-                stage,
-            }));
-        }
+        fstart_log::warn!("{}: starting RO (A: {}; B: {})", label, a, b);
+        // The policy may halt instead.
+        let ro = boot_ro(label, reason, floor, ro_security_version, policy)?;
+        tries::restore(cmos);
+        return Ok(RoBoot::Ro(ro));
+    };
+    let trial_active = found.mark.is_none();
+    if !trial_active {
+        tries::restore(cmos);
     }
-
-    // No usable RW fallback: retire an unloadable trial to Recovery if
-    // possible, then continue in RO.
-    if trial_active
-        && let Some(next) = record.and_then(|r| r.next_trial_exhausted_to_recovery())
-        && append_ro(flash, layout, &mut scan, &next)
-    {
-        record = Some(next);
-    }
-    boot_ro(
+    let why = if trial_active {
+        "to try it"
+    } else {
+        "confirmed"
+    };
+    fstart_log::info!(
+        "{}: starting slot {}, {} (A: {}; B: {})",
         label,
-        RecoveryReason::NoValidRwSlot,
-        record,
-        effective_floor,
-        ro_security_version,
-        policy,
-    )
-    .map(RoBoot::Ro)
+        slot.name(),
+        why,
+        a,
+        b,
+    );
+    Ok(RoBoot::Rw(RwBoot {
+        slot,
+        extent: found.extent,
+        root: found.root,
+        root_digest: found.root_digest,
+        trial_active,
+        effective_floor: floor,
+        stage,
+    }))
 }
 
 #[cfg(test)]

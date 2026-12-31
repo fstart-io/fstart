@@ -7,7 +7,7 @@ anti-rollback.
 ## Usage (`qemu-q35`)
 
 Capsule updates require `--option layout=ro-a` or `ro-a-b` and a `--payload`
-of `uefi` or `uefi-ui` (other payloads cannot confirm a trial). Keep the entry
+of `uefi` or `uefi-ui` (other payloads take no capsules). Keep the entry
 mode (`load-and-jump` vs `xip-alias`), layout, image family, and P-384 signing
 key identical across releases; never use an ephemeral key on an updatable
 machine.
@@ -27,8 +27,8 @@ Raise `--security-version` (default `0`) only when older releases must not run
 again. With a TPM rollback floor, RO refuses them once every slot has booted
 well with a newer one. In `ro-a-b` that takes a second update.
 
-Run the automated QEMU update tests (`ro-ab-update`, `ro-ab-update-xip-alias`,
-`ro-a-repair`, `ro-a-running`):
+Run the automated QEMU tests, among them an update (`ro-ab-update`), a repair
+from RO (`ro-a-repair`) and three failed starts (`ro-ab-fallback`):
 
 ```sh
 nix build .#boot-assets
@@ -50,8 +50,8 @@ updater or flash lock yet.
 
 ```text
 RO (hardware write-protected: reset vector, RO bootblock, TrustBlock, slot table, recovery FFS)
-SLOT_STATE_0 (4 KiB, erase-aligned)
-SLOT_STATE_1 (4 KiB, erase-aligned)
+SLOT_STATE_0 (4 KiB, unused)
+SLOT_STATE_1 (4 KiB, unused)
 RW_A (self-contained FFS image, Root at offset 0)
 RW_B (optional; identical format/size to RW_A)
 Persistent data (EFI variable store, MRC/APOB cache)
@@ -66,7 +66,7 @@ Persistent data (EFI variable store, MRC/APOB cache)
   its boot manager starts. Any other payload is loaded and verified, and the slot
   is marked just before it starts. A q35 with an older RO, whose journal is at
   offset 0, gets no mark with the UEFI payloads: the launcher leaves the updater
-  out there. So far RO reads the marks only for the TPM rollback floor.
+  out there.
 - Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
   stay in RO.
 - RO is never updated in the field, so newer RW builds must remain backward-compatible
@@ -74,29 +74,62 @@ Persistent data (EFI variable store, MRC/APOB cache)
   - `PrologConfig` (`crates/core/src/prolog.rs`, magic `b"FSTPROLG"`, v1)
   - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v1)
 
-## Slot-state journal (`SLOT_STATE_0` / `SLOT_STATE_1`)
+## Which slot RO starts
 
-Selection, authentication, journal state, trials, and fallback live in
-`fstart_stage::slot`; capsule writing lives in `fstart_payload::SlotFlash`.
+A slot is *confirmed* once it has booted well: it has a mark for its `Root`. RO
+starts, in this order (`crates/stage/src/slot/choice.rs`):
 
-- **128-byte append-only records** (32 per 4 KiB sector) with CRC32C over bytes
-  `0x00..0x6c` and commit byte `0x5a` on a separate trailing 16-byte line
-  (`0x70..0x80`). This works on ECC-protected NOR flashes that forbid
-  reprogramming the same 16-byte line.
-- **RO never erases**: CrabEFI rolls over to the inactive sector before writing
-  a `Trial(N)` record if fewer than `N + 4` free cells remain (record + `N`
-  debits + exhaustion + 2 torn-cell headroom). Normal stable boots write zero
-  bytes.
-- **Read**: RO scans all 32 cells of both sectors and picks the highest valid
-  `seq`. On a blank/corrupt journal on a provisioned board, RO boots RW only
-  when unambiguous (one valid slot, or both slots holding the identical `Root`)
-  and requests `journal_rebuild`; two different valid slots fall back to RO
-  recovery.
-- **Trial**: RO appends `tries_left - 1` before jumping to RW (if the write
-  fails, it does not jump). At `tries_left == 0`, RO appends fallback and boots
-  the fallback slot (or RO recovery in `ro-a`).
-- **RO/A**: `RW_A` cannot overwrite itself while running; updates apply only
-  from RO recovery (`running_slot == Recovery`).
+1. A slot that is not confirmed, if it has a try left and neither its firmware
+   nor its security version is lower than that of the confirmed slot. Of two, the
+   newer, then the other.
+2. The slot that was confirmed last, whatever its version.
+3. The other slot, if it is confirmed too.
+4. RO itself, as recovery.
+
+Slot A wins a tie. RO logs one line with the slot it starts and the versions,
+marks and tries of both, for example:
+
+```text
+starting slot A, confirmed (A: fw=6 sec=0, confirmed (3); B: fw=7 sec=0, not confirmed, tries left: 0)
+```
+
+- **RO never writes flash.** It counts the tries in CMOS `0x78..0x7f`: three for
+  each image in each slot. It loads and verifies the stage first and takes the
+  try just before it enters the slot. A slot that does not load loses no try, and
+  RO chooses again. So if the confirmed slot fails to load once, an older slot
+  that is not confirmed may start, get its mark and stay the preferred one.
+- **Without valid CMOS no slot has a try.** So after a lost battery the confirmed
+  slot starts. The tries come back when a confirmed slot or RO itself starts, and
+  then a bad image gets three more. A new CMOS and a slot that nobody marked mean
+  that RO starts once before that slot.
+- **A lower security version is no reason to refuse a confirmed slot.** If the
+  newer slot breaks, the older one starts, even if it has a known hole. Only the
+  TPM rollback floor prevents that.
+- **Builds without `--fw-version`** have version 0. They are older than every
+  numbered release, so they are not tried beside a confirmed one. The log calls
+  them `unnumbered`.
+- **The updater** erases the first sector, writes the rest and compares it, gives
+  the new image its tries, and writes the `Root` last. There is no other commit:
+  after a power cut a slot has its old image or no valid `Root`. It installs
+  nothing while the running slot is not confirmed, because the other one may be
+  the only one that is. So firmware that can't mark its slot takes no updates.
+  A running slot also refuses an image with a lower security version than its
+  own, which RO would never start.
+- **RO/A**: a slot cannot replace itself. Updates go in from RO, which starts only
+  when no slot does. In `ro-a-b` RO replaces a slot that can't start, or else the
+  older.
+- **`SLOT_STATE_0` and `SLOT_STATE_1`** are unused. RO images before this kept a
+  journal there.
+
+A board whose RO is older than this needs an image of the whole flash once. Until
+then no mix of old and new stops it from starting, but updates may not stick:
+
+- **Older RO, new slot:** the RO waits for a journal entry that the new firmware
+  does not write. After three boots it returns to the old slot, or in `ro-a`,
+  where there is none, to RO recovery.
+- **New RO, older slot with the UEFI payload that is not confirmed:** if the
+  journal still has a record of something else, that firmware fails to update it
+  and does not mark its slot. After three boots RO no longer tries it.
 
 ## Capsule delivery, lockdown, and TPM rollback
 
@@ -116,11 +149,8 @@ Selection, authentication, journal state, trials, and fallback live in
   - RO raises it to the lowest version of all slots, once each is valid and
     marked. So it never refuses a slot that is there, and a power cut leaves the
     old or the new floor. RO writes no flash for it and copies no slot.
-  - Until RO chooses slots by the marks, the journal is stricter than the floor:
-    it never falls back to a slot with a lower security version than the
-    confirmed one. So after the first security update in `ro-a-b`, a broken new
-    slot leads to recovery and not to the old slot, although the floor would
-    allow that one. The change that lets RO choose by the marks ends this.
+  - A slot below the floor counts as one that can't start. After the first
+    security update in `ro-a-b` the old slot is still allowed, as a fallback.
   - After the raise RO write-locks the index and turns the platform hierarchy off,
     before a slot or a payload runs. Nothing later can write or delete the index.
   - The floor may rise above RO's own version. RO still starts as recovery,

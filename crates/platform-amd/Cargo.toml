@@ -28,7 +28,7 @@ bundle = [
   "fstart-arch/amd-psp-reset",
   "fstart-stage/x86_64", "fstart-stage/ffs", "fstart-stage/acpi",
   "fstart-stage/ffs-signature", "fstart-stage/sha2-digest",
-  "fstart-stage/tcg", "fstart-payload/tcg",
+  "fstart-stage/tcg", "fstart-payload/tcg", "dep:fstart-driver-rtc",
   "dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-driver-uart/pio",
 ]
 # The SMM handler and `smm_bin!` for a board's SMM unit; the stage embeds
@@ -1467,6 +1467,7 @@ fstart-driver-hda.workspace = true
 fstart-amdfw-format.workspace = true
 fstart-driver-vbios.workspace = true
 fstart-core.workspace = true
+fstart-driver-rtc = { workspace = true, optional = true }
 fstart-driver-uart.workspace = true
 fstart-log = { workspace = true, features = ["alloc"] }
 ufmt.workspace = true

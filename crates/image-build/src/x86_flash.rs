@@ -1136,6 +1136,10 @@ pub fn apply_slot_damage(
         .filter(|&e| e <= flash.len())
         .ok_or_else(|| format!("slot {} extent exceeds flash image", slot.name()))?;
     match damage {
+        SlotDamage::Unconfirmed => {
+            use fstart_ffs::slot_state::{ERASED_BYTE, MARKS_OFFSET, MARKS_SIZE};
+            flash[base + MARKS_OFFSET..][..MARKS_SIZE].fill(ERASED_BYTE);
+        }
         SlotDamage::CorruptRoot => {
             if extent.size < ROOT_SIZE as u32 {
                 return Err(format!("slot {} smaller than Root", slot.name()));

@@ -466,6 +466,7 @@ pub(crate) fn launch<F>(
             flash,
             capacity: slots.extent.size,
             stage: parts::slots::STAGE,
+            cmos: fstart_driver_rtc::Cmos,
             // SP3 has no flash lock yet.
             lock: |_: &mut _| Ok(()),
         };

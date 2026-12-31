@@ -21,25 +21,25 @@ Both fbuild and the Web UI can produce a writable slot image or package it in a 
 
 ## When do we lock the flash?
 
-In the capsule path, RO stays protected throughout the boot. The installer needs a short window to write the inactive slot and update the journal. Once capsule processing and any trial confirmation are complete, fstart locks both slots and the journal before opening the boot menu.
+In the capsule path, RO stays protected throughout the boot. The installer needs a short window to write the inactive slot and confirm the running one. Once both are done, fstart locks both slots before opening the boot menu.
 
 | Flash region | During an update | In the setup menu | Before third-party EFI code runs |
 |---|---|---|---|
 | RO | Locked | Locked | Locked |
-| Writable slots and journal | Installer access | Locked | Locked |
+| Writable slots | Installer access | Locked | Locked |
 | UEFI variable store | Firmware access | Firmware access | Locked |
 
 The split lets users save settings without leaving the firmware images writable. Intel platforms use the SPI controller’s protected ranges and lockdown bit. AMD platforms use ROM protection registers. If fstart can’t establish the required locks, it stops rather than handing over control.
 
 ## What if the update fails?
 
-Suppose we’re running A. CrabEFI writes and verifies B before marking it for a trial. A valid signature doesn’t guarantee that B can initialize memory, so RO counts each attempt **before** starting B.
+Suppose we’re running A. CrabEFI writes B and reads it back. Its signed boot root goes in last, so a power cut leaves no half-written image that looks complete. A valid signature doesn’t guarantee that B can initialize memory, so RO counts each attempt **before** starting B.
 
 ![RO records each attempt before trying B. Confirmation selects B; exhausting the attempts sends the machine back to A.](trial.svg)
 
-Each change appends a record to the **slot journal**. If power fails during a write, RO can still read the last committed record. If B hangs on every attempt, RO eventually falls back to A. With RO/A, it boots the recovery image instead.
+RO never writes flash. It counts the attempts in battery-backed CMOS, three for each new image. If B hangs on every attempt, RO falls back to A. If the count is lost, RO starts A, which has already proved that it works. With RO/A, it boots the recovery image instead.
 
-Once the trial reaches CrabEFI’s confirmation point, B becomes the preferred image. Until then, rollback protection must still allow the working version in A.
+Once the trial reaches CrabEFI’s confirmation point, the running firmware writes a small **mark** into B’s first sector. RO starts the slot that was marked last. Until then, rollback protection must still allow the working version in A.
 
 ## Why keep the metadata together?
 

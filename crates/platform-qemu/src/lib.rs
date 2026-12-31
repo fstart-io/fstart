@@ -798,7 +798,7 @@ mod stage {
     #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
     fn slot_flash() -> (
         fstart_payload::crabefi::settings::FlashStorage<crate::pflash::Pflash>,
-        fstart_payload::SlotFlash<crate::pflash::Pflash, PflashLock>,
+        fstart_payload::SlotFlash<crate::pflash::Pflash, PflashLock, fstart_driver_rtc::Cmos>,
     ) {
         use crate::QEMU_Q35_VARSTORE_SIZE as VARSTORE_SIZE;
         use crate::pflash::{PFLASH_SECTOR_SIZE, Pflash};
@@ -835,6 +835,7 @@ mod stage {
                 flash,
                 capacity,
                 stage,
+                cmos: fstart_driver_rtc::Cmos,
                 // The emulated chip has no write protection to set. This only
                 // takes the writer away from the firmware.
                 lock: |flash| {
@@ -868,17 +869,21 @@ mod stage {
             // SAFETY: writable pflash below RO (`flash_base..region_base`) is
             // identity-mapped uncached MMIO (ROM WP caching is only enabled later
             // in `mount_boot_media`).
-            let pflash = unsafe { crate::pflash::Pflash::new(base as usize, size) };
-            let media = pflash.reader();
-            Ok((pflash, media))
+            Ok(unsafe { crate::pflash::Pflash::new(base as usize, size) }.reader())
         };
         // SAFETY: `run_q35` calls this once on the BSP, on the prolog's tables,
         // in a body whose `entry!` kept the handoff. DRAM works from reset on,
         // and the capacity ends where the body's heap starts. A slot reserves
         // the prolog's RAM in `detect_memory_and_tables`, before it gives any
-        // memory away. The reader shows the pflash, which every operation
-        // leaves in array mode.
-        let region = unsafe { resolve("qemu-q35 ro", stage_capacity, open) };
+        // memory away. The reader shows the pflash, which is in array mode.
+        let region = unsafe {
+            resolve(
+                "qemu-q35 ro",
+                stage_capacity,
+                &fstart_driver_rtc::Cmos,
+                open,
+            )
+        };
         region.unwrap_or_else(|error| {
             init_early_log();
             match error {

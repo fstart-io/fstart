@@ -22,32 +22,30 @@ The same host-execution idea is behind our ACPI checks in [Describing the machin
 
 ## Can we ever select an unverified slot?
 
-Unit tests check the cases we thought to write down. For security-critical code—like the A/B slot selector from [Firmware storage and updates](flash.md)—we want stronger confidence that no odd combination of corrupt metadata, rollback floors and slot layouts can slip past verification.
+Unit tests check the cases we thought to write down. For security-critical code—like the A/B slot selector from [Firmware storage and updates](flash.md)—we want stronger confidence that no odd combination of versions, marks, lost tries and load failures can slip past verification.
 
-For that, we use **Kani**, a bounded model checker for Rust. Here is the core of the proof for `select_slot_with` (`crates/stage/src/slot/mod.rs`):
+For that, we use **Kani**, a bounded model checker for Rust. Here is the core of the proof for `start` (`crates/stage/src/slot/choice.rs`), which chooses a slot, loads it and takes one of its tries:
 
 ```rust,ignore
 #[kani::proof]
-fn verify_select_slot_only_boots_verified_slot_or_ro() {
-    let layout = any_layout();
-    let media_size: usize = kani::any();
-    let selector_policy = SelectorPolicy { provisioned: kani::any() };
-    let status = any_scan_status();
-    let min_security_version: u64 = kani::any();
+#[kani::unwind(6)]
+fn verify_only_a_valid_slot_starts_and_an_unconfirmed_one_with_a_try() {
+    let before = [any_candidate(), any_candidate()];
+    let mut slots = before;
 
-    // ... run select_slot_with, recording any slot that passed verification ...
+    // ... run start; loading a slot and taking its try each succeed or fail ...
 
-    if let SlotDecision::BootRw { slot, extent, root_digest, .. } = decision {
-        let (v_extent, v_digest, v_sec) =
-            observed.expect("returned RW slot must have been verified in this call");
-        assert_eq!(v_extent, extent);
-        assert_eq!(v_digest, root_digest);
-        assert!(v_sec >= min_security_version);
+    if let Some((slot, stage)) = started {
+        let found = before[slot.index()].expect("a slot with a valid root");
+        assert!(stage == slot && loaded.get() == Some(slot));
+        if found.mark.is_none() {
+            assert!(found.tries > 0 && taken.get() == Some(slot));
+        }
     }
 }
 ```
 
-Instead of testing one flash layout, Kani is free to choose *any* layout, scan state, provisioning policy and security floor. Whenever the selector decides to boot a writable slot, the assertions require that the exact slot, extent and root digest were verified during that call and met the security floor. A failure gives us a concrete counterexample showing how to trigger the bug.
+Instead of testing a few versions, Kani is free to choose *any* versions, marks and tries, and to let any load or CMOS write fail. Whenever RO starts a writable slot, the assertions require that its boot root was valid and that this slot was the last one loaded and verified. A slot that hasn’t proved itself must also have paid with a try. A failure gives us a concrete counterexample showing how to trigger the bug.
 
 We use the same bounded proofs for FFS directory parsing, LZ4 decompression and SMM memory isolation. For the SMM communication-buffer check from [Stages and memory](stages.md), Kani feeds arbitrary 64-bit addresses and lengths—including values whose sum would wrap past `u64::MAX`—into `SmmBufferPolicy::validate` and checks in 128-bit arithmetic that no accepted buffer can overlap SMRAM or MMIO (`crates/smm/src/comm.rs`):
 
