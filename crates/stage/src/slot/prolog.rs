@@ -1,181 +1,96 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Slot entry for a flash whose RO is a prolog and a body
-//! ([`fstart_arch::x86::boot::prolog`]).
-//!
-//! RO's body and the one in a slot are the same image, and [`resolve`] runs in
-//! both: RO chooses a slot and enters its body, a slot's body checks what RO
-//! handed it.
+//! Entry from an x86 reset prolog. The first stage can run at a virtual
+//! alias of its flash pages, or at a fixed address in RAM.
 
+use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicUsize, Ordering};
-
-use fstart_arch::x86::boot::prolog::{self, PrologConfig, load_and_jump};
+use fstart_arch::x86::boot::prolog::{self, PrologConfig};
 use fstart_core::description::Range;
-use fstart_core::services::{BootMedia, ServiceError};
 use fstart_options::cmos::Ram;
 
 use super::ro::{
-    Halt, RoBelowFloorPolicy, RoBoot, RoPolicy, StageContract, StageStart, TpmFloorPolicy, run,
+    BootstrapDescriptor, BootstrapRole, SlotContract, StageContract, StageStart,
     verify_stored_stage,
 };
-use super::{ActiveSlotHandoff, BootRegion, SlotLayout};
+use super::{BootRegion, SlotLayout, x86};
 
+const _: () =
+    assert!(size_of::<super::ActiveSlotHandoff>() as u64 <= fstart_core::prolog::CAR_HANDOFF_SIZE);
 static ENTRY_HANDOFF: AtomicUsize = AtomicUsize::new(0);
 
-/// Keep the handoff pointer the body got in `%rdi` (0 when entered from the RO
-/// reset prolog) for [`resolve`].
+/// Save the first argument of the body before entering Rust board code.
 pub fn set_entry_handoff(handoff: usize) {
     ENTRY_HANDOFF.store(handoff, Ordering::Relaxed);
 }
 
-/// The body a slot must have for this RO: linked where RO's own is, and mapped
-/// or copied as it is stored. `capacity` counts from that address.
-pub fn stage_contract(prolog: &PrologConfig, capacity: u64) -> StageContract {
+/// The slot's first stage must be linked for the same address as RO's copy.
+pub fn body(prolog: &PrologConfig, role: BootstrapRole, capacity: u64) -> StageContract {
     StageContract {
-        role: super::ro::BootstrapRole::Mainstage,
+        role,
         load_addr: prolog.body_entry.get(),
         capacity,
         start: StageStart::Stored,
     }
 }
 
-/// Why this boot cannot go on. The caller halts.
-#[derive(Debug, Clone, Copy)]
-pub enum ResolveError {
-    /// This part of the prolog's record, the image or the handoff is bad.
-    Invalid(&'static str),
-    /// `open` failed.
-    Flash(ServiceError),
-    /// RO's policy stops the boot.
-    Halt(Halt),
-}
-use ResolveError::Invalid;
-
-/// Resolve which region this boot runs from:
-/// - Non-null handoff: validate it against the RO prolog's layout and
-///   continue in that slot.
-/// - Null handoff in a plain image: continue directly in RO.
-/// - Null handoff in an RO/A or RO/A/B image: run [`run`], either entering the
-///   selected RW slot via the prolog trampoline or continuing in RO as a
-///   recovery boot.
-///
-/// `capacity` is the size a slot's body may have. `open` gets the physical
-/// flash base and the bytes below RO, and returns a view of the flash there.
-/// Only RO choosing a slot calls the two. It counts a slot's tries in `cmos`.
-///
 /// # Safety
-/// The boot CPU calls this alone and once, in a body linked behind a prolog
-/// (`X86PrologBody` in fstart-image-build) that passed its `%rdi` to
-/// [`set_entry_handoff`]. In RO and in a slot, the prolog's RAM works and is
-/// identity-mapped: the handoff is there. In RO:
-/// - Every slot signed for this image family has a body linked for the same
-///   prolog and RAM. Only its load address and size are checked.
-/// - That body keeps the prolog's RAM reserved for as long as it runs on the
-///   page tables there, or on tables that took over its alias from them
-///   ([`XipAliasTables::build_from_cr3`]). A copied body starts on RO's.
-/// - CR3 still names the tables the prolog built in its RAM, not a copy.
-/// - `capacity` bytes from a body's address below 4 GiB on are RAM that works
-///   already and that the copy may overwrite.
-/// - The view shows the flash that is mapped at the base `open` gets, and that
-///   flash reads as memory.
-pub unsafe fn resolve<M: BootMedia>(
+/// Called once on the BSP after `set_entry_handoff`. The prolog, mapped flash
+/// and handoff page remain identity mapped, with the prolog's page tables
+/// active. The platform reserves that memory for as long as it is in use.
+/// A body linked below 4 GiB may overwrite its whole destination in RAM;
+/// the prolog trampoline and the handoff page lie outside it.
+pub unsafe fn resolve(
     label: &str,
-    capacity: impl FnOnce(&PrologConfig) -> Option<u64>,
+    start: super::ro::Start,
+    rollback: x86::Rollback<'_>,
+    stages: impl FnOnce(&PrologConfig) -> Option<SlotContract>,
     cmos: &impl Ram,
-    open: impl FnOnce(u64, u32) -> Result<M, ServiceError>,
-) -> Result<BootRegion, ResolveError> {
-    let prolog = prolog::read().ok_or(Invalid("prolog configuration"))?;
-    let flash_base = prolog.flash_base.get();
-    let body_entry = prolog.body_entry.get();
-    let ro_ffs = Range::new(prolog.region_base.get(), prolog.region_size.get());
-    let slot_layout = SlotLayout::from_prolog(&prolog);
-    let handoff_ptr = ENTRY_HANDOFF.load(Ordering::Relaxed) as u64;
-
-    if handoff_ptr != 0 {
-        let valid = slot_layout.and_then(|expected_layout| {
-            let ro_offset = prolog.ro_flash_offset()?;
-            if !prolog.contains_handoff(
-                handoff_ptr,
-                core::mem::size_of::<ActiveSlotHandoff>() as u64,
-            ) {
-                return None;
-            }
-            // SAFETY: `contains_handoff` confirmed `handoff_ptr` lies inside
-            // the reserved, identity-mapped prolog handoff page.
-            let handoff = unsafe { ActiveSlotHandoff::read_from_addr(handoff_ptr) }?;
-            BootRegion::from_rw_handoff(handoff, expected_layout, flash_base, ro_offset)
-        });
-        return valid.ok_or(Invalid("slot handoff"));
-    }
-
-    let Some(layout) = slot_layout else {
-        return Ok(BootRegion::plain(ro_ffs));
+) -> Result<BootRegion, &'static str> {
+    let config = prolog::read().ok_or("prolog configuration")?;
+    let ro_ffs = Range::new(config.region_base.get(), config.region_size.get());
+    let received = NonZeroU64::new(ENTRY_HANDOFF.load(Ordering::Relaxed) as u64);
+    let Some(layout) = SlotLayout::from_prolog(&config) else {
+        return if received.is_none() && config.slot_count.get() == 0 {
+            Ok(BootRegion::plain(ro_ffs))
+        } else {
+            Err("invalid slot layout or unexpected handoff")
+        };
     };
-    let ro_offset = prolog.ro_flash_offset().ok_or(Invalid("RO flash offset"))?;
-    let capacity = capacity(&prolog).ok_or(Invalid("stage window"))?;
-    let trust = crate::anchor::trust().ok_or(Invalid("TrustBlock"))?;
-
-    let media = open(flash_base, ro_offset).map_err(ResolveError::Flash)?;
-    let ro_policy = RoPolicy {
-        start: super::ro::Start::Reset,
-        flash_capacity: ro_offset,
-        tpm: TpmFloorPolicy::Disabled,
-        rollback_nv_index: 0,
-        stage: super::ro::SlotContract::Single(stage_contract(&prolog, capacity)),
-        ro_below_floor: RoBelowFloorPolicy::default(),
-    };
-    let tpm: Option<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>> = None;
-    let outcome = run(
-        label,
+    let handoff = config.handoff_addr();
+    let source = x86::Source {
+        rollback,
+        start,
+        ro_ffs,
+        flash_base: config.flash_base.get(),
         layout,
-        &trust,
-        trust.minimum_security_version.get(),
-        &ro_policy,
-        cmos,
-        &media,
-        tpm,
-        &mut verify_stored_stage,
-    )
-    .map_err(ResolveError::Halt)?;
-
-    match outcome {
-        RoBoot::Ro(recovery) => Ok(BootRegion::recovery(
-            ro_ffs,
-            recovery.handoff(layout),
-            recovery.reason,
-        )),
-        RoBoot::Rw(rw) => {
-            let stage_phys = flash_base
-                .checked_add(u64::from(rw.extent.offset))
-                .and_then(|slot_phys| slot_phys.checked_add(rw.stage.offset))
-                .ok_or(Invalid("slot address"))?;
-            let stage_size = rw.stage.stored_size;
-            let handoff_addr = prolog.handoff_addr();
-            let handoff = rw.handoff(layout);
-            // SAFETY: `handoff_addr` sits in the reserved prolog RAM span (DRAM
-            // or cache-as-RAM), disjoint from the body image, BSS, heap, and
-            // stack.
-            unsafe { handoff.write_to_addr(handoff_addr) };
-
-            if body_entry >= 1 << 32 {
-                // SAFETY: the prolog owns the live tables and handoff. The
-                // verified slot body was linked for this exact alias.
-                match unsafe { prolog::map_and_jump(&prolog, stage_phys, stage_size, handoff_addr) }
-                    .map_err(|_| Invalid("slot XIP alias tables"))? {}
+        capacity: config.ro_flash_offset().ok_or("RO flash offset")?,
+        handoff,
+        received,
+    };
+    let contract = stages(&config).ok_or("stage window")?;
+    let enter = |stage: BootstrapDescriptor, base: u64| {
+        let phys = base.checked_add(stage.offset).ok_or("slot address")?;
+        let entry = config.body_entry.get();
+        // SAFETY: the selected range is verified and the trampoline is
+        // identity mapped across the switch or outside the copied body.
+        unsafe {
+            if entry >= 1 << 32 {
+                prolog::map_and_jump(&config, phys, stage.stored_size, handoff)
+                    .map_err(|_| "slot alias")
             } else {
-                fstart_log::info!(
-                    "{}: entering slot {} via load-and-jump (src={:#x} dst={:#x} size={:#x})",
-                    label,
-                    rw.slot.name(),
-                    stage_phys,
-                    body_entry,
-                    stage_size,
-                );
-                // SAFETY: the trampoline in PROLOG sits outside the body's
-                // RAM, which the caller lets us overwrite;
-                // `stage_phys..+stage_size` is verified flash outside RAM,
-                // and `handoff_addr` is outside the body, BSS, and stack.
-                unsafe { load_and_jump(body_entry, stage_phys, stage_size, handoff_addr) }
+                prolog::load_and_jump(entry, phys, stage.stored_size, handoff)
             }
         }
+    };
+    // SAFETY: mapped flash, live prolog tables and the reserved page as above.
+    unsafe {
+        x86::resolve(
+            label,
+            source,
+            contract,
+            cmos,
+            &mut verify_stored_stage,
+            enter,
+        )
     }
 }

@@ -6,29 +6,21 @@ use crabefi::{CapsuleBackend, FirmwareInfo, FirmwareSlots, FmapRegion, StorageEr
 use fstart_core::ffs::{Signature, trust::TrustBlock};
 use fstart_core::services::{FlashRegion, ServiceError};
 use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
-use fstart_ffs::root::{
-    ROOT_SIZE, Root, RootPolicy, StageContract, authenticate_root, verify_digest,
-};
-use fstart_ffs::slot_state::{self, SECTOR_SIZE, Slot, UpdateContext};
+use fstart_ffs::install::{Install, Verified};
+use fstart_ffs::root::SlotContract;
+use fstart_ffs::slot_state::{Slot, UpdateContext};
 use fstart_log::Level;
-
-struct Verified {
-    root_digest: [u8; 32],
-    image_digest: [u8; 32],
-}
 
 /// The update of this boot. An attempt consumes it, even on an I/O error.
 enum Window {
     Ready {
-        slot: Slot,
         region: FmapRegion,
-        verified: Cell<Option<Verified>>,
+        verified: Cell<Option<Install>>,
     },
     /// Installed, and not yet compared with the image.
     Written { region: FmapRegion },
     /// No update: the running slot is not confirmed, and its peer may be the
-    /// only one that is. Or there is no other slot, the platform takes no
-    /// capsules, or an install was attempted.
+    /// only one that is. Or there is no other slot, or an install was attempted.
     Closed,
 }
 
@@ -40,13 +32,66 @@ fn region(name: &str, offset: u32, size: u32) -> FmapRegion {
     }
 }
 
-/// One boot's exclusive update writer. The flash uses the same offsets as RO.
-pub struct SlotUpdate<F, L, R> {
+/// CrabEFI calls `lock_firmware` after storage is ready even on platforms
+/// that can only confirm a boot. They need no installer, trust or trial writer.
+pub struct SlotConfirmation<F, L> {
     flash: F,
     lock: L,
-    renew: R,
     boot: Option<UpdateContext>,
-    stage: StageContract,
+}
+
+impl<F, L> SlotConfirmation<F, L> {
+    pub fn new(flash: F, boot: Option<UpdateContext>, lock: L) -> Self {
+        Self { flash, lock, boot }
+    }
+}
+
+impl<F, L> CapsuleBackend for SlotConfirmation<F, L>
+where
+    F: FlashRegion,
+    L: FnMut(&mut F) -> Result<(), ServiceError>,
+{
+    fn firmware_info(&self) -> Option<&FirmwareInfo> {
+        None
+    }
+
+    fn platform_owns_trial(&self) -> bool {
+        true
+    }
+
+    fn lock_firmware(&mut self) -> Result<(), StorageError> {
+        // Once, and a failed mark must not prevent protection.
+        if let Some(boot) = self.boot.take()
+            && boot.running_slot != Slot::Recovery
+        {
+            let (level, what) = match boot.mark(&mut self.flash) {
+                Ok(()) if boot.running_slot == Slot::A => (Level::Info, "slot A: confirmed"),
+                Ok(()) => (Level::Info, "slot B: confirmed"),
+                Err(_) => (Level::Warn, "slot not confirmed: its mark failed"),
+            };
+            fstart_log::log_str(level, what);
+        }
+        (self.lock)(&mut self.flash).map_err(|_| StorageError::IoError)
+    }
+
+    fn fmap_regions(&mut self) -> &[FmapRegion] {
+        &[]
+    }
+
+    fn write_firmware_region(&mut self, _: &str, _: u32, _: &[u8]) -> Result<(), StorageError> {
+        Err(StorageError::WriteProtected)
+    }
+
+    fn read_firmware_region(&mut self, _: &str, _: u32, _: &mut [u8]) -> Result<(), StorageError> {
+        Err(StorageError::NotSupported)
+    }
+}
+
+/// One boot's exclusive update writer. The flash uses the same offsets as RO.
+pub struct SlotUpdate<F, L, R> {
+    confirmation: SlotConfirmation<F, L>,
+    renew: R,
+    contract: SlotContract,
     trust: TrustBlock,
     info: Option<FirmwareInfo>,
     capacity: u32,
@@ -59,16 +104,15 @@ where
     L: FnMut(&mut F) -> Result<(), ServiceError>,
     R: FnMut(Slot, &[u8; 32]) -> bool,
 {
-    /// `capacity` ends before the protected RO image. The lock must protect
-    /// both slots. It runs on every boot, so a platform makes a writer even
-    /// when RO allows no update (`boot` is `None`). `renew` gives the image with
+    /// `capacity` ends before RO. `lock` retires the writer even when RO
+    /// allows no update (`boot` is `None`). `renew` gives the image with
     /// this root all its tries in this slot, and returns whether it has them.
     pub fn new(
         flash: F,
         capacity: u32,
         boot: Option<UpdateContext>,
         trust: TrustBlock,
-        stage: StageContract,
+        contract: SlotContract,
         lock: L,
         renew: R,
     ) -> Result<Self, StorageError> {
@@ -80,27 +124,14 @@ where
             None => (None, Window::Closed),
         };
         Ok(Self {
-            flash,
-            lock,
+            confirmation: SlotConfirmation::new(flash, boot, lock),
             renew,
-            boot,
             trust,
             info,
-            stage,
+            contract,
             window,
             capacity,
         })
-    }
-
-    /// For a platform that takes no capsules, so that CrabEFI offers none. It
-    /// still confirms the running slot and locks the flash.
-    #[must_use]
-    pub fn without_capsules(self) -> Self {
-        Self {
-            info: None,
-            window: Window::Closed,
-            ..self
-        }
     }
 
     fn open(
@@ -121,109 +152,14 @@ where
                 .ok_or(StorageError::InvalidArgument)?
                 .size,
         };
-        let window = match boot.layout.extent(boot.target) {
-            Some(extent) if !boot.trial_active => Window::Ready {
-                slot: boot.target,
+        let window = match boot.destination() {
+            Some(extent) => Window::Ready {
                 region: region(RW_SLOT, extent.offset, extent.size),
                 verified: Cell::new(None),
             },
             _ => Window::Closed,
         };
         Ok((info, window))
-    }
-
-    fn authenticate(&self, image: &[u8]) -> Option<Root> {
-        let boot = self.boot.as_ref()?;
-        if image.len() != self.info?.fw_size as usize {
-            return None;
-        }
-        let policy = RootPolicy {
-            image_family: self.trust.image_family,
-            minimum_security_version: boot
-                .effective_floor
-                .max(self.trust.minimum_security_version.get()),
-            image_size: image.len() as u64,
-            max_directory_size: fstart_ffs::root::MAX_DIRECTORY_SIZE,
-            keys: self.trust.valid_keys(),
-        };
-        let auth = authenticate_root(&policy, image.get(..ROOT_SIZE)?).ok()?;
-        let root = auth.root();
-        // RO never starts it beside the running slot, which is confirmed. From
-        // RO there is no such slot.
-        if boot.running_slot != Slot::Recovery && root.security_version < boot.running_sec_version {
-            fstart_log::log_str(
-                Level::Error,
-                "slot update: refused, its security version is lower than the running one",
-            );
-            return None;
-        }
-        // A valid family signature alone does not make the stage runnable
-        // here. Check before the first erase.
-        let stage = self.stage.stage(root)?;
-        let bytes = |offset: u64, size: u64| {
-            image
-                .get(usize::try_from(offset).ok()?..)?
-                .get(..usize::try_from(size).ok()?)
-        };
-        verify_digest(
-            bytes(stage.offset, stage.stored_size)?,
-            &stage.stored_digest,
-        )
-        .ok()?;
-        let dir = &root.directory;
-        dir.verify_bytes(bytes(dir.offset, dir.size)?).ok()?;
-        // An image from before the marks could never be confirmed. A copy of a
-        // marked slot would be confirmed without having booted here.
-        if !fstart_ffs::mark::place_is_erased(image) {
-            fstart_log::log_str(
-                fstart_log::Level::Error,
-                "slot update: refused, its confirmation marks are not erased",
-            );
-            return None;
-        }
-        Some(*root)
-    }
-
-    /// Program `data` at `offset` and compare what the flash then holds.
-    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), ServiceError> {
-        self.flash.program(offset, data)?;
-        let mut found = [0; SECTOR_SIZE];
-        for (at, wanted) in (offset..)
-            .step_by(SECTOR_SIZE)
-            .zip(data.chunks(SECTOR_SIZE))
-        {
-            let found = &mut found[..wanted.len()];
-            self.flash.read(at, found)?;
-            if found != wanted {
-                return Err(ServiceError::HardwareError);
-            }
-        }
-        Ok(())
-    }
-
-    /// Replace `slot`, which is at `offset`, with `image`. If power fails, the
-    /// slot still has all of its old image, or no valid Root: that goes first,
-    /// and the new one comes when the rest has read back right and the image has
-    /// its tries.
-    fn install(
-        &mut self,
-        slot: Slot,
-        offset: u32,
-        image: &[u8],
-        root_digest: &[u8; 32],
-    ) -> Result<(), ServiceError> {
-        slot_state::erase_sector_verified(&mut self.flash, offset)?;
-        self.flash.erase(
-            offset + SECTOR_SIZE as u32,
-            (image.len() - SECTOR_SIZE) as u32,
-        )?;
-        let (root, body) = image.split_at(ROOT_SIZE);
-        self.write(offset + ROOT_SIZE as u32, body)?;
-        if !(self.renew)(slot, root_digest) {
-            fstart_log::log_str(Level::Error, "slot update: CMOS does not count tries");
-            return Err(ServiceError::HardwareError);
-        }
-        self.write(offset, root)
     }
 }
 
@@ -242,19 +178,8 @@ where
     }
 
     fn lock_firmware(&mut self) -> Result<(), StorageError> {
-        // Once, and a failed mark must not prevent protection.
-        if let Some(boot) = self.boot.take()
-            && boot.running_slot != Slot::Recovery
-        {
-            let (level, what) = match boot.mark(&mut self.flash) {
-                Ok(()) if boot.running_slot == Slot::A => (Level::Info, "slot A: confirmed"),
-                Ok(()) => (Level::Info, "slot B: confirmed"),
-                Err(_) => (Level::Warn, "slot not confirmed: its mark failed"),
-            };
-            fstart_log::log_str(level, what);
-        }
         self.window = Window::Closed;
-        (self.lock)(&mut self.flash).map_err(|_| StorageError::IoError)
+        self.confirmation.lock_firmware()
     }
 
     fn verify_vendor_capsule_auth(
@@ -279,17 +204,24 @@ where
             return false;
         };
         let image = rmap::strip_rmap_manifest(body);
-        let Some(root) = self.authenticate(image) else {
+        let Some(boot) = &self.confirmation.boot else {
             return false;
         };
-        if root.fw_version != header.firmware_version || count != u64::from(root.fw_version) {
+        let Ok(release) =
+            Verified::authenticate(boot, self.capacity, &self.trust, &self.contract, image)
+        else {
+            return false;
+        };
+        if release.fw_version() != header.firmware_version
+            || count != u64::from(release.fw_version())
+        {
             return false;
         }
         let Some(key) = self
             .trust
             .valid_keys()
             .iter()
-            .find(|k| u32::from(k.key_id) == root.key_id)
+            .find(|k| u32::from(k.key_id) == release.key_id())
         else {
             return false;
         };
@@ -303,12 +235,9 @@ where
         {
             return false;
         }
-        // CrabEFI gives the verifier a shared reference and calls the writer
-        // later with the unwrapped bytes. Bind the two callbacks to one image.
-        verified.set(Some(Verified {
-            root_digest: fstart_crypto::hash_sha256(&image[..ROOT_SIZE]),
-            image_digest: fstart_crypto::hash_sha256(image),
-        }));
+        // A signed downgrade authenticates, but grants no write. CrabEFI
+        // reports the version failure against FirmwareInfo's minimum.
+        verified.set(release.authorize());
         true
     }
 
@@ -325,7 +254,7 @@ where
         let Window::Ready { region: target, .. } = &self.window else {
             return None;
         };
-        let boot = self.boot.as_ref()?;
+        let boot = self.confirmation.boot.as_ref()?;
         let running = match boot.layout.extent(boot.running_slot) {
             Some(extent) => region("RUNNING", extent.offset, extent.size),
             None => region("RO", self.capacity, 0),
@@ -342,25 +271,21 @@ where
         offset: u32,
         data: &[u8],
     ) -> Result<(), StorageError> {
-        let Window::Ready {
-            slot,
-            region,
-            verified,
-        } = &self.window
-        else {
+        let Window::Ready { region, verified } = &self.window else {
             return Err(StorageError::WriteProtected);
         };
         if name != RW_SLOT || offset != 0 || data.len() != region.size as usize {
             return Err(StorageError::InvalidArgument);
         }
-        let image = verified.take().ok_or(StorageError::AccessDenied)?;
-        if fstart_crypto::hash_sha256(data) != image.image_digest {
-            return Err(StorageError::AccessDenied);
-        }
-        let (slot, region) = (*slot, region.clone());
+        let install = verified.take().ok_or(StorageError::AccessDenied)?;
+        let region = region.clone();
         self.window = Window::Closed;
-        self.install(slot, region.offset, data, &image.root_digest)
-            .map_err(|_| StorageError::IoError)?;
+        install
+            .write(&mut self.confirmation.flash, data, &mut self.renew)
+            .map_err(|err| match err {
+                ServiceError::InvalidParam => StorageError::AccessDenied,
+                _ => StorageError::IoError,
+            })?;
         self.window = Window::Written { region };
         Ok(())
     }
@@ -380,7 +305,8 @@ where
         if name != RW_SLOT || end.is_none_or(|end| end > region.size) {
             return Err(StorageError::InvalidArgument);
         }
-        self.flash
+        self.confirmation
+            .flash
             .read(region.offset + offset, buffer)
             .map_err(|_| StorageError::IoError)
     }
@@ -403,12 +329,15 @@ mod tests {
     use fstart_ffs::builder::{
         BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
     };
-    use fstart_ffs::root::{BootstrapRole, StageStart};
-    use fstart_ffs::slot_state::{ERASED_BYTE, SlotExtent, SlotLayout};
+    use fstart_ffs::root::{
+        BootstrapRole, ROOT_SIZE, RootPolicy, StageContract, StageStart, authenticate_root,
+    };
+    use fstart_ffs::slot_state::{ERASED_BYTE, SECTOR_SIZE, SlotExtent, SlotLayout};
     use p384::ecdsa::{SigningKey, signature::Signer};
     use std::{cmp::Ordering, string::String, vec, vec::Vec};
 
     const FAMILY: [u8; 16] = *b"CAPSULE-TEST-FAM";
+    const CONTRACT: SlotContract = SlotContract::Single(STAGE);
     const STAGE: StageContract = StageContract {
         role: BootstrapRole::Mainstage,
         load_addr: 0x100_0000,
@@ -635,10 +564,10 @@ mod tests {
         };
         let boot = Some(boot(running));
         let mut update =
-            SlotUpdate::new(chip(data), CAPACITY, boot, trust, STAGE, lock, renew).unwrap();
+            SlotUpdate::new(chip(data), CAPACITY, boot, trust, CONTRACT, lock, renew).unwrap();
         let status = apply_capsule(capsule, &mut update).status;
         update.lock_firmware().unwrap();
-        (status, update.flash)
+        (status, update.confirmation.flash)
     }
 
     fn apply_on<F: FlashRegion>(
@@ -685,7 +614,7 @@ mod tests {
     }
 
     #[test]
-    fn without_capsules_only_the_mark_is_written() {
+    fn confirmation_rejects_capsules_and_only_writes_the_mark() {
         use fstart_ffs::mark::{self, MARK_SIZE, MARKS_OFFSET, MARKS_SIZE};
         let image = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
         let (mut data, boot) = release_5();
@@ -718,11 +647,7 @@ mod tests {
                 flash.locked = true;
                 Ok(())
             };
-            let mut update =
-                SlotUpdate::new(flash, CAPACITY, Some(boot), trust(), STAGE, lock, no_update)
-                    .unwrap();
-            assert!(update.firmware_info().is_some());
-            update = update.without_capsules();
+            let mut update = SlotConfirmation::new(flash, Some(boot), lock);
             assert!(update.firmware_info().is_none());
             let status = apply_capsule(&image, &mut update).status;
             assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);
@@ -761,6 +686,75 @@ mod tests {
         let (status, flash) = apply_as(|boot| boot, &update, chip(None), |_| (), &mut tries);
         assert_eq!(status, CapsuleResultStatus::ErrorFlashWriteFailed);
         assert_eq!(release_in_b(&flash), None);
+    }
+
+    /// The direct installer has neither an FMP version check nor a caller
+    /// selecting an inactive slot. Both must follow the firmware's policy.
+    #[test]
+    fn direct_repair_requires_recovery_and_the_exact_authorized_image() {
+        use fstart_ffs::update_table::UpdateTable;
+        let (data, boot) = release_5();
+        let mut table = UpdateTable {
+            boot,
+            contract: CONTRACT,
+            trust: trust(),
+            origin: 0x1000,
+            capacity: CAPACITY,
+            chip_size: 0x10000,
+        };
+        let verify = |table: &UpdateTable, image: &[u8]| {
+            let policy = UpdateTable::parse(&table.encode())?;
+            Verified::authenticate(
+                &policy.boot,
+                policy.capacity,
+                &policy.trust,
+                &policy.contract,
+                image,
+            )
+            .ok()?
+            .authorize()
+        };
+        let image = slot(&key(1), 6, STAGE.load_addr);
+        assert!(
+            verify(&table, &slot(&key(1), 4, STAGE.load_addr)).is_none(),
+            "signed downgrade"
+        );
+        table.boot.layout = SlotLayout::RoA { slot_a: SLOT_A };
+        assert!(verify(&table, &image).is_none(), "no inactive slot");
+        table.boot.target = Slot::A;
+        assert!(
+            verify(&table, &image).is_none(),
+            "cannot overwrite running A"
+        );
+        table.boot.running_slot = Slot::Recovery;
+        table.boot.running_fw_version = 0;
+        table.contract = SlotContract::Chain([
+            StageContract {
+                role: BootstrapRole::First,
+                ..STAGE
+            },
+            StageContract {
+                role: BootstrapRole::Postcar,
+                ..STAGE
+            },
+            STAGE,
+        ]);
+        assert!(verify(&table, &image).is_none(), "missing required stage");
+        table.contract = CONTRACT;
+        let mut flash = chip(None)(data.clone());
+        let changed = slot(&key(1), 7, STAGE.load_addr);
+        assert!(
+            verify(&table, &image)
+                .unwrap()
+                .write(&mut flash, &changed, no_update)
+                .is_err()
+        );
+        assert_eq!(flash.data, data, "image changed after verification");
+        verify(&table, &image)
+            .unwrap()
+            .write(&mut flash, &image, |s, _| s == Slot::A)
+            .unwrap();
+        assert_eq!(&flash.data[SLOT_A.offset as usize..][..image.len()], image);
     }
 
     /// The other slot may be the only one that is confirmed.
@@ -1012,12 +1006,12 @@ mod tests {
             Ok(())
         };
         let mut update =
-            SlotUpdate::new(flash, CAPACITY, None, trust(), STAGE, lock, no_update).unwrap();
+            SlotUpdate::new(flash, CAPACITY, None, trust(), CONTRACT, lock, no_update).unwrap();
         let image = slot(&key(1), 6, STAGE.load_addr);
         let status = apply_capsule(&capsule(&image, &key(1)), &mut update).status;
         assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);
         update.lock_firmware().unwrap();
-        assert!(update.flash.locked);
-        assert!(update.flash.data.iter().all(|&b| b == 0));
+        assert!(update.confirmation.flash.locked);
+        assert!(update.confirmation.flash.data.iter().all(|&b| b == 0));
     }
 }

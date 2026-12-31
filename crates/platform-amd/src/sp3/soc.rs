@@ -457,20 +457,16 @@ pub(crate) fn launch<F>(
     // CrabEFI confirms the slot, once it has storage and before its boot
     // manager starts.
     #[cfg(feature = "payload-uefi")]
-    if let Some((slots, region)) = &flow.slots
+    if let Some((_, region)) = &flow.slots
         // SAFETY: as below; CrabEFI calls the store and this one at a time.
         && let Some(flash) = unsafe { slot_writer(state, flow) }
     {
         use alloc::boxed::Box;
-        let confirm = fstart_payload::SlotFlash {
+        let confirm = fstart_payload::crabefi::capsule::SlotConfirmation::new(
             flash,
-            capacity: slots.extent.size,
-            stage: parts::slots::STAGE,
-            cmos: fstart_driver_rtc::Cmos,
-            // SP3 has no flash lock yet.
-            lock: |_: &mut _| Ok(()),
-        };
-        let confirm = confirm.updater(region.update_context()).without_capsules();
+            region.update_context(),
+            |_: &mut _| Ok(()),
+        );
         handoff.uefi.capsule_backend = Some(Box::leak(Box::new(confirm)));
     }
     fstart_payload::boot_and_confirm(handoff, || {
