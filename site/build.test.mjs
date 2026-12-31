@@ -45,22 +45,23 @@ test("buildSite emits relative links that resolve across real book and assembler
     }
 
     const htmlFiles = walkHtml(outDir);
-    assert.ok(htmlFiles.length >= 30, `expected >=30 html files, got ${htmlFiles.length}`);
+    assert.ok(htmlFiles.length >= 28, `expected >=28 html files, got ${htmlFiles.length}`);
+
+    const flashHtml = fs.readFileSync(path.join(outDir, "docs/architecture/flash.html"), "utf8");
+    assert.ok(flashHtml.includes('<body class="docs">'), "book chapters must use the unified docs shell");
+    assert.ok(flashHtml.includes('<nav class="side"'), "book chapters must include the unified sidebar");
+    assert.ok(flashHtml.includes('href="../architecture/flash.html" aria-current="page"'), "current book chapter must be highlighted in sidebar");
+    assert.ok(flashHtml.includes("<h3>On this page</h3>"), "book chapters must render the right-hand TOC");
 
     for (const file of htmlFiles) {
       const relFile = path.relative(outDir, file);
       const text = fs.readFileSync(file, "utf8");
-      // mdBook intentionally marks its print and iframe TOC pages noindex.
-      if (relFile !== "docs/architecture/print.html" && relFile !== "docs/architecture/toc.html") {
-        assert.ok(!text.includes("noindex"), `${relFile} must not contain noindex`);
-      }
+      assert.ok(!text.includes("noindex"), `${relFile} must not contain noindex`);
       assert.ok(!text.includes("here.now"), `${relFile} must not reference here.now`);
 
       for (const match of text.matchAll(/\b(?:href|src)="([^"]+)"/g)) {
         const href = match[1];
         if (/^(?:https?:|mailto:|data:|#|javascript:)/.test(href)) continue;
-        // mdBook's 404 page uses site-url-rooted links because a 404 can be served at any depth.
-        if (relFile === "docs/architecture/404.html" && href.startsWith("/")) continue;
         assert.ok(
           !href.startsWith("/"),
           `${relFile}: root-absolute link ${href} breaks subpath hosting (fstart-io.github.io/fstart/)`,
