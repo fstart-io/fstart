@@ -57,7 +57,7 @@ Traditionally, we boot a known-good system and read the PCRs from the TPM. If we
 
 A previous release still has a valid signature after we fix a security issue. With TPM-backed rollback protection, we can raise the minimum security version the machine will accept.
 
-On an A/B system we must keep the previous version eligible while its replacement is on trial. We confirm the new image, synchronize it to the other slot and only then let the read-only firmware raise the minimum on the next cold boot.
+On an A/B system we must keep the previous version eligible while its replacement is on trial. The read-only firmware raises the minimum to the lower version of the two slots, and only once both have booted well. So it never refuses a slot that is still our fallback.
 
 ## Where does UEFI Secure Boot fit in?
 

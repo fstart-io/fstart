@@ -68,11 +68,6 @@ fn read_phys(address: u64, buf: &mut [u8]) {
     });
 }
 
-fn flash_slice(address: u64, len: u32) -> &'static [u8] {
-    // SAFETY: a range of the ROM2 window; nothing writes flash during boot.
-    unsafe { core::slice::from_raw_parts(address as *const u8, len as usize) }
-}
-
 pub(crate) struct Flash {
     pub booted: Booted,
     pub ffs: Region,
@@ -102,7 +97,7 @@ pub(crate) fn flash(
         );
         // SAFETY: the BSP, from DRAM, before anything else uses the engine.
         let half = || unsafe { crate::server::locate(fch, timer, &booted) };
-        let region = slots::resolve(&slots, &anchor, half, timer, ffs);
+        let region = slots::resolve(&slots, &anchor, half, ffs);
         if region.rw_slot().is_some() {
             ffs = Region::new(region.ffs.base, region.ffs.size);
             slot_root = slots::root(&region);

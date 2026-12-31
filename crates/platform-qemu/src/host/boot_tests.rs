@@ -83,6 +83,10 @@ fn measured(name: &str, payload: &str, family: TpmFamily, banks: &[Bank]) -> Boo
 }
 
 const SLOT_A_CONFIRMED: &str = "slot A: confirmed";
+const SLOT_B_CONFIRMED: &str = "slot B: confirmed";
+const PAYLOAD_FAILED: &str = "payload load or verification failed";
+const STARTS_A: &str = "starting slot A, confirmed";
+const TRIES_A: &str = "starting slot A, to try it";
 
 fn q35_slot_tests() -> Vec<BootTest> {
     let mut tests = Vec::new();
@@ -132,7 +136,7 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .input(FfsAssembly::KERNEL, Asset::SeaBios)
                 .damage(TargetSlot::A, SlotDamage::CorruptPayload)
                 .expect(REGION_SLOT_A)
-                .expect("payload load or verification failed")
+                .expect(PAYLOAD_FAILED)
                 .reject(SLOT_A_CONFIRMED),
         ));
 
@@ -178,15 +182,73 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(REGION_SLOT_A),
         ));
 
+        // QEMU's CMOS is empty at power-on, so slot B starts first and brings
+        // the tries back. The resets keep CMOS.
+        tests.push(with_mode(
+            BootTest::new(&format!("ro-ab-trial{suffix}"), "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::A, SlotDamage::Unconfirmed)
+                .reset_after(SLOT_B_CONFIRMED)
+                .reset_after(SLOT_A_CONFIRMED)
+                .expect("not confirmed, tries left: 0; B:")
+                .expect(TRIES_A)
+                .expect("not confirmed, tries left: 2; B:")
+                .expect(STARTS_A)
+                .reject(REGION_RO_RECOVERY),
+        ));
+
+        // The payload of slot A never starts. After three times B does, and
+        // only an empty CMOS gives A three more.
+        let mut fallback = BootTest::new(&format!("ro-ab-fallback{suffix}"), "coreboot")
+            .option("layout", "ro-a-b")
+            .input(FfsAssembly::KERNEL, Asset::SeaBios)
+            .damage(TargetSlot::A, SlotDamage::Unconfirmed)
+            .damage(TargetSlot::A, SlotDamage::CorruptPayload)
+            .reset_after(SLOT_B_CONFIRMED);
+        for _ in 0..3 {
+            fallback = fallback.reset_after(PAYLOAD_FAILED);
+        }
+        tests.push(with_mode(
+            fallback
+                .reset_after(SLOT_B_CONFIRMED)
+                .lose_cmos_after(SLOT_B_CONFIRMED)
+                .reset_after(SLOT_B_CONFIRMED)
+                .reset_after(PAYLOAD_FAILED)
+                .timeout(240)
+                .expect(TRIES_A)
+                .reject(SLOT_A_CONFIRMED)
+                .reject(STARTS_A)
+                .reject(REGION_RO_RECOVERY),
+        ));
+
+        let mut recovery = BootTest::new(&format!("ro-a-fallback{suffix}"), "coreboot")
+            .option("layout", "ro-a")
+            .input(FfsAssembly::KERNEL, Asset::SeaBios)
+            .damage(TargetSlot::A, SlotDamage::Unconfirmed)
+            .damage(TargetSlot::A, SlotDamage::CorruptPayload)
+            .reset_after(REGION_RO_RECOVERY);
+        for _ in 0..3 {
+            recovery = recovery.reset_after(PAYLOAD_FAILED);
+        }
+        tests.push(with_mode(
+            recovery
+                .reset_after(REGION_RO_RECOVERY)
+                .timeout(240)
+                .expect("starting RO (A: fw=0 (unnumbered) sec=0, not confirmed, tries left: 0; B: no slot)")
+                .reject(SLOT_A_CONFIRMED),
+        ));
+
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-update{suffix}"), "uefi")
                 .option("layout", "ro-a-b")
                 .disk(Asset::CapsuleDisk(Update::Release))
                 .timeout(240)
-                .expect("selected slot A fw=1")
+                .expect("starting slot A, confirmed (A: fw=1 ")
                 .expect("LINUX requested file capsule")
                 .expect("Capsule applied successfully")
-                .expect("selected slot B fw=2")
+                .expect("starting slot B, to try it")
+                .expect("B: fw=2 sec=0, not confirmed, tries left: 2)")
+                .expect(SLOT_B_CONFIRMED)
                 .expect("LINUX returned after reboot")
                 .reject(REGION_RO_RECOVERY),
         ));
@@ -200,8 +262,8 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .expect(REGION_RO_RECOVERY)
                 .expect("LINUX requested file capsule")
                 .expect("Capsule applied successfully")
-                .expect("selected slot A fw=2 sec=0 floor=0 trial=1")
-                .expect("selected slot A fw=2 sec=0 floor=0 trial=0")
+                .expect("starting slot A, to try it (A: fw=2 sec=0, not confirmed, tries left: 2;")
+                .expect("starting slot A, confirmed (A: fw=2 sec=0, confirmed (1);")
                 .expect("LINUX returned after reboot"),
         ));
 
@@ -211,7 +273,7 @@ fn q35_slot_tests() -> Vec<BootTest> {
                     .option("layout", "ro-a")
                     .disk(Asset::CapsuleDisk(Update::RefuseRunningSlot))
                     .timeout(120)
-                    .expect("selected slot A fw=1")
+                    .expect("starting slot A, confirmed (A: fw=1 ")
                     .expect("LINUX requested file capsule")
                     .expect("Processing ESP capsule")
                     .expect("LINUX returned after reboot")

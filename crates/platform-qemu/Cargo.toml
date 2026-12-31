@@ -29,7 +29,7 @@ aarch64 = ["fstart-arch/aarch64", "fstart-stage?/aarch64"]
 armv7 = ["fstart-arch/armv7", "fstart-stage?/armv7"]
 bundle-q35 = [
   "stage", "x86_64", "fstart-arch/alloc", "fstart-arch/x86-identity-paging",
-  "fstart-stage/sha2-digest", "smm", "tpm",
+  "fstart-stage/sha2-digest", "smm", "tpm", "dep:fstart-driver-rtc",
 ]
 # TIS TPM 1.2/2.0 (swtpm) and TCG measured boot into QEMU's TPM log area.
 tpm = ["dep:fstart-driver-tpm", "dep:fstart-tcg", "fstart-stage?/tcg", "fstart-payload?/tcg", "dep:spin"]
@@ -59,6 +59,7 @@ fstart-payload = { workspace = true, optional = true }
 fstart-coreboot = { workspace = true, optional = true }
 fstart-smm = { workspace = true, optional = true }
 fstart-driver-intel = { workspace = true, optional = true }
+fstart-driver-rtc = { workspace = true, optional = true }
 fstart-driver-uart = { workspace = true, optional = true }
 fstart-driver-tpm = { workspace = true, optional = true }
 fstart-tcg = { workspace = true, optional = true }

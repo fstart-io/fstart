@@ -13,7 +13,8 @@ use fstart_arch::x86::boot::prolog::{
     self, PrologConfig, load_and_jump, xip_alias_switch_and_jump,
 };
 use fstart_core::description::Range;
-use fstart_core::services::{BootMedia, FlashRegion, ServiceError};
+use fstart_core::services::{BootMedia, ServiceError};
+use fstart_options::cmos::Ram;
 
 use super::ro::{
     Halt, RoBelowFloorPolicy, RoBoot, RoPolicy, StageContract, StageStart, TpmFloorPolicy, run,
@@ -60,8 +61,8 @@ use ResolveError::Invalid;
 ///   recovery boot.
 ///
 /// `capacity` is the size a slot's body may have. `open` gets the physical
-/// flash base and the bytes below RO, and returns the flash there and a
-/// read-only view of it. Only RO choosing a slot calls the two.
+/// flash base and the bytes below RO, and returns a view of the flash there.
+/// Only RO choosing a slot calls the two. It counts a slot's tries in `cmos`.
 ///
 /// # Safety
 /// The boot CPU calls this alone and once, in a body linked behind a prolog
@@ -77,11 +78,12 @@ use ResolveError::Invalid;
 /// - `capacity` bytes from a body's address below 4 GiB on are RAM that works
 ///   already and that the copy may overwrite.
 /// - The view shows the flash that is mapped at the base `open` gets, and that
-///   flash reads as memory whenever no call of the returned driver runs.
-pub unsafe fn resolve<F: FlashRegion, M: BootMedia>(
+///   flash reads as memory.
+pub unsafe fn resolve<M: BootMedia>(
     label: &str,
     capacity: impl FnOnce(&PrologConfig) -> Option<u64>,
-    open: impl FnOnce(u64, u32) -> Result<(F, M), ServiceError>,
+    cmos: &impl Ram,
+    open: impl FnOnce(u64, u32) -> Result<M, ServiceError>,
 ) -> Result<BootRegion, ResolveError> {
     let prolog = prolog::read().ok_or(Invalid("prolog configuration"))?;
     let flash_base = prolog.flash_base.get();
@@ -114,10 +116,9 @@ pub unsafe fn resolve<F: FlashRegion, M: BootMedia>(
     let capacity = capacity(&prolog).ok_or(Invalid("stage window"))?;
     let trust = crate::anchor::trust().ok_or(Invalid("TrustBlock"))?;
 
-    let (mut flash, media) = open(flash_base, ro_offset).map_err(ResolveError::Flash)?;
+    let media = open(flash_base, ro_offset).map_err(ResolveError::Flash)?;
     let ro_policy = RoPolicy {
         flash_capacity: ro_offset,
-        provisioned: false,
         tpm: TpmFloorPolicy::Disabled,
         rollback_nv_index: 0,
         stage: stage_contract(&prolog, capacity),
@@ -130,7 +131,7 @@ pub unsafe fn resolve<F: FlashRegion, M: BootMedia>(
         &trust,
         trust.minimum_security_version.get(),
         &ro_policy,
-        &mut flash,
+        cmos,
         &media,
         tpm,
         &mut verify_stored_stage,

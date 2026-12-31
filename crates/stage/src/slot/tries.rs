@@ -56,17 +56,10 @@ fn store(ram: &(impl Ram + ?Sized), slots: [Count; 2]) -> bool {
     load(ram) == Some(record)
 }
 
-const fn index(slot: RwSlot) -> usize {
-    match slot {
-        RwSlot::A => 0,
-        RwSlot::B => 1,
-    }
-}
-
 /// The tries left for the image with this root in `slot`. A count for another
 /// image does not apply: a new one has them all.
 pub fn left(ram: &(impl Ram + ?Sized), slot: RwSlot, root_digest: &[u8; 32]) -> u8 {
-    match load(ram).map(|record| record.slots[index(slot)]) {
+    match load(ram).map(|record| record.slots[slot.index()]) {
         None => 0,
         Some(count) if root_digest.starts_with(&count.image) => {
             count.left.min(DEFAULT_TRIAL_ATTEMPTS)
@@ -84,7 +77,7 @@ pub fn take(ram: &(impl Ram + ?Sized), slot: RwSlot, root_digest: &[u8; 32]) -> 
         return false;
     };
     let image = [root_digest[0], root_digest[1]];
-    record.slots[index(slot)] = Count { image, left };
+    record.slots[slot.index()] = Count { image, left };
     store(ram, record.slots)
 }
 
@@ -98,6 +91,21 @@ pub fn restore(ram: &(impl Ram + ?Sized)) {
         };
         store(ram, [count; 2]);
     }
+}
+
+/// Give the image with this root all its tries, also if it had used them up.
+/// For an update, while `slot` has no valid root.
+#[must_use]
+pub fn renew(ram: &(impl Ram + ?Sized), slot: RwSlot, root_digest: &[u8; 32]) -> bool {
+    restore(ram);
+    let Some(mut record) = load(ram) else {
+        return false;
+    };
+    record.slots[slot.index()] = Count {
+        image: [root_digest[0], root_digest[1]],
+        left: DEFAULT_TRIAL_ATTEMPTS,
+    };
+    store(ram, record.slots)
 }
 
 #[cfg(test)]
@@ -158,6 +166,21 @@ mod tests {
         assert_eq!(left(&bank, RwSlot::A, &NEW), DEFAULT_TRIAL_ATTEMPTS);
         assert!(take(&bank, RwSlot::A, &NEW));
         assert_eq!(left(&bank, RwSlot::B, &NEW), 0);
+    }
+
+    #[test]
+    fn an_installed_image_has_all_its_tries_again() {
+        let bank = bank();
+        while take(&bank, RwSlot::A, &OLD) {}
+        while take(&bank, RwSlot::B, &NEW) {}
+        assert!(renew(&bank, RwSlot::B, &NEW));
+        assert_eq!(left(&bank, RwSlot::B, &NEW), DEFAULT_TRIAL_ATTEMPTS);
+        assert_eq!(left(&bank, RwSlot::A, &OLD), 0);
+        // Also without a valid record.
+        bank.write(SLOT_TRIES, !bank.read(SLOT_TRIES));
+        assert!(renew(&bank, RwSlot::B, &NEW));
+        assert_eq!(left(&bank, RwSlot::B, &NEW), DEFAULT_TRIAL_ATTEMPTS);
+        assert!(!renew(&Stuck(bank), RwSlot::B, &OLD));
     }
 
     #[test]

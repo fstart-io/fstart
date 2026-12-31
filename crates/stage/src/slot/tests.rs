@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! RO selector tests: example-based cases built with the real FFS builder.
+//! Slot images from the real FFS builder, and the handoff.
 
 use super::*;
 use fstart_core::ffs::{
     Compression, FileType, SegmentFlags, SegmentKind, Signature, VerificationKey,
 };
-use fstart_core::services::ServiceError;
 use fstart_ffs::builder::{
     BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
 };
-use fstart_ffs::root::{BootstrapRole, ROOT_SIZE};
-use fstart_ffs::slot_state::{ERASED_BYTE, SECTOR_SIZE, esrt_status};
+use fstart_ffs::root::{BootstrapRole, ROOT_SIZE, RootPolicy, authenticate_root};
+use fstart_ffs::slot_state::ERASED_BYTE;
 use p384::ecdsa::{SigningKey, signature::Signer};
 use std::vec;
 use std::vec::Vec;
@@ -83,63 +82,6 @@ pub(super) fn build_slot_image(
     (slot, digest)
 }
 
-struct MemFlash(Vec<u8>);
-
-impl BootMedia for MemFlash {
-    fn read_at(&self, offset: usize, buf: &mut [u8]) -> Result<usize, ServiceError> {
-        let end = offset
-            .checked_add(buf.len())
-            .ok_or(ServiceError::InvalidParam)?;
-        if end > self.0.len() {
-            return Err(ServiceError::InvalidParam);
-        }
-        buf.copy_from_slice(&self.0[offset..end]);
-        Ok(buf.len())
-    }
-    fn size(&self) -> usize {
-        self.0.len()
-    }
-}
-
-impl FlashRegion for MemFlash {
-    fn read(&mut self, offset: u32, buf: &mut [u8]) -> Result<(), ServiceError> {
-        let off = offset as usize;
-        let end = off
-            .checked_add(buf.len())
-            .ok_or(ServiceError::InvalidParam)?;
-        if end > self.0.len() {
-            return Err(ServiceError::InvalidParam);
-        }
-        buf.copy_from_slice(&self.0[off..end]);
-        Ok(())
-    }
-    fn program(&mut self, offset: u32, data: &[u8]) -> Result<(), ServiceError> {
-        let off = offset as usize;
-        let end = off
-            .checked_add(data.len())
-            .ok_or(ServiceError::InvalidParam)?;
-        if end > self.0.len() {
-            return Err(ServiceError::InvalidParam);
-        }
-        for (dst, &src) in self.0[off..end].iter_mut().zip(data.iter()) {
-            *dst &= src;
-        }
-        Ok(())
-    }
-    fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
-        let off = offset as usize;
-        let len = length as usize;
-        if !off.is_multiple_of(SECTOR_SIZE)
-            || !len.is_multiple_of(SECTOR_SIZE)
-            || off + len > self.0.len()
-        {
-            return Err(ServiceError::InvalidParam);
-        }
-        self.0[off..off + len].fill(ERASED_BYTE);
-        Ok(())
-    }
-}
-
 fn test_key() -> SigningKey {
     SigningKey::from_slice(&[0x42; 48]).unwrap()
 }
@@ -155,268 +97,30 @@ fn test_slot(key: &SigningKey, fw_version: u32, sec_version: u64) -> (Vec<u8>, [
     )
 }
 
-fn ab_fixture() -> (SlotLayout, MemFlash) {
+#[test]
+fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
+    let key = test_key();
+    let extent = |offset| SlotExtent {
+        offset,
+        size: TEST_SLOT_SIZE as u32,
+    };
     let layout = SlotLayout::RoAB {
         state_sector_0: 0x0000,
         state_sector_1: 0x1000,
-        slot_a: SlotExtent {
-            offset: 0x2000,
-            size: TEST_SLOT_SIZE as u32,
-        },
-        slot_b: SlotExtent {
-            offset: 0x6000,
-            size: TEST_SLOT_SIZE as u32,
-        },
+        slot_a: extent(0x2000),
+        slot_b: extent(0x6000),
     };
-    (layout, MemFlash(vec![ERASED_BYTE; 0xa000]))
-}
-
-fn test_policy(vk: &[VerificationKey]) -> RootPolicy<'_> {
-    RootPolicy {
+    let (image, digest) = test_slot(&key, 1, 1);
+    let keys = [verification_key(0, &key)];
+    let policy = RootPolicy {
         image_family: TEST_FAMILY,
         minimum_security_version: 1,
         image_size: TEST_SLOT_SIZE as u64,
         max_directory_size: 0x2000,
-        keys: vk,
-    }
-}
-
-#[test]
-fn trial_debits_then_falls_back_to_slot_a_on_exhaustion() {
-    let key = test_key();
-    let vk = [verification_key(0, &key)];
-    let policy = test_policy(&vk);
-    let (layout, mut flash) = ab_fixture();
-    let sel = SelectorPolicy { provisioned: true };
-
-    let (slot_a, digest_a) = test_slot(&key, 1, 1);
-    let (slot_b, digest_b) = test_slot(&key, 2, 1);
-    flash.0[0x2000..0x2000 + TEST_SLOT_SIZE].copy_from_slice(&slot_a);
-    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].copy_from_slice(&slot_b);
-
-    let init = SlotStateRecord::initial(Slot::A, Slot::B, 1, 1, &digest_a);
-    let trial = init
-        .next_trial(Slot::B, Slot::A, 2, 2, 1, &digest_b)
-        .unwrap();
-    program_record_verified(&mut flash, 0, &trial).unwrap();
-
-    // Boot 1: tries 2 -> 1, boots Slot B in trial mode.
-    let mut media_copy = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media_copy, &policy) {
-        SlotDecision::BootRw {
-            slot,
-            trial_active,
-            record,
-            ..
-        } => {
-            assert_eq!(slot, RwSlot::B);
-            assert!(trial_active);
-            assert_eq!(record.unwrap().tries_left, 1);
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-
-    // Boot 2: tries 1 -> 0, boots Slot B in trial mode.
-    media_copy = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media_copy, &policy) {
-        SlotDecision::BootRw {
-            slot,
-            trial_active,
-            record,
-            ..
-        } => {
-            assert_eq!(slot, RwSlot::B);
-            assert!(trial_active);
-            assert_eq!(record.unwrap().tries_left, 0);
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-
-    // Boot 3: tries == 0 -> exhausted! Falls back to Slot A with UNSUCCESSFUL
-    // and records Slot A's own Root digest and versions.
-    media_copy = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media_copy, &policy) {
-        SlotDecision::BootRw {
-            slot,
-            trial_active,
-            record,
-            ..
-        } => {
-            assert_eq!(slot, RwSlot::A);
-            assert!(!trial_active);
-            let rec = record.unwrap();
-            assert_eq!(rec.phase, Phase::Stable);
-            assert_eq!(rec.fw_version, 1);
-            assert_eq!(rec.root_digest, digest_a);
-            assert_eq!(rec.last_attempt_ver, 2);
-            assert_eq!(rec.last_attempt_status, esrt_status::UNSUCCESSFUL);
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-
-    // Boot 4: subsequent cold boot after fallback must still boot Slot A
-    // cleanly as Stable (not bounce to Recovery due to stale trial digest).
-    media_copy = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media_copy, &policy) {
-        SlotDecision::BootRw {
-            slot,
-            trial_active,
-            record,
-            ..
-        } => {
-            assert_eq!(slot, RwSlot::A);
-            assert!(!trial_active);
-            assert_eq!(record.unwrap().phase, Phase::Stable);
-        }
-        other => panic!("expected Stable Slot A on second boot after fallback, got {other:?}"),
-    }
-}
-
-#[test]
-fn provisioned_blank_journal_boots_the_only_slot_and_asks_for_a_rebuild() {
-    let key = test_key();
-    let vk = [verification_key(0, &key)];
-    let policy = test_policy(&vk);
-    let layout = SlotLayout::RoA {
-        state_sector_0: 0x0000,
-        state_sector_1: 0x1000,
-        slot_a: SlotExtent {
-            offset: 0x2000,
-            size: TEST_SLOT_SIZE as u32,
-        },
+        keys: &keys,
     };
-    let mut flash = MemFlash(vec![ERASED_BYTE; 0x6000]);
-    let (slot_a, _) = test_slot(&key, 1, 1);
-    flash.0[0x2000..0x2000 + TEST_SLOT_SIZE].copy_from_slice(&slot_a);
-    let media_copy = MemFlash(flash.0.clone());
-
-    match select_slot(
-        layout,
-        SelectorPolicy { provisioned: true },
-        &mut flash,
-        &media_copy,
-        &policy,
-    ) {
-        SlotDecision::BootRw {
-            slot: RwSlot::A,
-            record: None,
-            journal_rebuild: Some(Slot::Recovery),
-            ..
-        } => {}
-        other => panic!("expected slot A with a journal rebuild, got {other:?}"),
-    }
-}
-
-#[test]
-fn ro_a_falls_back_to_recovery_when_trial_exhausted() {
-    let key = test_key();
-    let vk = [verification_key(0, &key)];
-    let policy = test_policy(&vk);
-    let layout = SlotLayout::RoA {
-        state_sector_0: 0x0000,
-        state_sector_1: 0x1000,
-        slot_a: SlotExtent {
-            offset: 0x2000,
-            size: TEST_SLOT_SIZE as u32,
-        },
-    };
-    let mut flash = MemFlash(vec![ERASED_BYTE; 0x6000]);
-    let (slot_a, digest_a) = test_slot(&key, 2, 1);
-    flash.0[0x2000..0x2000 + TEST_SLOT_SIZE].copy_from_slice(&slot_a);
-
-    let mut trial = SlotStateRecord::initial(Slot::A, Slot::Recovery, 1, 1, &digest_a)
-        .next_trial(Slot::A, Slot::Recovery, 1, 2, 1, &digest_a)
-        .unwrap();
-    trial.tries_left = 0;
-    program_record_verified(&mut flash, 0, &trial).unwrap();
-
-    let media_copy = MemFlash(flash.0.clone());
-    match select_slot(
-        layout,
-        SelectorPolicy { provisioned: true },
-        &mut flash,
-        &media_copy,
-        &policy,
-    ) {
-        SlotDecision::BootRecovery(RecoveryReason::NoValidRwSlot) => {}
-        other => panic!("expected recovery, got {other:?}"),
-    }
-}
-
-#[test]
-fn corrupt_journal_boots_identical_slots_and_recovers_on_different_ones() {
-    let key = test_key();
-    let vk = [verification_key(0, &key)];
-    let policy = test_policy(&vk);
-    let sel = SelectorPolicy { provisioned: true };
-    let (layout, mut flash) = ab_fixture();
-    let (slot_v1, _) = test_slot(&key, 1, 1);
-    let (slot_v2, _) = test_slot(&key, 2, 1);
-    flash.0[0x2000..0x2000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v1);
-    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v1);
-    // A committed cell that is not a valid record: the journal is corrupt.
-    flash.0[0..0x80].fill(0x00);
-
-    let media = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media, &policy) {
-        SlotDecision::BootRw {
-            slot: RwSlot::A,
-            journal_rebuild: Some(Slot::B),
-            trial_active: false,
-            ..
-        } => {}
-        other => panic!("expected slot A with peer fallback rebuild, got {other:?}"),
-    }
-
-    // Two different images: one of them may be a failed trial candidate, so RO
-    // recovery handles it rather than picking either slot blindly.
-    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v2);
-    let media = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media, &policy) {
-        SlotDecision::BootRecovery(RecoveryReason::JournalCorrupt) => {}
-        other => panic!("expected recovery with two different slots, got {other:?}"),
-    }
-
-    // Only one verifies: boot it without an RW fallback.
-    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].fill(0xff);
-    let media = MemFlash(flash.0.clone());
-    match select_slot(layout, sel, &mut flash, &media, &policy) {
-        SlotDecision::BootRw {
-            slot: RwSlot::A,
-            journal_rebuild: Some(Slot::Recovery),
-            ..
-        } => {}
-        other => panic!("expected slot A without fallback, got {other:?}"),
-    }
-}
-
-#[test]
-fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
-    let key = test_key();
-    let vk = [verification_key(0, &key)];
-    let policy = test_policy(&vk);
-    let (layout, mut flash) = ab_fixture();
-    let (slot_v1, _) = test_slot(&key, 1, 1);
-    flash.0[0x2000..0x2000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v1);
-    flash.0[0x6000..0x6000 + TEST_SLOT_SIZE].copy_from_slice(&slot_v1);
-    let media = MemFlash(flash.0.clone());
-    let SlotDecision::BootRw {
-        slot,
-        root,
-        root_digest,
-        ..
-    } = select_slot(
-        layout,
-        SelectorPolicy { provisioned: false },
-        &mut flash,
-        &media,
-        &policy,
-    )
-    else {
-        panic!("expected slot A");
-    };
-    let handoff =
-        ActiveSlotHandoff::from_decision(layout, 1, slot, &root, root_digest, None, false, None);
+    let root = authenticate_root(&policy, &image[..ROOT_SIZE]).unwrap();
+    let handoff = ActiveSlotHandoff::from_decision(layout, 1, RwSlot::A, &root, digest, false);
 
     // Round-trip through write_to_addr / read_from_addr.
     let mut storage = [0u8; core::mem::size_of::<ActiveSlotHandoff>()];
@@ -437,7 +141,7 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     );
 
     // Recovery handoff is rejected as an RW slot handoff.
-    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1, None);
+    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1);
     assert!(BootRegion::from_rw_handoff(recovery, layout, flash_base, capacity).is_none());
 
     // Mismatched layout, bad magic, or bad reserved bytes are rejected.

@@ -102,8 +102,7 @@ pub(super) fn protected_mode(selection: BuildSelection) -> Result<BuildPlan, Pla
 }
 
 /// Plain images boot from `-bios`; slot layouts (`ro-a`, `ro-a-b`) boot from
-/// writable `-drive if=pflash` so the `SLOT_STATE` journal can be programmed
-/// and erased.
+/// writable `-drive if=pflash`, so that a slot can be updated and marked.
 fn recipe(machine: VirtMachine, slots: SlotLayoutKind) -> RunRecipe {
     let artifact = RunArtifact::Step(FLASH_STEP.into());
     let media = match slots {

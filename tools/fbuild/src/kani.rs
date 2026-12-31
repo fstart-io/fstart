@@ -162,7 +162,9 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
         features: &["bootstrap", "x86_64"],
         kani_args: ARCH_KANI_ARGS,
         cbmc_args: &[],
-        harnesses: &["slot::proofs::verify_select_slot_only_boots_verified_slot_or_ro"],
+        harnesses: &[
+            "slot::choice::proofs::verify_only_a_valid_slot_starts_and_an_unconfirmed_one_with_a_try",
+        ],
     },
 ];
 

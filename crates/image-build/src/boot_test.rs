@@ -33,9 +33,8 @@ pub fn write_update_key(out: &mut impl std::io::Write) -> Result<(), String> {
 }
 
 /// A missing confirmation would silently roll back a successful Linux boot.
-/// Check the durable record, that only the target slot changed beyond the
-/// variable store and journal, and that it holds the image of `capsule` and
-/// one mark, as the slot confirmed last.
+/// Check that only the target slot changed beyond the variable store, and that
+/// it holds the image of `capsule` and one mark, as the slot confirmed last.
 pub fn check_update(
     update: Update,
     plan: &crate::build_plan::BuildPlan,
@@ -45,33 +44,27 @@ pub fn check_update(
 ) -> Result<(), String> {
     use fstart_ffs::mark::{self, MARK_SIZE, MARKS_OFFSET, MARKS_SIZE};
     use fstart_ffs::root::{ROOT_MAGIC, ROOT_SIZE};
-    use fstart_ffs::slot_state::{Phase, SECTOR_SIZE, Slot, SlotLayout, scan_journal};
+    use fstart_ffs::slot_state::SlotLayout;
     let layout = plan.slot_layout().ok_or("missing update layout")?;
-    let (a, b) = layout.state_sectors();
-    let mutable_end = a.max(b) as usize + SECTOR_SIZE;
+    let mutable_end = layout.state_sectors().0 as usize;
     if before.len() != flash.len() || mutable_end > flash.len() {
         return Err("invalid pflash size".into());
     }
-    let (active, fallback, start, end) = match (update, layout) {
+    // The other slot of RO/A/B has the first mark, from the image builder.
+    let (slot, counter) = match (update, layout) {
         (Update::RefuseRunningSlot, SlotLayout::RoA { .. }) => {
-            // No trial journal writes or firmware changes. The EFI store
-            // below the journal is expected to change on this path.
-            return if before[a as usize..] == flash[a as usize..] {
+            return if before[mutable_end..] == flash[mutable_end..] {
                 Ok(())
             } else {
-                Err("running RO/A slot or journal was modified".into())
+                Err("running RO/A slot was modified".into())
             };
         }
-        (Update::Release, SlotLayout::RoAB { slot_b, .. }) => {
-            (Slot::B, Slot::A, slot_b.offset, slot_b)
-        }
-        (Update::Repair, SlotLayout::RoA { slot_a, .. }) => {
-            (Slot::A, Slot::Recovery, slot_a.offset, slot_a)
-        }
+        (Update::Release, SlotLayout::RoAB { slot_b, .. }) => (slot_b, 2),
+        (Update::Repair, SlotLayout::RoA { slot_a, .. }) => (slot_a, 1),
         _ => return Err("wrong layout for update test".into()),
     };
-    let start = start as usize;
-    let end = end.offset as usize + end.size as usize;
+    let start = slot.offset as usize;
+    let end = start + slot.size as usize;
     if end > flash.len()
         || mutable_end > start
         || before[mutable_end..start] != flash[mutable_end..start]
@@ -84,8 +77,6 @@ pub fn check_update(
     let marks: &[u8; MARKS_SIZE] = slot[MARKS_OFFSET..][..MARKS_SIZE]
         .try_into()
         .expect("size of the slice");
-    // The other slot of RO/A/B has the first mark, from the image builder.
-    let counter = if fallback == Slot::A { 2 } else { 1 };
     if mark::counter(marks, &digest) != Some(counter) {
         return Err(format!(
             "the updated slot has no mark with counter {counter}"
@@ -96,25 +87,7 @@ pub fn check_update(
     if image.and_then(|at| capsule.get(at..at + slot.len())) != Some(&slot[..]) {
         return Err("the updated slot is not the capsule's image and one mark".into());
     }
-    let sector = |offset: u32| {
-        flash
-            .get(offset as usize..)
-            .and_then(|s| s.get(..SECTOR_SIZE))
-            .ok_or("truncated journal")
-    };
-    let scan = scan_journal(sector(a)?, sector(b)?);
-    if let Some(record) = scan.record()
-        && record.phase == Phase::Stable
-        && record.is_confirmed()
-        && record.active_slot == active
-        && record.fallback_slot == fallback
-        && record.fw_version == 2
-        && record.last_attempt_status == 0
-        && record.last_attempt_ver == 2
-    {
-        return Ok(());
-    }
-    Err(format!("update not confirmed: {:?}", scan.status))
+    Ok(())
 }
 
 /// A file of the boot assets (`nix build .#boot-assets`, ci/boot-assets).
@@ -259,6 +232,8 @@ pub enum SlotDamage {
     CorruptStage,
     /// Corrupt a byte of the slot's payload file, which only the stage checks.
     CorruptPayload,
+    /// Take the image builder's mark away: a slot that has not booted yet.
+    Unconfirmed,
 }
 
 /// A reset of the machine while it runs. CMOS keeps its contents.

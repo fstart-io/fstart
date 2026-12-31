@@ -1065,6 +1065,8 @@ pub fn erase_sector_verified(
 pub struct TrialConfirm {
     pub layout: SlotLayout,
     pub running_slot: Slot,
+    /// The slot an update replaces, if the layout has it.
+    pub target: Slot,
     pub running_fw_version: u32,
     pub running_sec_version: u64,
     pub running_root_digest: [u8; 32],
@@ -1736,6 +1738,7 @@ mod tests {
         TrialConfirm {
             layout: ab_layout(),
             running_slot: slot,
+            target: slot.other_rw().unwrap_or(Slot::A),
             running_fw_version: 1,
             running_sec_version: 1,
             running_root_digest: digest,
