@@ -50,6 +50,8 @@ impl fstart_platform_intel::facts::IntelBoardFacts for crate::Board {
     const CONFIG: &'static SandybridgeBd82x6xPlatform = &L520_PLATFORM;
     const FACTS: fstart_platform_intel::facts::BoardFacts =
         fstart_platform_intel::facts::BoardFacts::new(FlashLayout::IntelIfd(FLASH), 0x400000)
+            // CrabEFI with network boot does not fit the 2 MiB BIOS region with LZ4.
+            .with_ramstage_compression(fstart_core::Compression::Lzma)
             .with_memory_cache()
             .with_variable_storage()
             .with_uefi_usb_on_demand();
