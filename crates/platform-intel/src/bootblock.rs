@@ -226,7 +226,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
                 fstart_stage::slot::prolog::resolve(
                     B::Platform::NAME,
                     start,
-                    fstart_stage::slot::x86::Rollback::Disabled,
+                    fstart_stage::slot::mapped::Rollback::Disabled,
                     |config| crate::boot::stages::<B>(machine.geometry, config),
                     &fstart_driver_rtc::Cmos,
                 )

@@ -851,7 +851,7 @@ mod stage {
             resolve(
                 "qemu-q35 ro",
                 fstart_stage::slot::ro::Start::Reset,
-                fstart_stage::slot::x86::Rollback::Disabled,
+                fstart_stage::slot::mapped::Rollback::Disabled,
                 |config| {
                     init_early_log();
                     slot_contract(config)

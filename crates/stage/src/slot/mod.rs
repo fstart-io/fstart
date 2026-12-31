@@ -12,6 +12,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unali
 
 #[cfg(any(feature = "ffs-signature", kani))]
 mod choice;
+#[cfg(feature = "ffs-signature")]
+pub mod mapped;
 #[cfg(all(feature = "ffs-signature", target_arch = "x86_64", target_os = "none"))]
 pub mod prolog;
 #[cfg(feature = "ffs-signature")]
