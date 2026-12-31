@@ -573,7 +573,7 @@ pub fn compose(
     donor: Option<&Path>,
     intel_flash: Option<&Path>,
     inputs: &[String],
-    layout: fstart_image_build::x86_flash::SlotLayoutKind,
+    layout: fstart_image_build::slots::SlotLayoutKind,
     release: &crate::payload::ReleaseArgs,
     settings: &fstart_image_build::options::Settings,
 ) -> Result<(), String> {

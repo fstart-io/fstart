@@ -3,7 +3,8 @@ use crate::{
     StageBinary,
     build_plan::{BuildPlan, InputFile},
     files::{Files, MemoryFiles, normalize},
-    image_steps::{ImageContext, ImageMode, execute},
+    image_steps::{ImageContext, ImageError, ImageMode, ImageOutputs, Release, execute},
+    slots::{SlotLayout, SlotLayoutKind},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -110,7 +111,7 @@ pub struct Supplied<'a> {
     pub inputs: BTreeMap<String, Vec<u8>>,
     pub signing_key: Option<&'a [u8]>,
     /// A single set of linked stages can be packed in any supported layout.
-    pub layout: Option<crate::x86_flash::SlotLayoutKind>,
+    pub layout: Option<SlotLayoutKind>,
     pub mode: &'a ImageMode,
     /// What the image's settings store starts with, checked against the
     /// plan's options.
@@ -120,6 +121,24 @@ pub struct Supplied<'a> {
 pub struct Bundle {
     pub manifest: Manifest,
     pub files: MemoryFiles,
+}
+
+/// The result of composing one factory layout with the caller's files.
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+pub enum LayoutFit {
+    Unavailable { reason: String },
+    Unmeasured { reason: String },
+    Fits { required: u64, available: u64 },
+    TooSmall { required: u64, available: u64 },
+}
+
+struct AssemblyInputs {
+    files: MemoryFiles,
+    bound: BTreeMap<String, PathBuf>,
+    payload_files: Vec<(String, String)>,
+    donor_sha256: Option<String>,
+    signing_key: Option<&'static Path>,
 }
 
 impl Bundle {
@@ -247,28 +266,82 @@ impl Bundle {
 
     /// Layouts this bundle can assemble without recompiling its stages. The
     /// final size check also needs the user's payload and vendor files.
-    pub fn layouts(&self) -> Vec<crate::x86_flash::SlotLayoutKind> {
-        use crate::x86_flash::SlotLayoutKind::{Plain, RoA, RoAB};
-        [Plain, RoA, RoAB]
-            .into_iter()
-            .filter(|&kind| self.manifest.plan.clone().place(kind).is_ok())
-            .collect()
+    pub fn layouts(&self) -> Vec<SlotLayoutKind> {
+        [
+            SlotLayoutKind::Plain,
+            SlotLayoutKind::RoA,
+            SlotLayoutKind::RoAB,
+        ]
+        .into_iter()
+        .filter(|&kind| self.manifest.plan.clone().place(kind).is_ok())
+        .collect()
     }
 
-    /// Run the plan's image steps over the bundle's files and `supplied`,
-    /// in memory. Returns the files the steps wrote, by name, and an
-    /// `assembly-report.json` of what went in and came out.
-    pub fn assemble(&self, supplied: &Supplied<'_>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    /// Check factory placement with the real input files and signed FFS.
+    /// This does not make a release, authorize an update, or test a hardware lock.
+    pub fn factory_fit(
+        &self,
+        supplied: &Supplied<'_>,
+        mut release: Release,
+    ) -> BTreeMap<&'static str, LayoutFit> {
+        release.capsule = false;
+        let inputs = self.prepare_inputs(supplied).and_then(|inputs| {
+            if let Some(vendor) = supplied.intel_flash {
+                self.inspect_intel_flash(vendor)?;
+            }
+            Ok(inputs)
+        });
+        [
+            SlotLayoutKind::Plain,
+            SlotLayoutKind::RoA,
+            SlotLayoutKind::RoAB,
+        ]
+        .into_iter()
+        .map(|kind| {
+            let fit = match self.manifest.plan.clone().place(kind) {
+                Err(error) => LayoutFit::Unavailable {
+                    reason: error.to_string(),
+                },
+                Ok(plan) => match &inputs {
+                    Err(reason) => LayoutFit::Unmeasured {
+                        reason: reason.clone(),
+                    },
+                    Ok(inputs) => {
+                        let mode =
+                            ImageMode::Factory((kind != SlotLayoutKind::Plain).then_some(release));
+                        let files = MemoryFiles(inputs.files.0.clone());
+                        match self.execute(&plan, inputs, &files, &mode, &supplied.settings) {
+                            Ok(output) => match output.ffs_usage {
+                                Some((required, available)) => LayoutFit::Fits {
+                                    required,
+                                    available,
+                                },
+                                None => LayoutFit::Unmeasured {
+                                    reason: "no comparable FFS window in this layout".into(),
+                                },
+                            },
+                            Err(ImageError::SlotCapacity {
+                                required,
+                                available,
+                            }) => LayoutFit::TooSmall {
+                                required: required as u64,
+                                available: available as u64,
+                            },
+                            Err(error) => LayoutFit::Unmeasured {
+                                reason: error.to_string(),
+                            },
+                        }
+                    }
+                },
+            };
+            (kind.name(), fit)
+        })
+        .collect()
+    }
+
+    fn prepare_inputs(&self, supplied: &Supplied<'_>) -> Result<AssemblyInputs, String> {
         let manifest = &self.manifest;
         manifest.check()?;
-        let plan = manifest.plan.clone();
-        let plan = match supplied.layout {
-            Some(layout) => plan.place(layout).map_err(|e| e.to_string())?,
-            None => plan,
-        };
-        if matches!(supplied.mode, ImageMode::Update { .. }) && supplied.intel_flash.is_some() {
-            return Err("a slot update cannot replace the Intel BIOS region".into());
-        }
         let files = MemoryFiles(self.files.0.clone());
         let mut donor_sha256 = None;
         match (supplied.donor, &manifest.packed_donor) {
@@ -334,25 +407,66 @@ impl Bundle {
                     .collect()
             })
             .unwrap_or_default();
-        let output_dir = Path::new(OUTPUT);
+        Ok(AssemblyInputs {
+            files,
+            bound,
+            payload_files,
+            donor_sha256,
+            signing_key: supplied.signing_key.map(|_| key_path),
+        })
+    }
+
+    fn execute(
+        &self,
+        plan: &BuildPlan,
+        inputs: &AssemblyInputs,
+        files: &MemoryFiles,
+        mode: &ImageMode,
+        settings: &crate::options::Settings,
+    ) -> Result<ImageOutputs, ImageError> {
+        let manifest = &self.manifest;
         execute(
-            &plan,
+            plan,
             &ImageContext {
-                files: &files,
+                files,
                 workspace_root: Path::new(WORKSPACE),
                 board_dir: &manifest.board_dir,
                 board_name: &manifest.board,
                 stages: &manifest.stages,
                 smm_images: &manifest.smm_images,
-                output_dir,
-                inputs: &bound,
-                payload_files: &payload_files,
-                signing_key: supplied.signing_key.map(|_| key_path),
-                mode: supplied.mode,
-                settings: &supplied.settings,
+                output_dir: Path::new(OUTPUT),
+                inputs: &inputs.bound,
+                payload_files: &inputs.payload_files,
+                signing_key: inputs.signing_key,
+                mode,
+                settings,
             },
+        )
+    }
+
+    /// Run the plan's image steps over the bundle's files and `supplied`,
+    /// in memory. Returns the files the steps wrote, by name, and an
+    /// `assembly-report.json` of what went in and came out.
+    pub fn assemble(&self, supplied: &Supplied<'_>) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        let manifest = &self.manifest;
+        let plan = manifest.plan.clone();
+        let plan = match supplied.layout {
+            Some(layout) => plan.place(layout).map_err(|e| e.to_string())?,
+            None => plan,
+        };
+        if matches!(supplied.mode, ImageMode::Update { .. }) && supplied.intel_flash.is_some() {
+            return Err("a slot update cannot replace the Intel BIOS region".into());
+        }
+        let inputs = self.prepare_inputs(supplied)?;
+        self.execute(
+            &plan,
+            &inputs,
+            &inputs.files,
+            supplied.mode,
+            &supplied.settings,
         )?;
-        let mut outputs: BTreeMap<String, Vec<u8>> = (files.0.into_inner().into_iter())
+        let output_dir = Path::new(OUTPUT);
+        let mut outputs: BTreeMap<String, Vec<u8>> = (inputs.files.0.into_inner().into_iter())
             .filter_map(|(path, bytes)| {
                 path.strip_prefix(output_dir)
                     .ok()
@@ -391,7 +505,7 @@ impl Bundle {
             #[serde(skip_serializing_if = "Option::is_none")]
             deployed_sha256: Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
-            slot_layout: Option<crate::x86_flash::X86SlotLayout>,
+            slot_layout: Option<SlotLayout>,
             #[serde(skip_serializing_if = "Option::is_none")]
             intel_flash: Option<IntelImport>,
             input_sha256: BTreeMap<&'a str, String>,
@@ -405,11 +519,9 @@ impl Bundle {
             board: &manifest.board,
             payload: &manifest.payload,
             revision: &manifest.revision,
-            donor_sha256,
+            donor_sha256: inputs.donor_sha256,
             deployed_sha256: supplied.mode.installed().map(sha256),
-            slot_layout: plan
-                .slot_layout()
-                .map(crate::x86_flash::X86SlotLayout::from_slot_layout),
+            slot_layout: plan.slot_layout(),
             intel_flash,
             input_sha256: (supplied.inputs.iter())
                 .map(|(name, bytes)| (name.as_str(), sha256(bytes)))

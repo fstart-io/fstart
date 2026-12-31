@@ -372,13 +372,15 @@ fn prepare_test_flash(
     copy: &Path,
 ) -> Result<(), String> {
     use fstart_image_build::build_plan::ImageOperation;
-    let x86_flash = plan.images.iter().find_map(|step| match &step.operation {
-        ImageOperation::X86Flash(op) => Some((step.name.as_str(), op.as_ref())),
-        _ => None,
+    let flash = plan.images.iter().find(|step| {
+        matches!(
+            &step.operation,
+            ImageOperation::X86Flash(_) | ImageOperation::XipFlash(_)
+        )
     });
-    let Some((step_name, flash_op)) = x86_flash else {
+    let Some(step_name) = flash.map(|s| s.name.as_str()) else {
         if !test.damage.is_empty() {
-            return Err("boot test requests slot damage, but plan has no x86 flash step".into());
+            return Err("boot test requests slot damage, but plan has no mapped flash step".into());
         }
         return Ok(());
     };
@@ -388,12 +390,11 @@ fn prepare_test_flash(
         .ok_or_else(|| format!("missing artifact for flash step {step_name}"))?;
     let mut bytes = fs::read(source).map_err(|e| format!("read {}: {e}", source.display()))?;
     if !test.damage.is_empty() {
-        let layout = flash_op
-            .prolog_body()
-            .and_then(|cfg| cfg.slot_layout)
+        let layout = plan
+            .slot_layout()
             .ok_or("boot test requests slot damage on a non-slot flash layout")?;
         for &(slot, kind) in &test.damage {
-            fstart_image_build::x86_flash::apply_slot_damage(&mut bytes, layout, slot, kind)?;
+            fstart_image_build::slots::apply_slot_damage(&mut bytes, layout, slot, kind)?;
         }
     }
     fs::write(copy, &bytes).map_err(|e| format!("write {}: {e}", copy.display()))?;

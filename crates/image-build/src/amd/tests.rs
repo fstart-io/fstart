@@ -655,7 +655,7 @@ fn check_native_image(reset_size: u32, reset_offset: u32) {
 
 #[test]
 fn slots_lie_after_the_partition_and_hold_the_ffs() {
-    use crate::x86_flash::{X86SlotExtent, X86SlotLayout};
+    use crate::slots::{SlotExtent, SlotLayout};
     let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
     let Firmware::Packed {
         files,
@@ -670,8 +670,8 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
     let (ffs, stage) = ffs_and_stage(plan.reset_size as usize);
     plan.ffs = Some(ffs_window(0x90_0000, 0x10_0000));
     let slots = |offset: u32, size| {
-        Some(X86SlotLayout::RoA {
-            slot_a: X86SlotExtent { offset, size },
+        Some(SlotLayout::RoA {
+            slot_a: SlotExtent { offset, size },
         })
     };
     plan.slots = slots(0x5f_f000, 0x10_0000);
@@ -687,7 +687,7 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
 /// firmware computes slot B.
 #[test]
 fn slot_b_follows_slot_a() {
-    use crate::x86_flash::{SlotLayoutKind, X86SlotExtent, X86SlotLayout, compute_slot_layout};
+    use crate::slots::{SlotExtent, SlotLayout, SlotLayoutKind, compute_slot_layout};
     let mut plan = half(BiosDirectorySlot::Family19h);
     let computed =
         compute_slot_layout(0x100_0000, 0x64_0000, 0x60_0000, SlotLayoutKind::RoAB).unwrap();
@@ -697,15 +697,15 @@ fn slot_b_follows_slot_a() {
     ));
     plan.slots = computed.slot_layout;
     plan.validate().unwrap();
-    let Some(X86SlotLayout::RoAB { slot_a, slot_b }) = plan.slots else {
+    let Some(SlotLayout::RoAB { slot_a, slot_b }) = plan.slots else {
         panic!("slots A and B")
     };
     for [a, b] in [[0x1000, 0], [0, 0x1000]] {
-        let moved = |slot: X86SlotExtent, by| X86SlotExtent {
+        let moved = |slot: SlotExtent, by| SlotExtent {
             offset: slot.offset + by,
             ..slot
         };
-        plan.slots = Some(X86SlotLayout::RoAB {
+        plan.slots = Some(SlotLayout::RoAB {
             slot_a: moved(slot_a, a),
             slot_b: moved(slot_b, b),
         });
@@ -1045,7 +1045,7 @@ fn each_half_has_its_own_firmware_ffs_and_settings() {
 /// they are.
 #[test]
 fn slots_and_ro_get_the_ffs() {
-    use crate::x86_flash::{SlotLayoutKind, compute_slot_layout};
+    use crate::slots::{SlotLayoutKind, compute_slot_layout};
     use fstart_amdfw_format::anchor::FlashAnchor;
     use fstart_ffs::{mark, root::ROOT_SIZE};
     use zerocopy::IntoBytes;
@@ -1066,7 +1066,7 @@ fn slots_and_ro_get_the_ffs() {
     half.slots = computed.slot_layout;
     half.ffs = Some(ffs_window(ro, 0x9c_0000 - ro));
     let image = assemble_half(&half, &stage, &ffs, None);
-    let layout = half.slots.unwrap().to_slot_layout();
+    let layout = half.slots.unwrap();
     let [a, b] = [Slot::A, Slot::B].map(|slot| layout.extent(slot).unwrap());
     let copy = |at: u32| image[at as usize..][..ffs.len()].to_vec();
     assert_eq!(copy(ro), ffs);

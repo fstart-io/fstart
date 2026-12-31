@@ -172,6 +172,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         ImageOperation::XipFlash(Box::new(XipFlashAssembly {
             ffs: ImageStep::FFS.into(),
             stage_unit: "bootblock".into(),
+            slots: None,
             flash,
             firmware: image,
         })),

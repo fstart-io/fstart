@@ -18,8 +18,8 @@ use fstart_image_build::build_plan::{
 use fstart_image_build::plan::{
     BuildSelection, HostPlan, PlanError, ResolvedPlan, X86LinuxOptions,
 };
+use fstart_image_build::slots::{SlotBoot, SlotPlan};
 use fstart_image_build::smm_image::ImageOptions;
-use fstart_image_build::x86_flash::{SlotBoot, SlotPlan};
 use fstart_image_build::x86_payload::X86Payload;
 use std::collections::BTreeMap;
 use std::string::String;

@@ -462,6 +462,7 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
             ImageOperation::XipFlash(Box::new(XipFlashAssembly {
                 ffs: ImageStep::FFS.into(),
                 stage_unit: "stage".into(),
+                slots: None,
                 flash: machine.flash,
                 firmware: machine.firmware,
             })),

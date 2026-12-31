@@ -8,7 +8,7 @@ use fstart_amdfw_format::{HALF_SIZE, Profile, ROM2_BASE, booted_half, efs::BiosD
 use fstart_image_build::{
     boot_test::{SlotDamage, TargetSlot},
     deployment,
-    x86_flash::{X86SlotLayout, apply_slot_damage},
+    slots::{SlotLayout, apply_slot_damage},
 };
 use std::{
     fs,
@@ -27,7 +27,7 @@ pub struct Image {
     path: PathBuf,
     hardware: Hardware,
     flash_size: usize,
-    layout: X86SlotLayout,
+    layout: SlotLayout,
 }
 
 pub fn matrix(manifests: &[PathBuf]) -> Result<Vec<(&'static str, Image)>> {
@@ -49,11 +49,10 @@ pub fn matrix(manifests: &[PathBuf]) -> Result<Vec<(&'static str, Image)>> {
             "asrock-turin2d24tm3" => (Amd, &["turin2d24tm3"]),
             _ => return Err(format!("no femu model for {board}").into()),
         };
-        if !layout.to_slot_layout().is_ab() || ro >= size || !matches!(copies, 1 | 2) {
-            return Err(format!("{board}: expected an RO/A/B deployment").into());
+        if ro >= size || !matches!(copies, 1 | 2) {
+            return Err(format!("{board}: expected an RO/A or RO/A/B deployment").into());
         }
         layout
-            .to_slot_layout()
             .validate(ro.try_into()?)
             .map_err(|e| format!("{board}: {e:?}"))?;
         let path = path.with_file_name(match hardware {

@@ -147,7 +147,7 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     assert_eq!(window.offset + window.size + 0x1000, files.efs_offset);
     let split = plan
         .clone()
-        .place(fstart_image_build::x86_flash::SlotLayoutKind::RoAB)
+        .place(fstart_image_build::slots::SlotLayoutKind::RoAB)
         .unwrap();
     let layout = split.slot_layout().unwrap();
     assert_eq!(layout.start(), window.offset);

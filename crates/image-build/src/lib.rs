@@ -29,6 +29,7 @@ mod patch;
 pub mod plan;
 pub mod run;
 pub mod secure_boot;
+pub mod slots;
 pub mod smm_image;
 pub mod stack_audit;
 mod summary;

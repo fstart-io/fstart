@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn q35_slot_layouts_keep_compilation_units_identical_and_use_pflash() {
-        use fstart_image_build::x86_flash::SlotLayoutKind::{RoA, RoAB};
+        use fstart_image_build::slots::SlotLayoutKind::{RoA, RoAB};
         for mode in ["load-and-jump", "xip-alias"] {
             let mut plain_sel = BuildSelection::default();
             plain_sel.set_option("entry-mode", mode);

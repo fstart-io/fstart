@@ -91,7 +91,7 @@ pub enum Layout {
     RoAb,
 }
 
-impl From<Layout> for fstart_image_build::x86_flash::SlotLayoutKind {
+impl From<Layout> for fstart_image_build::slots::SlotLayoutKind {
     fn from(layout: Layout) -> Self {
         match layout {
             Layout::Plain => Self::Plain,

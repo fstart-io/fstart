@@ -4,8 +4,13 @@ use crate::build_plan::BuildPlan;
 use crate::plan::Span;
 use crate::summary::{FlashArea, Placement};
 use fstart_core::ffs::trust::TRUST_SIZE;
+use fstart_ffs::{
+    bank::BankMap,
+    slot_state::{SECTOR_SIZE, Slot},
+};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use zerocopy::IntoBytes;
 
 /// A non-x86 XIP flash image: either single-bank (FFS starting at offset 0 of
 /// the flash, with the initial stage already finalized inside it) or two-bank
@@ -22,6 +27,9 @@ pub struct XipFlashAssembly {
     pub flash: Span,
     /// Where the FFS sits inside `flash` (`cpu_base..cpu_base + size`).
     pub firmware: Span,
+    /// A separate reset bank precedes all writable copies and recovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<crate::slots::SlotLayout>,
 }
 
 impl XipFlashAssembly {
@@ -36,6 +44,22 @@ impl XipFlashAssembly {
         self.firmware.end()?;
         if !self.flash.contains(self.firmware.base, self.firmware.size) {
             return Err("FFS window lies outside the composite flash image".into());
+        }
+        if let Some(layout) = self.slots {
+            let end = u32::try_from(self.flash.end()?).map_err(|_| "flash end")?;
+            let bank = layout.start()..end;
+            let decoded = BankMap::new(layout).decode(bank)?;
+            if self.flash.base != 0
+                || layout.start() <= SECTOR_SIZE as u32
+                || self.firmware.end()? != self.flash.end()?
+                || decoded
+                    != Some((
+                        self.firmware.base.try_into().map_err(|_| "RO offset")?,
+                        layout,
+                    ))
+            {
+                return Err("invalid banked slot placement".into());
+            }
         }
         if let Ok(ffs) = plan.ffs_assembly() {
             match ffs.build.firmware_image {
@@ -88,7 +112,28 @@ impl XipFlashAssembly {
 
         let mut image = vec![0xffu8; flash_size];
 
-        if ffs_start != 0 {
+        let mut areas = Vec::new();
+        let reset_end = if let Some(layout) = self.slots {
+            let at = (layout.start() as usize)
+                .checked_sub(SECTOR_SIZE)
+                .ok_or("no reset bank")?;
+            let map = BankMap::new(layout);
+            image
+                .get_mut(at..)
+                .and_then(|b| b.get_mut(..map.as_bytes().len()))
+                .ok_or("slot map outside flash")?
+                .copy_from_slice(map.as_bytes());
+            for slot in [Slot::A, Slot::B] {
+                if let Some(extent) = layout.extent(slot) {
+                    crate::slots::place_slot(&mut image, extent, ffs)?;
+                    areas.push(FlashArea::new(slot.name(), extent.offset, extent.size));
+                }
+            }
+            at
+        } else {
+            ffs_start
+        };
+        if reset_end != 0 {
             let elf_data = stage_elf()?;
             let segments = crate::elf::load_segments(&elf_data, stage_elf_path)?;
             let mut stage_segment_count = 0u32;
@@ -100,10 +145,14 @@ impl XipFlashAssembly {
                 if segment_end <= self.flash.base || segment.paddr >= flash_end {
                     continue;
                 }
-                if segment.paddr < self.flash.base || segment_end > self.firmware.base {
+                if segment.paddr < self.flash.base
+                    || segment_end > self.flash.base + reset_end as u64
+                {
                     return Err(format!(
                         "stage ELF segment [{:#x}..{segment_end:#x}) straddles the stage bank [{:#x}..{:#x})",
-                        segment.paddr, self.flash.base, self.firmware.base
+                        segment.paddr,
+                        self.flash.base,
+                        self.flash.base + reset_end as u64
                     ));
                 }
                 let dst_start = usize::try_from(segment.paddr - self.flash.base)
@@ -123,9 +172,9 @@ impl XipFlashAssembly {
                 // reset stub to relocate. Its flat binary is already contiguous
                 // by PT_LOAD address, unlike an ELF whose addresses lie in RAM.
                 let stage = stage_bin()?;
-                if stage.len() > ffs_start {
+                if stage.len() > reset_end {
                     return Err(format!(
-                        "RAM-linked stage ({} bytes) overlaps the FFS window at {ffs_start:#x}",
+                        "RAM-linked stage ({} bytes) exceeds the reset bank at {reset_end:#x}",
                         stage.len()
                     ));
                 }
@@ -134,19 +183,18 @@ impl XipFlashAssembly {
             // Two-bank placement has a separate uncompressed reset copy. In the
             // single-bank packed case the builder already finalized the initial
             // stage at offset zero, including its locator and constant policy.
-            crate::patch::patch_trust(&mut image[..ffs_start], trust_bytes)?;
-            crate::patch::patch_locator(&mut image[..ffs_start], ffs, ffs_anchor_offset)?;
+            crate::patch::patch_trust(&mut image[..reset_end], trust_bytes)?;
+            crate::patch::patch_locator(&mut image[..reset_end], ffs, ffs_anchor_offset)?;
         }
 
         image[ffs_start..ffs_end].copy_from_slice(ffs);
 
+        areas.insert(0, FlashArea::new("stage", 0u64, reset_end as u64));
+        areas.push(FlashArea::new("ffs", ffs_start as u64, self.firmware.size));
         Ok((
             image,
             Placement {
-                areas: vec![
-                    FlashArea::new("stage", 0u64, ffs_start as u64),
-                    FlashArea::new("ffs", ffs_start as u64, self.firmware.size),
-                ],
+                areas,
                 ffs_offset: ffs_start as u64,
             },
         ))

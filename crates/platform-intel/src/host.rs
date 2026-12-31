@@ -10,7 +10,8 @@ use fstart_image_build::{
     plan::{
         BuildSelection, FlashTransport, HostPlan, PlanError, ResolvedPlan, Span, X86LinuxOptions,
     },
-    x86_flash::{SlotBoot, SlotPlan, X86FlashKind},
+    slots::{SlotBoot, SlotPlan, SlotSupport},
+    x86_flash::X86FlashKind,
     x86_payload::X86Payload,
 };
 
@@ -597,7 +598,14 @@ fn resolve_for<P: IntelPlatform>(
             base: reset_base,
             size: reset_size,
         };
+        use fstart_driver_intel::{IntelSouthbridgeDriver, southbridge::spi::SpiHost};
+        let support = match <P::Config as IntelPlatformConfig>::Southbridge::SPI {
+            SpiHost::Unsupported => SlotSupport::FactoryOnly,
+            SpiHost::Ich7 => SlotSupport::ConfirmOnly,
+            SpiHost::LpcBridge | SpiHost::PciFunction => SlotSupport::RequiresLock,
+        };
         let kind = X86FlashKind::PrologBody {
+            support,
             size,
             ffs_offset: reserved,
             config,
@@ -1207,6 +1215,37 @@ mod tests {
         assert_eq!(
             full.unit("ramstage").unwrap().linker_script,
             basic.unit("ramstage").unwrap().linker_script
+        );
+    }
+
+    #[test]
+    fn descriptor_mode_does_not_imply_a_slot_writer() {
+        use fstart_image_build::slots::SlotLayoutKind;
+        let flash =
+            IntelIfdFlashLayout::new(ConstVec::new(DESCRIPTOR).push(DESCRIPTOR).push(Region {
+                kind: Kind::Bios,
+                offset: 0x100_0000,
+                size: 0x100_0000,
+            }));
+        let facts = BoardFacts::new(fstart_core::FlashLayout::IntelIfd(flash), 0x200_0000);
+        let plan = resolve_for::<crate::skylake_sp::SkylakeSpLewisburg>(
+            facts,
+            2,
+            false,
+            BuildSelection::default(),
+            X86LinuxOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(plan.slot_support(), SlotSupport::FactoryOnly);
+        assert_eq!(
+            plan.place(SlotLayoutKind::RoAB).unwrap().slot_support(),
+            SlotSupport::FactoryOnly
+        );
+        assert_eq!(
+            resolve(FACTS, BuildSelection::default())
+                .unwrap()
+                .slot_support(),
+            SlotSupport::RequiresLock
         );
     }
 
