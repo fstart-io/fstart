@@ -198,7 +198,9 @@ impl UpdateTable {
         let chip_size = w.chip_size.get();
         let origin = w.origin.get();
         let capacity = w.capacity.get();
-        if !origin.is_multiple_of(SECTOR_SIZE as u32) || origin.checked_add(capacity)? >= chip_size
+        if !origin.is_multiple_of(SECTOR_SIZE as u32)
+            || !capacity.is_multiple_of(SECTOR_SIZE as u32)
+            || origin.checked_add(capacity)? >= chip_size
         {
             return None;
         }

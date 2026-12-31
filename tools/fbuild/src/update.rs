@@ -30,11 +30,14 @@ mod linux {
     use fstart_ffs::update_table::UpdateTable;
     use fstart_options::cmos::{Ram, SLOT_TRIES};
     use fstart_stage::slot::{RwSlot, tries};
-    use rflasher_core::flash::{FlashContext, FlashDevice, SpiFlashDevice, spi_read};
+    use rflasher_chips::ChipDatabase;
+    use rflasher_core::flash::{
+        FlashContext, FlashDevice, SpiFlashDevice, probe_detailed, spi_read,
+    };
     use rflasher_core::programmer::FlashAccess;
     use rflasher_core::{protocol, sfdp};
     use rflasher_internal::{
-        AnyChipset, InternalOptions, InternalProgrammer, SpiMode, detect_chipset,
+        AnyChipset, InternalOptions, InternalProgrammer, InternalSpi, SpiMode, detect_chipset,
     };
     use std::cell::RefCell;
     use std::fs::{self, File};
@@ -82,40 +85,61 @@ mod linux {
         let chipset = detect_chipset()?.ok_or("no internal flash programmer")?;
         let programmer = match &chipset {
             AnyChipset::Intel(c) => {
-                // Prefer descriptor geometry. A locked opcode menu need not allow SFDP.
-                let mut options = InternalOptions::new();
-                if c.chipset_type().supports_hwseq() {
-                    options.mode = SpiMode::HardwareSequencing;
-                }
-                InternalProgrammer::from_intel_chipset(c, options)?
+                // Hardware sequencing can span multiple physical chips.
+                let mode = if c.chipset_type().supports_hwseq() {
+                    SpiMode::HardwareSequencing
+                } else {
+                    SpiMode::SoftwareSequencing
+                };
+                InternalProgrammer::from_intel_chipset(c, InternalOptions::new().with_mode(mode))?
             }
             AnyChipset::Amd(c) => InternalProgrammer::from_amd_chipset(c)?,
         };
         let update = Update {
             table: &table,
             target,
-            chipset,
             install,
             image: &image,
             cmos: &cmos,
             tries,
         };
-        match programmer {
-            InternalProgrammer::HardwareSequencing(device) => {
+        match (chipset, programmer) {
+            (AnyChipset::Intel(c), InternalProgrammer::HardwareSequencing(device))
+                if device.size() == table.chip_size
+                    && device.erase_granularity() != SECTOR_SIZE as u32 =>
+            {
+                // HSFS.BERASE can report 256 bytes even on a 4 KiB part.
+                // Release the controller before reopening it. A locked menu
+                // can allow RDID but not SFDP, so use the common operations
+                // of all matching parts. One chip must cover the whole flash.
+                eprintln!(
+                    "Hardware erase size is {} bytes; checking SPI chip geometry",
+                    device.erase_granularity()
+                );
+                drop(device);
+                let options = InternalOptions::new().with_mode(SpiMode::SoftwareSequencing);
+                let InternalProgrammer::Spi(mut master) =
+                    InternalProgrammer::from_intel_chipset(&c, options)?
+                else {
+                    return Err("software sequencing unavailable".into());
+                };
+                let context =
+                    block_on(probe_detailed(&mut master, &ChipDatabase::new()))?.into_context();
+                update.spi(master, context)?;
+            }
+            (_, InternalProgrammer::HardwareSequencing(device)) => {
                 update.apply(device, |d, at, buf| block_on(d.read(at, buf)))?
             }
-            InternalProgrammer::Spi(mut master) => {
+            (_, InternalProgrammer::Spi(mut master)) => {
                 let (vendor, part) = block_on(protocol::read_jedec_id(&mut master))?;
                 let info = block_on(sfdp::probe(&mut master))?;
                 if info.total_size() != u64::from(table.chip_size) {
                     return Err("SPI flash density disagrees with firmware".into());
                 }
-                let context = FlashContext::new(sfdp::to_flash_chip(&info, vendor, part));
-                let device = SpiFlashDevice::new(master, context.clone());
-                // Read back over SPI, not a possibly stale mapped ROM window.
-                update.apply(device, |d, at, buf| {
-                    block_on(spi_read(d.master(), &context, at, buf))
-                })?
+                update.spi(
+                    master,
+                    FlashContext::new(sfdp::to_flash_chip(&info, vendor, part)),
+                )?;
             }
         }
         println!("Installed slot {} for trial on reboot.", boot.target.name());
@@ -125,7 +149,6 @@ mod linux {
     struct Update<'a> {
         table: &'a UpdateTable,
         target: SlotExtent,
-        chipset: AnyChipset,
         install: Install,
         image: &'a [u8],
         cmos: &'a File,
@@ -133,6 +156,15 @@ mod linux {
     }
 
     impl Update<'_> {
+        fn spi(self, master: InternalSpi, context: FlashContext) -> Result<()> {
+            let device = SpiFlashDevice::new(master, context.clone());
+            device.check_writable()?;
+            // Read back over SPI, not a possibly stale mapped ROM window.
+            self.apply(device, |d, at, buf| {
+                block_on(spi_read(d.master(), &context, at, buf))
+            })
+        }
+
         fn apply<D: FlashDevice, R: FnMut(&mut D, u32, &mut [u8]) -> rflasher_core::Result<()>>(
             self,
             mut device: D,
@@ -141,17 +173,24 @@ mod linux {
             let table = self.table;
             if device.size() != table.chip_size || device.erase_granularity() != SECTOR_SIZE as u32
             {
-                return Err("flash geometry disagrees with firmware".into());
-            }
-            // Intel's internal programmer can temporarily clear unlocked PRs.
-            // Require a hardware-enforced restriction at the RO boundary.
-            if matches!(self.chipset, AnyChipset::Intel(_))
-                && !matches!(
-                    device.check_access(FlashAccess::Modify, table.origin + table.capacity, 1),
-                    Err(rflasher_core::Error::RegionProtected)
+                return Err(format!(
+                    "flash size/erase {:#x}/{:#x}, expected {:#x}/{:#x}",
+                    device.size(),
+                    device.erase_granularity(),
+                    table.chip_size,
+                    SECTOR_SIZE
                 )
-            {
-                return Err("RO flash protection is not locked".into());
+                .into());
+            }
+            // The programmer discounts clearable ranges. Every page from
+            // the start of RO through the reset vector must deny writes.
+            for page in (table.origin + table.capacity..table.chip_size).step_by(SECTOR_SIZE) {
+                if !matches!(
+                    device.check_access(FlashAccess::Modify, page, 1),
+                    Err(rflasher_core::Error::RegionProtected)
+                ) {
+                    return Err(format!("RO flash protection missing at {page:#x}").into());
+                }
             }
             let start = table.origin + self.target.offset;
             device.check_access(FlashAccess::Read, start, self.target.size)?;
@@ -215,9 +254,11 @@ mod linux {
         }
     }
 
-    fn io(error: rflasher_core::Error) -> ServiceError {
-        eprintln!("SPI flash: {error}");
-        ServiceError::IoError
+    fn io(operation: &'static str, at: u32) -> impl FnOnce(rflasher_core::Error) -> ServiceError {
+        move |error| {
+            eprintln!("SPI {operation} at {at:#x}: {error}");
+            ServiceError::IoError
+        }
     }
 
     impl<D: FlashDevice, R: FnMut(&mut D, u32, &mut [u8]) -> rflasher_core::Result<()>> FlashRegion
@@ -225,17 +266,17 @@ mod linux {
     {
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> std::result::Result<(), ServiceError> {
             let at = self.address(offset, bytes.len())?;
-            (self.read)(&mut self.device, at, bytes).map_err(io)
+            (self.read)(&mut self.device, at, bytes).map_err(io("read", at))
         }
 
         fn program(&mut self, offset: u32, bytes: &[u8]) -> std::result::Result<(), ServiceError> {
             let at = self.address(offset, bytes.len())?;
-            block_on(self.device.write(at, bytes)).map_err(io)
+            block_on(self.device.write(at, bytes)).map_err(io("program", at))
         }
 
         fn erase(&mut self, offset: u32, length: u32) -> std::result::Result<(), ServiceError> {
             let at = self.address(offset, length as usize)?;
-            block_on(self.device.erase(at, length)).map_err(io)
+            block_on(self.device.erase(at, length)).map_err(io("erase", at))
         }
     }
 
