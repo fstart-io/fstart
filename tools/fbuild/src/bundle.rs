@@ -468,9 +468,9 @@ fn export_one(
 
 /// Put the workspace files the plan's image steps read into `files`, at
 /// their bundle paths, and return the plan's inputs plus the board files
-/// that are not redistributed (a DTB or runtime firmware the board names
-/// but does not ship). Default kernel and runtime firmware bytes stay
-/// external: publishing a build must not distribute board dumps.
+/// that are not redistributed (an Intel FSP, or a DTB or runtime firmware
+/// the board names but does not ship). Default kernel and runtime firmware
+/// bytes stay external: publishing a build must not distribute board dumps.
 fn include_inputs(
     files: &MemoryFiles,
     root: &Path,
@@ -525,6 +525,13 @@ fn include_inputs(
                 &root.join(asset.path.as_str()),
                 &workspace.join(asset.path.as_str()),
             )?;
+        }
+        if let Some(fsp) = &assembly.fsp {
+            inputs.push(InputFile {
+                name: "fsp".into(),
+                default: Some(fsp.path.clone()),
+                capacity: 16 << 20,
+            });
         }
         let Some(payload) = &assembly.payload else {
             continue;
