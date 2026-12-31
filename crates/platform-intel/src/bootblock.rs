@@ -215,7 +215,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         if console.init().is_err() {
             fstart_arch::x86::boot::halt()
         }
-        slot.install(console);
+        let console = slot.install(console);
         let bios_cached = if B::Platform::CACHE_BIOS_WINDOW {
             machine.cache_bios_window()
         } else {
@@ -239,6 +239,10 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         // Consume the southbridge indication exactly once, before board clock
         // programming. Resume work must not perturb retained DRAM frequency.
         machine.boot_path = machine.chipset.boot_path();
+        // On a resume the input is for the OS.
+        if machine.boot_path != BootPath::S3Resume {
+            console.discard_input();
+        }
         machine.check("early init", early);
         if machine.boot_path == BootPath::S3Resume
             && (!B::FACTS.memory_cache || !<ChipsetOf<B> as Chipset>::S3_RESUME)
