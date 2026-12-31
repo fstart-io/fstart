@@ -29,6 +29,7 @@ pub mod lynxpoint;
 pub mod me;
 pub mod p2sb;
 pub mod pineview;
+pub mod restart;
 pub mod sandybridge;
 pub use fstart_arch::x86::cpu::intel::microcode;
 /// Calls its 32-bit FSP from long mode.
@@ -60,7 +61,7 @@ pub enum BootPath {
 
 /// What a DIMM chipset's memory bring-up takes
 /// ([`fstart_core::services::MemoryInit::Input`]): the SMBus its SPDs are
-/// on and its training cache.
+/// on and its training cache. It reports a [`restart::Training`].
 pub struct SpdTraining<'a> {
     /// Which boot this is: whether DRAM kept its content.
     pub boot_path: BootPath,
