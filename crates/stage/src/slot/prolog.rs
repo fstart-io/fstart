@@ -34,6 +34,7 @@ pub fn set_entry_handoff(handoff: usize) {
 /// or copied as it is stored. `capacity` counts from that address.
 pub fn stage_contract(prolog: &PrologConfig, capacity: u64) -> StageContract {
     StageContract {
+        role: super::ro::BootstrapRole::Mainstage,
         load_addr: prolog.body_entry.get(),
         capacity,
         start: StageStart::Stored,

@@ -1,5 +1,6 @@
-//! Boot root revision 2: explicit LE, 64 + 2*160 + 64 signed bytes, then a
-//! 96-byte ECDSA P-384 signature (`r || s`).
+//! Boot root: 448 signed bytes and a 96-byte ECDSA P-384 signature (`r || s`).
+//! Revision 2 has two descriptors. Three-stage images use revision 3, which
+//! drops padding, not fields, so the locator and signature stay in place.
 //!
 //! Parsing proves wire invariants only. Authentication additionally checks trusted
 //! family/version/key policy. Neither grants memory-write or executable authority.
@@ -10,10 +11,16 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 /// Largest FFS directory accepted by the early loader and capsule installer.
 pub const MAX_DIRECTORY_SIZE: u64 = 64 * 1024;
+/// The stages a root names: what RO enters, and up to two it starts.
+pub const MAX_BOOTSTRAP: usize = 3;
 pub const SIGNED_SIZE: usize = 448;
 pub const ROOT_MAGIC: [u8; 8] = *b"FSTARTBR";
-/// Revision 1 carried a 64-byte Ed25519 signature and is no longer read.
 pub const ROOT_VERSION: u16 = 2;
+const THREE_STAGES: u16 = 3;
+const COMPACT_HEADER: usize = 48;
+const COMPACT_DESCRIPTOR: usize = 116;
+const DIRECTORY_AT: usize = COMPACT_HEADER + MAX_BOOTSTRAP * COMPACT_DESCRIPTOR;
+const _: () = assert!(DIRECTORY_AT + 52 == SIGNED_SIZE);
 const _: () = assert!(ROOT_SIZE == SIGNED_SIZE + SIGNATURE_SIZE);
 pub const DIRECTORY_REVISION: u32 = 2;
 
@@ -75,6 +82,9 @@ pub enum RootError {
 pub enum BootstrapRole {
     Postcar = 1,
     Mainstage = 2,
+    /// The stage at the reset vector, if later ones follow it: a slot's copy
+    /// of it is what RO enters.
+    First = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +164,7 @@ impl BootstrapDescriptor {
             role: match wire.role.get() {
                 1 => BootstrapRole::Postcar,
                 2 => BootstrapRole::Mainstage,
+                3 => BootstrapRole::First,
                 _ => return Err(RootError::InvalidFormat),
             },
             compression: match wire.compression {
@@ -191,24 +202,27 @@ pub enum StageStart {
     },
 }
 
-/// The mainstage a platform can run from a slot. RO selects with it and the
-/// updater admits with it, so an update cannot install a stage RO refuses.
+/// A stage a platform can run from a slot. RO selects with one for each stage
+/// of a slot and the updater admits with the same, so an update cannot install
+/// a stage RO refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageContract {
+    pub role: BootstrapRole,
     pub load_addr: u64,
     pub capacity: u64,
     pub start: StageStart,
 }
 
 impl StageContract {
-    /// The mainstage of `root`, if this platform can run it.
-    pub fn mainstage(&self, root: &Root) -> Option<BootstrapDescriptor> {
+    /// The stage of `root` for this contract, if this platform can run it. A slot for two
+    /// SoCs has one for each, at different addresses.
+    pub fn stage(&self, root: &Root) -> Option<BootstrapDescriptor> {
         root.descriptors
             .iter()
             .flatten()
-            .find(|d| d.role == BootstrapRole::Mainstage)
+            .find(|d| d.role == self.role && d.load_addr == self.load_addr)
             .copied()
-            .filter(|d| d.load_addr == self.load_addr && d.loaded_size <= self.capacity)
+            .filter(|d| d.loaded_size <= self.capacity)
             .filter(|d| match self.start {
                 StageStart::Loaded {
                     compression,
@@ -225,9 +239,68 @@ impl StageContract {
                 StageStart::Stored => {
                     d.compression == Compression::None
                         && d.offset.is_multiple_of(4096)
+                        // The immutable page tables map the first page after the root sector.
+                        && (self.role != BootstrapRole::First || d.offset == crate::slot_state::SECTOR_SIZE as u64)
                         && d.entry_offset == 0
                 }
             })
+    }
+}
+
+/// The stages *this CPU* needs. A multi-generation image can have two
+/// alternative reset bodies, but a pre-RAM entry always needs both successors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotContract {
+    Single(StageContract),
+    Chain([StageContract; MAX_BOOTSTRAP]),
+}
+
+impl SlotContract {
+    pub const fn entry(&self) -> &StageContract {
+        match self {
+            Self::Single(entry) => entry,
+            Self::Chain([entry, ..]) => entry,
+        }
+    }
+
+    /// RO, the builder and both installers enforce the same entry rules.
+    /// RO hashes when loading. An installer checks all stored bytes before erase.
+    pub fn admit(
+        &self,
+        root: &Root,
+        mut intact: impl FnMut(&BootstrapDescriptor) -> bool,
+    ) -> Option<BootstrapDescriptor> {
+        use BootstrapRole::{First, Mainstage, Postcar};
+        let entry = self.entry().stage(root)?;
+        match self {
+            Self::Single(body) => {
+                // The reset vector lies at the very end. A short copy would
+                // leave part of the previous image executable.
+                if body.role != Mainstage
+                    || (matches!(body.start, StageStart::Loaded { .. })
+                        && entry.loaded_size != body.capacity)
+                {
+                    return None;
+                }
+                match &root.descriptors {
+                    [Some(_), None, None] => {}
+                    [Some(a), Some(b), None]
+                        if a.role == Mainstage
+                            && b.role == Mainstage
+                            && a.load_addr != b.load_addr => {}
+                    _ => return None,
+                }
+            }
+            Self::Chain([first, postcar, main]) => {
+                if (first.role, postcar.role, main.role) != (First, Postcar, Mainstage)
+                    || !intact(&postcar.stage(root)?)
+                    || !intact(&main.stage(root)?)
+                {
+                    return None;
+                }
+            }
+        }
+        intact(&entry).then_some(entry)
     }
 }
 
@@ -288,17 +361,31 @@ pub struct Root {
     pub fw_version: u32,
     pub image_family: [u8; 16],
     pub key_id: u32,
-    pub descriptors: [Option<BootstrapDescriptor>; 2],
+    pub descriptors: [Option<BootstrapDescriptor>; MAX_BOOTSTRAP],
     pub directory: DirectoryRef,
     pub signature: [u8; SIGNATURE_SIZE],
 }
 impl Root {
+    /// A third descriptor needs the compact encoding. Keep existing one- and
+    /// two-stage images readable by their installed RO.
+    pub const fn version(stages: usize) -> u16 {
+        if stages == MAX_BOOTSTRAP {
+            THREE_STAGES
+        } else {
+            ROOT_VERSION
+        }
+    }
+
     pub fn encode(&self) -> [u8; ROOT_SIZE] {
         let mut b = [0; ROOT_SIZE];
         let header = RootWire {
             magic: ROOT_MAGIC,
-            version: U16::new(ROOT_VERSION),
-            header_len: U16::new(64),
+            version: U16::new(Self::version(self.descriptors.iter().flatten().count())),
+            header_len: U16::new(if self.descriptors[2].is_some() {
+                48
+            } else {
+                64
+            }),
             root_size: U32::new(ROOT_SIZE as u32),
             security_version: U64::new(self.security_version),
             image_family: self.image_family,
@@ -307,12 +394,35 @@ impl Root {
             reserved: [0; 16],
         };
         b[..64].copy_from_slice(header.as_bytes());
-        for (i, d) in self.descriptors.iter().enumerate() {
-            if let Some(d) = d {
-                b[64 + i * 160..224 + i * 160].copy_from_slice(&d.encode());
+        if header.version.get() == THREE_STAGES {
+            for (dst, stage) in b[COMPACT_HEADER..DIRECTORY_AT]
+                .as_chunks_mut::<COMPACT_DESCRIPTOR>()
+                .0
+                .iter_mut()
+                .zip(&self.descriptors)
+            {
+                if let Some(stage) = stage {
+                    let encoded = stage.encode();
+                    // Role, compression and one reserved byte, then all six
+                    // addresses/sizes and both digests. No trailing padding.
+                    dst[..4].copy_from_slice(&encoded[..4]);
+                    dst[4..].copy_from_slice(&encoded[8..120]);
+                }
             }
+            b[DIRECTORY_AT..SIGNED_SIZE].copy_from_slice(&self.directory.encode()[..52]);
+        } else {
+            for (dst, stage) in b[64..384]
+                .as_chunks_mut::<160>()
+                .0
+                .iter_mut()
+                .zip(&self.descriptors)
+            {
+                if let Some(stage) = stage {
+                    dst.copy_from_slice(&stage.encode());
+                }
+            }
+            b[384..SIGNED_SIZE].copy_from_slice(&self.directory.encode());
         }
-        b[384..SIGNED_SIZE].copy_from_slice(&self.directory.encode());
         b[SIGNED_SIZE..].copy_from_slice(&self.signature);
         b
     }
@@ -321,33 +431,50 @@ impl Root {
             return Err(RootError::InvalidFormat);
         }
         let (wire, _) = RootWire::ref_from_prefix(b).map_err(|_| RootError::InvalidFormat)?;
-        if wire.magic != ROOT_MAGIC
-            || wire.header_len.get() != 64
-            || wire.root_size.get() != ROOT_SIZE as u32
-            || wire.reserved != [0; 16]
-        {
+        if wire.magic != ROOT_MAGIC || wire.root_size.get() != ROOT_SIZE as u32 {
             return Err(RootError::InvalidFormat);
         }
-        if wire.version.get() != ROOT_VERSION {
-            return Err(RootError::UnsupportedVersion);
-        }
-        let mut descriptors = [None; 2];
-        for (i, d) in descriptors.iter_mut().enumerate() {
-            let bytes = &b[64 + i * 160..224 + i * 160];
-            if bytes != [0; 160] {
-                *d = Some(BootstrapDescriptor::parse(bytes)?);
+        let mut descriptors = [None; MAX_BOOTSTRAP];
+        let directory = match wire.version.get() {
+            ROOT_VERSION => {
+                if wire.header_len.get() != 64 || wire.reserved != [0; 16] {
+                    return Err(RootError::InvalidFormat);
+                }
+                for (i, bytes) in b[64..384].as_chunks::<160>().0.iter().enumerate() {
+                    if *bytes != [0; 160] {
+                        descriptors[i] = Some(BootstrapDescriptor::parse(bytes)?);
+                    }
+                }
+                if descriptors[0].is_none() && descriptors[1].is_some() {
+                    return Err(RootError::InvalidFormat);
+                }
+                DirectoryRef::parse(&b[384..SIGNED_SIZE])?
             }
-        }
-        if descriptors[0].is_none() && descriptors[1].is_some() {
-            return Err(RootError::InvalidFormat);
-        }
+            THREE_STAGES => {
+                if wire.header_len.get() != COMPACT_HEADER as u16 {
+                    return Err(RootError::InvalidFormat);
+                }
+                for (i, stage) in descriptors.iter_mut().enumerate() {
+                    let start = COMPACT_HEADER + i * COMPACT_DESCRIPTOR;
+                    let src = &b[start..start + COMPACT_DESCRIPTOR];
+                    let mut full = [0; 160];
+                    full[..4].copy_from_slice(&src[..4]);
+                    full[8..120].copy_from_slice(&src[4..]);
+                    *stage = Some(BootstrapDescriptor::parse(&full)?);
+                }
+                let mut full = [0; 64];
+                full[..52].copy_from_slice(&b[DIRECTORY_AT..SIGNED_SIZE]);
+                DirectoryRef::parse(&full)?
+            }
+            _ => return Err(RootError::UnsupportedVersion),
+        };
         Ok(Self {
             security_version: wire.security_version.get(),
             fw_version: wire.fw_version.get(),
             image_family: wire.image_family,
             key_id: wire.key_id.get(),
             descriptors,
-            directory: DirectoryRef::parse(&b[384..SIGNED_SIZE])?,
+            directory,
             signature: b[SIGNED_SIZE..].try_into().unwrap(),
         })
     }
@@ -367,7 +494,7 @@ impl AuthenticatedRoot {
     pub fn root(&self) -> &Root {
         &self.0
     }
-    pub fn descriptors(&self) -> &[Option<BootstrapDescriptor>; 2] {
+    pub fn descriptors(&self) -> &[Option<BootstrapDescriptor>; MAX_BOOTSTRAP] {
         &self.0.descriptors
     }
     pub fn directory(&self) -> &DirectoryRef {
@@ -548,20 +675,27 @@ mod proofs {
         let Ok(root) = Root::parse(&bytes) else {
             return;
         };
-        kani::cover!(root.descriptors[1].is_some(), "root with two descriptors");
+        kani::cover!(root.descriptors[2].is_some(), "root with three descriptors");
+        kani::cover!(
+            root.descriptors[1].is_some() && root.descriptors[2].is_none(),
+            "root with two descriptors"
+        );
         kani::cover!(root.descriptors[0].is_none(), "root without descriptors");
         assert!(bytes[..8] == ROOT_MAGIC);
         assert!(
             root.fw_version == u32::from_le_bytes([bytes[44], bytes[45], bytes[46], bytes[47]])
         );
-        assert!(bytes[48..64] == [0; 16]);
+        if root.descriptors[2].is_none() {
+            assert!(bytes[48..64] == [0; 16]);
+        }
         // Slots fill in order; an empty slot is all-zero on the wire.
         assert!(root.descriptors[0].is_some() || root.descriptors[1].is_none());
+        assert!(root.descriptors[1].is_some() || root.descriptors[2].is_none());
         for (i, d) in root.descriptors.iter().enumerate() {
-            let slot = &bytes[64 + i * 160..224 + i * 160];
             match d {
                 Some(d) => assert!(d.validate(u64::MAX).is_ok()),
-                None => assert!(slot == [0; 160]),
+                None if i < 2 => assert!(bytes[64 + i * 160..224 + i * 160] == [0; 160]),
+                None => assert!(root.descriptors[2].is_none()),
             }
         }
         assert!(root.directory.validate(u64::MAX, u64::MAX).is_ok());

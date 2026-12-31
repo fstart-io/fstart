@@ -230,11 +230,12 @@ fn a_slot_stage_may_be_compressed_and_must_fit_ros_loader() {
             workspace,
         };
         let contract = StageContract {
+            role: BootstrapRole::Mainstage,
             load_addr,
             capacity: stage.loaded_size,
             start,
         };
-        contract.mainstage(&root).is_some()
+        contract.stage(&root).is_some()
     };
     let (at, needed) = (stage.load_addr, stage.scratch_size);
     assert!(admits(at, Compression::Lz4, needed));

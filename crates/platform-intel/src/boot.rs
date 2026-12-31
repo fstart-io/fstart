@@ -27,6 +27,7 @@ pub(crate) fn bootstrap_window(
         return Err(ServiceError::InvalidParam);
     }
     let kind = match role {
+        BootstrapRole::First => return Err(ServiceError::InvalidParam),
         BootstrapRole::Postcar => RegionKind::BootstrapPostcar,
         BootstrapRole::Mainstage => RegionKind::BootstrapMainstage,
     };
@@ -82,6 +83,7 @@ pub(crate) fn load_stage_with_cache(
 ) -> Result<fstart_stage::boot::VerifiedExecutable, ServiceError> {
     use fstart_resume::stage_cache::CachedStage;
     let stage = match descriptor.role {
+        BootstrapRole::First => return Err(ServiceError::InvalidParam),
         BootstrapRole::Postcar => CachedStage::Postcar,
         BootstrapRole::Mainstage => CachedStage::Mainstage,
     };
