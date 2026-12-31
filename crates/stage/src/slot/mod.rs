@@ -5,6 +5,8 @@
 use fstart_core::services::FlashRegion;
 use fstart_ffs::root::AuthenticatedRoot;
 pub use fstart_ffs::slot_state::{HANDOFF_VERSION, Slot, SlotExtent, SlotLayout, UpdateContext};
+#[cfg(feature = "ffs-signature")]
+pub use fstart_ffs::update_table::UpdateTable;
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -257,7 +259,60 @@ pub struct BootRegion {
     pub mode: BootMode,
 }
 
+/// The volatile stage store also needs the recovery target. This record never
+/// crosses a firmware update: the wire ABI from RO is `ActiveSlotHandoff`.
+pub const RECORD_SIZE: usize = size_of::<ActiveSlotHandoff>() + 1;
+
 impl BootRegion {
+    /// A plain boot has no record. Otherwise the last byte names the slot RO
+    /// offers for repair, or zero when no repair is allowed.
+    pub fn encode(&self) -> Option<[u8; RECORD_SIZE]> {
+        let mut bytes = [0; RECORD_SIZE];
+        let (target, record) = bytes.split_last_mut()?;
+        record.copy_from_slice(self.handoff()?.as_bytes());
+        *target = match self.recovery_reason() {
+            Some(RecoveryReason::NoValidRwSlot { replace }) => 1 + replace.as_slot() as u8,
+            Some(RecoveryReason::SlotsOutOfReach) => u8::MAX,
+            Some(RecoveryReason::InvalidLayout) | None => 0,
+        };
+        Some(bytes)
+    }
+
+    /// Restore the selected FFS across the loss of cache-as-RAM. The reset
+    /// prolog, not the volatile store, supplies its physical bounds.
+    pub fn decode(bytes: &[u8], config: &fstart_core::prolog::PrologConfig) -> Option<Self> {
+        let (&target, record) = bytes.split_last()?;
+        let handoff = ActiveSlotHandoff::read_from_bytes(record).ok()?;
+        let layout = SlotLayout::from_prolog(config)?;
+        let capacity = config.ro_flash_offset()?;
+        if !handoff.is_recovery() {
+            if target != 0 {
+                return None;
+            }
+            return Self::from_rw_handoff(handoff, layout, config.flash_base.get(), capacity);
+        }
+        if handoff.layout()? != layout || handoff.trial_active != 0 {
+            return None;
+        }
+        let reason = match target {
+            0 => RecoveryReason::InvalidLayout,
+            u8::MAX => RecoveryReason::SlotsOutOfReach,
+            _ => {
+                let slot = Slot::from_u8(target - 1)?;
+                layout.validate(capacity).ok()?;
+                layout.extent(slot)?;
+                RecoveryReason::NoValidRwSlot {
+                    replace: RwSlot::from_slot(slot)?,
+                }
+            }
+        };
+        let ffs = fstart_core::description::Range::new(
+            config.region_base.get(),
+            config.region_size.get(),
+        );
+        Some(Self::recovery(ffs, handoff, reason))
+    }
+
     #[must_use]
     pub const fn plain(ffs: fstart_core::description::Range) -> Self {
         Self {
@@ -334,6 +389,33 @@ impl BootRegion {
         }
     }
 
+    /// Advertise a physical update destination only after the platform has
+    /// established protection of RO and identified the physical flash window.
+    #[cfg(feature = "ffs-signature")]
+    pub fn update_table(
+        &self,
+        contract: ro::SlotContract,
+        chip_size: u32,
+        origin: u32,
+        capacity: u32,
+    ) -> Option<UpdateTable> {
+        let boot = self.update_context()?;
+        boot.layout.validate(capacity).ok()?;
+        if !origin.is_multiple_of(fstart_ffs::slot_state::SECTOR_SIZE as u32)
+            || origin.checked_add(capacity)? >= chip_size
+        {
+            return None;
+        }
+        Some(UpdateTable {
+            boot,
+            contract,
+            trust: crate::anchor::trust()?,
+            chip_size,
+            origin,
+            capacity,
+        })
+    }
+
     /// Mark the slot this boot runs from as one that has booted well, if it is
     /// not marked yet. A platform calls it when the payload is loaded, just
     /// before it starts, unless the payload confirms the slot. `flash` counts
@@ -343,6 +425,9 @@ impl BootRegion {
         let Some(boot) = self.update_context() else {
             return;
         };
+        if boot.running_slot == Slot::Recovery {
+            return;
+        }
         match boot.mark(flash) {
             Ok(()) => fstart_log::info!("{}: confirmed", self.label()),
             Err(error) => {

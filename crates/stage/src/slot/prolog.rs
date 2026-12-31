@@ -119,10 +119,11 @@ pub unsafe fn resolve<M: BootMedia>(
 
     let media = open(flash_base, ro_offset).map_err(ResolveError::Flash)?;
     let ro_policy = RoPolicy {
+        start: super::ro::Start::Reset,
         flash_capacity: ro_offset,
         tpm: TpmFloorPolicy::Disabled,
         rollback_nv_index: 0,
-        stage: stage_contract(&prolog, capacity),
+        stage: super::ro::SlotContract::Single(stage_contract(&prolog, capacity)),
         ro_below_floor: RoBelowFloorPolicy::default(),
     };
     let tpm: Option<&mut fstart_driver_tpm::tis::Tis<fstart_arch::x86::Udelay>> = None;

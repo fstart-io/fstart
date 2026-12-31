@@ -132,10 +132,11 @@ pub(crate) fn resolve(
     // SAFETY: ROM2 shows these bytes for the whole boot.
     let media = unsafe { MemoryMapped::from_raw_addr(window.base, window.size as usize) };
     let policy = RoPolicy {
+        start: ro::Start::Reset,
         flash_capacity: slots.extent.size,
         tpm: TpmFloorPolicy::Disabled,
         rollback_nv_index: 0,
-        stage: STAGE,
+        stage: ro::SlotContract::Single(STAGE),
         ro_below_floor: Default::default(),
     };
     if fstart_stage::heap_started() {
