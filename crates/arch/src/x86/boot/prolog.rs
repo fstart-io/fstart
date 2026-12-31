@@ -253,6 +253,64 @@ core::arch::global_asm!(
     options(att_syntax),
 );
 
+// CAR holds only the handoff page. RO and both slot roots share four low
+// directories, each root has its own read-only alias. Assembly patches the
+// three leaf tables once, before signing off the image. Accessed and Dirty
+// must already be set: the processor cannot update entries in flash.
+#[cfg(target_os = "none")]
+core::arch::global_asm!(
+    r#"
+    .section .prolog.text.rom_alias, "ax"
+    .code32
+    .global _setup_rom_alias_entry
+_setup_rom_alias_entry:
+    movl %cr0, %eax
+    btsl $16, %eax
+    movl %eax, %cr0
+    movl $_prolog_tables, %edi
+    jmp _prolog_enter_long_mode
+
+    .section .prolog.tables, "a"
+    .balign 4096
+    .macro alias_root root, leaves
+    .global \root
+\root:
+    .quad 1f + 0x027
+    .zero 4096 - 8
+1:
+    .quad .Lprolog_pd + 0x027
+    .quad .Lprolog_pd + 0x1000 + 0x027
+    .quad .Lprolog_pd + 0x2000 + 0x027
+    .quad .Lprolog_pd + 0x3000 + 0x027
+    .quad 0
+    .quad 2f + 0x027
+    .zero 4096 - 48
+2:
+    .quad \leaves + 0x027
+    .zero 4096 - 8
+    .global \leaves
+\leaves:
+    .zero 4096
+    .endm
+
+    alias_root _prolog_tables, _prolog_alias_pt
+.Lprolog_pd:
+    .set .Lprolog_addr, 0
+    .rept 2048
+    .quad .Lprolog_addr + 0x0e7
+    .set .Lprolog_addr, .Lprolog_addr + 0x200000
+    .endr
+    .section .prolog.slot_tables, "a"
+    .balign 4096
+    alias_root _prolog_tables_a, _prolog_alias_pt_a
+    alias_root _prolog_tables_b, _prolog_alias_pt_b
+    .purgem alias_root
+    "#,
+    options(att_syntax),
+);
+// PDPT[5] above.
+const _: () = assert!(fstart_core::prolog::CAR_ALIAS == 5 << 30);
+
 // Identity-mapped 64-bit trampoline in PROLOG (outside the DRAM body):
 // copies `len` bytes from `src_phys` to `dst_entry`, then jumps to
 // `dst_entry` with `handoff_ptr` in `%rdi`.
@@ -262,6 +320,7 @@ core::arch::global_asm!(
     ".section .prolog.text.load_jump_trampoline, \"ax\"",
     ".code64",
     ".global _load_and_jump_trampoline",
+    ".type _load_and_jump_trampoline, @function",
     "_load_and_jump_trampoline:",
     "movq %rdi, %r8",
     "movq %rcx, %r9",
@@ -272,6 +331,10 @@ core::arch::global_asm!(
     "jmp *%r8",
     ".global _load_and_jump_trampoline_end",
     "_load_and_jump_trampoline_end:",
+    ".size _load_and_jump_trampoline, .-_load_and_jump_trampoline",
+    ".section .stack_sizes, \"o\", @progbits, .prolog.text.load_jump_trampoline",
+    ".quad _load_and_jump_trampoline",
+    ".uleb128 0",
     options(att_syntax),
 );
 
@@ -283,6 +346,7 @@ core::arch::global_asm!(
     ".section .prolog.text.xip_alias_trampoline, \"ax\"",
     ".code64",
     ".global _xip_alias_switch_and_jump",
+    ".type _xip_alias_switch_and_jump, @function",
     "_xip_alias_switch_and_jump:",
     "movq %rdi, %rcx",
     "movq %rsi, %rdi",
@@ -291,6 +355,10 @@ core::arch::global_asm!(
     "movq %rax, %cr0",
     "movq %rdx, %cr3",
     "jmp *%rcx",
+    ".size _xip_alias_switch_and_jump, .-_xip_alias_switch_and_jump",
+    ".section .stack_sizes, \"o\", @progbits, .prolog.text.xip_alias_trampoline",
+    ".quad _xip_alias_switch_and_jump",
+    ".uleb128 0",
     options(att_syntax),
 );
 
@@ -344,16 +412,35 @@ pub unsafe fn load_and_jump_from(
     }
 }
 
-/// Switch `CR3` to `new_cr3` with `CR0.WP` latched via the identity-mapped
-/// prolog trampoline and jump to `entry` with `handoff_ptr` in `%rdi`.
+/// Enter the verified slot body through the identity-mapped trampoline.
+/// A CAR prolog already has the slot's tables in flash. A RAM prolog builds
+/// them in the space it reserved beside its live tables.
 ///
 /// # Safety
-/// The trampoline must be linked in identity-mapped memory that remains mapped
-/// in both the current and `new_cr3` page tables. `entry` must be mapped by
-/// `new_cr3`, and `handoff_ptr` must be 0 or point to memory outside the
-/// target body's BSS and stack.
-#[cfg(target_os = "none")]
-pub unsafe fn xip_alias_switch_and_jump(entry: u64, handoff_ptr: u64, new_cr3: u64) -> ! {
-    // SAFETY: caller upholds trampoline, page-table, and target body invariants.
-    unsafe { _xip_alias_switch_and_jump(entry, handoff_ptr, new_cr3) }
+/// RO calls this once, on its own prolog's tables, with its validated config.
+/// The low 4 GiB stay identity mapped. The prolog RAM is reserved and unused
+/// apart from RO's own tables and the handoff. `phys..phys + len` is the
+/// verified body linked at `body_entry`, with `handoff_ptr` outside its RAM.
+#[cfg(all(target_os = "none", feature = "x86-identity-paging"))]
+pub unsafe fn map_and_jump(
+    config: &PrologConfig,
+    phys: u64,
+    len: u64,
+    handoff_ptr: u64,
+) -> Result<core::convert::Infallible, fstart_core::services::ServiceError> {
+    use super::paging::{XipAliasTables, read_cr3};
+    let entry = config.body_entry.get();
+    let cr3 = if config.rom_tables.get() != 0 {
+        config
+            .slot_rom_cr3(phys, len)
+            .ok_or(fstart_core::services::ServiceError::InvalidParam)?
+    } else {
+        let at = config.tables_base.get() + SLOT_ALIAS_TABLES_OFFSET;
+        // SAFETY: the four pages of slot tables are separate from RO's live
+        // tables and the handoff, and remain reserved after the switch.
+        let tables = unsafe { &mut *(at as *mut XipAliasTables) };
+        unsafe { tables.build_from_cr3(read_cr3(), entry, phys, len) }?
+    };
+    // SAFETY: both mappings keep this trampoline and the handoff live.
+    unsafe { _xip_alias_switch_and_jump(entry, handoff_ptr, cr3) }
 }

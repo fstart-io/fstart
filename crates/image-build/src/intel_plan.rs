@@ -4,6 +4,7 @@
 //! authentication policy. The fixed runtime flow consumes its linked descriptor.
 
 use crate::layout::EncodedLayout;
+use crate::linker::{CarEntry, X86BodyShape, X86PrologBody};
 use crate::plan::Span;
 use fstart_core::layout::RegionKind;
 use serde::{Deserialize, Serialize};
@@ -184,15 +185,19 @@ impl IntelReservations {
             }),
             stored_flags: None,
             symbols,
-            stack_audit: (role != IntelStage::Ramstage).then(|| crate::stack_audit::StackAudit {
-                entry_symbol: "fstart_main".into(),
-                budget: stage.stack,
-                entry_overhead: 64,
-                indirect: crate::stack_audit::IndirectControlFlow::AllowWithSlack {
-                    per_indirect_call: 1024,
-                },
-                panic_paths: crate::stack_audit::PanicPaths::TerminalSink { slack: 1024 },
-            }),
+            stack_audit: self.stack_audit(role),
+        })
+    }
+
+    pub fn stack_audit(&self, role: IntelStage) -> Option<crate::stack_audit::StackAudit> {
+        (role != IntelStage::Ramstage).then(|| crate::stack_audit::StackAudit {
+            entry_symbol: "fstart_main".into(),
+            budget: self.stage(role).stack,
+            entry_overhead: 64,
+            indirect: crate::stack_audit::IndirectControlFlow::AllowWithSlack {
+                per_indirect_call: 1024,
+            },
+            panic_paths: crate::stack_audit::PanicPaths::TerminalSink { slack: 1024 },
         })
     }
 
@@ -314,15 +319,73 @@ impl IntelReservations {
         Ok(())
     }
 
+    /// The same reset executable runs on all three layouts. Only the handoff
+    /// record comes out of the bootblock's part of CAR, not FSP's scratch.
+    pub fn prolog_body(&self, fit: bool) -> Result<X86PrologBody, String> {
+        use fstart_core::prolog::{CAR_ALIAS, CAR_ALIAS_SIZE, CAR_HANDOFF_SIZE};
+        self.validate()?;
+        let ram = self.bootblock.writable;
+        let prolog_ram = Span {
+            base: ram.base,
+            size: CAR_HANDOFF_SIZE,
+        };
+        let writable = Span {
+            base: prolog_ram.end()?,
+            size: ram
+                .size
+                .checked_sub(CAR_HANDOFF_SIZE)
+                .ok_or("no CAR for the handoff")?,
+        };
+        let alias = Span {
+            base: CAR_ALIAS,
+            size: CAR_ALIAS_SIZE,
+        };
+        let stage = StageReservation {
+            image: alias,
+            writable,
+            ..self.bootblock
+        };
+        stage.validate()?;
+        let stack = stage.stack_span();
+        // Two 64 KiB erase blocks for the three roots, reset path and FIT pointer.
+        let size = fstart_core::prolog::CAR_PROLOG_SIZE;
+        Ok(X86PrologBody {
+            prolog: Span {
+                base: self.flash.end()? - size,
+                size,
+            },
+            prolog_ram,
+            shape: X86BodyShape::XipAlias { alias },
+            writable,
+            heap: Span {
+                base: stack.base,
+                size: 0,
+            },
+            stack,
+            boot_hart_id: 0,
+            descriptor: self.describe(IntelStage::Bootblock, stage)?,
+            car: Some(CarEntry {
+                car: self.car(),
+                setup: self.cache_as_ram,
+                rom_cache: rom_cache_window(self.flash.size, self.car())?,
+                fit,
+            }),
+        })
+    }
+
     /// Emit current reservations and fixed-role bootstrap geometry. Consumers
     /// must intersect bootstrap bounds with trained RAM and authenticate bytes;
     /// the layout descriptor does not replace the authenticated bootstrap root.
     pub fn descriptor(&self, role: IntelStage) -> Result<EncodedLayout, String> {
         self.validate()?;
-        let (index, stage) = match role {
-            IntelStage::Bootblock => (0, self.bootblock),
-            IntelStage::Postcar => (1, self.postcar),
-            IntelStage::Ramstage => (2, self.ramstage),
+        self.describe(role, self.stage(role))
+    }
+
+    fn describe(&self, role: IntelStage, stage: StageReservation) -> Result<EncodedLayout, String> {
+        let index = match role {
+            IntelStage::Bootblock => 0,
+            IntelStage::Postcar => 1,
+            IntelStage::Ramstage => 2,
         };
         let mut regions = vec![
             stage.image.region(RegionKind::Image),

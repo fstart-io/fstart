@@ -369,6 +369,9 @@ pub enum X86FlashKind {
         ffs_offset: u64,
         #[serde(flatten)]
         config: X86PrologBodyFlash,
+        /// Some machines also need the descriptor and silicon-fixed files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intel: Option<Box<FlashTransport>>,
     },
     /// Intel legacy or descriptor-mode (IFD) flash: top-aligned XIP bootblock
     /// sealed by the FFS builder, optional fixed-address FSP components, and
@@ -401,6 +404,7 @@ impl X86FlashAssembly {
     pub fn intel_layout(&self) -> Option<&FlashTransport> {
         match &self.kind {
             X86FlashKind::Intel(transport) => Some(transport),
+            X86FlashKind::PrologBody { intel, .. } => intel.as_deref(),
             _ => None,
         }
     }
@@ -430,7 +434,17 @@ impl X86FlashAssembly {
                 size,
                 ffs_offset,
                 config: cfg,
+                intel,
             } => {
+                if let Some(transport) = intel {
+                    let (flash, bios) = transport.windows()?;
+                    if flash.size != *size
+                        || *ffs_offset < bios.base - flash.base
+                        || bios.end()? != 1u64 << 32
+                    {
+                        return Err("prolog image outside BIOS region".into());
+                    }
+                }
                 if *size == 0 || *size > 1 << 32 || *ffs_offset >= *size {
                     return Err("x86 flash size or FFS offset out of range".into());
                 }
@@ -451,8 +465,12 @@ impl X86FlashAssembly {
                     || !cfg.region_size.is_multiple_of(4096)
                     || region_end > cfg.prolog.base
                     || !cfg.prolog_ram.base.is_multiple_of(4096)
-                    || !cfg.prolog_ram.size.is_multiple_of(4096)
-                    || cfg.prolog_ram.size < crate::linker::X86PrologBody::PROLOG_RAM_MIN_SIZE
+                    || if intel.is_some() {
+                        cfg.prolog_ram.size != fstart_core::prolog::CAR_HANDOFF_SIZE
+                    } else {
+                        !cfg.prolog_ram.size.is_multiple_of(4096)
+                            || cfg.prolog_ram.size < fstart_core::prolog::PROLOG_RAM_MIN_SIZE
+                    }
                     || prolog_ram_end > 1u64 << 32
                     || cfg.prolog_ram.overlaps(cfg.prolog)
                 {
@@ -485,6 +503,7 @@ impl X86FlashAssembly {
                 size,
                 ffs_offset,
                 config,
+                ..
             } => {
                 return self.compose_prolog_body(
                     *size,
@@ -953,9 +972,17 @@ impl X86FlashAssembly {
                 .descriptors
                 .iter()
                 .flatten()
-                .find(|d| d.role == BootstrapRole::Mainstage)
-                .ok_or("slot FFS Root missing Mainstage bootstrap descriptor")?;
+                .find(|d| {
+                    d.role
+                        == if self.intel_layout().is_some() {
+                            BootstrapRole::First
+                        } else {
+                            BootstrapRole::Mainstage
+                        }
+                })
+                .ok_or("slot FFS Root missing entry descriptor")?;
             if desc.offset != entry_ffs_off
+                || (desc.role == BootstrapRole::First && desc.offset != SECTOR_SIZE as u64)
                 || desc.stored_size != body_len
                 || desc.loaded_size != body_len
                 || desc.load_addr != cfg.body_entry
@@ -963,7 +990,7 @@ impl X86FlashAssembly {
                 || desc.compression != Compression::None
             {
                 return Err(format!(
-                    "slot FFS Root Mainstage descriptor does not match stage '{}' (offset={:#x}/{entry_ffs_off:#x}, size={:#x}/{body_len:#x}, load={:#x}/{:#x})",
+                    "slot FFS Root entry descriptor does not match stage '{}' (offset={:#x}/{entry_ffs_off:#x}, size={:#x}/{body_len:#x}, load={:#x}/{:#x})",
                     self.stage_unit, desc.offset, desc.stored_size, desc.load_addr, cfg.body_entry
                 ));
             }
@@ -980,10 +1007,68 @@ impl X86FlashAssembly {
         let cfg_flash_off = prolog_off + cfg_off;
         let prolog_ram_size =
             u32::try_from(cfg.prolog_ram.size).map_err(|_| "prolog RAM size exceeds u32")?;
+        let in_prolog =
+            |symbol| elf_symbol_flash_offset(stage_elf, symbol, cfg.prolog.base, cfg.prolog.size);
+        let rom_tables = if let Some(tables) = in_prolog("_prolog_tables")? {
+            // RO executes in place. Each slot maps the same offset, but can
+            // grow past the end of the factory body on later releases.
+            let mut map = |name, base: u64, length: u64| -> Result<(), String> {
+                let offset = in_prolog(name)?.ok_or_else(|| format!("missing {name} in prolog"))?;
+                let pt = flash
+                    .get_mut(prolog_off + offset..)
+                    .and_then(|b| b.get_mut(..4096))
+                    .ok_or("alias page table outside flash")?;
+                if !offset.is_multiple_of(4096) || !base.is_multiple_of(4096) {
+                    return Err("unaligned alias page table or mapping".into());
+                }
+                pt.fill(0);
+                // P, US and A. A must already be set: page walks cannot write ROM.
+                const READ_ONLY: u64 = 0x25;
+                for (page, leaf) in (0..length.div_ceil(4096)).zip(pt.as_chunks_mut::<8>().0) {
+                    *leaf = ((base + page * 4096) | READ_ONLY).to_le_bytes();
+                }
+                Ok(())
+            };
+            map("_prolog_alias_pt", body_phys, body_len)?;
+            if let Some(layout) = cfg.slot_layout {
+                use fstart_ffs::slot_state::Slot;
+                for (slot, symbol) in [
+                    (Slot::A, "_prolog_alias_pt_a"),
+                    (Slot::B, "_prolog_alias_pt_b"),
+                ] {
+                    if let Some(extent) = layout.to_slot_layout().extent(slot) {
+                        let base = flash_base + u64::from(extent.offset) + entry_ffs_off;
+                        let len = u64::from(extent.size)
+                            .checked_sub(entry_ffs_off)
+                            .ok_or("body outside slot")?;
+                        map(symbol, base, len)?;
+                    }
+                }
+            }
+            u32::try_from(cfg.prolog.base + tables as u64).map_err(|_| "prolog table address")?
+        } else {
+            0
+        };
+        if let Some(early) = in_prolog("_fstart_anchor_early")? {
+            use fstart_core::ffs::{LOCATOR_SIZE, LocatorBlock};
+            use zerocopy::FromBytes;
+            let mut locator = LocatorBlock::read_from_bytes(&ffs[ffs_anchor..][..LOCATOR_SIZE])
+                .map_err(|_| "FFS locator")?;
+            // Before Rust, the microcode loader subtracts this distance to
+            // find RO's FFS without knowing the installed layout.
+            locator.anchor_offset = u32::try_from(cfg.prolog.base + early as u64 - region_base)
+                .map_err(|_| "early locator offset")?
+                .into();
+            flash
+                .get_mut(prolog_off + early..)
+                .and_then(|b| b.get_mut(..LOCATOR_SIZE))
+                .ok_or("early locator outside flash")?
+                .copy_from_slice(locator.as_bytes());
+        }
         let mut prolog_cfg = PrologConfig {
             magic: PROLOG_CONFIG_MAGIC,
             version: U32::new(PROLOG_CONFIG_VERSION),
-            reserved: U32::new(0),
+            rom_tables: U32::new(rom_tables),
             region_base: U64::new(region_base),
             region_size: U64::new(cfg.region_size),
             body_offset: U64::new(entry_ffs_off),
