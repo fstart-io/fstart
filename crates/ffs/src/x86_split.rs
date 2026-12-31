@@ -175,7 +175,7 @@ const MAX_PREFIXES: usize = 4;
 
 /// An instruction as the split sees it: `head` bytes that stay, then a
 /// displacement, then an immediate or target.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Token {
     head: usize,
     disp: Option<Stream>,
@@ -413,24 +413,132 @@ struct Joiner<'a> {
 impl Joiner<'_> {
     fn run(&mut self, output: &mut [u8], mut at: usize) -> Result<(), SplitError> {
         while at < output.len() {
-            at = match self.common(output, at) {
-                Some(next) => next,
-                None => self.any(output, at)?,
-            };
+            at = self.step(output, at)?;
         }
         Ok(())
     }
 
-    /// An instruction without legacy prefixes and with a common opcode, far
-    /// from the end: without branches that depend on what it is.
+    /// The instruction at `at`. Returns where the next one begins.
+    #[inline(always)]
+    fn step(&mut self, output: &mut [u8], at: usize) -> Result<usize, SplitError> {
+        match self.common(output, at) {
+            Some(next) => Ok(next),
+            None => self.any(output, at),
+        }
+    }
+
+    /// An instruction that [`Quick`] knows, far from the end: without branches
+    /// that depend on what it is.
     #[inline(always)]
     fn common(&mut self, output: &mut [u8], at: usize) -> Option<usize> {
-        let room: &mut [u8; 24] = output.get_mut(at..)?.first_chunk_mut()?;
+        let room = output.get_mut(at..)?.first_chunk_mut()?;
         // Also reads what stands behind the last heads. An instruction only
         // takes its own bytes, unless the heads are damaged: then they end
         // elsewhere than they should.
         let head = u64::from_le_bytes(*self.input.get(self.heads.start..)?.first_chunk()?);
+        self.put_quick(room, at, head, Quick::scan(head)?)
+    }
 
+    /// Writes an instruction that belongs at `at` to `room`. Returns where the
+    /// next one begins, or `None` with nothing moved.
+    #[inline(always)]
+    fn put_quick(
+        &mut self,
+        room: &mut [u8; WINDOW],
+        at: usize,
+        head: u64,
+        Quick {
+            head: disp_at,
+            disp,
+            imm,
+        }: Quick,
+    ) -> Option<usize> {
+        let imm_at = disp_at + usize::from(WIDTHS[disp]);
+        let next = at + imm_at + usize::from(WIDTHS[imm]);
+
+        // Nothing moves before both are read: `any` starts over from here.
+        let stored = |stream: usize| {
+            let bytes = self.input.get(self.streams[stream]..)?.first_chunk()?;
+            Some(u32::from_le_bytes(*bytes).wrapping_sub(next as u32 & BASES[stream]))
+        };
+        let (disp_value, imm_value) = (stored(disp)?, stored(imm)?);
+        room[..8].copy_from_slice(&head.to_le_bytes());
+        for (stream, to, value) in [(disp, disp_at, disp_value), (imm, imm_at, imm_value)] {
+            // At most 5 + 4; the mask says so to the compiler.
+            room[to & 15..][..4].copy_from_slice(&value.to_le_bytes());
+            self.streams[stream] += usize::from(WIDTHS[stream]);
+        }
+        self.heads.start += disp_at;
+        Some(next)
+    }
+
+    /// Any instruction, and the last ones.
+    #[cold]
+    #[inline(never)]
+    fn any(&mut self, output: &mut [u8], at: usize) -> Result<usize, SplitError> {
+        let heads = self.input.get(self.heads.clone()).ok_or(SplitError)?;
+        let bytes = window(heads, 0);
+        let token = Token::scan(&bytes);
+        let room = &mut output[at..];
+        if token.size() <= room.len() {
+            return self.put(room, at, &bytes, token);
+        }
+        // The code ends within an instruction, which was left alone.
+        if heads.len() != room.len() {
+            return Err(SplitError);
+        }
+        room.copy_from_slice(heads);
+        self.heads.start = self.heads.end;
+        Ok(output.len())
+    }
+
+    /// Writes an instruction that belongs at `at` to `room`, which it fits.
+    /// Returns where the next one begins.
+    #[inline(always)]
+    fn put(
+        &mut self,
+        room: &mut [u8],
+        at: usize,
+        head: &[u8; WINDOW],
+        token: Token,
+    ) -> Result<usize, SplitError> {
+        let next = at + token.size();
+        room[..token.head].copy_from_slice(&head[..token.head]);
+        self.heads.start += token.head;
+        let mut to = token.head;
+        for stream in [token.disp, token.imm].into_iter().flatten() {
+            let position = &mut self.streams[stream as usize];
+            let width = stream.width();
+            let operand = position
+                .checked_add(width)
+                .and_then(|end| self.input.get(*position..end))
+                .ok_or(SplitError)?;
+            if let &[a, b, c, d] = operand {
+                let value = u32::from_le_bytes([a, b, c, d]).wrapping_sub(stream.base(next));
+                room[to..to + 4].copy_from_slice(&value.to_le_bytes());
+            } else {
+                room[to] = operand[0];
+            }
+            *position += width;
+            to += width;
+        }
+        Ok(next)
+    }
+}
+
+/// What [`Token::scan`] says about an instruction without legacy prefixes and
+/// with a common opcode, from its first eight bytes and without branches.
+#[derive(Clone, Copy)]
+struct Quick {
+    head: usize,
+    /// Each a [`Stream`], or 0.
+    disp: usize,
+    imm: usize,
+}
+
+impl Quick {
+    #[inline(always)]
+    fn scan(head: u64) -> Option<Self> {
         let rex = u64::from(head & 0xf0 == 0x40);
         let mut rest = head >> (8 * rex);
         let escaped = u64::from(rest & 0xff == 0x0f);
@@ -444,66 +552,11 @@ impl Joiner<'_> {
         if modrm & SIB_ALONE != 0 && rest >> 16 & 7 == 5 {
             disp = Stream::Disp32 as usize;
         }
-        let imm = usize::from(opcode & STREAM);
-        let disp_at = (rex + escaped + 1) as usize + usize::from(modrm >> 4 & 3);
-        let imm_at = disp_at + usize::from(WIDTHS[disp]);
-        let size = imm_at + usize::from(WIDTHS[imm]);
-        let next = (at + size) as u32;
-
-        // Nothing moves before both are read: `any` starts over from here.
-        let stored = |stream: usize| {
-            let bytes = self.input.get(self.streams[stream]..)?.first_chunk()?;
-            Some(u32::from_le_bytes(*bytes).wrapping_sub(next & BASES[stream]))
-        };
-        let (disp_value, imm_value) = (stored(disp)?, stored(imm)?);
-        room[..8].copy_from_slice(&head.to_le_bytes());
-        for (stream, to, value) in [(disp, disp_at, disp_value), (imm, imm_at, imm_value)] {
-            // At most 5 + 4; the mask says so to the compiler.
-            room[to & 15..][..4].copy_from_slice(&value.to_le_bytes());
-            self.streams[stream] += usize::from(WIDTHS[stream]);
-        }
-        self.heads.start += disp_at;
-        Some(at + size)
-    }
-
-    /// Any instruction, and the last ones.
-    #[cold]
-    #[inline(never)]
-    fn any(&mut self, output: &mut [u8], mut at: usize) -> Result<usize, SplitError> {
-        let heads = self.input.get(self.heads.clone()).ok_or(SplitError)?;
-        let bytes = window(heads, 0);
-        let token = Token::scan(&bytes);
-        let next = at + token.size();
-        if next > output.len() {
-            // The code ends within an instruction, which was left alone.
-            let tail = &mut output[at..];
-            if heads.len() != tail.len() {
-                return Err(SplitError);
-            }
-            tail.copy_from_slice(heads);
-            self.heads.start = self.heads.end;
-            return Ok(output.len());
-        }
-        output[at..at + token.head].copy_from_slice(&bytes[..token.head]);
-        self.heads.start += token.head;
-        at += token.head;
-        for stream in [token.disp, token.imm].into_iter().flatten() {
-            let position = &mut self.streams[stream as usize];
-            let width = stream.width();
-            let operand = position
-                .checked_add(width)
-                .and_then(|end| self.input.get(*position..end))
-                .ok_or(SplitError)?;
-            if let &[a, b, c, d] = operand {
-                let value = u32::from_le_bytes([a, b, c, d]).wrapping_sub(stream.base(next));
-                output[at..at + 4].copy_from_slice(&value.to_le_bytes());
-            } else {
-                output[at] = operand[0];
-            }
-            *position += width;
-            at += width;
-        }
-        Ok(next)
+        Some(Self {
+            head: (rex + escaped + 1) as usize + usize::from(modrm >> 4 & 3),
+            disp,
+            imm: usize::from(opcode & STREAM),
+        })
     }
 }
 
@@ -596,6 +649,25 @@ static MODRM: [u8; 256] = {
     table
 };
 
+#[cfg(any(feature = "std", kani))]
+impl Token {
+    /// The operands of this instruction, which `text` begins with and which
+    /// ends at `next`, as they go to their streams: in as many bytes as those
+    /// are wide.
+    fn operands(self, text: &[u8], next: usize) -> [Option<(Stream, [u8; 4])>; 2] {
+        let mut from = self.head;
+        [self.disp, self.imm].map(|stream| {
+            let stream = stream?;
+            let mut bytes = [0; 4];
+            bytes[..stream.width()].copy_from_slice(&text[from..from + stream.width()]);
+            from += stream.width();
+            // Nothing is added to an operand of one byte.
+            let value = u32::from_le_bytes(bytes).wrapping_add(stream.base(next));
+            Some((stream, value.to_le_bytes()))
+        })
+    }
+}
+
 /// Reorder `data`, whose bytes in `code` are instructions.
 #[cfg(feature = "std")]
 #[must_use]
@@ -614,20 +686,12 @@ pub fn split(data: &[u8], code: core::ops::Range<usize>) -> std::vec::Vec<u8> {
             break;
         }
         heads.extend_from_slice(&text[at..at + token.head]);
-        at += token.head;
-        for stream in [token.disp, token.imm].into_iter().flatten() {
-            let operand = &text[at..at + stream.width()];
-            let to = &mut streams[stream as usize - 1];
-            if let &[a, b, c, d] = operand {
-                let value = u32::from_le_bytes([a, b, c, d]).wrapping_add(stream.base(next));
-                to.extend_from_slice(&value.to_le_bytes());
-            } else {
-                to.extend_from_slice(operand);
-            }
-            at += stream.width();
+        for (stream, bytes) in token.operands(&text[at..], next).into_iter().flatten() {
+            streams[stream as usize - 1].extend_from_slice(&bytes[..stream.width()]);
         }
+        at = next;
     }
-    let size = |n: usize| U32::new(n as u32);
+    let size = |n: usize| U32::new(u32::try_from(n).expect("code of 4 GiB or more"));
     let header = Header {
         code_at: size(code.start),
         code_size: size(code.len()),
@@ -668,5 +732,312 @@ mod tests {
         for piece in code.windows(64).step_by(7) {
             round_trip(piece, 0..piece.len());
         }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    // `split` and `join` walk the code from its begin to its end, one
+    // instruction at a time. Proven for one instruction, whatever its bytes:
+    //
+    // - `step` restores it from what `split` writes for it, also if the code
+    //   ends within it, then stands at what was written for the next one, and
+    //   leaves alone what is in front (`verify_step_restores_what_was_split`).
+    // - From any state, also one that only damaged input leads to, `step` does
+    //   not panic, and gets further or fails
+    //   (`verify_step_is_safe_and_goes_on`).
+    // - `join` does not panic on any header, whatever `run` leaves behind
+    //   (`verify_join_is_safe_on_any_header`).
+    //
+    // These have slices of a few dozen bytes. The others take the parts of
+    // `step` at any place in a slice, as targets are counted from there: `scan`
+    // never looks behind the head it returns
+    // (`verify_scan_depends_on_the_head_alone`), `Quick` says the same or
+    // nothing (`verify_quick_agrees_with_scan`), `put` undoes `operands`
+    // (`verify_put_undoes_operands`), and `put_quick` does the same to the
+    // instruction, or nothing at all (`verify_put_quick_does_what_put_does`).
+    //
+    // Not proven, but argued:
+    //
+    // - Longer slices. A step reads `WINDOW` bytes of heads and four of each
+    //   operand, and only compares positions with the ends of slices.
+    // - All of the code, by induction: `run` does nothing but `step`. What
+    //   `put_quick` writes behind an instruction is in the room of the next
+    //   ones, which write all of their bytes later.
+    //
+    // Neither: that `split` and `join` agree on where heads and streams stand in
+    // the file. The test and the fuzz target cover that.
+
+    /// Room for both operands of an instruction side by side, and one more byte.
+    const INPUT: usize = 9;
+
+    fn any_stream() -> Option<Stream> {
+        let i: usize = kani::any_where(|&i| i <= STREAMS);
+        i.checked_sub(1).map(|i| Stream::ALL[i])
+    }
+
+    /// Anything within what `verify_scan_depends_on_the_head_alone` shows.
+    fn any_token() -> Token {
+        let token = Token {
+            head: kani::any_where(|&n| n >= 1 && n <= WINDOW),
+            disp: any_stream(),
+            imm: any_stream(),
+        };
+        kani::assume(may_be_scanned(token));
+        token
+    }
+    fn may_be_scanned(token: Token) -> bool {
+        token.head >= 1
+            && token.size() <= WINDOW
+            && (token.disp.is_none() || token.disp != token.imm)
+    }
+
+    fn quick(token: Token) -> Quick {
+        let slot = |stream: Option<Stream>| stream.map_or(0, |s| s as usize);
+        Quick {
+            head: token.head,
+            disp: slot(token.disp),
+            imm: slot(token.imm),
+        }
+    }
+
+    /// Any place in a slice.
+    fn any_at() -> usize {
+        kani::any_where(|&at| at <= isize::MAX as usize)
+    }
+
+    fn any_joiner(input: &[u8]) -> Joiner<'_> {
+        Joiner {
+            input,
+            heads: any_at()..kani::any(),
+            streams: kani::any(),
+        }
+    }
+
+    /// Eight bytes at a time, as every loop here raises the bound of all.
+    fn assume_same_start(a: &[u8; WINDOW], b: &[u8; WINDOW], len: usize) {
+        for i in 0..WINDOW / 8 {
+            let word =
+                |all: &[u8; WINDOW]| u64::from_le_bytes(*all[8 * i..].first_chunk().unwrap());
+            let same = len.saturating_sub(8 * i).min(8) as u32;
+            kani::assume((word(a) ^ word(b)).trailing_zeros() >= 8 * same);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_scan_depends_on_the_head_alone() {
+        let bytes: [u8; WINDOW] = kani::any();
+        let token = Token::scan(&bytes);
+        assert!(may_be_scanned(token));
+        // Any one byte behind the head, and with it any number of them.
+        let mut other = bytes;
+        let i: usize = kani::any_where(|&i| i >= token.head && i < WINDOW);
+        other[i] = kani::any();
+        assert!(Token::scan(&other) == token);
+        kani::cover!(token.head == 14, "long head");
+        kani::cover!(token.disp.is_some() && token.imm.is_some(), "two operands");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_quick_agrees_with_scan() {
+        let bytes: [u8; WINDOW] = kani::any();
+        let head = u64::from_le_bytes(*bytes.first_chunk().unwrap());
+        if let Some(seen) = Quick::scan(head) {
+            let expected = quick(Token::scan(&bytes));
+            assert!(seen.head == expected.head && seen.head <= 5);
+            assert!(seen.disp == expected.disp && seen.imm == expected.imm);
+            kani::cover!(seen.disp != 0 && seen.imm != 0, "two operands");
+        } else {
+            kani::cover!(true, "left to `any`");
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_put_undoes_operands() {
+        let text: [u8; WINDOW] = kani::any();
+        let token = any_token();
+        let at = any_at();
+        let next = at + token.size();
+
+        let input: [u8; INPUT] = kani::any();
+        let mut joiner = any_joiner(&input);
+        let start = joiner.heads.start;
+        let mut after = joiner.streams;
+        for (stream, bytes) in token.operands(&text, next).into_iter().flatten() {
+            let position = &mut after[stream as usize];
+            kani::assume(*position <= INPUT - stream.width());
+            for i in 0..stream.width() {
+                kani::assume(input[*position + i] == bytes[i]);
+            }
+            *position += stream.width();
+        }
+
+        // Of the head only its own bytes are sure to be there.
+        let head: [u8; WINDOW] = kani::any();
+        assume_same_start(&head, &text, token.head);
+        let mut room: [u8; WINDOW] = kani::any();
+        let end = token.size();
+        assert!(joiner.put(&mut room[..end], at, &head, token) == Ok(next));
+        let i: usize = kani::any_where(|&i| i < end);
+        assert!(room[i] == text[i]);
+        assert!(joiner.heads.start == start + token.head);
+        let i: usize = kani::any_where(|&i| i < SLOTS);
+        assert!(joiner.streams[i] == after[i]);
+        if let (Some(disp), Some(imm)) = (token.disp, token.imm) {
+            let apart = after[disp as usize] <= after[imm as usize] - imm.width();
+            kani::cover!(
+                disp.width() == 4 && imm.width() == 4 && apart,
+                "side by side"
+            );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_put_quick_does_what_put_does() {
+        let head: [u8; WINDOW] = kani::any();
+        // Anything within what `verify_quick_agrees_with_scan` shows.
+        let token = any_token();
+        kani::assume(token.head <= 5);
+        let quick = quick(token);
+        let at = any_at();
+        let input: [u8; INPUT] = kani::any();
+        let mut joiner = any_joiner(&input);
+        let mut slow = Joiner {
+            input: &input,
+            heads: joiner.heads.clone(),
+            streams: joiner.streams,
+        };
+        let before: [u8; WINDOW] = kani::any();
+        let (mut room, mut slow_room) = (before, before);
+
+        let first = u64::from_le_bytes(*head.first_chunk().unwrap());
+        let done = joiner.put_quick(&mut room, at, first, quick);
+        if done.is_some() {
+            assert!(slow.put(&mut slow_room, at, &head, token).ok() == done);
+            let i: usize = kani::any_where(|&i| i < token.size());
+            assert!(room[i] == slow_room[i]);
+            kani::cover!(quick.disp != 0 && quick.imm != 0, "two operands");
+        } else {
+            let i: usize = kani::any_where(|&i| i < WINDOW);
+            assert!(room[i] == before[i]);
+            kani::cover!(true, "nothing moved");
+        }
+        assert!(joiner.heads == slow.heads);
+        let i: usize = kani::any_where(|&i| i < SLOTS);
+        assert!(joiner.streams[i] == slow.streams[i]);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_put_is_safe_anywhere() {
+        let token = any_token();
+        let at = any_at();
+        let input: [u8; INPUT] = kani::any();
+        let mut joiner = any_joiner(&input);
+        let mut room = [0; WINDOW];
+        let size = token.size();
+        match joiner.put(&mut room[..size], at, &kani::any(), token) {
+            Ok(next) => assert!(next == at + size && next > at),
+            Err(SplitError) => kani::cover!(true, "a stream ends too soon"),
+        }
+    }
+
+    /// Longer than the room `common` asks for, so both ways are open.
+    const TEXT: usize = WINDOW + 2;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_step_restores_what_was_split() {
+        let text: [u8; TEXT] = kani::any();
+        let text = &text[..kani::any_where(|&n| n <= TEXT)];
+        let at: usize = kani::any_where(|&at| at < text.len());
+        // As in `split`.
+        let token = Token::scan(&window(text, at));
+        let next = at + token.size();
+        let cut = next > text.len();
+        let head = if cut { text.len() - at } else { token.head };
+
+        let input: [u8; TEXT] = kani::any();
+        let start: usize = kani::any_where(|&start| start <= TEXT - head);
+        assume_same_start(&window(&input, start), &window(text, at), head);
+        let heads = start..kani::any_where(|&end| end >= start + head && end <= TEXT);
+        kani::assume(!cut || heads.end == start + head);
+        let mut joiner = Joiner {
+            input: &input,
+            heads: heads.clone(),
+            streams: kani::any(),
+        };
+        let mut after = joiner.streams;
+        if !cut {
+            for (stream, bytes) in token.operands(&text[at..], next).into_iter().flatten() {
+                let position = &mut after[stream as usize];
+                kani::assume(*position <= TEXT - stream.width());
+                for i in 0..stream.width() {
+                    kani::assume(input[*position + i] == bytes[i]);
+                }
+                *position += stream.width();
+            }
+        }
+
+        let before: [u8; TEXT] = kani::any();
+        let mut output = before;
+        let end = if cut { text.len() } else { next };
+        assert!(joiner.step(&mut output[..text.len()], at) == Ok(end));
+        let i: usize = kani::any_where(|&i| i < end);
+        assert!(output[i] == if i < at { before[i] } else { text[i] });
+        assert!(joiner.heads == (start + head..heads.end));
+        let i: usize = kani::any_where(|&i| i < SLOTS);
+        assert!(joiner.streams[i] == after[i]);
+        kani::cover!(cut && head > 8, "cut");
+        kani::cover!(!cut && text.len() - at >= WINDOW, "room for `common`");
+        kani::cover!(!cut && next == text.len(), "last instruction");
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_step_is_safe_and_goes_on() {
+        let input: [u8; TEXT] = kani::any();
+        let input = &input[..kani::any_where(|&n| n <= TEXT)];
+        let mut output = [0; TEXT];
+        let output = &mut output[..kani::any_where(|&n| n <= TEXT)];
+        let at: usize = kani::any_where(|&at| at < output.len());
+        let mut joiner = Joiner {
+            input,
+            heads: kani::any()..kani::any(),
+            streams: kani::any(),
+        };
+        if let Ok(next) = joiner.step(output, at) {
+            assert!(next > at && next <= output.len());
+            kani::cover!(joiner.heads.start > joiner.heads.end, "past the heads");
+        }
+    }
+
+    impl Joiner<'_> {
+        /// Any end of [`Self::run`], whose steps have proofs of their own.
+        fn any_run(&mut self, output: &mut [u8], at: usize) -> Result<(), SplitError> {
+            assert!(at <= output.len());
+            assert!(self.heads.start <= self.heads.end && self.heads.end <= self.input.len());
+            self.heads.start = kani::any();
+            self.streams = kani::any();
+            if kani::any() { Ok(()) } else { Err(SplitError) }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    #[kani::stub(Joiner::run, Joiner::any_run)]
+    fn verify_join_is_safe_on_any_header() {
+        const DATA: usize = 3;
+        let input: [u8; size_of::<Header>() + DATA] = kani::any();
+        let input = &input[..kani::any_where(|&n| n <= size_of::<Header>() + DATA)];
+        let mut output = [0; DATA];
+        let output = &mut output[..kani::any_where(|&n| n <= DATA)];
+        kani::cover!(join(input, output).is_ok(), "accepted");
     }
 }
