@@ -378,6 +378,18 @@ impl PmIo {
         self.sleep_type() == 5
     }
 
+    /// Consume the wake indication only on a real S3 wake. SLP_TYP can
+    /// survive a hard reset, including one caused by failed resume checks.
+    pub fn take_s3_wake(&self) -> bool {
+        if !self.is_s3_resume() {
+            return false;
+        }
+        PmRegs::new(self.base)
+            .control()
+            .modify(PM_CONTROL::SLEEP_TYPE.val(0));
+        true
+    }
+
     /// Request S5. In an SMI, return to dispatch so a trapped sleep request
     /// can be serviced after EOS instead of spinning in the original SMI.
     #[inline(always)]
