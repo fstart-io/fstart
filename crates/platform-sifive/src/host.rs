@@ -204,6 +204,7 @@ pub fn resolve(
         },
     };
     let plan = BuildPlan {
+        slots: None,
         options: Default::default(),
         payload,
         units: vec![unit.into()],

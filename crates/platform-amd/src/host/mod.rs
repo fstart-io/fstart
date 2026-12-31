@@ -262,6 +262,7 @@ fn resolve(
         units.push(stage_unit(host, stage, payload)?);
     }
     let plan = BuildPlan {
+        slots: None,
         payload: payload.name().into(),
         platform: Platform::X86_64,
         stages: stages.into_iter().map(|(name, _)| name.into()).collect(),

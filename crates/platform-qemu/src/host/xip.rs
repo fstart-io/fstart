@@ -472,6 +472,7 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
         .map(Into::into)
         .collect();
     let plan = BuildPlan {
+        slots: None,
         options: Default::default(),
         payload: name,
         units: vec![

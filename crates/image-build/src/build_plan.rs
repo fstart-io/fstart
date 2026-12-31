@@ -1,6 +1,7 @@
 //! Concrete host execution contract. Platforms choose policy before emitting it.
 //! This is transport, not a board-authored workflow or hardware lifecycle DSL.
-use crate::plan::Span;
+use crate::plan::{PlanError, Span};
+use crate::x86_flash::{SlotLayoutKind, SlotPlan};
 use fstart_core::PayloadKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BuildPlan {
     pub payload: String,
+    /// Usable space before a layout is chosen. Also carried by compiler-free bundles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<SlotPlan>,
     /// The ISA every stage in this plan targets, stated once by the
     /// platform resolver (board manifests do not restate it for the plan).
     pub platform: fstart_core::Platform,
@@ -106,6 +110,88 @@ impl From<FfsAssembly> for ImageStep {
 }
 
 impl BuildPlan {
+    /// Place the same linked units in a native or bundled flash image. Only
+    /// a plain plan carries the space and reset bindings for a new placement.
+    pub fn place(mut self, kind: SlotLayoutKind) -> Result<Self, PlanError> {
+        use crate::run::{RunArtifact, RunMedia};
+        use crate::x86_flash::{SlotBoot, X86FlashKind};
+        if kind != SlotLayoutKind::Plain
+            && let Some(slots) = self.slots.take()
+        {
+            self.check_layout(SlotLayoutKind::Plain)?;
+            let split = slots.split(kind)?;
+            let [first, flash] = self.images.as_mut_slice() else {
+                return Err("slots require a filesystem and its flash image".into());
+            };
+            let ImageOperation::Ffs(ffs) = &mut first.operation else {
+                return Err("slots require a filesystem".into());
+            };
+            let base = slots.flash.base + split.ro_offset;
+            let capacity = match (&mut flash.operation, slots.boot) {
+                (ImageOperation::X86Flash(op), SlotBoot::Prolog { prolog, end }) => {
+                    let X86FlashKind::PrologBody {
+                        size,
+                        ffs_offset,
+                        config,
+                        ..
+                    } = &mut op.kind
+                    else {
+                        return Err("a mapped slot needs a split reset stage".into());
+                    };
+                    if !(slots.area.end()?..=slots.flash.end()?).contains(&end) {
+                        return Err("invalid firmware mapping above slots".into());
+                    }
+                    *size = slots.flash.size;
+                    *ffs_offset = split.ro_offset;
+                    config.prolog = prolog;
+                    config.region_size = split.region_size;
+                    config.slot_layout = split.slot_layout;
+                    end - base
+                }
+                (ImageOperation::AmdEfs(halves), SlotBoot::External(stages)) => {
+                    let offset =
+                        u32::try_from(split.ro_offset).map_err(|_| "RO offset exceeds u32")?;
+                    let size =
+                        u32::try_from(split.region_size).map_err(|_| "RO size exceeds u32")?;
+                    for half in halves {
+                        let window = half.ffs.as_mut().ok_or("flash half has no filesystem")?;
+                        window.offset = offset;
+                        window.size = size;
+                        half.slots = split.slot_layout;
+                    }
+                    ffs.bootstrap = stages
+                        .iter()
+                        .map(|stage| (stage.name.clone(), BootstrapRole::Mainstage))
+                        .collect();
+                    ffs.stages = stages;
+                    split.region_size
+                }
+                _ => return Err("slot reset bindings do not match the flash image".into()),
+            };
+            ffs.build.firmware_image =
+                fstart_core::FirmwareImagePolicy::memory_mapped(base, capacity);
+            for input in &mut self.inputs {
+                input.capacity = input.capacity.min(split.region_size);
+            }
+            // Slot marks must survive a reset. Attach the placed image as writable flash.
+            for medium in self.run.iter_mut().flat_map(|run| &mut run.media) {
+                if let RunMedia::Bios { artifact } = medium
+                    && matches!(artifact, RunArtifact::Step(name) if *name == flash.name)
+                {
+                    *medium = RunMedia::Pflash {
+                        artifact: artifact.clone(),
+                        unit: 0,
+                        size: slots.flash.size,
+                        readonly: false,
+                    };
+                }
+            }
+        }
+        self.check_layout(kind)?;
+        self.validate()?;
+        Ok(self)
+    }
+
     /// Slot geometry used for both capsule assembly and boot verification.
     pub fn slot_layout(&self) -> Option<fstart_ffs::slot_state::SlotLayout> {
         self.images.iter().find_map(|step| match &step.operation {
@@ -113,6 +199,24 @@ impl BuildPlan {
             ImageOperation::AmdEfs(halves) => Some(halves.first()?.slots?.to_slot_layout()),
             _ => None,
         })
+    }
+
+    /// Reject a layout request that an image producer ignored. In particular,
+    /// a bare FFS build without the vendor files is not a slotted flash.
+    pub fn check_layout(&self, requested: SlotLayoutKind) -> Result<(), PlanError> {
+        let actual = match self.slot_layout() {
+            None => SlotLayoutKind::Plain,
+            Some(layout) if layout.is_ab() => SlotLayoutKind::RoAB,
+            Some(_) => SlotLayoutKind::RoA,
+        };
+        if actual != requested {
+            return Err(PlanError::unsupported_option(format!(
+                "requested {}, but the plan produces {}. A slot layout requires a complete x86-64 flash image, including any required vendor files",
+                requested.name(),
+                actual.name()
+            )));
+        }
+        Ok(())
     }
 
     /// Physical flash layout declared by the plan's x86 flash step, if any.
@@ -345,14 +449,16 @@ pub struct AmdTsegCheck {
 }
 
 /// Existing authenticated-image wire roles, not firmware-family identities.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BootstrapRole {
+    First,
     Postcar,
     Mainstage,
 }
 impl BootstrapRole {
     pub fn wire(self) -> fstart_ffs::root::BootstrapRole {
         match self {
+            Self::First => fstart_ffs::root::BootstrapRole::First,
             Self::Postcar => fstart_ffs::root::BootstrapRole::Postcar,
             Self::Mainstage => fstart_ffs::root::BootstrapRole::Mainstage,
         }
@@ -892,9 +998,10 @@ impl BuildPlan {
                             if stages.iter().any(|s| s.external) {
                                 return Err("multi-stage FFS cannot mark stages external".into());
                             }
-                            if stages
-                                .first()
-                                .is_some_and(|s| s.compression != fstart_core::Compression::None)
+                            if self.slot_layout().is_none()
+                                && stages.first().is_some_and(|s| {
+                                    s.compression != fstart_core::Compression::None
+                                })
                             {
                                 return Err(
                                     "initial multi-stage FFS stage must be uncompressed".into()
@@ -1184,6 +1291,7 @@ mod tests {
             flat_capacity: span.size,
         };
         BuildPlan {
+            slots: None,
             options: Default::default(),
             payload: "halt".into(),
             platform: Platform::Aarch64,
@@ -1475,6 +1583,7 @@ mod tests {
             build: BoardBuildPolicy::default(),
         };
         let plan = |units| BuildPlan {
+            slots: None,
             options: Default::default(),
             payload: "halt".into(),
             platform: Platform::X86_64,

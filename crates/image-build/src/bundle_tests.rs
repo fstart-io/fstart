@@ -14,6 +14,7 @@ fn fixture() -> Bundle {
             revision: "test".into(),
             board_dir: "/workspace/boards/test/board".into(),
             plan: BuildPlan {
+                slots: None,
                 payload: "halt".into(),
                 platform: Platform::X86_64,
                 units: vec![],

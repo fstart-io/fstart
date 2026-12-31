@@ -444,6 +444,7 @@ fn build_plan(
         output: linked.output,
     };
     let plan = BuildPlan {
+        slots: None,
         options: Default::default(),
         payload: payload.name().into(),
         units: vec![smm.into(), stage.into()],

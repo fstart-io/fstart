@@ -572,6 +572,7 @@ fn resolve_for<P: IntelPlatform>(
         )),
     );
     let resolved = BuildPlan {
+        slots: None,
         options: Default::default(),
         payload: payload.name().into(),
         units,
