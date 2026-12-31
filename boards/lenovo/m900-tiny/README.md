@@ -8,7 +8,7 @@ qualified across DIMM populations.
 cargo fbuild assemble --board lenovo-m900-tiny --release --payload uefi
 ```
 
-Requires CPU microcode (`intel-microcode/`) and the board's `data.vbt`.
+Requires CPU microcode (`3rdparty/intel-microcode/`) and the board's `data.vbt`.
 The output is a 16 MiB image: **flash only the BIOS region** over the machine's
 own descriptor, ME, and GbE regions, or merge into a verified backup with
 `fbuild compose-bundle --intel-flash BACKUP`.

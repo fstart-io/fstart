@@ -1,3 +1,6 @@
 [submodule "intel-microcode"]
-	path = intel-microcode
+	path = 3rdparty/intel-microcode
 	url = https://github.com/intel/Intel-Linux-Processor-Microcode-Data-Files.git
+[submodule "fsp"]
+	path = 3rdparty/fsp
+	url = https://github.com/intel/FSP.git

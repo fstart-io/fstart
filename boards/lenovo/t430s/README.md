@@ -5,7 +5,7 @@ Ivy Bridge / Panther Point C216 (`bd82x6x`). **Not tested on hardware.**
 ## Build
 
 Requires `intel-ucode/06-2a-07` and `intel-ucode/06-3a-09` from the pinned
-`intel-microcode` submodule.
+`3rdparty/intel-microcode` submodule.
 
 ```sh
 cargo fbuild assemble --board lenovo-t430s --release --payload uefi \

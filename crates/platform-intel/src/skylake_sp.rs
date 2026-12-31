@@ -2,7 +2,7 @@
 
 use crate::{
     IntelPlatform, IntelPlatformConfig,
-    facts::{FspFacts, TempRamFacts},
+    facts::{FspFacts, FspSource, TempRamFacts},
 };
 use fstart_driver_intel::{
     lewisburg, skylake_sp as cpu,
@@ -35,7 +35,7 @@ impl IntelPlatform for SkylakeSpLewisburg {
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-55-04"];
     /// The layout the FSP build is rebased to.
     const FSP: Option<FspFacts> = Some(FspFacts {
-        image: "skylake-sp-fsp.fd",
+        image: FspSource::Supplied("skylake-sp-fsp.fd"),
         temp_ram: Some(TempRamFacts {
             base: 0xffef_0000,
             build: cpu::FSP_BUILD,
