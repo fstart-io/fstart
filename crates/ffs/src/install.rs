@@ -161,20 +161,23 @@ impl Install {
 
 fn program_verified(
     flash: &mut impl FlashRegion,
-    offset: u32,
-    data: &[u8],
+    mut offset: u32,
+    mut data: &[u8],
 ) -> Result<(), ServiceError> {
-    flash.program(offset, data)?;
     let mut found = [0; SECTOR_SIZE];
-    for (at, wanted) in (offset..)
-        .step_by(SECTOR_SIZE)
-        .zip(data.chunks(SECTOR_SIZE))
-    {
+    // The body starts partway through the root sector. Neither a controller's
+    // own readback nor our independent comparison may cross a sector boundary.
+    while !data.is_empty() {
+        let room = SECTOR_SIZE - offset as usize % SECTOR_SIZE;
+        let (wanted, rest) = data.split_at(data.len().min(room));
         let found = &mut found[..wanted.len()];
-        flash.read(at, found)?;
+        flash.program(offset, wanted)?;
+        flash.read(offset, found)?;
         if found != wanted {
             return Err(ServiceError::HardwareError);
         }
+        offset += wanted.len() as u32;
+        data = rest;
     }
     Ok(())
 }
