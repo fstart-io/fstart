@@ -78,6 +78,34 @@ try {
         execFileSync(native, args, { stdio: 'inherit' });
         assert.deepEqual(fs.readdirSync(out).sort(), [...outputs.keys()].sort());
         for (const [name, bytes] of outputs) assert.deepEqual(Buffer.from(bytes), fs.readFileSync(path.join(out, name)), `${build.board}: ${name}`);
+        if (build.board === 'qemu-q35' && build.payload === 'uefi') {
+          // Same linked stages, a factory release and an update for that RO.
+          const layout = 'ro-a-b';
+          assembler.setLayout(layout);
+          const release = (version, installed) => {
+            const dest = fs.mkdtempSync(path.join(temporary, 'release-'));
+            const exportArgs = ['compose-bundle', '--bundle', archive, '--out', dest,
+              '--layout', layout, '--signing-key', keyPath, '--fw-version', String(version), ...settings];
+            if (installed) exportArgs.push('--deployed', installed);
+            execFileSync(native, exportArgs, { stdio: 'inherit' });
+            assembler.setRelease(String(version), '0', true, installed && fs.readFileSync(installed));
+            const web = assembler.assemble(key);
+            assert.deepEqual(fs.readdirSync(dest).sort(), [...web.keys()].sort());
+            for (const [name, bytes] of web) {
+              assert.ok(Buffer.from(bytes).equals(fs.readFileSync(path.join(dest, name))), name);
+            }
+            if (installed) assert.deepEqual([...web.keys()].sort(), ['assembly-report.json', 'qemu-q35.cap', 'qemu-q35.update.bin']);
+            return dest;
+          };
+          const factory = release(1);
+          const rom = release(2, path.join(factory, 'qemu-q35.rom'));
+          const manifest = release(2, path.join(factory, 'qemu-q35.deployment.json'));
+          for (const name of ['qemu-q35.update.bin', 'qemu-q35.cap']) {
+            assert.ok(fs.readFileSync(path.join(rom, name)).equals(fs.readFileSync(path.join(manifest, name))), name);
+          }
+          assembler.setLayout('ro-a');
+          assert.throws(() => assembler.assemble(key), /deployment mismatch/);
+        }
         compared++;
       }
     } finally { assembler.free(); }
