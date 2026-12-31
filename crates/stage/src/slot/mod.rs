@@ -17,6 +17,8 @@ pub mod prolog;
 #[cfg(feature = "ffs-signature")]
 pub mod ro;
 pub mod tries;
+#[cfg(all(feature = "ffs-signature", target_arch = "x86_64", target_os = "none"))]
+pub mod x86;
 
 /// Authenticated RW slot selected by RO (never [`Slot::Recovery`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
