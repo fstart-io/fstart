@@ -19,6 +19,7 @@ pub mod i2c;
 pub mod measure;
 pub mod memory_detect;
 pub mod memory_init;
+pub mod protection;
 pub mod smbus;
 pub mod spi;
 pub mod timer;

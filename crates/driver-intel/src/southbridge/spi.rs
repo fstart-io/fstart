@@ -5,9 +5,12 @@
 //! to a caller-supplied, linked mutable extent. Construct/use it only from RAM;
 //! erasing the flash while executing XIP controller code is not safe.
 
+use super::spibar::ProtectionAction;
 use crate::southbridge::lpc::{self, BIOS_CONTROL, ROOT_COMPLEX_BASE};
-use fstart_core::services::{FlashRegion, ServiceError};
+use core::ops::Range;
+use fstart_core::services::{FlashRegion, ServiceError, protection::FlashProtection};
 use fstart_pci::ecam::EcamDevice;
+use rflasher_core::programmer::FlashAccess;
 use rflasher_core::spi::{SpiCommand, opcodes};
 use rflasher_internal::chipset::IchChipset;
 use rflasher_internal::controller::Controller;
@@ -195,6 +198,237 @@ pub enum SpiHost {
     PciFunction,
 }
 
+/// Cache users reserve whole 64 KiB blocks. The slot updater erases 4 KiB
+/// sectors, even on a descriptor spanning multiple physical components.
+#[derive(Clone, Copy)]
+enum Reservation {
+    Cache,
+    Slots(SlotAccess),
+}
+
+impl Reservation {
+    fn alignment(self) -> u32 {
+        match self {
+            Self::Cache => 0x10000,
+            Self::Slots(_) => CacheSpi::ERASE_SIZE,
+        }
+    }
+}
+
+impl SpiHost {
+    fn detect(
+        self,
+        lpc: &lpc::LpcFlashConfig,
+    ) -> Result<(FirmwareHost, DetectedChipset), ServiceError> {
+        let revision_id = lpc.revision_id.get();
+        let entry = rflasher_internal::find_chipset(
+            lpc.vendor_id.get(),
+            lpc.device_id.get(),
+            Some(revision_id),
+        )
+        .ok_or(ServiceError::NotSupported)?;
+        let host = match (self, entry.chipset) {
+            (Self::LpcBridge, IchChipset::Ich7 | IchChipset::Ich8) => {
+                FirmwareHost::Rcba { spi_offset: 0x3020 }
+            }
+            (
+                Self::LpcBridge,
+                IchChipset::Ich9
+                | IchChipset::Series5IbexPeak
+                | IchChipset::Series6CougarPoint
+                | IchChipset::Series7PantherPoint
+                | IchChipset::Series8LynxPoint
+                | IchChipset::Series8LynxPointLp,
+            ) => FirmwareHost::Rcba { spi_offset: 0x3800 },
+            (Self::LpcBridge, IchChipset::BayTrail) => FirmwareHost::SilvermontSbase,
+            (Self::PciFunction, IchChipset::Series100SunrisePoint) => {
+                FirmwareHost::Pci(EcamDevice::new(0, lpc::LPC_DEV, 5))
+            }
+            _ => return Err(ServiceError::NotSupported),
+        };
+        Ok((
+            host,
+            DetectedChipset {
+                enable: entry,
+                domain: 0,
+                bus: 0,
+                device: lpc::LPC_DEV,
+                function: lpc::LPC_FUNC,
+                revision_id,
+            },
+        ))
+    }
+
+    /// Check the exact RO range and opcode menu without changing them. Keep
+    /// the result with the reservation until the BSP is ready to open SPI.
+    ///
+    /// # Safety
+    /// As for [`FlashProtection::protect_ro`]. `slots` is the linked slot
+    /// reservation in chip offsets, disjoint from other mutable regions.
+    pub unsafe fn verify_ro(
+        self,
+        bios: Range<u32>,
+        ro: Range<u32>,
+        slots: Range<u32>,
+    ) -> Result<SlotReservation, ServiceError> {
+        if slots.start < bios.start || slots.end > ro.start || slots.is_empty() {
+            return Err(ServiceError::InvalidParam);
+        }
+        let extent = FlashExtent {
+            offset: slots.start,
+            size: slots.end - slots.start,
+            chip_size: ro.end,
+        };
+        let start = ro.start;
+        // SAFETY: the caller owns the live controller.
+        let access = match unsafe { self.protection(ProtectionAction::Verify, bios, ro) } {
+            Ok(()) => SlotAccess::Protected { start },
+            Err(ServiceError::NotSupported) => SlotAccess::Mark,
+            Err(error) => return Err(error),
+        };
+        Ok(SlotReservation {
+            host: self,
+            extent,
+            access,
+        })
+    }
+
+    unsafe fn protection(
+        self,
+        action: ProtectionAction,
+        bios: Range<u32>,
+        ro: Range<u32>,
+    ) -> Result<(), ServiceError> {
+        // SAFETY: the caller owns ECAM and the decoded controller window.
+        let lpc = unsafe { lpc::flash_config() };
+        let (host, chipset) = self.detect(lpc)?;
+        if chipset.chipset_type() == IchChipset::Ich7 {
+            // No descriptor, and a different protected-block register format.
+            return Err(ServiceError::NotSupported);
+        }
+        if let FirmwareHost::Pci(device) = host {
+            // SAFETY: the caller owns the live Fast SPI BAR and PCI function.
+            return unsafe { crate::pch::spi::protect_ro(&device, action, bios, ro) };
+        }
+        let base = rflasher_internal::ichspi::get_spibar_address_with_host(&host, &chipset)
+            .map_err(|_| ServiceError::HardwareError)?;
+        let control = if let FirmwareHost::SilvermontSbase = host {
+            use crate::baytrail::{SPI_BASE, lpc};
+            if base != u64::from(SPI_BASE)
+                || silvermont_sbase_addr(lpc::device().read32(lpc::SBASE)) != Some(base)
+            {
+                return Err(ServiceError::HardwareError);
+            }
+            lpc::spi().bcr.get()
+        } else {
+            if lpc.rcba.read(ROOT_COMPLEX_BASE::BASE) == 0 || lpc.rcba.get() == u32::MAX {
+                return Err(ServiceError::HardwareError);
+            }
+            u32::from(lpc.bios_control.get())
+        };
+        if !bios_cntl_allows_write(control) {
+            return Err(ServiceError::HardwareError);
+        }
+        // SAFETY: the decoded ICH8+ SPIBAR contains the common register block.
+        let spi = unsafe { &*(base as *const super::spibar::SpiRegs) };
+        spi.protect_ro(action, bios, ro, chipset.chipset_type())
+    }
+}
+
+impl FlashProtection for SpiHost {
+    unsafe fn protect_ro(&self, bios: Range<u32>, ro: Range<u32>) -> Result<(), ServiceError> {
+        // SAFETY: the caller owns the live controller and trusted layout.
+        unsafe { self.protection(ProtectionAction::Install, bios, ro) }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum SlotAccess {
+    Mark,
+    Protected { start: u32 },
+}
+
+/// The verified reservation does not hold the controller open.
+pub struct SlotReservation {
+    host: SpiHost,
+    extent: FlashExtent,
+    access: SlotAccess,
+}
+
+impl SlotReservation {
+    /// # Safety
+    /// The BSP runs in RAM with live ECAM and SPIBAR. Serialize controller
+    /// access with the other reservations. Without a verified RO range only
+    /// confirmation marks may be programmed.
+    pub unsafe fn open(self) -> Result<SlotWriter, ServiceError> {
+        let Self {
+            host,
+            extent,
+            access,
+        } = self;
+        // SAFETY: the reservation came from verify_ro and the caller owns SPI.
+        let flash = unsafe { CacheSpi::open(host, extent, Reservation::Slots(access))? };
+        if (matches!(access, SlotAccess::Protected { .. }) && !flash.controller.is_locked())
+            || !flash.writable()
+        {
+            return Err(ServiceError::NotSupported);
+        }
+        for access in [FlashAccess::Read, FlashAccess::Modify] {
+            flash
+                .controller
+                .check_access(access, extent.offset, extent.size)
+                .map_err(|_| ServiceError::HardwareError)?;
+        }
+        Ok(SlotWriter { flash, access })
+    }
+}
+
+/// The slot layout counts from chip offset zero, unlike [`CacheSpi`].
+pub struct SlotWriter {
+    flash: CacheSpi,
+    access: SlotAccess,
+}
+
+impl SlotWriter {
+    /// The exact hardware-locked RO range, absent on confirmation-only SPI.
+    pub fn protected_ro(&self) -> Option<Range<u32>> {
+        match self.access {
+            SlotAccess::Mark => None,
+            SlotAccess::Protected { start } => Some(start..self.flash.extent.chip_size),
+        }
+    }
+
+    /// Retire only this firmware writer. The hardware policy is independent:
+    /// Linux must retain access to the writable slots.
+    pub fn lock(&mut self) -> Result<(), ServiceError> {
+        self.flash.writable = None;
+        Ok(())
+    }
+
+    fn relative(&self, address: u32) -> Result<u32, ServiceError> {
+        address
+            .checked_sub(self.flash.extent.offset)
+            .ok_or(ServiceError::InvalidParam)
+    }
+}
+
+impl FlashRegion for SlotWriter {
+    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+        self.flash.read(self.relative(offset)?, bytes)
+    }
+
+    fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+        self.flash.program(self.relative(offset)?, bytes)
+    }
+
+    fn erase(&mut self, offset: u32, length: u32) -> Result<(), ServiceError> {
+        if matches!(self.access, SlotAccess::Mark) {
+            return Err(ServiceError::NotSupported);
+        }
+        self.flash.erase(self.relative(offset)?, length)
+    }
+}
+
 impl CacheSpi {
     /// Take the controller at `host` for the flash at `extent`.
     ///
@@ -205,36 +439,64 @@ impl CacheSpi {
     /// flash.
     pub unsafe fn new(host: SpiHost, extent: FlashExtent) -> Result<Self, ServiceError> {
         // SAFETY: the caller's contract.
-        match host {
-            SpiHost::LpcBridge => unsafe { Self::behind_lpc(extent) },
-            SpiHost::PciFunction => unsafe { Self::pci_function(extent) },
-        }
+        unsafe { Self::open(host, extent, Reservation::Cache) }
     }
 
     /// # Safety
-    /// As [`Self::new`].
-    unsafe fn behind_lpc(extent: FlashExtent) -> Result<Self, ServiceError> {
-        Self::check_extent(&extent)?;
+    /// As [`Self::new`] or [`SlotReservation::open`] for the given reservation.
+    unsafe fn open(
+        bus: SpiHost,
+        extent: FlashExtent,
+        reservation: Reservation,
+    ) -> Result<Self, ServiceError> {
+        let alignment = reservation.alignment();
+        extent.address(0, extent.size as usize)?;
+        if extent.chip_size > 0x1000000
+            || !extent.offset.is_multiple_of(alignment)
+            || !extent.size.is_multiple_of(alignment)
+        {
+            return Err(ServiceError::InvalidParam);
+        }
         // SAFETY: new's caller guarantees live ECAM and ICH register mappings.
         let lpc = unsafe { lpc::flash_config() };
-        let entry = rflasher_internal::find_chipset(
-            lpc.vendor_id.get(),
-            lpc.device_id.get(),
-            Some(lpc.revision_id.get()),
-        )
-        .ok_or(ServiceError::NotSupported)?;
-        let host = match entry.chipset {
-            IchChipset::Ich7 | IchChipset::Ich8 => FirmwareHost::Rcba { spi_offset: 0x3020 },
-            // The 5, 6, 7 and 8 Series PCHs keep ICH9's SPI block and offset.
-            IchChipset::Ich9
-            | IchChipset::Series5IbexPeak
-            | IchChipset::Series6CougarPoint
-            | IchChipset::Series7PantherPoint
-            | IchChipset::Series8LynxPoint
-            | IchChipset::Series8LynxPointLp => FirmwareHost::Rcba { spi_offset: 0x3800 },
-            IchChipset::BayTrail => FirmwareHost::SilvermontSbase,
-            _ => return Err(ServiceError::NotSupported),
+        let (host, chipset) = bus.detect(lpc)?;
+        // rflasher can clear unlocked PRs on mutation. The only supported
+        // mark-only writer is ICH7, where it never clears a protected block.
+        if matches!(reservation, Reservation::Slots(SlotAccess::Mark))
+            && chipset.chipset_type() != IchChipset::Ich7
+        {
+            return Err(ServiceError::NotSupported);
+        }
+        // A single RDID cannot describe the 8 + 4 MiB layout. Only use the
+        // RCBA hardware sequencer for that case, with valid erase geometry.
+        // Single parts need the normal JEDEC path: legacy VSCC can be unset,
+        // and SST and Macronix parts can power up block-protected.
+        let hardware = match (host, reservation) {
+            (FirmwareHost::Pci(spi), _) => Some(spi),
+            (FirmwareHost::Rcba { .. }, Reservation::Slots(_))
+                if !extent.chip_size.is_power_of_two()
+                    && chipset.chipset_type().supports_hwseq() =>
+            {
+                Some(lpc::device())
+            }
+            _ => None,
         };
+        if let Some(bios) = hardware {
+            // SAFETY: the caller owns the live SPI controller and its BAR.
+            return unsafe { Self::hardware(host, bios, &chipset, extent, reservation) };
+        }
+        // SAFETY: the caller owns the mapped LPC SPI controller.
+        unsafe { Self::software(host, lpc, &chipset, extent) }
+    }
+
+    /// # Safety
+    /// As [`Self::open`], on an LPC SPI host.
+    unsafe fn software(
+        host: FirmwareHost,
+        lpc: &lpc::LpcFlashConfig,
+        chipset: &DetectedChipset,
+        extent: FlashExtent,
+    ) -> Result<Self, ServiceError> {
         let silvermont_sbase = match host {
             FirmwareHost::SilvermontSbase => {
                 let raw = crate::baytrail::lpc::device().read32(crate::baytrail::lpc::SBASE);
@@ -243,22 +505,14 @@ impl CacheSpi {
             }
             FirmwareHost::Rcba { .. } | FirmwareHost::Pci(_) => None,
         };
-        let chipset = DetectedChipset {
-            enable: entry,
-            domain: 0,
-            bus: 0,
-            device: lpc::LPC_DEV,
-            function: lpc::LPC_FUNC,
-            revision_id: lpc.revision_id.get(),
-        };
         let mut controller =
-            IchSpiController::new_with_host(host, &chipset, SpiMode::SoftwareSequencing)
+            IchSpiController::new_with_host(host, chipset, SpiMode::SoftwareSequencing)
                 .map_err(|_| ServiceError::HardwareError)?;
         if let Some((base, limit)) = controller.get_bios_region() {
             if extent.offset < base || extent.offset + extent.size - 1 > limit {
                 return Err(ServiceError::InvalidParam);
             }
-        } else if entry.chipset != IchChipset::Ich7 {
+        } else if chipset.chipset_type() != IchChipset::Ich7 {
             // Never infer an IFD-relative writable extent from a missing descriptor.
             return Err(ServiceError::HardwareError);
         }
@@ -304,38 +558,28 @@ impl CacheSpi {
         })
     }
 
-    /// The SPI controller of a 100 Series or later PCH: its own PCI function
-    /// (D31:F5), hardware sequencing only. The controller issues the
-    /// descriptor-selected opcodes itself and only takes addresses.
+    /// The controller issues the descriptor-selected opcodes itself.
     ///
     /// # Safety
-    /// As [`Self::new`].
-    unsafe fn pci_function(extent: FlashExtent) -> Result<Self, ServiceError> {
-        Self::check_extent(&extent)?;
-        // SAFETY: the caller guarantees live ECAM.
-        let lpc = unsafe { lpc::flash_config() };
-        let entry = rflasher_internal::find_chipset(
-            lpc.vendor_id.get(),
-            lpc.device_id.get(),
-            Some(lpc.revision_id.get()),
-        )
-        .filter(|entry| entry.chipset == IchChipset::Series100SunrisePoint)
-        .ok_or(ServiceError::NotSupported)?;
-        let spi = EcamDevice::new(0, lpc::LPC_DEV, 5);
-        let chipset = DetectedChipset {
-            enable: entry,
-            domain: 0,
-            bus: 0,
-            device: lpc::LPC_DEV,
-            function: lpc::LPC_FUNC,
-            revision_id: lpc.revision_id.get(),
-        };
-        let controller = IchSpiController::new_with_host(
-            FirmwareHost::Pci(spi),
-            &chipset,
-            SpiMode::HardwareSequencing,
-        )
-        .map_err(|_| ServiceError::HardwareError)?;
+    /// As [`Self::open`]. `bios` owns BIOS_CNTL at 0xdc.
+    unsafe fn hardware(
+        host: FirmwareHost,
+        bios: EcamDevice,
+        chipset: &DetectedChipset,
+        extent: FlashExtent,
+        reservation: Reservation,
+    ) -> Result<Self, ServiceError> {
+        let controller =
+            IchSpiController::new_with_host(host, chipset, SpiMode::HardwareSequencing)
+                .map_err(|_| ServiceError::HardwareError)?;
+        if matches!(reservation, Reservation::Slots(_))
+            && controller
+                .physical_flash_size()
+                .map_err(|_| ServiceError::HardwareError)?
+                != Some(extent.chip_size)
+        {
+            return Err(ServiceError::InvalidParam);
+        }
         let (base, limit) = controller
             .get_bios_region()
             .ok_or(ServiceError::HardwareError)?;
@@ -346,35 +590,26 @@ impl CacheSpi {
             .hwseq_erase_geometry(extent.chip_size)
             .map_err(|_| ServiceError::NotSupported)?;
         // SAFETY: BIOS_CNTL is a byte at 0xdc of the live SPI function.
-        let control = unsafe { spi.register::<u8, BIOS_CONTROL::Register>(0xdc) };
+        let control = unsafe { bios.register::<u8, BIOS_CONTROL::Register>(0xdc) };
         fstart_log::info!(
             "spi-cache: hwseq, erase block {:#x}, BIOS_CNTL={:#x}",
             block,
             control.get()
         );
-        // `erase` works in whole 64-KiB units; they must be whole blocks.
-        if block == 0 || 0x10000 % block != 0 {
+        if block == 0
+            || !reservation.alignment().is_multiple_of(block)
+            || (matches!(reservation, Reservation::Slots(_)) && block != Self::ERASE_SIZE)
+        {
             return Err(ServiceError::NotSupported);
         }
         Ok(Self {
             controller,
-            bios: spi,
+            bios,
             extent,
             // The controller owns the opcodes; nothing to unlock.
             writable: Some(Protection::None),
             silvermont_sbase: None,
         })
-    }
-
-    fn check_extent(extent: &FlashExtent) -> Result<(), ServiceError> {
-        extent.address(0, extent.size as usize)?;
-        if extent.chip_size > 0x1000000
-            || !extent.offset.is_multiple_of(0x10000)
-            || !extent.size.is_multiple_of(0x10000)
-        {
-            return Err(ServiceError::InvalidParam);
-        }
-        Ok(())
     }
 
     /// Software-sequenced sector erase granularity (`SE_20`, 4 KiB).

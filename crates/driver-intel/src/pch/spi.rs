@@ -6,7 +6,10 @@ use super::{
     pmc::MemoryBootMode,
     power_state::PowerState,
 };
+use crate::southbridge::spibar::{FRAP, PR, ProtectedRange, ProtectionAction, SSFS};
+use core::ops::Range;
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW, MmioRegister};
+use fstart_core::services::ServiceError;
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -100,9 +103,15 @@ register_structs! {
         (0x08 => _reserved1),
         (0x0c => discrete_lock: RW<u32, DiscreteLock::Register>),
         (0x10 => _reserved2),
+        (0x50 => access: RO<u32, FRAP::Register>),
         // Intel 332691-002 sections 7.2.22..27: the six documented FREGs.
         (0x54 => regions: [RO<u32, FlashRegion::Register>; 6]),
         (0x6c => _reserved_regions),
+        // FPR0..4 and GPR0. GPR0 is checked, never allocated.
+        (0x84 => protected: [RW<u32, PR::Register>; 6]),
+        (0x9c => _reserved_gpr),
+        (0xa0 => software: RW<u8, SSFS::Register>),
+        (0xa1 => _reserved_software),
         (0xa4 => prefix: RW<u16, Prefix::Register>),
         (0xa6 => opcode_type: RW<u16, OpcodeType::Register>),
         (0xa8 => menu_low: RW<u32, OpcodeMenu::Register>),
@@ -373,21 +382,59 @@ pub(crate) fn hide_from_os(device: &EcamDevice) -> Result<(), Error> {
     Ok(())
 }
 
+/// Install RO before the first handoff. Do not hide the PCI function or
+/// latch BIOS interface policy here: those belong to finalization.
+///
 /// # Safety
-/// Actual complete allocated SPI BAR is mapped UC, the engine is quiescent,
-/// and the permanent SMM/TCO write-protection handler has actually installed.
-/// Errors after writes are irreversible partial lockdown, never retryable.
-pub(crate) unsafe fn lockdown(
+/// The caller owns the live SPI function and the idle, mapped UC SPI BAR.
+pub(crate) unsafe fn protect_ro(
     device: &EcamDevice,
-    disable_write_status: bool,
-    writes: BiosWrites,
-) -> Result<(), Error> {
-    require(device)?;
-    let base = device.memory_bar(0x10).ok_or(Error::Decode)?;
-    let base = usize::try_from(base).map_err(|_| Error::Decode)?;
-    if base & 0xfff != 0 {
-        return Err(Error::Decode);
+    action: ProtectionAction,
+    bios: Range<u32>,
+    ro: Range<u32>,
+) -> Result<(), ServiceError> {
+    use ServiceError::HardwareError;
+    require(device).map_err(|_| HardwareError)?;
+    if device.memory_bar(0x10) != Some(SPI_BASE as u64) || device.read16(4) & 2 == 0 {
+        return Err(HardwareError);
     }
+    // SAFETY: checked the live mapping and the SPI function above.
+    let registers = unsafe { &*(SPI_BASE as *const Registers) };
+    let control = unsafe { device.register::<u32, BiosControl::Register>(BIOS_CONTROL) };
+    media::require_idle_descriptor(registers.sequencing.get()).map_err(|_| HardwareError)?;
+    if registers.software.is_set(SSFS::SCIP)
+        || !control.matches_all(
+            BiosControl::WRITE_ENABLE::SET
+                + BiosControl::EISS::CLEAR
+                + BiosControl::LOCK_ENABLE::CLEAR,
+        )
+    {
+        return Err(HardwareError);
+    }
+    let locked = registers.sequencing.is_set(HardwareSequence::LOCK);
+    let range = ProtectedRange::prepare(
+        action,
+        bios,
+        ro,
+        registers.regions[1].get(),
+        &registers.access,
+        &registers.protected,
+        locked,
+    )?;
+    if locked {
+        verify_menu(registers).map_err(|_| HardwareError)?;
+        verify_locks(registers, false).map_err(|_| HardwareError)?;
+    } else {
+        // SAFETY: controller ownership extends through the locking sequence.
+        unsafe { lock_configuration(SPI_BASE, false) }.map_err(|_| HardwareError)?;
+    }
+    media::require_idle_descriptor(registers.sequencing.get()).map_err(|_| HardwareError)?;
+    range.verify()
+}
+
+/// # Safety
+/// `base` is the caller's live UC SPI BAR, with no cycle in progress.
+unsafe fn lock_configuration(base: usize, disable_write_status: bool) -> Result<(), Error> {
     let registers = unsafe { &*(base as *const Registers) };
     if registers.sequencing.is_set(HardwareSequence::IN_PROGRESS)
         || registers.sequencing.is_set(HardwareSequence::GO)
@@ -421,13 +468,7 @@ pub(crate) unsafe fn lockdown(
                 + OpcodeMenu::S3.val(0x0b),
         );
     }
-    if registers.prefix.get() != 0x5006
-        || registers.opcode_type.get() != 0xb32d
-        || registers.menu_low.get() != 0x0503_0201
-        || registers.menu_high.get() != 0x0bd8_9f20
-    {
-        return Err(Error::Readback);
-    }
+    verify_menu(registers)?;
     registers
         .discrete_lock
         .modify(DiscreteLock::RANGES.val(0x1f));
@@ -452,6 +493,21 @@ pub(crate) unsafe fn lockdown(
     registers
         .vendor_capability
         .modify(VendorCapability::LOCK::SET);
+    verify_locks(registers, disable_write_status)
+}
+
+fn verify_menu(registers: &Registers) -> Result<(), Error> {
+    if registers.prefix.get() != 0x5006
+        || registers.opcode_type.get() != 0xb32d
+        || registers.menu_low.get() != 0x0503_0201
+        || registers.menu_high.get() != 0x0bd8_9f20
+    {
+        return Err(Error::Readback);
+    }
+    Ok(())
+}
+
+fn verify_locks(registers: &Registers, disable_write_status: bool) -> Result<(), Error> {
     if !registers
         .sequencing
         .matches_all(HardwareSequence::LOCK::SET + HardwareSequence::RANGE34_LOCK::SET)
@@ -464,6 +520,26 @@ pub(crate) unsafe fn lockdown(
     {
         return Err(Error::Readback);
     }
+    Ok(())
+}
+
+/// # Safety
+/// Actual complete allocated SPI BAR is mapped UC, the engine is quiescent,
+/// and the permanent SMM/TCO write-protection handler has actually installed.
+/// Errors after writes are irreversible partial lockdown, never retryable.
+pub(crate) unsafe fn lockdown(
+    device: &EcamDevice,
+    disable_write_status: bool,
+    writes: BiosWrites,
+) -> Result<(), Error> {
+    require(device)?;
+    let base = device.memory_bar(0x10).ok_or(Error::Decode)?;
+    let base = usize::try_from(base).map_err(|_| Error::Decode)?;
+    if base & 0xfff != 0 {
+        return Err(Error::Decode);
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe { lock_configuration(base, disable_write_status)? };
     let bios = unsafe { device.register::<u32, BiosControl::Register>(BIOS_CONTROL) };
     // Native BILD -> EISS -> deny WPD -> LE order. Never acknowledge a newly
     // arriving synchronous SMI through a lock-publication RMW.
