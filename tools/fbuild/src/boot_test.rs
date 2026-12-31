@@ -5,7 +5,7 @@ use crate::payload::{AssembleArgs, PayloadChoice, PlanArgs};
 use crate::plan_executor::Resolved;
 use clap::ValueEnum;
 use fstart_crypto::pcr;
-use fstart_image_build::boot_test::{Asset, Bank, Binding, BootTest};
+use fstart_image_build::boot_test::{Asset, Bank, Binding, BootTest, Reset};
 use fstart_image_build::run::RunRecipe;
 use std::collections::BTreeMap;
 use std::fs;
@@ -193,10 +193,13 @@ impl Runner {
             crate::board_tool::qemu_image(board, &resolved, true, supplied, &assemble)
                 .map(|built| (built, None))
         };
-        let (built, capsule) = match build {
+        let (mut built, capsule) = match build {
             Ok(pair) => pair,
             Err(e) => return Verdict::Fail(format!("build: {e}")),
         };
+        if update.is_some() || !test.resets.is_empty() {
+            built.recipe.args.retain(|arg| arg != "-no-reboot");
+        }
         let mut image = built.image;
         // QEMU's media are made next to the artifact they hold.
         for (index, path) in image.artifacts.values_mut().enumerate() {
@@ -264,8 +267,14 @@ impl Runner {
                 let program = command.get_program().to_os_string();
                 let deadline = test.timeout.map_or(self.boot_timeout, Duration::from_secs);
                 let live = scratch.path().join("log");
-                let outcome = supervise(command, &live, deadline, Some((&test.expect, self.quiet)))
-                    .map_err(|e| crate::qemu::launch_error(&program, &e));
+                let outcome = supervise(
+                    command,
+                    &live,
+                    deadline,
+                    &test.resets,
+                    Some((&test.expect, self.quiet)),
+                )
+                .map_err(|e| crate::qemu::launch_error(&program, &e));
                 output = fs::read(&live).unwrap_or_default();
                 let kept = fs::rename(&live, log);
                 outcome.and_then(|outcome| {
@@ -329,8 +338,7 @@ fn build_update(
         args.fw_version = std::num::NonZeroU32::new(version);
         crate::board_tool::qemu_image(board, resolved, true, supplied.clone(), &args)
     };
-    let mut installed = build(1)?;
-    installed.recipe.args.retain(|arg| arg != "-no-reboot");
+    let installed = build(1)?;
     let candidate = build(2)?;
     Ok((installed, candidate.image.image.with_extension("cap")))
 }
@@ -386,10 +394,10 @@ fn judge(test: &BootTest, outcome: &Outcome, output: &str) -> Result<Option<Stri
     if !missing.is_empty() {
         return Err(format!("{outcome}; missing {missing:?}"));
     }
-    if let Outcome::Exited(status) = outcome
-        && !status.success()
-    {
-        return Err(outcome.to_string());
+    match outcome {
+        Outcome::Exited(status) if status.success() => {}
+        Outcome::TimedOut | Outcome::Done => {}
+        Outcome::Exited(_) | Outcome::NoReset(_) => return Err(outcome.to_string()),
     }
     let rejected: Vec<_> = test
         .reject
@@ -440,6 +448,8 @@ enum Outcome {
     Exited(ExitStatus),
     /// Stopped at the deadline.
     TimedOut,
+    /// The run ended before the line a reset waits for.
+    NoReset(String),
     /// Stopped once every expected line was printed.
     Done,
 }
@@ -449,6 +459,7 @@ impl std::fmt::Display for Outcome {
         match self {
             Self::Exited(status) => write!(f, "{status}"),
             Self::TimedOut => f.write_str("timed out"),
+            Self::NoReset(line) => write!(f, "no {line:?} to reset after"),
             Self::Done => f.write_str("stopped when done"),
         }
     }
@@ -456,29 +467,67 @@ impl std::fmt::Display for Outcome {
 
 const POLL: Duration = Duration::from_millis(100);
 
-/// Run `command` with its output in `log`, until it exits, `deadline`
-/// passes, or, given `(expect, quiet)`, every `expect` line is in the log and
-/// it has not grown for `quiet`.
+/// Type the reset into QEMU's monitor, which shares the console: Ctrl-A C
+/// switches between the two.
+fn reset(mut console: impl Write, reset: &Reset) -> io::Result<()> {
+    console.write_all(b"\x01c")?;
+    if reset.lose_cmos {
+        for index in 0x78..0x80 {
+            write!(console, "o /b 0x70 {index:#x}\no /b 0x71 0\n")?;
+        }
+    }
+    console.write_all(b"system_reset\n\x01c")?;
+    console.flush()
+}
+
+/// Run `command` with its output in `log` and do the `resets`, until it exits,
+/// `deadline` passes, or, given `(expect, quiet)`, every `expect` line is in
+/// the log and it has not grown for `quiet`.
 fn supervise(
     mut command: Command,
     log: &Path,
     deadline: Duration,
+    resets: &[Reset],
     done: Option<(&[String], Duration)>,
 ) -> io::Result<Outcome> {
     let file = fs::File::create(log)?;
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if resets.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .stdout(file.try_clone()?)
         .stderr(file)
         .spawn()?;
     let start = Instant::now();
     let (mut size, mut grown) = (0, Instant::now());
+    let mut resets = resets.iter().peekable();
+    // Where the output of the boot since the last reset starts.
+    let mut boot = 0;
     let outcome = loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Outcome::Exited(status));
+        let exited = child.try_wait()?;
+        if exited.is_some() || start.elapsed() >= deadline {
+            let outcome = exited.map_or(Outcome::TimedOut, Outcome::Exited);
+            if let Some(reset) = resets.peek() {
+                child.kill()?;
+                child.wait()?;
+                return Ok(Outcome::NoReset(reset.after.clone()));
+            }
+            if exited.is_some() {
+                return Ok(outcome);
+            }
+            break outcome;
         }
-        if start.elapsed() >= deadline {
-            break Outcome::TimedOut;
+        if let (Some(next), Some(console)) = (resets.peek(), child.stdin.as_mut()) {
+            let text = fs::read(log)?;
+            if String::from_utf8_lossy(&text[boot..]).contains(&next.after) {
+                reset(console, next)?;
+                boot = text.len();
+                resets.next();
+            }
+            thread::sleep(POLL);
+            continue;
         }
         if let Some((expect, quiet)) = done {
             let now = fs::metadata(log)?.len();

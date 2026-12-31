@@ -119,6 +119,7 @@ fn a_quiet_boot_with_every_line_stops_before_the_deadline() {
         shell("echo ready; sleep 60"),
         &log,
         Duration::from_secs(30),
+        &[],
         Some((&expect, Duration::from_millis(300))),
     )
     .unwrap();
@@ -136,10 +137,41 @@ fn a_boot_without_every_line_runs_to_the_deadline() {
         shell("echo ready; sleep 60"),
         &log,
         Duration::from_secs(1),
+        &[],
         Some((&expect, Duration::from_millis(100))),
     )
     .unwrap();
     assert!(matches!(outcome, Outcome::TimedOut), "{outcome}");
+}
+
+/// The shell stands in for QEMU: a line on its console is a boot.
+#[test]
+fn a_reset_waits_for_its_line_in_the_boot_after_the_last_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let test = halt().reset_after("slot B").lose_cmos_after("slot A");
+    let run = |boots: &str| {
+        let log = dir.path().join("boot.log");
+        let done = ["never".to_string()];
+        let script = format!(
+            "for slot in {boots}; do echo slot $slot; while read -r line; do \
+             case $line in *system_reset*) break;; esac; echo typed; done; done"
+        );
+        let outcome = supervise(
+            shell(&script),
+            &log,
+            Duration::from_secs(5),
+            &test.resets,
+            Some((&done, Duration::from_millis(100))),
+        );
+        (outcome.unwrap(), fs::read_to_string(&log).unwrap())
+    };
+    let (outcome, output) = run("B A");
+    assert!(matches!(&outcome, Outcome::Exited(status) if status.success()));
+    // Each byte of CMOS, after the second boot.
+    assert_eq!(output, format!("slot B\nslot A\n{}", "typed\n".repeat(16)));
+    let (outcome, _) = run("B B");
+    assert!(matches!(&outcome, Outcome::NoReset(line) if line == "slot A"));
+    assert!(judge(&halt(), &outcome, "ready").is_err());
 }
 
 #[test]
@@ -150,6 +182,7 @@ fn an_exit_ends_the_boot() {
         shell("echo out; echo err >&2; exit 3"),
         &log,
         Duration::from_secs(30),
+        &[],
         None,
     )
     .unwrap();
