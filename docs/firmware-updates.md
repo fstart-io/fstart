@@ -1,27 +1,52 @@
-# Firmware Updates
+# Firmware updates
 
-Authenticated, power-fail-safe firmware updates using RO/RW slot selection
-(`ro-a` or `ro-a-b`), UEFI Capsule-on-Disk via CrabEFI, and optional TPM 2.0
-anti-rollback.
+## Choosing the layout
 
-## Usage (`qemu-q35`)
+Each x86-64 build links one set of stages. At assembly, choose `--layout plain`
+(the default), `ro-a` or `ro-a-b`. The original `--option layout=...` spelling
+still works. RO contains a complete recovery copy, so `ro-a` needs two copies
+and `ro-a-b` needs three. A request that does not fit fails. The builder never
+silently removes a slot or changes the payload. Hardware variants are separate
+products, not layout choices. The 32-bit boot path remains plain.
 
-Capsule updates require `--option layout=ro-a` or `ro-a-b` and a `--payload`
-of `uefi` or `uefi-ui` (other payloads take no capsules). Keep the entry
-mode (`load-and-jump` vs `xip-alias`), layout, image family, and P-384 signing
-key identical across releases; never use an ephemeral key on an updatable
-machine.
+RO alone chooses which copy runs. It reads through the flash mapping. When
+DRAM is unavailable, the processor runs the first stage in place through a
+fixed virtual address. The page tables are in RO. When the boot ROM has
+already initialized DRAM, the loader can decompress the stage into scratch
+space and replace itself from a separate trampoline. Both paths give the
+selected copy the same handoff. Later stages load from that copy's filesystem.
+On dual-generation AMD images each bootable half has the same layout. The
+PSP's selection of a flash half is independent of RO's selection of A or B.
+
+## Factory images and later releases
+
+Use a persistent P-384 signing key. Keep the factory deployment manifest or a
+complete ROM dump. The CLI and Web UI can use either to check that an update
+matches the installed family, key, layout, fixed files and entry requirements.
+For example, on `qemu-q35`:
 
 ```sh
-cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b \
+cargo fbuild assemble -r -b qemu-q35 --payload uefi --layout ro-a-b \
   --signing-key key.pem --fw-version 1
-cargo fbuild assemble -r -b qemu-q35 --payload uefi --option layout=ro-a-b \
-  --signing-key key.pem --fw-version 2
+cargo fbuild assemble -r -b qemu-q35 --payload uefi --layout ro-a-b \
+  --signing-key key.pem --fw-version 2 --deployed /path/to/qemu-q35.deployment.json
 ```
 
-Boot the first `.rom`. Copy the second `.cap` to `\EFI\UpdateCapsule\` on the
-ESP, set bit 2 (`0x4`, file capsule delivery) in `OsIndications`, and reboot.
-Do not overwrite pflash with the second `.rom`.
+The first build writes a factory ROM and `.deployment.json`. With `--deployed`,
+the second build emits a signed `.update.bin` and, unless `--capsule=false`, a
+`.cap` containing those same bytes. It does not emit a replacement ROM.
+
+- **Direct Linux install:** on a protected machine that publishes the `FSTU`
+  ACPI table, `fbuild update IMAGE.update.bin` checks the image against the
+  running firmware. Only `--apply` opens a programmer and writes the inactive
+  slot. The running slot must already be confirmed. Boot back through RO after
+  installation. Do not copy a marked slot out of a factory image.
+- **Capsule:** full CrabEFI (`uefi` or `uefi-ui`) can install updates when the
+  firmware supplies an installer. Boot the first ROM. Put the new `.cap` under
+  `\EFI\UpdateCapsule\` on the ESP, set bit 2 (`0x4`, file capsule delivery)
+  in `OsIndications` and reboot. With no deferred variable buffer the request
+  would not survive reset. There CrabEFI looks for a newer signed file on a
+  writable ESP without waiting for `OsIndications`.
 
 Raise `--security-version` (default `0`) only when older releases must not run
 again. With a TPM rollback floor, RO refuses them once every slot has booted
@@ -38,18 +63,24 @@ cargo fbuild boot-test --assets result qemu-q35
 Note: QEMU's CFI flash has no chipset write protection and q35 does not enable
 the TPM rollback floor.
 
-### AMD SP3 boards
+### Checking coverage
 
-`--option layout=ro-a` or `ro-a-b` works on single-generation SP3 images
-(tested on Tyan S8030). RO checks a slot, decodes its stage in RAM, copies it
-over itself, and enters it; without a bootable slot RO runs as recovery.
-A dual-generation image's upper half has no slots. There is no SP3 capsule
-updater or flash lock yet.
+`fbuild checks` enumerates x86-64 boards and hardware variants and compares
+compilation units for each supported payload and entry mode across layouts.
+`fbuild build-boards --layout-blobs DIR` links and assembles release images,
+using `DIR/<board-id>/` for each product with external firmware. It checks the
+actual RO, slots and marks in each bootable image. A missing input is not a
+capacity limit. A linked filesystem without a flash image is not a boot test.
+
+`femu-test --slots` takes the factory `.deployment.json` files next to their
+images. It corrupts A and then B in disposable copies of the flash, and checks
+which region reaches the payload. These are emulated boots, not evidence that
+a physical chip enforces the requested protection.
 
 ## Flash layout and RO/RW ABI contract
 
 ```text
-RO (hardware write-protected: reset vector, RO bootblock, TrustBlock, slot table, recovery FFS)
+RO (reset vector, RO bootblock, TrustBlock, slot table, recovery FFS)
 RW_A (self-contained FFS image, Root at offset 0)
 RW_B (optional; identical format/size to RW_A)
 Persistent data (EFI variable store, MRC/APOB cache)
@@ -63,12 +94,16 @@ Persistent data (EFI variable store, MRC/APOB cache)
   `uefi` and `uefi-ui` payloads CrabEFI does it, once storage is up and before
   its boot manager starts. Any other payload is loaded and verified, and the slot
   is marked just before it starts.
-- Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
-  stay in RO.
+- Silicon-fixed regions such as the Intel FIT, initial microcode and AMD PSP
+  directories stay outside the update. Settings, training data and the Intel
+  descriptor and ME regions do not move with the selected slot.
+- A signed root with up to two bootstrap descriptors uses revision 2. A chain
+  of bootblock, postcar and ramstage uses revision 3. It omits reserved bytes
+  so the signed size and signature offset stay the same.
 - RO is never updated in the field. A new slot must work with the RO that is there,
   or be refused by it ([which images fit together](#which-images-fit-together)):
   - `PrologConfig` (`crates/core/src/prolog.rs`, magic `b"FSTPROLG"`, v2)
-  - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v2)
+  - `ActiveSlotHandoff` (`crates/stage/src/slot/mod.rs`, magic `b"FSSH"`, v3)
 
 ## Which slot RO starts
 
@@ -128,8 +163,9 @@ what it has. The updater refuses a capsule of another version. If such a slot wa
 written in some other way, RO does not enter it, marked or not: it logs `can't
 start`, and starts the other slot or itself.
 
-Version 2 dropped the journal and its two sectors, so slot A now starts where they
-were. Before it, the family was the board alone.
+Version 2 dropped the journal and its two sectors. Version 3 moved the handoff
+of PSP-loaded images and reserved fixed page tables for mapped slots. Machines
+using older layouts need a full flash image once, not a slot update.
 
 ## Capsule delivery, lockdown, and TPM rollback
 
@@ -137,12 +173,16 @@ were. Before it, the family was the board alone.
   which verifies the P-384 signature with the same `TrustBlock` key that
   authenticates the slot `Root`. `MonotonicCount`, payload version, and `Root`
   release version must agree.
-- **Hardware SPI lockdown**: before CrabEFI dispatches any third-party EFI
-  image, option ROM, or boot manager, fstart locks SPI flash (`PR0..PR4` +
-  `FLOCKDN` on Intel, `RomProtect` on AMD) and reads back the lock bits.
-  Without SMM, boards must explicitly choose whether to lock the EFI variable
-  store (protecting Secure Boot keys at the cost of losing runtime variable
-  persistence across full power-off; warm reboot for `fwupd` still works).
+- **Flash protection:** the direct-update policy protects RO and leaves A and
+  B writable. On supported Intel controllers the protected range and its lock
+  must read back correctly. Closing the firmware writer does not lock the slots
+  against Linux. An OS with flash access can erase both slots, change their
+  marks or replay a signed image. Marks select a version, not a trust anchor.
+  Protecting the variable store is a separate policy.
+- **Limits:** a mapping called RO is not hardware protection. AMD `RomProtect`
+  alone does not establish that the command engine cannot write RO. AMD and
+  unsupported Intel controllers must not advertise protected field installation.
+  They can still boot slots and, with a working writer, confirm them.
 - **TPM 2.0 rollback floor** (platform NV index `0x0146_5301`, off by default;
   no board turns it on): the lowest security version RO starts.
   `effective_floor = max(trust.minimum_security_version, tpm_nv_floor)`.
@@ -167,13 +207,8 @@ were. Before it, the family was the board alone.
     - SeaBIOS stops measuring when it can't change the platform authorization,
       so its measured boot ends once the hierarchy is off. fstart's own halts
       with a TPM it can't measure into, as it can't hide it any more.
-    - S3 resume needs a path that turns the hierarchy off again: `TPM2_Startup`
-      turns it on.
-    - An SP3 part booted from the upper half goes to recovery without
-      `slot::ro::run`. Its TPM stays open there.
     - The floor never goes down again. With `uefi-basic` a slot is marked before
       CrabEFI starts, so its mark says less.
-- **S3 resume**: RO must select the exact same slot as cold boot (pinned via
-  RTC-well CMOS + `Root` digest), re-apply SPI and TPM locks, and never
-  decrement trials, install capsules, or advance the floor. On mismatch, cold
-  reset.
+- **S3 resume:** a wake must not start a pending update or spend a try. Before
+  reusing cached stages, the Intel bootblock compares the running region and
+  root digest to the retained firmware store. A mismatch forces a cold reset.

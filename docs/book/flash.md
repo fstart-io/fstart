@@ -16,20 +16,16 @@ For the first installation, we assemble a full ROM image. On some machines we ne
 
 Both fbuild and the Web UI can produce a writable slot image or package it in a UEFI capsule. The difference is who writes the flash:
 
-- **Direct in-band update.** A tool running under Linux writes the image through the machine’s own flash controller. This requires the board to allow writes from the OS.
+- **Direct in-band update.** On Linux, `fbuild update` checks the slot image against the running firmware's ACPI update table. With `--apply` it writes the inactive slot through the machine's flash controller.
 - **UEFI Capsule-on-Disk.** The OS places a signed update package on the EFI System Partition and requests an update. On reboot, CrabEFI checks the capsule and installs it. The OS never needs write access to the firmware regions.
 
 ## When do we lock the flash?
 
-In the capsule path, RO stays protected throughout the boot. The installer needs a short window to write the inactive slot and confirm the running one. Once both are done, fstart locks both slots before opening the boot menu.
+On supported Intel controllers, RO programs a protected range and locks the controller configuration before entering a slot. The running firmware checks the protection again before offering field updates. It closes its own writer before handing control to external code. **A and B remain writable from Linux.** The variable store has a separate policy.
 
-| Flash region | During an update | In the setup menu | Before third-party EFI code runs |
-|---|---|---|---|
-| RO | Locked | Locked | Locked |
-| Writable slots | Installer access | Locked | Locked |
-| UEFI variable store | Firmware access | Firmware access | Locked |
+An OS with flash access can erase both slots. RO must be able to recover without either of them. A signature keeps the OS from inventing a release, but only a rollback floor can rule out a previously signed one.
 
-The split lets users save settings without leaving the firmware images writable. Intel platforms use the SPI controller’s protected ranges and lockdown bit. AMD platforms use ROM protection registers. If fstart can’t establish the required locks, it stops rather than handing over control.
+Slot boot and protected installation are separate capabilities. The AMD ROM mapping alone does not establish write protection through the SPI command engine. A system without verified protection can boot signed images and confirm a working slot without offering field updates. QEMU emulates installation without hardware protection.
 
 ## What if the update fails?
 
