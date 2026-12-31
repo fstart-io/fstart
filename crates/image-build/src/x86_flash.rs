@@ -1110,9 +1110,8 @@ fn overlay_elf_segments_range(
 
 /// Apply one boot-test slot corruption to a copy of a slot-layout flash image.
 ///
-/// Locates the slot from `layout` and, for [`crate::boot_test::SlotDamage::CorruptStage`],
-/// parses the slot's signed `Root` at offset 0 so only bytes inside the `Mainstage`
-/// entry are flipped while `Root` itself remains intact.
+/// Locate stage and directory bytes from the signed root, leaving the root
+/// and confirmation mark intact for those tests.
 pub fn apply_slot_damage(
     flash: &mut [u8],
     layout: X86SlotLayout,
@@ -1153,21 +1152,32 @@ pub fn apply_slot_damage(
             // Flip a byte inside the signed Root body (offset 64).
             flash[base + 64] ^= 0xff;
         }
-        SlotDamage::CorruptStage => {
-            let root = Root::parse(&flash[base..base + ROOT_SIZE])
+        SlotDamage::CorruptStage | SlotDamage::CorruptPostcar | SlotDamage::CorruptDirectory => {
+            let bytes = &mut flash[base..end];
+            let root = Root::parse(bytes.get(..ROOT_SIZE).ok_or("truncated slot root")?)
                 .map_err(|e| format!("slot {} Root parse failed: {e:?}", slot.name()))?;
-            let desc = root
-                .descriptors
-                .iter()
-                .flatten()
-                .find(|d| d.role == BootstrapRole::Mainstage)
-                .ok_or_else(|| format!("slot {} Root missing Mainstage descriptor", slot.name()))?;
-            let flip = base
-                .checked_add(desc.offset as usize)
-                .and_then(|off| off.checked_add((desc.stored_size as usize) / 2))
-                .filter(|&off| off < end)
-                .ok_or_else(|| format!("slot {} stage offset out of bounds", slot.name()))?;
-            flash[flip] ^= 0xff;
+            let (offset, size) = if damage == SlotDamage::CorruptDirectory {
+                (root.directory.offset, root.directory.size)
+            } else {
+                let role = if damage == SlotDamage::CorruptPostcar {
+                    BootstrapRole::Postcar
+                } else {
+                    BootstrapRole::Mainstage
+                };
+                let desc = root
+                    .descriptors
+                    .iter()
+                    .flatten()
+                    .find(|d| d.role == role)
+                    .ok_or_else(|| format!("slot {} has no {role:?}", slot.name()))?;
+                (desc.offset, desc.stored_size)
+            };
+            let byte = offset
+                .checked_add(size / 2)
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| bytes.get_mut(at))
+                .ok_or_else(|| format!("slot {} {damage:?} out of bounds", slot.name()))?;
+            *byte ^= 0xff;
         }
         SlotDamage::CorruptPayload => {
             let ffs = &flash[base..end];
