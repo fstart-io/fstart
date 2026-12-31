@@ -1008,10 +1008,24 @@ pub fn audit_x86_stack(
     let text = file
         .section_by_name(".text")
         .ok_or_else(|| "no .text section for stack audit".to_string())?;
-    let bytes = text
-        .data()
-        .map_err(|e| format!("failed to read .text: {e}"))?;
-    let functions = collect_text_functions(file, text.index(), Some(&spec.entry_symbol));
+    // A split body calls into its identity-mapped prolog, including the
+    // protected-mode thunk that calls FSP on a 32-bit stack.
+    let mut functions = Vec::new();
+    let mut sections = Vec::new();
+    for section in [&text]
+        .into_iter()
+        .chain(file.section_by_name(".prolog.text").as_ref())
+    {
+        let data = section
+            .data()
+            .map_err(|e| format!("failed to read code: {e}"))?;
+        sections.push((section.address(), data));
+        functions.extend(collect_text_functions(
+            file,
+            section.index(),
+            Some(&spec.entry_symbol),
+        ));
+    }
     // Resolve `rust_begin_unwind` (`#[panic_handler]`) addresses directly from
     // the raw symbol table before alias collapsing.
     let panic_sink_addrs: BTreeSet<u64> = file
@@ -1037,10 +1051,11 @@ pub fn audit_x86_stack(
         })?;
 
     let code_of = |func: &TextFunction| {
-        func.start
-            .checked_sub(text.address())
-            .zip(func.end.checked_sub(text.address()))
-            .and_then(|(start, end)| bytes.get(start as usize..end as usize))
+        sections.iter().find_map(|&(base, data)| {
+            let start = usize::try_from(func.start.checked_sub(base)?).ok()?;
+            let end = usize::try_from(func.end.checked_sub(base)?).ok()?;
+            data.get(start..end)
+        })
     };
     let diverges = diverging_functions(
         machine,
@@ -1066,8 +1081,8 @@ pub fn audit_x86_stack(
             .functions
             .get(&addr)
             .ok_or_else(|| format!("call target {addr:#x} has no STT_FUNC symbol"))?;
-        let code =
-            code_of(func).ok_or_else(|| format!("function {} lies outside .text", func.name))?;
+        let code = code_of(func)
+            .ok_or_else(|| format!("function {} lies outside its code section", func.name))?;
         let frame = match stack_sizes.get(&addr) {
             Some(&frame) => frame,
             None if is_zero_stack_leaf(machine.bitness(), code, func.start, func.end) => 0,
