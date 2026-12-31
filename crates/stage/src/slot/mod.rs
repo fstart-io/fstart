@@ -104,6 +104,7 @@ pub struct ActiveSlotHandoff {
     pub slot_a_size: U32<LE>,
     pub slot_b_offset: U32<LE>,
     pub slot_b_size: U32<LE>,
+    /// Running release or, in requested recovery, the retained update floor.
     pub fw_version: U32<LE>,
     pub effective_floor: U64<LE>,
     pub sec_version: U64<LE>,
@@ -149,6 +150,7 @@ impl ActiveSlotHandoff {
         layout: SlotLayout,
         effective_floor: u64,
         ro_security_version: u64,
+        minimum_fw_version: u32,
     ) -> Self {
         let (slot_a, slot_b, slot_count) = match layout {
             SlotLayout::RoA { slot_a, .. } => (slot_a, SlotExtent { offset: 0, size: 0 }, 1),
@@ -164,7 +166,7 @@ impl ActiveSlotHandoff {
             slot_a_size: U32::new(slot_a.size),
             slot_b_offset: U32::new(slot_b.offset),
             slot_b_size: U32::new(slot_b.size),
-            fw_version: U32::new(0),
+            fw_version: U32::new(minimum_fw_version),
             effective_floor: U64::new(effective_floor),
             sec_version: U64::new(ro_security_version),
             root_digest: [0; 32],

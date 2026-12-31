@@ -98,6 +98,59 @@ fn test_slot(key: &SigningKey, fw_version: u32, sec_version: u64) -> (Vec<u8>, [
 }
 
 #[test]
+fn only_valid_repair_targets_survive_car_teardown() {
+    use fstart_core::prolog::{PROLOG_CONFIG_MAGIC, PROLOG_CONFIG_VERSION, PrologConfig};
+    use zerocopy::FromZeros;
+    let mut config = PrologConfig {
+        magic: PROLOG_CONFIG_MAGIC,
+        version: PROLOG_CONFIG_VERSION.into(),
+        flash_base: 0xff00_0000.into(),
+        flash_size: 0x100_0000.into(),
+        region_base: 0xff80_0000.into(),
+        region_size: 0x400000.into(),
+        body_offset: 0x1000.into(),
+        body_size: 0x20000.into(),
+        body_entry: 0x1000000.into(),
+        tables_base: 0xfe0000.into(),
+        prolog_ram_size: 0x10000.into(),
+        ..PrologConfig::new_zeroed()
+    };
+    let slot_a = SlotExtent {
+        offset: 0,
+        size: 0x400000,
+    };
+    let slot_b = SlotExtent {
+        offset: 0x400000,
+        ..slot_a
+    };
+    for layout in [
+        SlotLayout::RoA { slot_a },
+        SlotLayout::RoAB { slot_a, slot_b },
+    ] {
+        SlotLayout::encode_into_prolog(Some(layout), &mut config);
+        assert!(config.is_valid());
+        let ro = fstart_core::description::Range::new(
+            config.region_base.get(),
+            config.region_size.get(),
+        );
+        let handoff = ActiveSlotHandoff::from_recovery(layout, 3, 1, 7);
+        for replace in [RwSlot::A, RwSlot::B] {
+            for reason in [
+                RecoveryReason::NoValidRwSlot { replace },
+                RecoveryReason::Requested { replace },
+            ] {
+                let region = BootRegion::recovery(ro, handoff, reason);
+                let mut bytes = region.encode().unwrap();
+                let valid = layout.extent(replace.as_slot()).is_some();
+                assert_eq!(BootRegion::decode(&bytes, &config), valid.then_some(region));
+                bytes[RECORD_SIZE - 1] = 0x80;
+                assert!(BootRegion::decode(&bytes, &config).is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     let key = test_key();
     let extent = |offset| SlotExtent {
@@ -139,7 +192,7 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     );
 
     // Recovery handoff is rejected as an RW slot handoff.
-    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1);
+    let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1, 0);
     assert!(BootRegion::from_rw_handoff(recovery, layout, flash_base, capacity).is_none());
 
     // Mismatched layout, bad magic, another version or a bad flag are rejected.
