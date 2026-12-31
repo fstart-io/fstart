@@ -27,7 +27,9 @@ fi
 target/release/fbuild web build --node --revision "$revision" --out target/image-web
 node --test tools/image-web/proxy/worker.test.mjs tools/image-web/client.test.mjs
 cargo test --locked -p fstart-release
-node ci/test-web.mjs "$out" target/image-web/node/fstart_image_web.js target/release/fbuild
+# Reuse the published Intel and AArch64 bundles; no additional firmware builds.
+FSTART_TEST_BL31="${QEMU_BL31:-result/aarch64/bl31.bin}" \
+  FSTART_REQUIRE_SLOT_CASES=requires-lock FSTART_REQUIRE_BANKED_CASE=1 node ci/test-web.mjs "$out" target/image-web/node/fstart_image_web.js target/release/fbuild
 # Keep Pages frontend-only; release archives additionally carry versioned SDKs.
 target/release/fstart-release pack-sdk --root target/image-web --out "$out/image-web.zip"
 tar -C target/release -czf "$out/host-tools-linux-x86_64.tar.gz" fbuild fstart-amdfw

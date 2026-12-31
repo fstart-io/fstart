@@ -6,9 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { testSlotLayouts } from './test-slot-layouts.mjs';
 
 export function testAmdDonor({
-  assembler, build, manifest, key, temporary, native, archive, keyPath, donorPath, rawDonorPath,
+  assembler, build, manifest, key, temporary, native, archive, keyPath, donorPath, rawDonorPath, testSlots,
 }) {
   const digest = b => createHash('sha256').update(b).digest('hex');
   assert.throws(() => assembler.setDonor(Buffer.from([0x50, 0x4b, 0x03, 0x04])));
@@ -19,14 +20,15 @@ export function testAmdDonor({
   if (build.settings && choice) {
     const label = choice.kind.enum[choice.kind.enum.length - 1].label;
     assembler.setSetting(choice.key, label);
-    settings.push('--setting', `${choice.key}=${label}`);
+    settings.push([choice.key, label]);
   }
   const outputs = assembler.assemble(key);
 
   const out = fs.mkdtempSync(path.join(temporary, `${build.board}-${build.payload}-`));
   const args = [
     'compose-bundle', '--bundle', archive, '--out', out,
-    '--signing-key', keyPath, '--donor', donorPath, ...settings,
+    '--signing-key', keyPath, '--donor', donorPath,
+    ...settings.flatMap(([option, value]) => ['--setting', `${option}=${value}`]),
   ];
   execFileSync(native, args, { stdio: 'inherit' });
   assert.deepEqual(fs.readdirSync(out).sort(), [...outputs.keys()].sort());
@@ -43,10 +45,20 @@ export function testAmdDonor({
     assert.equal(report.donor_sha256, digest(fs.readFileSync(rawDonorPath)));
   }
 
+  const slots = testSlots ? testSlotLayouts({ assembler, build, key, temporary, native, archive, keyPath,
+    settings, inputArgs: ['--donor', donorPath] }) : null;
   assembler.clear();
   assert.throws(
     () => assembler.assemble(key),
     /requires a local vendor BIOS/,
     'cleared donor must not be reused',
   );
+  if (testSlots && assembler.layouts().some(layout => layout !== 'plain')) {
+    const fit = JSON.parse(assembler.factoryFit('1', '0', key));
+    for (const layout of assembler.layouts()) {
+      assert.equal(fit[layout].status, 'unmeasured');
+      assert.match(fit[layout].reason, /requires a local vendor BIOS/);
+    }
+  }
+  return slots;
 }

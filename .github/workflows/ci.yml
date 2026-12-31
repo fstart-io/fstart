@@ -86,7 +86,7 @@ jobs:
             --out "$smoke/synthetic.rom" --zip "$smoke/synthetic-update.zip"
           FSTART_TEST_DONOR="$smoke/synthetic-update.zip" \
             FSTART_TEST_DONOR_RAW="$smoke/synthetic.rom" \
-            FSTART_REQUIRE_DONOR_CASE=1 \
+            FSTART_REQUIRE_DONOR_CASE=1 FSTART_REQUIRE_SLOT_CASES=confirm-only \
             node ci/test-web.mjs "$smoke/amd" "$bindings" "$fbuild"
 
       - name: Check X201 full-ROM import in native and WASM assemblers
