@@ -218,14 +218,7 @@ pub fn export(
             .map(|id| board_manifest::find_in(&inventory, id))
             .collect::<Result<Vec<_>, _>>()?
     };
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    if fs::read_dir(out)
-        .map_err(|e| e.to_string())?
-        .next()
-        .is_some()
-    {
-        return Err("bundle output directory must be empty".into());
-    }
+    empty_output(out, "bundle")?;
     let mut catalog = Catalog {
         format_version: VERSION,
         revision: revision.into(),
@@ -285,14 +278,7 @@ pub fn merge(out: &Path, revision: &str, dirs: &[PathBuf]) -> Result<(), String>
     if dirs.is_empty() {
         return Err("at least one shard directory is required".into());
     }
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    if fs::read_dir(out)
-        .map_err(|e| e.to_string())?
-        .next()
-        .is_some()
-    {
-        return Err("merged output directory must be empty".into());
-    }
+    empty_output(out, "merged")?;
     let mut seen = std::collections::BTreeSet::new();
     let mut builds = Vec::new();
     for dir in dirs {
@@ -615,16 +601,28 @@ pub fn compose(
         }
     }
     let outputs = bundle.assemble(&supplied)?;
-    write_outputs(out, &outputs, intel_flash.is_some())
+    write_outputs(out, &outputs)
+}
+
+fn empty_output(out: &Path, kind: &str) -> Result<(), String> {
+    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    if fs::read_dir(out)
+        .map_err(|e| e.to_string())?
+        .next()
+        .is_some()
+    {
+        return Err(format!("{kind} output directory must be empty"));
+    }
+    Ok(())
 }
 
 fn write_outputs(
     out: &Path,
     outputs: &std::collections::BTreeMap<String, Vec<u8>>,
-    no_clobber: bool,
 ) -> Result<(), String> {
-    use std::io::{ErrorKind, Write};
-    fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    // Never mix a new raw update with a previous release's capsule or ROM.
+    empty_output(out, "compose-bundle")?;
     for name in outputs.keys() {
         if !matches!(
             Path::new(name).components().collect::<Vec<_>>().as_slice(),
@@ -632,28 +630,12 @@ fn write_outputs(
         ) {
             return Err("output must be a filename".into());
         }
-        if no_clobber {
-            let path = out.join(name);
-            match fs::symlink_metadata(&path) {
-                Err(e) if e.kind() == ErrorKind::NotFound => (),
-                Err(e) => return Err(format!("{}: {e}", path.display())),
-                Ok(_) => {
-                    return Err(format!(
-                        "refusing to overwrite {} with --intel-flash",
-                        path.display()
-                    ));
-                }
-            }
-        }
     }
     for (name, bytes) in outputs {
         let path = out.join(name);
-        if no_clobber {
-            fs::File::create_new(&path).and_then(|mut file| file.write_all(bytes))
-        } else {
-            fs::write(&path, bytes)
-        }
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(bytes))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         eprintln!("[fstart] {}", path.display());
     }
     Ok(())
@@ -726,7 +708,7 @@ mod output_tests {
             ("z-full.rom".into(), vec![1]),
         ]
         .into();
-        assert!(write_outputs(dir.path(), &files, true).is_err());
+        assert!(write_outputs(dir.path(), &files).is_err());
         assert!(!dir.path().join("a-report.json").exists());
         assert_eq!(fs::read(backup).unwrap(), b"original");
     }
