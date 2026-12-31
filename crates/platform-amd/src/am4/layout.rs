@@ -2,7 +2,7 @@
 use crate::layout::{Layout, Region};
 
 const IMAGE: Region = Region::new(0x09d8_2000, 0x27_e000);
-const EARLY: u64 = 0x0960_0000;
+const EARLY: u64 = 0x0950_0000;
 const FLASH: Region = Region::new(0xff00_0000, 0x100_0000);
 
 pub const PSP_PARTITION_END: u32 = 0x8d_0000;
@@ -16,8 +16,8 @@ pub const LAYOUT: Layout = Layout {
     early: Region::new(EARLY, IMAGE.end() - EARLY),
     page_tables: EARLY,
     pdpts: 1,
-    data: Region::new(0x0961_0000, 0x0980_0000 - 0x0961_0000),
-    heap: Region::new(0x0980_0000, 0x40_0000),
+    data: Region::new(EARLY + 0x1_0000, 0x1f_0000),
+    heap: Region::new(0x0970_0000, 0x50_0000),
     stack: Region::new(DEFERRED_BUFFER.end(), IMAGE.base - DEFERRED_BUFFER.end()),
     store: None,
     image: IMAGE,

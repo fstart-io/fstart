@@ -198,6 +198,8 @@ pub struct AmdAssembly {
     /// The reset image's size and the DRAM it is copied to.
     pub reset_size: u32,
     pub reset_destination: u64,
+    /// Memory available to RO to decode the selected stage before heap init.
+    pub slot_workspace: u64,
     /// The PSP output block destination (BIOS directory entry 0x61).
     pub apob_destination: u64,
     /// The PSP's shared DRAM (entry 0x6b), packed images only.
