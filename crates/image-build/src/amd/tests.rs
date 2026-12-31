@@ -686,9 +686,14 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
 #[test]
 fn slot_b_follows_slot_a() {
     use crate::x86_flash::{SlotLayoutKind, X86SlotExtent, X86SlotLayout, compute_slot_layout};
-    let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
-    let computed = compute_slot_layout(0x100_0000, 0x10_0000, 0xa0_0000, SlotLayoutKind::RoAB);
-    plan.slots = computed.unwrap().slot_layout;
+    let mut plan = half(BiosDirectorySlot::Family19h);
+    let computed =
+        compute_slot_layout(0x100_0000, 0x64_0000, 0x60_0000, SlotLayoutKind::RoAB).unwrap();
+    plan.ffs = Some(ffs_window(
+        computed.ro_offset as u32,
+        computed.region_size as u32,
+    ));
+    plan.slots = computed.slot_layout;
     plan.validate().unwrap();
     let Some(X86SlotLayout::RoAB { slot_a, slot_b }) = plan.slots else {
         panic!("slots A and B")
