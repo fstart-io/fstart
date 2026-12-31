@@ -37,6 +37,7 @@ pub use framebuffer::{Framebuffer, FramebufferInfo};
 pub use i2c::I2c;
 pub use measure::{Measure, Measurement, Unmeasured};
 pub use memory_init::MemoryInit;
+pub use protection::{FlashProtection, ProtectionAction, ProtectionLayout, VerifiedProtection};
 pub use smbus::SmBus;
 pub use spi::SpiBus;
 #[cfg(any(test, feature = "testing"))]

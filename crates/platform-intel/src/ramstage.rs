@@ -126,7 +126,7 @@ struct Machine<B: IntelBoard> {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     updates: Option<(
         fstart_driver_intel::southbridge::spi::SlotReservation,
-        fstart_ffs::root::SlotContract,
+        crate::boot::Updates,
     )>,
     geometry: layout::IntelBootLayout<'static>,
     store: fstart_store::Store,
@@ -312,14 +312,12 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let updates = crate::boot::Updates::from_prolog::<B>(geometry, &config)
             .unwrap_or_else(|_| abort())
             .map(|update| {
-                let bios = update.bios(geometry).unwrap_or_else(|_| abort());
+                let protection = Sb::<B>::SPI.protection(update.bios_size);
                 // SAFETY: chipset open bound ECAM. The BSP still owns SPI and
                 // no writer is open. The linked slots exclude the mutable prefix.
-                let slots = unsafe {
-                    Sb::<B>::SPI.verify_ro(bios, update.capacity..update.chip_size, update.slots)
-                }
-                .unwrap_or_else(|_| abort());
-                (slots, update.contract)
+                let slots = unsafe { protection.verify_slots(update.protection.clone()) }
+                    .unwrap_or_else(|_| abort());
+                (slots, update)
             });
         let machine = Box::new(Machine::<B> {
             chipset,
@@ -893,32 +891,22 @@ impl<B: IntelBoard> Machine<B> {
     #[cfg(all(target_arch = "x86_64", target_os = "none"))]
     fn open_slots(&mut self) -> SlotAuthority {
         use fstart_driver_intel::southbridge::spi::SlotWriter;
-        use fstart_payload::slots::{Geometry, Writer};
-        let Some((reservation, contract)) = self.updates.take() else {
-            return SlotAuthority::unavailable(ServiceError::NoDevice);
+        use fstart_payload::slots::Writer;
+        let Some((reservation, update)) = self.updates.take() else {
+            return SlotAuthority::unavailable(self.region, ServiceError::NoDevice);
         };
         // SAFETY: the BSP runs in DRAM, with SPI idle. A mark-only writer
         // goes only to the confirmation service below.
         let flash = match unsafe { reservation.open() } {
             Ok(flash) => flash,
-            Err(error) => return SlotAuthority::unavailable(error),
+            Err(error) => return SlotAuthority::unavailable(self.region, error),
         };
         let writer = Writer {
             flash,
             lock: SlotWriter::lock,
         };
-        let Some(ro) = writer.flash.protected_ro() else {
-            return SlotAuthority::confirm_only(writer, ServiceError::NotSupported);
-        };
-        let geometry = Geometry {
-            chip_size: ro.end,
-            origin: 0,
-            capacity: ro.start,
-            contract,
-        };
-        // SAFETY: the open writer carries the verified RO range. Intel's
-        // slot layout and the SPI reservation both count from chip byte zero.
-        unsafe { SlotAuthority::protected(writer, geometry) }
+        // Both the slot offsets and the SPI writer count from chip byte zero.
+        SlotAuthority::from_writer(writer, self.region, 0, update.protection, update.contract)
     }
 
     fn emit_acpi(
@@ -963,7 +951,7 @@ impl<B: IntelBoard> Machine<B> {
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
         let tables = {
             let mut tables = tables;
-            if let Some(table) = slots.update_table(&self.region) {
+            if let Some(table) = slots.update_table() {
                 tables.extra.push(table.encode().to_vec());
             }
             tables
@@ -1169,9 +1157,7 @@ impl<B: IntelBoard> Machine<B> {
             }
         }
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
-        payload
-            .slots
-            .boot(handoff, &self.region, fstart_driver_rtc::Cmos);
+        payload.slots.boot(handoff, fstart_driver_rtc::Cmos);
         #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         fstart_payload::boot(handoff)
     }

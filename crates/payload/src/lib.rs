@@ -636,11 +636,15 @@ pub fn boot_and_confirm(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
     }
 }
 
-/// Slot writes on the way to an x86 payload.
-#[cfg(all(target_arch = "x86_64", any(feature = "crabefi", target_os = "none")))]
+/// Slot writes on the way to a payload. Authority comes from the platform,
+/// not the CPU architecture or the selected payload.
+#[cfg(any(
+    feature = "crabefi",
+    all(target_pointer_width = "64", target_os = "none")
+))]
 pub mod slots {
     use super::{Handoff, boot};
-    use fstart_core::services::{FlashRegion, ServiceError};
+    use fstart_core::services::{FlashRegion, ProtectionLayout, ServiceError};
     use fstart_stage::slot::{BootRegion, UpdateTable, ro::SlotContract, tries};
 
     pub struct Writer<F> {
@@ -650,15 +654,18 @@ pub mod slots {
         pub lock: fn(&mut F) -> Result<(), ServiceError>,
     }
 
-    pub struct Geometry {
-        pub chip_size: u32,
-        pub origin: u32,
-        pub capacity: u32,
-        pub contract: SlotContract,
+    struct Geometry {
+        layout: ProtectionLayout,
+        origin: u32,
+        capacity: u32,
+        contract: SlotContract,
     }
 
-    /// ACPI borrows the same open device that the payload consumes.
-    pub struct Authority<F>(Access<F>);
+    /// ACPI and payload delivery share the selected region and the verified writer.
+    pub struct Authority<F> {
+        region: BootRegion,
+        access: Access<F>,
+    }
 
     // Keep the writer and its proof together: even a mutable borrow of an
     // Authority must not let a caller substitute another flash device.
@@ -669,38 +676,87 @@ pub mod slots {
     }
 
     impl<F: FlashRegion + 'static> Authority<F> {
-        pub fn unavailable(reason: ServiceError) -> Self {
-            Self(Access::Unavailable(reason))
+        pub fn unavailable(region: BootRegion, reason: ServiceError) -> Self {
+            Self {
+                region,
+                access: Access::Unavailable(reason),
+            }
         }
 
-        pub fn confirm_only(writer: Writer<F>, reason: ServiceError) -> Self {
-            Self(Access::ConfirmOnly(writer, reason))
+        pub fn confirm_only(writer: Writer<F>, region: BootRegion, reason: ServiceError) -> Self {
+            Self {
+                region,
+                access: Access::ConfirmOnly(writer, reason),
+            }
         }
 
-        /// # Safety
-        /// The platform must have verified the hardware RO lock and opened
-        /// this writer on the disjoint slot reservation described by `geometry`.
-        pub unsafe fn protected(writer: Writer<F>, geometry: Geometry) -> Self {
-            Self(Access::Protected(writer, geometry))
+        /// Only the driver that opened this writer can supply its lock proof.
+        /// `origin` is the physical chip offset of byte zero of the slot layout.
+        pub fn from_writer(
+            writer: Writer<F>,
+            region: BootRegion,
+            origin: u32,
+            expected: ProtectionLayout,
+            contract: SlotContract,
+        ) -> Self {
+            let Some(proof) = writer.flash.verified_protection() else {
+                return Self::confirm_only(writer, region, ServiceError::NotSupported);
+            };
+            // A lock elsewhere on the chip says nothing about the recovery
+            // image. Match the entire split derived from the boot layout.
+            if !proof.covers(&expected) {
+                return Self::unavailable(region, ServiceError::InvalidParam);
+            }
+            let writable = expected.writable();
+            let (Some(capacity), Some(boot)) =
+                (writable.end.checked_sub(origin), region.update_context())
+            else {
+                return Self::unavailable(region, ServiceError::InvalidParam);
+            };
+            if boot.layout.validate(capacity).is_err()
+                || origin + boot.layout.start() < writable.start
+            {
+                return Self::unavailable(region, ServiceError::InvalidParam);
+            }
+            Self {
+                region,
+                access: Access::Protected(
+                    writer,
+                    Geometry {
+                        layout: expected,
+                        origin,
+                        capacity,
+                        contract,
+                    },
+                ),
+            }
         }
 
-        pub fn update_table(&self, region: &BootRegion) -> Option<UpdateTable> {
-            let Access::Protected(_, g) = &self.0 else {
+        pub fn update_table(&self) -> Option<UpdateTable> {
+            let Access::Protected(_, g) = &self.access else {
                 return None;
             };
-            region.update_table(g.contract, g.chip_size, g.origin, g.capacity)
+            // FSTU v1 describes a protected suffix. Other splits can still
+            // use the capsule writer without misrepresenting the OS policy.
+            let layout = &g.layout;
+            let ro = layout.immutable();
+            if ro.end != layout.chip_size() {
+                return None;
+            }
+            self.region.update_table(
+                g.contract,
+                layout.chip_size(),
+                g.origin,
+                ro.start.checked_sub(g.origin)?,
+            )
         }
 
-        pub fn boot(
-            self,
-            handoff: Handoff<'_>,
-            region: &BootRegion,
-            cmos: impl tries::Ram + 'static,
-        ) -> ! {
+        pub fn boot(self, handoff: Handoff<'_>, storage: impl tries::Persistent + 'static) -> ! {
+            let region = &self.region;
             if region.handoff().is_some() {
                 fstart_log::info!("boot: region={}", region.label());
             }
-            match self.0 {
+            match self.access {
                 Access::Unavailable(reason) => {
                     if region.handoff().is_some() {
                         fstart_log::warn!("slot writer unavailable: {:?}", reason);
@@ -712,7 +768,7 @@ pub mod slots {
                     writer.confirm(handoff, region)
                 }
                 Access::Protected(writer, g) => {
-                    writer.with_capsules(handoff, region, g.capacity, g.contract, cmos)
+                    writer.with_capsules(handoff, region, g.capacity, g.contract, storage)
                 }
             }
         }
@@ -729,14 +785,14 @@ pub mod slots {
             region: &BootRegion,
             capacity: u32,
             contract: SlotContract,
-            cmos: impl tries::Ram + 'static,
+            storage: impl tries::Persistent + 'static,
         ) -> !
         where
             F: EmulatedFlash,
         {
             fstart_log::info!("boot: region={}", region.label());
             fstart_log::info!("emulated flash: no hardware RO protection");
-            self.with_capsules(handoff, region, capacity, contract, cmos)
+            self.with_capsules(handoff, region, capacity, contract, storage)
         }
 
         fn with_capsules(
@@ -745,7 +801,7 @@ pub mod slots {
             region: &BootRegion,
             capacity: u32,
             contract: SlotContract,
-            cmos: impl tries::Ram + 'static,
+            storage: impl tries::Persistent + 'static,
         ) -> ! {
             #[cfg(feature = "crabefi")]
             {
@@ -761,7 +817,7 @@ pub mod slots {
                         self.lock,
                         move |slot, digest: &[u8; 32]| {
                             RwSlot::from_slot(slot)
-                                .is_some_and(|slot| tries::renew(&cmos, slot, digest))
+                                .is_some_and(|slot| tries::renew(&storage, slot, digest))
                         },
                     )
                     .ok()
@@ -774,7 +830,7 @@ pub mod slots {
             }
             #[cfg(not(feature = "crabefi"))]
             {
-                let _ = (capacity, contract, cmos);
+                let _ = (capacity, contract, storage);
                 self.confirm(handoff, region)
             }
         }

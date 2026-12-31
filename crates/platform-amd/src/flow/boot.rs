@@ -204,10 +204,11 @@ impl Boot {
                     flash,
                     lock: |_| Ok(()),
                 },
+                self.region,
                 ServiceError::NotSupported,
             ),
-            None => Authority::unavailable(ServiceError::NoDevice),
+            None => Authority::unavailable(self.region, ServiceError::NoDevice),
         };
-        slots.boot(handoff, &self.region, fstart_driver_rtc::Cmos)
+        slots.boot(handoff, fstart_driver_rtc::Cmos)
     }
 }

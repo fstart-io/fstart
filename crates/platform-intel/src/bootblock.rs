@@ -193,7 +193,7 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         );
         #[cfg(all(target_arch = "x86_64", target_os = "none"))]
         {
-            use fstart_core::services::protection::FlashProtection;
+            use fstart_core::services::{FlashProtection, ProtectionAction};
             use fstart_stage::slot::ro::Start;
             // Observe the wake before any fallible slot work. The chipset
             // acknowledges it only after early init, even on a slot entry.
@@ -208,12 +208,12 @@ impl<B: IntelBoard> Bootblock<B, Early> {
                 "flash layout",
                 crate::boot::Updates::from_prolog::<B>(machine.geometry, &config),
             ) {
-                let bios = machine.check("BIOS range", update.bios(machine.geometry));
+                let protection = Sb::<B>::SPI.protection(update.bios_size);
                 // SAFETY: pre-console init opened ECAM and the SPI decode.
                 // The BSP owns the idle controller. Lock its range registers
                 // before RO can enter another image, without writing flash.
-                match unsafe { Sb::<B>::SPI.protect_ro(bios, update.capacity..update.chip_size) } {
-                    Ok(()) => (),
+                match unsafe { protection.protect(ProtectionAction::Install, update.protection) } {
+                    Ok(_) => (),
                     Err(ServiceError::NotSupported) => {
                         fstart_log::warn!("unprotected development boot: field updates disabled")
                     }
