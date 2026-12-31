@@ -64,8 +64,9 @@ Persistent data (EFI variable store, MRC/APOB cache)
   flash it marks the slots. Later the running firmware marks its slot. With the
   `uefi` and `uefi-ui` payloads CrabEFI does it, once storage is up and before
   its boot manager starts. Any other payload is loaded and verified, and the slot
-  is marked just before it starts. So far RO reads the marks only for the TPM
-  rollback floor.
+  is marked just before it starts. A q35 with an older RO, whose journal is at
+  offset 0, gets no mark with the UEFI payloads: the launcher leaves the updater
+  out there. So far RO reads the marks only for the TPM rollback floor.
 - Silicon-fixed regions (Intel FIT/ME/initial ucode, AMD PSP directories/blobs)
   stay in RO.
 - RO is never updated in the field, so newer RW builds must remain backward-compatible

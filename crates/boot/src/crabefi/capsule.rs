@@ -685,20 +685,33 @@ mod tests {
 
     #[test]
     fn without_capsules_only_the_mark_is_written() {
+        use fstart_ffs::mark::{self, MARK_SIZE, MARKS_OFFSET, MARKS_SIZE};
         let image = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
         let (mut data, boot) = release_5();
         // A damaged journal, which the update writer would start anew.
         data[0] = 0;
-        let marks = SLOT_A.offset as usize + fstart_ffs::mark::MARKS_OFFSET;
-        for (running_slot, marked) in [(Slot::A, true), (Slot::Recovery, false)] {
+        let whole = Some(1);
+        // The running slot, its trial, whether a byte of its mark does not
+        // program, and the counter of the mark it gets.
+        for (running_slot, trial_active, stuck, counter) in [
+            (Slot::A, false, false, whole),
+            (Slot::B, false, false, whole),
+            (Slot::B, true, false, whole),
+            (Slot::A, false, true, None),
+            (Slot::Recovery, false, false, None),
+        ] {
+            let case = (running_slot, trial_active, stuck);
             let boot = TrialConfirm {
                 running_slot,
+                trial_active,
                 journal_rebuild: Some(Slot::B),
                 ..boot
             };
+            let extent = boot.layout.extent(running_slot).unwrap_or(SLOT_A);
+            let place = extent.offset as usize + MARKS_OFFSET;
             let flash = Nor {
                 data: data.clone(),
-                stuck: None,
+                stuck: stuck.then_some(place),
                 locked: false,
             };
             let lock = |flash: &mut Nor| {
@@ -714,12 +727,19 @@ mod tests {
             assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);
             assert_eq!(update.flash.data, data);
 
+            // A mark that fails does not keep the flash open.
             update.lock_firmware().unwrap();
-            assert!(update.flash.locked);
-            let mut flash = update.flash.data;
-            assert_eq!(flash != data, marked);
-            flash[marks..][..fstart_ffs::mark::MARK_SIZE].fill(ERASED_BYTE);
-            assert_eq!(flash, data, "written beside the mark");
+            assert!(update.flash.locked, "{case:?}");
+            let mut flash = update.flash.data.clone();
+            let marks = flash[place..][..MARKS_SIZE].try_into().unwrap();
+            let found = mark::counter(marks, &boot.running_root_digest);
+            assert_eq!(found, counter, "{case:?}");
+            flash[place..][..MARK_SIZE].fill(ERASED_BYTE);
+            assert_eq!(flash, data, "written beside the mark: {case:?}");
+
+            let once = update.flash.data.clone();
+            update.lock_firmware().unwrap();
+            assert_eq!(update.flash.data, once, "written again: {case:?}");
         }
     }
 
