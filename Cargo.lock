@@ -803,6 +803,7 @@ dependencies = [
  "clap",
  "fstart-amdfw-format",
  "fstart-image-build",
+ "fstart-stage",
  "tempfile",
  "tock-registers 0.11.0",
 ]
