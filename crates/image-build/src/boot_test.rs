@@ -261,6 +261,15 @@ pub enum SlotDamage {
     CorruptPayload,
 }
 
+/// A reset of the machine while it runs. CMOS keeps its contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reset {
+    /// Once this line appears, after the reset before.
+    pub after: String,
+    /// Clear the slots' tries first, as an empty battery does.
+    pub lose_cmos: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BootTest {
     /// Unique per board.
@@ -273,6 +282,9 @@ pub struct BootTest {
     /// Slot corruptions applied to a copy of the flash image before launching QEMU.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub damage: Vec<(TargetSlot, SlotDamage)>,
+    /// Resets in this order. The machine must have a QEMU monitor on its console.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resets: Vec<Reset>,
     /// `-smp` for this run, verbatim like [`crate::run::RunRecipe::smp`].
     pub smp: Option<String>,
     pub bindings: Vec<Binding>,
@@ -293,6 +305,7 @@ impl BootTest {
             payload: payload.into(),
             options: std::collections::BTreeMap::new(),
             damage: Vec::new(),
+            resets: Vec::new(),
             smp: None,
             bindings: Vec::new(),
             expect: Vec::new(),
@@ -314,6 +327,26 @@ impl BootTest {
     #[must_use]
     pub fn damage(mut self, slot: TargetSlot, kind: SlotDamage) -> Self {
         self.damage.push((slot, kind));
+        self
+    }
+
+    /// Reset the machine once `line` appears, after the reset before.
+    #[must_use]
+    pub fn reset_after(mut self, line: impl Into<String>) -> Self {
+        self.resets.push(Reset {
+            after: line.into(),
+            lose_cmos: false,
+        });
+        self
+    }
+
+    /// As [`Self::reset_after`], and CMOS loses its contents.
+    #[must_use]
+    pub fn lose_cmos_after(mut self, line: impl Into<String>) -> Self {
+        self.resets.push(Reset {
+            after: line.into(),
+            lose_cmos: true,
+        });
         self
     }
 
