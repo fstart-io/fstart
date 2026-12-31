@@ -2,7 +2,7 @@
 
 use crate::manifest_for;
 use fbuild::boot_test::{Runner, Verdict};
-use fbuild::{board_manifest, build_board, plan_executor::Resolved};
+use fbuild::{board_manifest, build_board, checks};
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -57,6 +57,7 @@ struct BoardReport {
     payload: String,
     units: String,
     host: String,
+    layouts: String,
     sizes: String,
     failed: bool,
 }
@@ -64,6 +65,7 @@ struct BoardReport {
 fn build_one_board(
     board: &str,
     size_dir: Option<&std::path::Path>,
+    layout_blobs: Option<&std::path::Path>,
     github: bool,
     group: bool,
 ) -> BoardReport {
@@ -75,6 +77,7 @@ fn build_one_board(
     let mut payload = "—".to_string();
     let mut link = "Not run".into();
     let mut host = "Not run".into();
+    let mut layouts = "Not run".into();
     let mut sizes = size_dir.map_or("Not requested", |_| "Not run").to_string();
     let result = (|| {
         let manifest = manifest_for(board).inspect_err(|e| link = format!("Not run: {e}"))?;
@@ -83,8 +86,7 @@ fn build_one_board(
         // stage.bin are not rewritten while sizes::append reads them.
         let board_lock = fbuild::path_lock(&root.join("target/fstart-build").join(&manifest.board));
         let _board_guard = board_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let selection = fbuild::payload::PlanArgs::default().selection(None);
-        let resolved = Resolved::load(&root, &manifest, selection)
+        let resolved = checks::release_plan(&root, &manifest, layout_blobs)
             .inspect_err(|e| link = format!("Not run: resolve plan: {e}"))?;
         payload = resolved.payload().into();
         // Firmware units live in `target/fstart-units/` while host library
@@ -118,6 +120,8 @@ fn build_one_board(
                 .inspect_err(|e| sizes = format!("Fail: {e}"))?;
             sizes = format!("Written: {filename}");
         }
+        layouts = checks::check_release_layouts(&root, &manifest, &resolved, &build, layout_blobs)
+            .inspect_err(|e| layouts = format!("Fail: {e}"))?;
         test_result?;
         Ok::<_, String>(())
     })();
@@ -148,6 +152,7 @@ fn build_one_board(
         payload,
         units,
         host,
+        layouts,
         sizes,
         failed,
     }
@@ -158,7 +163,20 @@ fn build_one_board(
 /// The first board warms the shared Cargo target directories; remaining boards
 /// then run in parallel across a bounded worker pool while preserving input
 /// order in the summary table.
-pub fn build_boards(boards: &[String], size_dir: Option<PathBuf>) -> Result<(), String> {
+pub fn build_boards(
+    boards: &[String],
+    size_dir: Option<PathBuf>,
+    layout_blobs: Option<PathBuf>,
+) -> Result<(), String> {
+    let all;
+    let boards = if boards.is_empty() {
+        let root = build_board::workspace_root()?;
+        all = checks::layout_targets(&board_manifest::discover(&root)?)?;
+        all.as_slice()
+    } else {
+        boards
+    };
+    let layout_blobs = layout_blobs.as_deref();
     let mut summary = Summary::new(
         "Release builds and host library tests",
         &[
@@ -167,6 +185,7 @@ pub fn build_boards(boards: &[String], size_dir: Option<PathBuf>) -> Result<(), 
             "Payload",
             "Completed units (target; outputs)",
             "Host library test command",
+            "Verified flash layouts",
             "Stage sizes",
         ],
     );
@@ -181,27 +200,28 @@ pub fn build_boards(boards: &[String], size_dir: Option<PathBuf>) -> Result<(), 
         Ok(dir) => dir,
         Err(e) => {
             for board in boards {
-                summary.row(&[board, "Not run", "—", "—", "Not run", &e]);
+                summary.row(&[board, "Not run", "—", "—", "Not run", "Not run", &e]);
             }
             summary.print();
             return Err(e);
         }
     };
     let github = std::env::var_os("GITHUB_ACTIONS").is_some();
+    let build =
+        |id: &str, group| build_one_board(id, size_dir.as_deref(), layout_blobs, github, group);
     let mut reports: Vec<Option<BoardReport>> = (0..boards.len()).map(|_| None).collect();
     if let Some((first, rest)) = boards.split_first() {
-        reports[0] = Some(build_one_board(first, size_dir.as_deref(), github, true));
+        reports[0] = Some(build(first, true));
         let workers = fbuild::default_parallelism().min(rest.len());
         if workers <= 1 {
             for (idx, board) in rest.iter().enumerate() {
-                reports[idx + 1] = Some(build_one_board(board, size_dir.as_deref(), github, true));
+                reports[idx + 1] = Some(build(board, true));
             }
         } else {
             let next = std::sync::atomic::AtomicUsize::new(0);
             let slots: Vec<std::sync::Mutex<Option<BoardReport>>> = (0..rest.len())
                 .map(|_| std::sync::Mutex::new(None))
                 .collect();
-            let size_ref = size_dir.as_deref();
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     scope.spawn(|| {
@@ -210,7 +230,7 @@ pub fn build_boards(boards: &[String], size_dir: Option<PathBuf>) -> Result<(), 
                             if i >= rest.len() {
                                 break;
                             }
-                            let report = build_one_board(&rest[i], size_ref, github, false);
+                            let report = build(&rest[i], false);
                             *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
                         }
                     });
@@ -233,6 +253,7 @@ pub fn build_boards(boards: &[String], size_dir: Option<PathBuf>) -> Result<(), 
             &report.payload,
             &report.units,
             &report.host,
+            &report.layouts,
             &report.sizes,
         ]);
     }
