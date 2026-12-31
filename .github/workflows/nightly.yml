@@ -1,7 +1,7 @@
 name: Nightly releases
-# Once a day: bundle the newest master commit whose CI passed, publish the
-# bundles as a prerelease and the web assembler on Pages
-# (docs/distribution.md). A commit that has a nightly is not built again.
+# Once a day: bundle the newest master commit whose CI passed and publish the
+# bundles as a prerelease (docs/distribution.md). A commit that has a nightly
+# is not built again. Pages deployment runs in .github/workflows/pages.yml.
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -126,36 +126,6 @@ jobs:
         env:
           FSTART_BUNDLE_SHARDS: ${{ runner.temp }}/distribution-shards
         run: bash ci/build-distribution.sh
-      - name: Point the UI at the release proxy
-        env:
-          PROXY: ${{ vars.RELEASE_PROXY_URL }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Without a proxy the page still assembles downloaded bundles.
-          jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
-            '{proxy: $proxy, repository: $repository}' \
-            > target/image-web/config.json
-          # Releases of older bundle formats open in their own sites. The
-          # tool is the built revision's, which may predate the command;
-          # without the sites those releases only fail to load.
-          if [ -n "$PROXY" ] && ! target/release/fstart-release \
-            archive-sites --proxy "$PROXY" --out target/image-web; then
-            echo "::warning::older bundle formats have no web assembler"
-          fi
-      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Assemble fstart.io site
-        run: |
-          nix develop .#lint --command mdbook build docs
-          node site/build.mjs --out target/site --book target/book --assembler target/image-web
-      # Upload before the bundles so the artifact can become visible before
-      # deploy-pages lists artifacts in the next job.
-      # actions/upload-pages-artifact v5.0.0
-      - uses: >-
-          actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
-        with:
-          path: target/site
-          include-hidden-files: true
-          retention-days: 2
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -332,8 +302,7 @@ jobs:
           path: target/femu-logs/*.log
           retention-days: 7
 
-  # Verify the bundles and upload them to a draft release before Pages deploys,
-  # so a verification or asset-upload failure never exposes an unmatched web UI.
+  # Verify the bundles and upload them to a draft release before promoting.
   # The bundles are data: nothing downloaded is run.
   stage:
     needs: [pending, distribution]
@@ -365,33 +334,15 @@ jobs:
             --run-id "$GITHUB_RUN_ID")
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-  pages:
-    needs: stage
-    runs-on: ubuntu-26.04
-    permissions:
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy web assembler
-        id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-
   # A published release marks the revision as done for `pending`, so expose the
-  # staged draft only after Pages succeeds. With nothing new, only expire old
+  # staged draft only after staging succeeds. With nothing new, only expire old
   # nightlies.
   publish:
-    needs: [pending, stage, pages]
+    needs: [pending, stage]
     if: >-
       !cancelled() && needs.pending.result == 'success' &&
       (needs.pending.outputs.revision == '' ||
-      (needs.stage.result == 'success' &&
-      needs.pages.result == 'success'))
+      needs.stage.result == 'success')
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -411,7 +362,7 @@ jobs:
           cargo run --locked --release -p fstart-release -- promote "$@"
 
   report-failure:
-    needs: [pending, bundle, distribution, boot-assets, qemu, stage, pages, publish]
+    needs: [pending, bundle, distribution, boot-assets, qemu, stage, publish]
     if: >-
       always() && (
         needs.pending.result == 'failure' ||
@@ -420,7 +371,6 @@ jobs:
         needs.boot-assets.result == 'failure' ||
         needs.qemu.result == 'failure' ||
         needs.stage.result == 'failure' ||
-        needs.pages.result == 'failure' ||
         needs.publish.result == 'failure'
       )
     runs-on: ubuntu-26.04
@@ -442,7 +392,6 @@ jobs:
           BOOT_ASSETS_RESULT: ${{ needs.boot-assets.result }}
           QEMU_RESULT: ${{ needs.qemu.result }}
           STAGE_RESULT: ${{ needs.stage.result }}
-          PAGES_RESULT: ${{ needs.pages.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
         run: |
           args=(--run-id "$GITHUB_RUN_ID")
@@ -455,6 +404,5 @@ jobs:
           [ "$BOOT_ASSETS_RESULT" = failure ] && args+=(--failed-job boot-assets)
           [ "$QEMU_RESULT" = failure ] && args+=(--failed-job qemu)
           [ "$STAGE_RESULT" = failure ] && args+=(--failed-job stage)
-          [ "$PAGES_RESULT" = failure ] && args+=(--failed-job pages)
           [ "$PUBLISH_RESULT" = failure ] && args+=(--failed-job publish)
           cargo run --locked --release -p fstart-release -- report-failure "${args[@]}"
