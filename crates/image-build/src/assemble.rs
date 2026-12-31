@@ -1303,11 +1303,56 @@ mod trust_copy_tests {
         assert_eq!(image_family("qemu-q35", false), old[..16]);
         let slots = image_family("qemu-q35", true);
         assert_ne!(slots, old[..16]);
-        // A v2 RO would hand off at a different address even when the slot
-        // has exactly the same size, signing key and stage load address.
-        let v2 = fstart_crypto::digest::hash_sha256(b"tyan-s8030\0slots 2");
-        assert_ne!(image_family("tyan-s8030", true), v2[..16]);
         assert_ne!(slots, image_family("qemu-q36", true));
+    }
+
+    #[test]
+    fn signed_slot_families_reject_the_other_handoff_in_both_directions() {
+        use fstart_ffs::root::{
+            DirectoryRef, Root, RootError, RootPolicy, SIGNED_SIZE, authenticate_root,
+        };
+        use p384::ecdsa::signature::Signer;
+
+        // The root encoding and key did not change for PSP images, but the
+        // handoff moved. Check admission, not just the two family hashes.
+        let signer = fresh_signing_key();
+        let keys = [verification_key(&signer)];
+        let old = fstart_crypto::digest::hash_sha256(b"tyan-s8030\0slots 2");
+        let families = [
+            old[..16].try_into().unwrap(),
+            image_family("tyan-s8030", true),
+        ];
+        for (index, family) in families.into_iter().enumerate() {
+            let mut root = Root {
+                image_family: family,
+                fw_version: 1,
+                security_version: 0,
+                key_id: 0,
+                descriptors: [None; 3],
+                directory: DirectoryRef {
+                    offset: 4096,
+                    size: 32,
+                    digest: [0; 32],
+                },
+                signature: [0; 96],
+            };
+            let signature: p384::ecdsa::Signature = signer.sign(&root.encode()[..SIGNED_SIZE]);
+            root.signature = signature.to_bytes().into();
+            let mut policy = RootPolicy {
+                image_family: family,
+                minimum_security_version: 0,
+                image_size: 8192,
+                max_directory_size: 4096,
+                keys: &keys,
+            };
+            let bytes = root.encode();
+            authenticate_root(&policy, &bytes).unwrap();
+            policy.image_family = families[1 - index];
+            assert_eq!(
+                authenticate_root(&policy, &bytes).unwrap_err(),
+                RootError::PolicyRejected
+            );
+        }
     }
 
     #[test]
