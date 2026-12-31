@@ -17,6 +17,8 @@ pub mod mark;
 pub mod reader;
 pub mod root;
 pub mod slot_state;
+#[cfg(feature = "sha2-digest")]
+pub mod update_table;
 
 #[cfg(feature = "std")]
 pub mod builder;
