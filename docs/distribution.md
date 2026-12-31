@@ -66,11 +66,15 @@ its size and SHA-256 against `catalog.json`.
 
 The **Nightly releases** workflow (`.github/workflows/nightly.yml`) builds the
 newest master commit with passing CI (`fstart-release pending`), runs
-`ci/build-distribution.sh`, stages assets in a draft release, deploys
-`tools/image-web` to GitHub Pages, promotes the release, and expires nightlies
-older than 30 days (always keeping the newest). Older bundle formats still
-referenced by active releases are served under `format-<N>/` via
-`fstart-release archive-sites`.
+`ci/build-distribution.sh`, stages assets in a draft release, promotes the
+release, and expires nightlies older than 30 days (always keeping the newest).
+
+The **Deploy site** workflow (`.github/workflows/pages.yml`) independently
+builds the WASM web assembler, The fstart Book, and the `site/` shell on
+`master` pushes touching the site, docs, web assembler, or build/release
+tooling (plus manual dispatch) and deploys `fstart.io` to GitHub Pages. Older
+bundle formats still referenced by active releases are served under
+`format-<N>/` via `fstart-release archive-sites`.
 
 GitHub Pages setup:
 - **Settings -> Pages -> Source: GitHub Actions.**
