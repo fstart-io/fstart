@@ -96,6 +96,8 @@ const state = {
   inputs: {},
   intelFlash: null,
   packing: defaultPacking(),
+  fit: null,
+  fitChecking: false,
   settings: Object.create(null), // option key -> value the image's settings store starts with
   secureBoot: { enforce: false, own: false, files: {} }, // Secure Boot the store starts with; files: PK, KEK, db, dbx
   key: null,
@@ -654,7 +656,8 @@ function clearBuild(next) {
       .filter(([name, file]) => (next.inputs ?? []).some(i => i.name === name && i.capacity >= file.size)
         && inputLabel(name, state.build?.payload) === inputLabel(name, next.payload))) : {},
   };
-  Object.assign(state, { build: null, manifest: null, bundleSha: null, outputs: null, busy: false, ...keep });
+  Object.assign(state, { build: null, manifest: null, bundleSha: null, outputs: null,
+    busy: false, fit: null, fitChecking: false, ...keep });
   if (!(sameDonor && state.vendor.status === "fetching")) {
     state.vendor = { ...state.vendor, status: "idle", received: 0, error: null, abort: null, expanded: false };
   }
@@ -693,7 +696,7 @@ async function selectBuild(build, { keepFocus = false } = {}) {
     useBundle(token);
     if (build.board !== manifest.board || build.payload !== manifest.payload) throw new Error("the bundle does not match the catalog entry");
     state.bundleSha = build.sha256;
-    state.manifest = manifest;
+    useManifest(manifest);
     keepingFocus(renderBuild);
     announce(`${manifest.board}, ${manifest.payload}: bundle checked and ready`);
   } catch (error) {
@@ -760,7 +763,7 @@ async function openLocalBundle(file) {
   state.board = build.board;
   state.build = build;
   state.bundleSha = digest;
-  state.manifest = manifest;
+  useManifest(manifest);
   $("filter").value = "";
   $("filter").placeholder = "Search boards";
   renderReleaseOptions();
@@ -777,6 +780,11 @@ async function openLocalBundle(file) {
 }
 
 // --- Detail panel ----------------------------------------------------------------
+
+function useManifest(manifest) {
+  state.manifest = manifest;
+  state.packing.layout = manifest.layouts[0] ?? "plain";
+}
 
 function renderBuild() {
   const build = state.build;
@@ -895,7 +903,7 @@ function needs(build) {
   for (const input of state.manifest.inputs) rows.push(inputRow(input));
   if (updating()) rows.push(deploymentRow());
   rows.push(keyRow());
-  return [state.manifest.layouts.length > 1 ? layoutBlock() : null,
+  return [layoutBlock(),
     h("section", { class: "needs", "aria-labelledby": "needs-title" },
       h("h2", { id: "needs-title" }, "Your files"),
       build.donor_required || requiredInputs().length || slotted() ? null : h("p", { class: "muted" }, "Nothing is required. You can add your signing key."),
@@ -925,11 +933,8 @@ function setOption(option, value, focus) {
   if (value === "" || String(value) === String(option.default)) delete state.settings[option.key];
   else state.settings[option.key] = String(value);
   // The same override in another spelling leaves an assembled image current.
-  if (state.settings[option.key] !== before) {
-    state.inputGen++;
-    if (state.outputs) state.outputs.outdated = true;
-  }
-  keepingFocus(renderBuild, focus);
+  if (state.settings[option.key] !== before) filesChanged(null, focus);
+  else keepingFocus(renderBuild, focus);
 }
 
 // The element that takes focus for `option`: its control, or the checked
@@ -951,9 +956,7 @@ function keepPendingEdit(event) {
 // is gone.
 function resetOptions(options, focus) {
   for (const option of options) delete state.settings[option.key];
-  state.inputGen++;
-  if (state.outputs) state.outputs.outdated = true;
-  renderBuild();
+  filesChanged(null);
   const target = $(focus ?? optionFocus(options[0]));
   target?.focus({ preventScroll: true });
   target?.scrollIntoView({ block: "nearest", behavior: reduceMotion.matches ? "auto" : "smooth" });
@@ -1116,10 +1119,7 @@ function secureBootRequest() {
 
 function setSecureBoot(change, focus, message) {
   Object.assign(state.secureBoot, change);
-  state.inputGen++;
-  if (state.outputs) state.outputs.outdated = true;
-  keepingFocus(renderBuild, focus);
-  if (message) announce(message);
+  filesChanged(message, focus);
 }
 
 // A segmented choice in the settings' row layout.
@@ -1202,18 +1202,21 @@ function row({ title, help, status, body }) {
 // A file slot. Its buttons have stable ids, so re-rendering keeps focus.
 // It reads the file itself and hands over the bytes only if the user is
 // still on the same build (unless `anyBuild`) and picked nothing newer for
-// this slot meanwhile. `check` can reject a file before it is read.
+// this slot meanwhile. Validate the same bytes the assembler will use.
 function filePicker({ id, label, slot, accept, current, onFile, onPick, onClear, check, anyBuild = false }) {
   const take = async file => {
     // Some slots must become pending before even the file read or size check.
     if (onPick) return onPick(file);
-    const problem = check?.(file);
-    if (problem) return problem;
     const generation = state.gen;
     const seq = (state.slots[id] ?? 0) + 1;
     state.slots[id] = seq;
+    const stale = () => (!anyBuild && generation !== state.gen) || state.slots[id] !== seq;
     const data = await readFile(file);
-    if ((!anyBuild && generation !== state.gen) || state.slots[id] !== seq) return null;
+    if (stale()) return null;
+    if (check) {
+      const problem = await check(file, data);
+      if (problem || stale()) return problem;
+    }
     onFile(file, data);
     return null;
   };
@@ -1251,8 +1254,9 @@ function filePicker({ id, label, slot, accept, current, onFile, onPick, onClear,
 // Any file change invalidates earlier outputs and in-flight assembly.
 // Outputs stay downloadable but are marked out of date: changing a file
 // must not silently delete an image the user hasn't saved.
-function filesChanged(message, fallbackFocus) {
+function filesChanged(message, fallbackFocus, { keepFit = false } = {}) {
   state.inputGen++;
+  if (!keepFit) state.fit = null;
   if (state.outputs) state.outputs.outdated = true;
   keepingFocus(renderBuild, fallbackFocus);
   if (message) announce(message);
@@ -1432,16 +1436,23 @@ function focusNext() {
   (target && !target.disabled ? target : $("vendor-done") ?? $("detail"))?.focus({ preventScroll: true });
 }
 
-// Inputs the user must supply: a payload the bundle carries is optional.
+// A bundled payload or a bundled default fills the input unless overridden.
+function inputDefault(input) {
+  const manifest = state.manifest;
+  if (manifest.bundled_payload?.input === input.name) return manifest.bundled_payload.name;
+  if (input.default && Object.hasOwn(manifest.files, input.default)) return input.default.split("/").pop();
+  return null;
+}
+
 function requiredInputs() {
-  const bundled = state.manifest?.bundled_payload?.input;
-  return (state.manifest?.inputs ?? []).filter(i => i.name !== bundled);
+  return (state.manifest?.inputs ?? []).filter(i => !inputDefault(i));
 }
 
 function inputRow(input) {
   const bundled = state.manifest.bundled_payload?.input === input.name ? state.manifest.bundled_payload : null;
   const { title: label, help: labelHelp, noun } = inputLabel(input.name);
-  const title = bundled ? `${label} (optional)` : label;
+  const defaultName = inputDefault(input);
+  const title = defaultName ? `${label} (optional)` : label;
   const help = bundled ? `${bundled.name} is included. Add your own ELF payload to use it instead.` : labelHelp;
   const current = state.inputs[input.name];
   const error = h("div", { id: `input-${input.name}-error` });
@@ -1450,14 +1461,17 @@ function inputRow(input) {
     help: h("span", {}, help ? `${help} ` : "",
       input.default ? ["The build calls it ", h("code", {}, input.default.split("/").pop()), ". "] : null,
       `At most ${bytes(input.capacity)}.`),
-    status: current ? { ok: true, text: "Added" } : bundled ? { ok: true, text: `Using ${bundled.name}` } : { text: "Needed" },
+    status: current ? { ok: true, text: "Added" } : defaultName ? { ok: true, text: `Using ${defaultName}` } : { text: "Needed" },
     body: h("div", {}, filePicker({
       id: `input-${input.name}`, label: `Choose ${noun}`, slot: noun, current,
-      check: file => {
-        if (file.size <= input.capacity) return null;
-        fill(error, h("p", { class: "inline-error", role: "alert" }, icon("alert"),
-          `${file.name} is ${bytes(file.size)}; this slot holds at most ${bytes(input.capacity)}.`));
-        return "too large";
+      check: async (file, data) => {
+        try {
+          await call("checkInput", { token: state.token, name: input.name, bytes: data });
+          return null;
+        } catch (problem) {
+          fill(error, h("p", { class: "inline-error", role: "alert" }, icon("alert"), `${file.name}: ${problem.message}`));
+          return problem.message;
+        }
       },
       onFile: (file, data) => {
         state.inputs[input.name] = { name: file.name, size: file.size, bytes: data };
@@ -1469,11 +1483,85 @@ function inputRow(input) {
 }
 
 function defaultPacking() {
-  return { layout: "plain", target: "factory", firmware: "1", security: "0", capsule: true, deployed: null };
+  return { layout: "plain", target: "factory", firmware: "1", security: "0", capsule: false, deployed: null };
 }
 
 const slotted = () => state.packing.layout !== "plain";
-const updating = () => slotted() && state.packing.target === "update";
+const updating = () => slotted() && state.manifest?.slotSupport.fieldUpdate && state.packing.target === "update";
+const LAYOUT_LABELS = { plain: "Plain", "ro-a": "RO/A", "ro-a-b": "RO/A/B" };
+const SLOT_PROTECTION = {
+  unavailable: "This bundle has no supported protected slot writer. A layout can fit without an installer.",
+  "factory-only": "Factory copies only. This machine lacks persistent trial storage or a driver to confirm a new slot.",
+  "confirm-only": "Slot confirmation only. This firmware does not offer a protected Linux or capsule installer.",
+  "requires-lock": "This firmware can use a protected slot writer, but it must verify the hardware RO lock on the running machine. The browser cannot check that lock.",
+  emulated: "Emulated slot writes for testing only. No hardware RO lock or direct Linux installer is provided.",
+};
+
+function capsuleDelivery() {
+  const { fieldUpdate, updateCapsule, factoryCapsule } = state.manifest.slotSupport;
+  if (!fieldUpdate) return { help: "Only the factory image and its signed deployment record are available." };
+  if (!updateCapsule) {
+    return { help: "Raw slot image only. This bundle has no capsule installer." };
+  }
+  if (updating()) {
+    return { offered: true, help: "Choose Yes only if the installed firmware runs full CrabEFI with a capsule installer. The replacement payload does not determine delivery. For RO/A, request recovery before rebooting." };
+  }
+  if (!factoryCapsule) {
+    return { help: state.manifest.payload === "uefi-basic"
+      ? "Basic CrabEFI cannot install capsules. Use full CrabEFI (UEFI or UEFI with setup) for capsule delivery."
+      : "This payload has no capsule installer. Use full CrabEFI (UEFI or UEFI with setup) for capsule delivery." };
+  }
+  return { offered: true, help: "A raw slot image is always included. Add a capsule only for installed full CrabEFI with an available capsule installer. For RO/A, install from RO recovery, not from slot A." };
+}
+
+function fitDescription(layout, result) {
+  if (!result) return state.manifest.layouts.includes(layout) ? "Not checked" : "Unavailable in this bundle";
+  const { status, required, available, reason } = result;
+  if (status === "unavailable") return `Unavailable: ${reason}`;
+  if (status === "unmeasured") return `Not measured: ${reason}`;
+  const limit = layout === "plain" ? "in the FFS window" : "per copy";
+  const measured = `${exact(required)} required; ${exact(available)} available ${limit}`;
+  return status === "too-small" ? `Does not fit: ${exact(required - available)} short. ${measured}.` : `Fits: ${measured}.`;
+}
+
+function fitPanel() {
+  const blocked = missingFiles();
+  const unchecked = state.intelFlash && !state.intelFlash.regions;
+  const versions = state.packing.firmware && state.packing.security;
+  return h("div", { id: "factory-fit", class: "layout-fit", tabindex: "-1", "aria-busy": String(state.fitChecking) },
+    h("h3", {}, "Factory fit"),
+    h("p", { class: "muted" }, "Compares signed firmware filesystem sizes using these inputs and release numbers. This does not check the installed firmware or authorize a write."),
+    h("dl", {}, Object.entries(LAYOUT_LABELS).map(([kind, label]) =>
+      h("div", {}, h("dt", {}, label), h("dd", {}, fitDescription(kind, state.fit?.results?.[kind]))))),
+    state.fit?.error ? h("p", { class: "inline-error", role: "alert" }, `Not measured: ${state.fit.error}`) : null,
+    h("div", { class: "actions" },
+      h("button", { type: "button", id: "check-fit", class: "quiet", onclick: checkFit,
+        disabled: state.busy || Boolean(unchecked) || blocked.length > 0 || !versions || Boolean(state.fit?.results) }, "Check factory fit"),
+      h("p", { class: "muted" }, state.fitChecking ? "Checking…" : unchecked ? (state.intelFlash.error ? "Replace or remove the rejected flash image." : "Checking the flash descriptor…") : blocked.length ? `Add ${list(blocked)} to measure.`
+        : !versions ? "Enter both release numbers to measure." : !state.key ? "Add a signing key to measure RO/A and RO/A/B." : "")));
+}
+
+async function checkFit() {
+  const { gen, inputGen, packing: { firmware, security } } = state;
+  state.busy = state.fitChecking = true;
+  state.fit = null;
+  keepingFocus(renderBuild);
+  try {
+    const results = await call("factoryFit", { ...assemblyFiles(false), firmware, security });
+    if (gen === state.gen && inputGen === state.inputGen) {
+      state.fit = { results };
+      announce("Factory fit checked");
+    }
+  } catch (error) {
+    if (gen === state.gen && inputGen === state.inputGen) state.fit = { error: error.message };
+  } finally {
+    if (gen === state.gen) {
+      state.busy = state.fitChecking = false;
+      keepingFocus(renderBuild);
+      $("factory-fit")?.focus({ preventScroll: true });
+    }
+  }
+}
 
 function layoutBlock() {
   const pack = state.packing;
@@ -1481,7 +1569,8 @@ function layoutBlock() {
     id, label, help, choices, current,
     onPick: (value, focus) => {
       pack[id] = id === "capsule" ? value === "yes" : value;
-      filesChanged(null, focus);
+      if (id === "target") pack.capsule = false;
+      filesChanged(null, focus, { keepFit: true });
     },
   });
   const version = (id, label, help) => h("li", { class: "setting" },
@@ -1490,25 +1579,42 @@ function layoutBlock() {
     h("div", { class: "setting-control" }, h("input", {
       id, class: "number", inputMode: "numeric", value: pack[id], disabled: state.busy,
       "aria-describedby": `${id}-help`, oninput: event => {
-        pack[id] = event.target.value.trim();
+        const value = event.target.value.trim();
+        if (pack[id] === value) return;
+        pack[id] = value;
         if (state.outputs && !state.outputs.outdated) filesChanged(null, id);
-        else updateAssemble();
+        else {
+          state.inputGen++;
+          state.fit = null;
+          const panel = $("factory-fit");
+          if (panel) panel.replaceWith(fitPanel());
+          updateAssemble();
+        }
       },
     })));
-  const labels = { plain: "Plain", "ro-a": "RO/A", "ro-a-b": "RO/A/B" };
+  const { layouts, slotSupport: { support, fieldUpdate } } = state.manifest;
+  const capsule = capsuleDelivery();
+  const offersSlots = layouts.some(layout => layout !== "plain");
   return h("section", { class: "needs settings", "aria-labelledby": "layout-title" },
     h("h2", { id: "layout-title" }, "Flash layout"),
+    h("p", { class: "muted" }, h("b", {}, "Slot protection. "), SLOT_PROTECTION[support]),
     h("div", { class: "need settings-card" }, h("ul", { class: "settings-list" },
-      choice("layout", "Layout", "Plain has no update slots. RO/A repairs one slot from recovery only. RO/A/B updates the inactive slot and keeps the previous release.",
-        state.manifest.layouts.map(layout => [layout, labels[layout]])),
+      layouts.length > 1 ? choice("layout", "Layout", "Plain has no update slots. RO/A replaces A only from RO recovery. RO/A/B writes the inactive slot and keeps the previous release.",
+        layouts.map(layout => [layout, LAYOUT_LABELS[layout]]))
+        : h("li", { class: "setting-note" }, offersSlots ? `${LAYOUT_LABELS[pack.layout]} is the only layout in this bundle.` : "This bundle does not provide RO/A or RO/A/B placement."),
+      fieldUpdate && pack.layout === "ro-a" ? h("li", { class: "setting-note" }, support === "requires-lock"
+        ? h("span", {}, "Slot A cannot replace itself. With a verified RO lock and the Linux installer available, run ",
+          h("code", {}, "fbuild recover"), " in Linux, then reboot. The next boot starts RO recovery once. Install the update from recovery without erasing or damaging A to force entry.")
+        : "Slot A cannot replace itself. Install only from RO recovery. This bundle does not offer the protected Linux one-shot recovery request.") : null,
       slotted() ? [
-        choice("target", "Build", "Factory creates a full image and a deployment record. Update checks the installed layout and leaves RO and settings alone.",
+        !fieldUpdate ? null : choice("target", "Build", "Factory creates a full image and a deployment record. Update checks the installed layout and leaves RO and settings alone.",
           [["factory", "Factory"], ["update", "Update"]]),
         version("firmware", "Firmware version", "A positive release number. Increase it for every update."),
         version("security", "Security version", "Rollback floor. Raise it only when older releases must stop booting."),
-        choice("capsule", "CrabEFI capsule", "A raw slot image is always included. Add a capsule for delivery through CrabEFI.",
-          [["no", "No"], ["yes", "Yes"]], pack.capsule ? "yes" : "no"),
-      ] : null)));
+        capsule.offered ? choice("capsule", "CrabEFI capsule", capsule.help,
+          [["no", "No"], ["yes", "Yes"]], pack.capsule ? "yes" : "no")
+          : h("li", { class: "setting-note" }, capsule.help),
+      ] : null), offersSlots ? fitPanel() : null));
 }
 
 function deploymentRow() {
@@ -1519,8 +1625,16 @@ function deploymentRow() {
     status: pack.deployed ? { ok: true, text: pack.deployed.name } : { text: "Required" },
     body: filePicker({
       id: "deployed", label: "Choose a ROM or deployment file", slot: "the installed firmware", accept: ".json,.rom,.pflash,.bin,.img", current: pack.deployed,
-      onFile: (file, data) => { pack.deployed = { name: file.name, size: file.size, bytes: data }; filesChanged(`${file.name} added`); },
-      onClear: focus => { pack.deployed = null; filesChanged("Installed firmware removed", focus); },
+      onFile: (file, data) => {
+        pack.deployed = { name: file.name, size: file.size, bytes: data };
+        pack.capsule = false;
+        filesChanged(`${file.name} added`);
+      },
+      onClear: focus => {
+        pack.deployed = null;
+        pack.capsule = false;
+        filesChanged("Installed firmware removed", focus);
+      },
     }),
   });
 }
@@ -1573,11 +1687,16 @@ async function createKey() {
 
 // --- Assemble and outputs --------------------------------------------------------
 
-function missing() {
+function missingFiles(update = false) {
   const list = [];
   if (state.build.donor_required && !state.own && !state.fetched) list.push("the vendor BIOS");
   for (const input of requiredInputs()) if (!state.inputs[input.name]) list.push(inputLabel(input.name).noun);
-  if (!updating() && secureBootOffered() && state.secureBoot.own && !state.secureBoot.files.pk) list.push("the Platform Key");
+  if (!update && secureBootOffered() && state.secureBoot.own && !state.secureBoot.files.pk) list.push("the Platform Key");
+  return list;
+}
+
+function missing() {
+  const list = missingFiles(updating());
   if (slotted()) {
     if (!state.key) list.push("a signing key");
     if (!state.packing.firmware) list.push("a firmware version");
@@ -1604,11 +1723,23 @@ function updateAssemble() {
   const unchecked = !updating() && state.intelFlash && !state.intelFlash.regions;
   button.disabled = state.busy || fetching || unchecked || blocked.length > 0;
   button.closest("section")?.setAttribute("aria-busy", state.busy ? "true" : "false");
-  $("assemble-status").textContent = state.busy ? "Assembling…"
+  $("assemble-status").textContent = state.busy ? (state.fitChecking ? "Checking factory fit…" : "Assembling…")
     : unchecked ? (state.intelFlash.error ? "Replace or remove the rejected flash image." : "Checking the flash descriptor…")
     : fetching ? "Waiting for the vendor download…"
     : blocked.length ? `Add ${list(blocked)} to continue.`
     : `Signs with ${state.key ? `your key ${state.key.name}` : "a throwaway key"}.`;
+}
+
+function assemblyFiles(update) {
+  return {
+    token: state.token,
+    donor: (state.own ?? state.fetched)?.bytes,
+    inputs: Object.fromEntries(Object.entries(state.inputs).map(([name, file]) => [name, file.bytes])),
+    key: state.key?.bytes,
+    intelFlash: update ? null : state.intelFlash?.bytes,
+    settings: update ? {} : { ...state.settings },
+    secureBoot: update ? null : secureBootRequest(),
+  };
 }
 
 async function assemble() {
@@ -1621,8 +1752,6 @@ async function assemble() {
     donor: state.own ? `your file ${state.own.name}` : state.fetched ? `${state.fetched.source.name} from ${state.fetched.source.vendor}` : null,
     note: !state.own && state.fetched?.source.note ? state.fetched.source.note : null,
   };
-  const donor = (state.own ?? state.fetched)?.bytes;
-  const inputs = Object.fromEntries(Object.entries(state.inputs).map(([name, file]) => [name, file.bytes.slice()]));
   state.busy = true;
   state.outputs = null;
   revokeLinks();
@@ -1632,11 +1761,10 @@ async function assemble() {
   try {
     const { layout, firmware, security, capsule, deployed } = state.packing;
     const result = await call("assemble", {
-      token: state.token, donor: donor?.slice(), inputs, key: state.key?.bytes.slice(),
-      intelFlash: updating() ? null : state.intelFlash?.bytes,
-      settings: updating() ? {} : { ...state.settings }, secureBoot: updating() ? null : secureBootRequest(),
+      ...assemblyFiles(updating()),
       layout: state.manifest.layouts.includes(layout) ? layout : null,
-      release: slotted() ? { firmware, security, capsule, deployed: updating() ? deployed.bytes : null } : null,
+      release: slotted() ? { firmware, security, capsule: Boolean(capsule && capsuleDelivery().offered),
+        deployed: updating() ? deployed.bytes : null } : null,
     });
     if (stale()) return;
     const files = [];

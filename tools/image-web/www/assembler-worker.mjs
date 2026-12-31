@@ -17,6 +17,7 @@ const operations = {
     try {
       manifest = JSON.parse(assembler.manifest());
       manifest.layouts = assembler.layouts();
+      manifest.slotSupport = JSON.parse(assembler.slotSupport());
     } catch (error) {
       assembler.free();
       throw error;
@@ -36,28 +37,44 @@ const operations = {
     const bytes = opened(token).binary(path);
     return { result: bytes, transfer: [bytes.buffer] };
   },
+  async checkInput({ token, name, bytes }) {
+    opened(token).checkInput(name, bytes);
+    return {};
+  },
   async inspectIntelFlash({ token, bytes }) {
     return { result: opened(token).inspectIntelFlash(bytes) };
   },
-  async assemble({ token, donor, intelFlash, inputs, settings = {}, secureBoot = null, key, layout, release }) {
-    const bundle = opened(token);
-    // Each request names everything the image takes: a setting set back to
-    // the board's value or a removed file must not linger from the last.
-    bundle.clear();
-    if (layout) bundle.setLayout(layout);
-    if (release) bundle.setRelease(release.firmware, release.security, release.capsule, release.deployed ?? undefined);
-    if (donor) bundle.setDonor(donor);
-    if (intelFlash) bundle.setIntelFlash(intelFlash);
-    for (const [name, bytes] of Object.entries(inputs)) bundle.setInput(name, bytes);
-    for (const [option, value] of Object.entries(settings)) bundle.setSetting(option, value);
-    if (secureBoot) {
-      const { enforce, pk, kek, db, dbx } = secureBoot;
-      bundle.setSecureBoot(enforce, pk ?? undefined, kek, db, dbx);
+  async factoryFit(args) {
+    const bundle = configured(args);
+    return { result: JSON.parse(bundle.factoryFit(args.firmware, args.security, args.key ?? undefined)) };
+  },
+  async assemble(args) {
+    const bundle = configured(args);
+    if (args.layout) bundle.setLayout(args.layout);
+    if (args.release) {
+      const { firmware, security, capsule, deployed } = args.release;
+      bundle.setRelease(firmware, security, capsule, deployed ?? undefined);
     }
-    const outputs = [...bundle.assemble(key ?? undefined)];
+    const outputs = [...bundle.assemble(args.key ?? undefined)];
     return { result: outputs, transfer: outputs.map(([, bytes]) => bytes.buffer) };
   },
 };
+
+// Each request names everything the image takes. Removed files and settings
+// set back to the board's value must not linger from the last request.
+function configured({ token, donor, intelFlash, inputs, settings, secureBoot }) {
+  const bundle = opened(token);
+  bundle.clear();
+  if (donor) bundle.setDonor(donor);
+  if (intelFlash) bundle.setIntelFlash(intelFlash);
+  for (const [name, bytes] of Object.entries(inputs)) bundle.setInput(name, bytes);
+  for (const [option, value] of Object.entries(settings)) bundle.setSetting(option, value);
+  if (secureBoot) {
+    const { enforce, pk, kek, db, dbx } = secureBoot;
+    bundle.setSecureBoot(enforce, pk ?? undefined, kek, db, dbx);
+  }
+  return bundle;
+}
 
 function opened(token) {
   const assembler = bundles.get(token);
