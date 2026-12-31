@@ -117,6 +117,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "slot_formats"
+path = "fuzz_targets/slot_formats.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "secure_boot"
 path = "fuzz_targets/secure_boot.rs"
 test = false
