@@ -122,10 +122,3 @@ path = "fuzz_targets/secure_boot.rs"
 test = false
 doc = false
 bench = false
-
-[[bin]]
-name = "slot_state"
-path = "fuzz_targets/slot_state.rs"
-test = false
-doc = false
-bench = false
