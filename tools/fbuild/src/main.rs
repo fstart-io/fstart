@@ -39,6 +39,11 @@ enum WebAction {
 enum Command {
     /// Check or install a signed update on the running machine.
     Update(update::Args),
+    /// Start the read-only recovery firmware once, at the next reset.
+    ///
+    /// For replacing the slot this machine runs from. It writes no flash and
+    /// does not reset the machine.
+    Recover,
     /// List every board fbuild can build, sorted by board id.
     Boards {
         /// Print one JSON array of board objects instead of one id per line.
@@ -530,6 +535,7 @@ fn main() {
 
     let result: Result<(), String> = match cli.command {
         Command::Update(args) => update::run(args).map_err(|error| error.to_string()),
+        Command::Recover => update::recover().map_err(|error| error.to_string()),
         Command::Boards { json } => boards(json),
         Command::Bundle {
             board,
