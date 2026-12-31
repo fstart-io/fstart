@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Verify against the current boot, without opening a programmer until --apply.
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Padded, signed slot image, not a whole ROM or an EFI capsule.
+    image: std::path::PathBuf,
+    /// Install after verification. By default only check the image.
+    #[arg(long)]
+    apply: bool,
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run(_: Args) -> Result<(), Box<dyn std::error::Error>> {
+    Err("direct slot update requires Linux".into())
+}
+
+#[cfg(target_os = "linux")]
+pub use linux::run;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::Args;
+    use embassy_futures::block_on;
+    use fstart_core::services::{FlashRegion, ServiceError};
+    use fstart_ffs::install::{Install, Verified};
+    use fstart_ffs::mark;
+    use fstart_ffs::root::ROOT_SIZE;
+    use fstart_ffs::slot_state::{MARKS_OFFSET, MARKS_SIZE, SECTOR_SIZE, Slot, SlotExtent};
+    use fstart_ffs::update_table::UpdateTable;
+    use fstart_options::cmos::{Ram, SLOT_TRIES};
+    use fstart_stage::slot::{RwSlot, tries};
+    use rflasher_core::flash::{FlashContext, FlashDevice, SpiFlashDevice, spi_read};
+    use rflasher_core::programmer::FlashAccess;
+    use rflasher_core::{protocol, sfdp};
+    use rflasher_internal::{
+        AnyChipset, InternalOptions, InternalProgrammer, SpiMode, detect_chipset,
+    };
+    use std::cell::RefCell;
+    use std::fs::{self, File};
+    use std::os::unix::fs::FileExt;
+
+    type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+    const TABLE: &str = "/sys/firmware/acpi/tables/FSTU";
+    const CMOS: &str = "/sys/bus/nvmem/devices/cmos_nvram0/nvmem";
+
+    pub fn run(args: Args) -> Result<()> {
+        let bytes = fs::read(TABLE).map_err(|e| format!("cannot read this boot's {TABLE}: {e}"))?;
+        let table = UpdateTable::parse(&bytes).ok_or("invalid firmware update table")?;
+        let boot = &table.boot;
+        let target = boot
+            .destination()
+            .ok_or("no replaceable slot this boot (trial or no inactive slot)")?;
+        let image = fs::read(&args.image).map_err(|e| format!("{}: {e}", args.image.display()))?;
+        let release =
+            Verified::authenticate(boot, table.capacity, &table.trust, &table.contract, &image)
+                .map_err(|e| format!("slot image rejected: {e:?}"))?;
+        let version = release.fw_version();
+        let install = release
+            .authorize()
+            .ok_or("firmware version below the running release")?;
+        println!(
+            "Verified release {version} for slot {} at chip offset {:#x} ({:#x} bytes), running {}",
+            boot.target.name(),
+            table.origin + target.offset,
+            target.size,
+            boot.running_slot.name()
+        );
+        if !args.apply {
+            println!("Check only. No flash or CMOS access.");
+            return Ok(());
+        }
+
+        let cmos = File::options()
+            .read(true)
+            .write(true)
+            .open(CMOS)
+            .map_err(|e| format!("cannot open {CMOS} to renew slot tries: {e}"))?;
+        cmos.try_lock()
+            .map_err(|e| format!("cannot acquire exclusive update lock: {e}"))?;
+        let tries = Attempts::read(&cmos)?;
+        let chipset = detect_chipset()?.ok_or("no internal flash programmer")?;
+        let programmer = match &chipset {
+            AnyChipset::Intel(c) => {
+                // Prefer descriptor geometry. A locked opcode menu need not allow SFDP.
+                let mut options = InternalOptions::new();
+                if c.chipset_type().supports_hwseq() {
+                    options.mode = SpiMode::HardwareSequencing;
+                }
+                InternalProgrammer::from_intel_chipset(c, options)?
+            }
+            AnyChipset::Amd(c) => InternalProgrammer::from_amd_chipset(c)?,
+        };
+        let update = Update {
+            table: &table,
+            target,
+            chipset,
+            install,
+            image: &image,
+            cmos: &cmos,
+            tries,
+        };
+        match programmer {
+            InternalProgrammer::HardwareSequencing(device) => {
+                update.apply(device, |d, at, buf| block_on(d.read(at, buf)))?
+            }
+            InternalProgrammer::Spi(mut master) => {
+                let (vendor, part) = block_on(protocol::read_jedec_id(&mut master))?;
+                let info = block_on(sfdp::probe(&mut master))?;
+                if info.total_size() != u64::from(table.chip_size) {
+                    return Err("SPI flash density disagrees with firmware".into());
+                }
+                let context = FlashContext::new(sfdp::to_flash_chip(&info, vendor, part));
+                let device = SpiFlashDevice::new(master, context.clone());
+                // Read back over SPI, not a possibly stale mapped ROM window.
+                update.apply(device, |d, at, buf| {
+                    block_on(spi_read(d.master(), &context, at, buf))
+                })?
+            }
+        }
+        println!("Installed slot {} for trial on reboot.", boot.target.name());
+        Ok(())
+    }
+
+    struct Update<'a> {
+        table: &'a UpdateTable,
+        target: SlotExtent,
+        chipset: AnyChipset,
+        install: Install,
+        image: &'a [u8],
+        cmos: &'a File,
+        tries: Attempts,
+    }
+
+    impl Update<'_> {
+        fn apply<D: FlashDevice, R: FnMut(&mut D, u32, &mut [u8]) -> rflasher_core::Result<()>>(
+            self,
+            mut device: D,
+            mut read: R,
+        ) -> Result<()> {
+            let table = self.table;
+            if device.size() != table.chip_size || device.erase_granularity() != SECTOR_SIZE as u32
+            {
+                return Err("flash geometry disagrees with firmware".into());
+            }
+            // Intel's internal programmer can temporarily clear unlocked PRs.
+            // Require a hardware-enforced restriction at the RO boundary.
+            if matches!(self.chipset, AnyChipset::Intel(_))
+                && !matches!(
+                    device.check_access(FlashAccess::Modify, table.origin + table.capacity, 1),
+                    Err(rflasher_core::Error::RegionProtected)
+                )
+            {
+                return Err("RO flash protection is not locked".into());
+            }
+            let start = table.origin + self.target.offset;
+            device.check_access(FlashAccess::Read, start, self.target.size)?;
+            device.check_access(FlashAccess::Modify, start, self.target.size)?;
+            device.validate_write(start, ROOT_SIZE)?;
+            device.validate_write(start + ROOT_SIZE as u32, self.image.len() - ROOT_SIZE)?;
+            // Do not sacrifice a fallback if the physical mapping is wrong or
+            // another writer changed the running image since RO selected it.
+            let boot = &table.boot;
+            if let Some(active) = boot.layout.extent(boot.running_slot) {
+                let mut sector = [0; SECTOR_SIZE];
+                read(&mut device, table.origin + active.offset, &mut sector)?;
+                let marks = sector[MARKS_OFFSET..][..MARKS_SIZE].try_into()?;
+                if fstart_crypto::hash_sha256(&sector[..ROOT_SIZE]) != boot.running_root_digest
+                    || mark::counter(marks, &boot.running_root_digest).is_none()
+                {
+                    return Err("running slot no longer matches the confirmed boot".into());
+                }
+            }
+            let mut flash = Flash {
+                device,
+                read,
+                origin: table.origin,
+                target: self.target,
+            };
+            self.install
+                .write(&mut flash, self.image, |slot, digest| {
+                    self.tries
+                        .renew(self.cmos, slot, digest)
+                        .inspect_err(|e| eprintln!("CMOS: {e}"))
+                        .is_ok()
+                })
+                .map_err(|e| format!("slot installation failed: {e:?}"))?;
+            Ok(())
+        }
+    }
+
+    /// The installer sees RO's coordinates. The programmer sees physical chip
+    /// addresses. Expose only the replacement slot through this adapter.
+    struct Flash<D, R> {
+        device: D,
+        read: R,
+        origin: u32,
+        target: SlotExtent,
+    }
+
+    impl<D, R> Flash<D, R> {
+        fn address(&self, offset: u32, size: usize) -> std::result::Result<u32, ServiceError> {
+            let at = offset
+                .checked_sub(self.target.offset)
+                .ok_or(ServiceError::InvalidParam)?;
+            if self
+                .target
+                .size
+                .checked_sub(at)
+                .is_none_or(|left| size > left as usize)
+            {
+                return Err(ServiceError::InvalidParam);
+            }
+            Ok(self.origin + offset)
+        }
+    }
+
+    fn io(error: rflasher_core::Error) -> ServiceError {
+        eprintln!("SPI flash: {error}");
+        ServiceError::IoError
+    }
+
+    impl<D: FlashDevice, R: FnMut(&mut D, u32, &mut [u8]) -> rflasher_core::Result<()>> FlashRegion
+        for Flash<D, R>
+    {
+        fn read(&mut self, offset: u32, bytes: &mut [u8]) -> std::result::Result<(), ServiceError> {
+            let at = self.address(offset, bytes.len())?;
+            (self.read)(&mut self.device, at, bytes).map_err(io)
+        }
+
+        fn program(&mut self, offset: u32, bytes: &[u8]) -> std::result::Result<(), ServiceError> {
+            let at = self.address(offset, bytes.len())?;
+            block_on(self.device.write(at, bytes)).map_err(io)
+        }
+
+        fn erase(&mut self, offset: u32, length: u32) -> std::result::Result<(), ServiceError> {
+            let at = self.address(offset, length as usize)?;
+            block_on(self.device.erase(at, length)).map_err(io)
+        }
+    }
+
+    // Linux rtc-cmos exposes bank 0 starting just after the 14 clock bytes.
+    // Stage only the tries record so a failed read cannot become a CMOS write.
+    const TRIES_OFFSET: u64 = SLOT_TRIES as u64 - 14;
+    const TRIES_SIZE: usize = 0x80 - SLOT_TRIES as usize;
+    struct Attempts(RefCell<[u8; TRIES_SIZE]>);
+
+    impl Attempts {
+        fn read(file: &File) -> Result<Self> {
+            let mut record = [0; TRIES_SIZE];
+            file.read_exact_at(&mut record, TRIES_OFFSET)?;
+            Ok(Self(RefCell::new(record)))
+        }
+
+        fn renew(self, file: &File, slot: Slot, digest: &[u8; 32]) -> Result<()> {
+            let slot = RwSlot::from_slot(slot).ok_or("invalid trial slot")?;
+            if !tries::renew(&self, slot, digest) {
+                return Err("cannot prepare slot tries".into());
+            }
+            let record = self.0.into_inner();
+            file.write_all_at(&record, TRIES_OFFSET)?;
+            if Self::read(file)?.0.into_inner() != record {
+                return Err("slot tries did not read back".into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Ram for Attempts {
+        fn read(&self, index: u8) -> u8 {
+            self.0.borrow()[usize::from(index - SLOT_TRIES)]
+        }
+        fn write(&self, index: u8, value: u8) {
+            self.0.borrow_mut()[usize::from(index - SLOT_TRIES)] = value;
+        }
+    }
+}

@@ -13,6 +13,7 @@ object = { workspace = true }
 fstart-acpi = { workspace = true }
 fstart-core = { workspace = true, features = ["host"] }
 fstart-image-build = { workspace = true }
+fstart-ffs = { workspace = true, features = ["std"] }
 fstart-tcg = { workspace = true }
 serde = { workspace = true }
 serde_json = "1"
@@ -20,6 +21,13 @@ sha2 = { workspace = true }
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 tempfile = "3.27"
 zerocopy = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+embassy-futures = "0.1.2"
+fstart-options = { workspace = true }
+fstart-stage = { workspace = true, features = ["bootstrap"] }
+rflasher-core = { workspace = true, features = ["std"] }
+rflasher-internal = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 fstart-acpi = { workspace = true, features = ["pci"] }
