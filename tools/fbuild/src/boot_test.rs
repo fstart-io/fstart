@@ -397,7 +397,9 @@ fn judge(test: &BootTest, outcome: &Outcome, output: &str) -> Result<Option<Stri
     match outcome {
         Outcome::Exited(status) if status.success() => {}
         Outcome::TimedOut | Outcome::Done => {}
-        Outcome::Exited(_) | Outcome::NoReset(_) => return Err(outcome.to_string()),
+        Outcome::Exited(_) | Outcome::NoReset(_) | Outcome::Dead => {
+            return Err(outcome.to_string());
+        }
     }
     let rejected: Vec<_> = test
         .reject
@@ -448,8 +450,10 @@ enum Outcome {
     Exited(ExitStatus),
     /// Stopped at the deadline.
     TimedOut,
-    /// The run ended before the line a reset waits for.
+    /// The run ended before the reset that waits for this line.
     NoReset(String),
+    /// The boot after the last reset printed none of the expected lines.
+    Dead,
     /// Stopped once every expected line was printed.
     Done,
 }
@@ -459,7 +463,8 @@ impl std::fmt::Display for Outcome {
         match self {
             Self::Exited(status) => write!(f, "{status}"),
             Self::TimedOut => f.write_str("timed out"),
-            Self::NoReset(line) => write!(f, "no {line:?} to reset after"),
+            Self::NoReset(line) => write!(f, "no reset after {line:?}"),
+            Self::Dead => f.write_str("nothing expected after the last reset"),
             Self::Done => f.write_str("stopped when done"),
         }
     }
@@ -467,22 +472,32 @@ impl std::fmt::Display for Outcome {
 
 const POLL: Duration = Duration::from_millis(100);
 
+/// What the monitor echoes, and no firmware prints.
+const RESET: &str = "system_reset";
+
 /// Type the reset into QEMU's monitor, which shares the console: Ctrl-A C
-/// switches between the two.
+/// switches between the two. The machine stands still from before the echo of
+/// [`RESET`] until [`resume`], so that nothing of the old boot comes after it.
 fn reset(mut console: impl Write, reset: &Reset) -> io::Result<()> {
-    console.write_all(b"\x01c")?;
+    console.write_all(b"\x01cstop\n")?;
     if reset.lose_cmos {
         for index in 0x78..0x80 {
             write!(console, "o /b 0x70 {index:#x}\no /b 0x71 0\n")?;
         }
     }
-    console.write_all(b"system_reset\n\x01c")?;
+    writeln!(console, "{RESET}")?;
+    console.flush()
+}
+
+fn resume(mut console: impl Write) -> io::Result<()> {
+    console.write_all(b"cont\n\x01c")?;
     console.flush()
 }
 
 /// Run `command` with its output in `log` and do the `resets`, until it exits,
 /// `deadline` passes, or, given `(expect, quiet)`, every `expect` line is in
-/// the log and it has not grown for `quiet`.
+/// the log and it has not grown for `quiet`. One of them must come after the
+/// last reset, however the run ends.
 fn supervise(
     mut command: Command,
     log: &Path,
@@ -505,26 +520,35 @@ fn supervise(
     let mut resets = resets.iter().peekable();
     // Where the output of the boot since the last reset starts.
     let mut boot = 0;
+    let mut resetting = false;
+    let alive = |boot, text: &[u8]| {
+        let boot = (boot > 0).then(|| String::from_utf8_lossy(&text[boot..]));
+        boot.zip(done).is_none_or(|(boot, (expect, _))| {
+            expect.iter().any(|line| boot.contains(line.as_str()))
+        })
+    };
     let outcome = loop {
         let exited = child.try_wait()?;
         if exited.is_some() || start.elapsed() >= deadline {
             let outcome = exited.map_or(Outcome::TimedOut, Outcome::Exited);
-            if let Some(reset) = resets.peek() {
-                child.kill()?;
-                child.wait()?;
-                return Ok(Outcome::NoReset(reset.after.clone()));
-            }
-            if exited.is_some() {
-                return Ok(outcome);
-            }
-            break outcome;
+            break match resets.peek() {
+                Some(reset) => Outcome::NoReset(reset.after.clone()),
+                None if alive(boot, &fs::read(log)?) => outcome,
+                None => Outcome::Dead,
+            };
         }
         if let (Some(next), Some(console)) = (resets.peek(), child.stdin.as_mut()) {
             let text = fs::read(log)?;
-            if String::from_utf8_lossy(&text[boot..]).contains(&next.after) {
-                reset(console, next)?;
-                boot = text.len();
+            let since = String::from_utf8_lossy(&text[boot..]);
+            if resetting && since.contains(RESET) {
+                // The echo comes just before the reset itself.
+                thread::sleep(POLL);
+                resume(console)?;
+                (resetting, boot) = (false, text.len());
                 resets.next();
+            } else if !resetting && since.contains(&next.after) {
+                reset(console, next)?;
+                (resetting, boot) = (true, text.len());
             }
             thread::sleep(POLL);
             continue;
@@ -534,9 +558,9 @@ fn supervise(
             if now != size {
                 (size, grown) = (now, Instant::now());
             } else if grown.elapsed() >= quiet {
-                let text = fs::read(log)?;
-                let text = String::from_utf8_lossy(&text);
-                if expect.iter().all(|line| text.contains(line.as_str())) {
+                let log = fs::read(log)?;
+                let text = String::from_utf8_lossy(&log);
+                if alive(boot, &log) && expect.iter().all(|line| text.contains(line.as_str())) {
                     break Outcome::Done;
                 }
             }

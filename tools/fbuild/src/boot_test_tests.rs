@@ -4,7 +4,7 @@ use fstart_image_build::plan::BuildSelection;
 use fstart_platform_qemu::facts::VirtMachine;
 
 fn halt() -> BootTest {
-    BootTest::new("halt", "halt").expect("ramstage: ready for payload")
+    BootTest::new("halt", "halt").expect(READY)
 }
 
 fn exited(code: i32) -> Outcome {
@@ -144,34 +144,70 @@ fn a_boot_without_every_line_runs_to_the_deadline() {
     assert!(matches!(outcome, Outcome::TimedOut), "{outcome}");
 }
 
-/// The shell stands in for QEMU: a line on its console is a boot.
+/// A run of `script` in place of QEMU: it echoes what the monitor gets, and
+/// starts a boot at `cont`.
+fn reset_run(test: &BootTest, script: &str, seconds: u64) -> (Outcome, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("boot.log");
+    let monitor = "monitor() { while read -r line; do echo \"$line\"; \
+                   case $line in *cont*) return;; esac; done; }";
+    let outcome = supervise(
+        shell(&format!("{monitor}; {script}")),
+        &log,
+        Duration::from_secs(seconds),
+        &test.resets,
+        Some((&test.expect, Duration::from_millis(100))),
+    );
+    (outcome.unwrap(), fs::read_to_string(&log).unwrap())
+}
+
+const READY: &str = "ramstage: ready for payload";
+
 #[test]
 fn a_reset_waits_for_its_line_in_the_boot_after_the_last_one() {
-    let dir = tempfile::tempdir().unwrap();
     let test = halt().reset_after("slot B").lose_cmos_after("slot A");
-    let run = |boots: &str| {
-        let log = dir.path().join("boot.log");
-        let done = ["never".to_string()];
-        let script = format!(
-            "for slot in {boots}; do echo slot $slot; while read -r line; do \
-             case $line in *system_reset*) break;; esac; echo typed; done; done"
-        );
-        let outcome = supervise(
-            shell(&script),
-            &log,
-            Duration::from_secs(5),
-            &test.resets,
-            Some((&done, Duration::from_millis(100))),
-        );
-        (outcome.unwrap(), fs::read_to_string(&log).unwrap())
-    };
-    let (outcome, output) = run("B A");
+    let script = format!("echo slot B; monitor; echo slot A; monitor; echo {READY}");
+    let (outcome, output) = reset_run(&test, &script, 10);
     assert!(matches!(&outcome, Outcome::Exited(status) if status.success()));
+    assert!(judge(&test, &outcome, &output).is_ok());
     // Each byte of CMOS, after the second boot.
-    assert_eq!(output, format!("slot B\nslot A\n{}", "typed\n".repeat(16)));
-    let (outcome, _) = run("B B");
+    let boots: Vec<_> = output.split("cont\n").collect();
+    assert_eq!(boots.len(), 3, "{output}");
+    assert_eq!(boots[0].matches("o /b").count(), 0);
+    assert_eq!(boots[1].matches("o /b").count(), 16);
+
+    // No boot from slot A.
+    let script = format!("echo {READY}; echo slot B; monitor; echo slot B; monitor");
+    let (outcome, output) = reset_run(&test, &script, 1);
     assert!(matches!(&outcome, Outcome::NoReset(line) if line == "slot A"));
-    assert!(judge(&halt(), &outcome, "ready").is_err());
+    let why = judge(&test, &outcome, &output).unwrap_err();
+    assert_eq!(why, "no reset after \"slot A\"");
+}
+
+#[test]
+fn what_the_old_boot_still_prints_is_not_the_next_boot() {
+    let test = halt().reset_after("slot B").reset_after("slot A");
+    // It prints on until the monitor has stopped it.
+    let late = "echo slot B; read -r stop; echo slot A; monitor";
+    let (outcome, output) = reset_run(&test, &format!("{late}; monitor"), 2);
+    assert!(output.contains("slot A\nsystem_reset\ncont\n"), "{output}");
+    assert!(matches!(&outcome, Outcome::NoReset(line) if line == "slot A"));
+}
+
+#[test]
+fn the_boot_after_the_last_reset_must_print_an_expected_line() {
+    let test = halt().reset_after("slot B");
+    let first = format!("echo {READY}; echo slot B; monitor");
+    // It hangs, or ends.
+    for dead in ["sleep 60", "exit 0"] {
+        let (outcome, output) = reset_run(&test, &format!("{first}; {dead}"), 2);
+        assert!(matches!(outcome, Outcome::Dead), "{dead}: {outcome}");
+        let why = judge(&test, &outcome, &output).unwrap_err();
+        assert_eq!(why, "nothing expected after the last reset");
+    }
+    let alive = format!("{first}; echo {READY}; sleep 60");
+    let (outcome, _) = reset_run(&test, &alive, 10);
+    assert!(matches!(outcome, Outcome::Done), "{outcome}");
 }
 
 #[test]
