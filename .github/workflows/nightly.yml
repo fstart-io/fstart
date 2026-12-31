@@ -260,7 +260,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ArthurHeymans/femu
-          ref: 4f095db684ebe43d9406098de33336494905af83
+          ref: 280c45548b5cc63711765ebfb38cc370907e7784
           path: target/femu
           persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1

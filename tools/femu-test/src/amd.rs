@@ -99,10 +99,8 @@ pub fn mj11(case: &Case) -> Result {
         &locked.console,
         &["BMC power restore policy", "variables will be volatile"],
     )?;
-    let blocked = format!(
-        "SPI100 BLOCKED (write_protected) addr={:#x} len=0x1000",
-        store.start
-    );
+    // The first write to the store, a program or an erase.
+    let blocked = format!("SPI100 BLOCKED (write_protected) addr={:#x} ", store.start);
     require(&events, &[&blocked])?;
     let (saved, _) = server(case, "mj11", &image.path, Probe::Store(store))?;
     server(case, "mj11", &saved.flash, Probe::Restore)?;
