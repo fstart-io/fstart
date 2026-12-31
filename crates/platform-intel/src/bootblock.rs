@@ -5,6 +5,7 @@ use crate::{
 use fstart_core::layout::RegionKind;
 use fstart_core::services::{ConsoleDevice, ServiceError};
 use fstart_log::StaticConsole;
+use fstart_stage::slot::BootRegion;
 
 /// Boot timestamps until the firmware store exists, in CAR.
 #[repr(C, align(8))]
@@ -43,6 +44,7 @@ pub struct Bootblock<B: IntelBoard, S = Early> {
 struct Machine<B: IntelBoard> {
     chipset: ChipsetOf<B>,
     geometry: crate::layout::IntelBootLayout<'static>,
+    region: BootRegion,
     boot_path: BootPath,
 }
 
@@ -93,66 +95,20 @@ impl<B: IntelBoard> Machine<B> {
 
     /// Cache the BIOS window write-protect for the rest of the bootblock, on
     /// platforms whose cache-as-RAM entry leaves the ROM uncached.
-    fn cache_bios_window(&self) -> bool {
+    fn cache_bios_window(&self) {
         let (base, size) = self.check("BIOS cache window", self.geometry.firmware());
         // SAFETY: the BSP owns CAR and no AP is running. The window is the
         // linked BIOS region, which the chipset's early init decoded.
         match unsafe { fstart_arch::x86::mtrr::cache_car_bios_window(base, size as u64) } {
             Ok(()) => {
                 fstart_log::debug!("XIP: BIOS window {:#x} (+{:#x}) cached WP", base, size);
-                true
             }
             Err(_) => {
                 fstart_log::warn!("XIP: BIOS WP cache unavailable; continuing without it");
-                false
             }
         }
     }
 }
-
-/// Move the entry page tables off flash into CAR so bootblock `--debug
-/// flash-console` can program SPI flash without page walks hitting the busy
-/// chip. The original ROM CR3 is saved and restored right before jumping to
-/// postcar so `_car_teardown` never runs on CAR-resident page tables.
-#[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
-static SAVED_ROM_CR3: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
-#[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
-fn car_page_tables<B: IntelBoard>() -> bool {
-    use core::sync::atomic::Ordering;
-    use fstart_arch::x86::boot::paging::{copy_entry_tables, load_cr3, read_cr3};
-    let Some(tables) = B::Platform::bootblock_car_page_tables() else {
-        return false;
-    };
-    let original = read_cr3();
-    // SAFETY: `tables` is exclusive, identity-mapped CAR BSS, and CR3 is
-    // restored to `original` before postcar tears down CAR.
-    match unsafe { copy_entry_tables(tables) } {
-        Some(root) => {
-            SAVED_ROM_CR3.store(original, Ordering::Release);
-            load_cr3(root);
-            true
-        }
-        None => false,
-    }
-}
-
-#[cfg(not(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64")))]
-fn car_page_tables<B: IntelBoard>() -> bool {
-    false
-}
-
-#[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
-fn restore_rom_page_tables() {
-    use core::sync::atomic::Ordering;
-    let original = SAVED_ROM_CR3.swap(0, Ordering::AcqRel);
-    if original != 0 {
-        fstart_arch::x86::boot::paging::load_cr3(original);
-    }
-}
-
-#[cfg(not(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64")))]
-fn restore_rom_page_tables() {}
 
 /// [`Machine::fail`], once per board rather than once per phase.
 #[inline(never)]
@@ -163,6 +119,10 @@ fn fail<B: IntelBoard>(chipset: &ChipsetOf<B>, path: BootPath, what: &str) -> ! 
             "{}: invalid retained boot state; resetting cleanly",
             B::Platform::NAME
         );
+        // A failure in RO precedes the normal boot_path acknowledgement.
+        // Clear only the pending S3 indication before issuing the reset.
+        use fstart_driver_intel::southbridge::pmio_ich::PmIo;
+        PmIo::new(chipset.chips().1.io_blocks()[0].base).take_s3_wake();
         chipset.reset();
     }
     fstart_arch::x86::boot::halt()
@@ -193,10 +153,14 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         ) else {
             fstart_arch::x86::boot::halt()
         };
+        let (base, size) = geometry
+            .firmware()
+            .unwrap_or_else(|_| fstart_arch::x86::boot::halt());
         Self {
             machine: Machine {
                 chipset,
                 geometry,
+                region: BootRegion::plain(fstart_core::description::Range::new(base, size as u64)),
                 boot_path: BootPath::Normal,
             },
             phase: Early,
@@ -216,21 +180,64 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             fstart_arch::x86::boot::halt()
         }
         let console = slot.install(console);
-        let bios_cached = if B::Platform::CACHE_BIOS_WINDOW {
-            machine.cache_bios_window()
-        } else {
-            true
-        };
-        // Platforms with ample CAR copy entry page tables to CAR BSS and WP-cache
-        // the BIOS window so XipImage warming keeps flash-console writes off ROM.
-        let flash_log = bios_cached && car_page_tables::<B>();
-        crate::debug_console::install::<B>(flash_log);
+        if B::Platform::CACHE_BIOS_WINDOW {
+            machine.cache_bios_window();
+        }
+        // Both code and page walks still read flash. No SPI writes until DRAM.
+        crate::debug_console::install::<B>(false);
         fstart_timestamp::add(fstart_timestamp::id::CONSOLE_READY);
         fstart_log::info!(
             "{} bootblock: entered ({} console ready)",
             B::Platform::NAME,
             C::NAME
         );
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        {
+            use fstart_core::services::protection::FlashProtection;
+            use fstart_stage::slot::ro::Start;
+            // Observe the wake before any fallible slot work. The chipset
+            // acknowledges it only after early init, even on a slot entry.
+            let start = if machine.chipset.pending_s3() {
+                machine.boot_path = BootPath::S3Resume;
+                Start::Resume
+            } else {
+                Start::Reset
+            };
+            let config = machine.check("reset prolog", crate::boot::prolog());
+            if let Some(update) = machine.check(
+                "flash layout",
+                crate::boot::Updates::from_prolog::<B>(machine.geometry, &config),
+            ) {
+                let bios = machine.check("BIOS range", update.bios(machine.geometry));
+                // SAFETY: pre-console init opened ECAM and the SPI decode.
+                // The BSP owns the idle controller. Lock its range registers
+                // before RO can enter another image, without writing flash.
+                match unsafe { Sb::<B>::SPI.protect_ro(bios, update.capacity..update.chip_size) } {
+                    Ok(()) => (),
+                    Err(ServiceError::NotSupported) => {
+                        fstart_log::warn!("unprotected development boot: field updates disabled")
+                    }
+                    Err(_) => machine.fail("protect RO"),
+                }
+            }
+            // SAFETY: the boot CPU entered through this prolog, on its ROM
+            // page tables. The linker keeps the handoff page outside our CAR.
+            machine.region = unsafe {
+                fstart_stage::slot::prolog::resolve(
+                    B::Platform::NAME,
+                    start,
+                    fstart_stage::slot::x86::Rollback::Disabled,
+                    |config| crate::boot::stages::<B>(machine.geometry, config),
+                    &fstart_driver_rtc::Cmos,
+                )
+            }
+            .unwrap_or_else(|what| machine.fail(what));
+            fstart_log::info!(
+                "{}: running from {}",
+                B::Platform::NAME,
+                machine.region.label()
+            );
+        }
         // Stolen memory and the SATA mode are programmed in early init.
         let (northbridge, southbridge) = machine.chipset.chips_mut();
         crate::options::chipset(northbridge, southbridge);
@@ -238,7 +245,13 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         let early = BootblockChipset::early_init(&mut machine.chipset);
         // Consume the southbridge indication exactly once, before board clock
         // programming. Resume work must not perturb retained DRAM frequency.
-        machine.boot_path = machine.chipset.boot_path();
+        let detected = machine.chipset.boot_path();
+        if machine.region.handoff().is_some()
+            && (machine.boot_path == BootPath::S3Resume) != (detected == BootPath::S3Resume)
+        {
+            crate::reset_failed_resume::<B>();
+        }
+        machine.boot_path = detected;
         // On a resume the input is for the OS.
         if machine.boot_path != BootPath::S3Resume {
             console.discard_input();
@@ -300,7 +313,7 @@ impl<B: IntelBoard> Machine<B> {
         };
         let TrainingBuffers { cached, capture } =
             (take.and_then(|take| take())).ok_or(ServiceError::NotSupported)?;
-        let key = crate::memory_cache::runtime_key::<B>(&self.chipset, self.geometry)?;
+        let key = crate::memory_cache::runtime_key::<B>(&self.chipset, self.region.ffs)?;
         let (firmware_base, firmware_size) = self.geometry.firmware()?;
         if firmware_size < EXTENT_SIZE as usize + 4096 {
             return Err(ServiceError::InvalidParam);
@@ -379,7 +392,9 @@ impl<B: IntelBoard> Machine<B> {
     ) -> Result<core::convert::Infallible, ServiceError> {
         let geometry = self.geometry;
         let boot_path = self.boot_path;
-        let (firmware_base, firmware_size) = geometry.firmware()?;
+        let firmware_base = self.region.ffs.base;
+        let firmware_size =
+            usize::try_from(self.region.ffs.size).map_err(|_| ServiceError::InvalidParam)?;
         let postcar_load_addr = geometry.region(RegionKind::BootstrapPostcar)?.base;
         let ramstage_load_addr = geometry.region(RegionKind::BootstrapMainstage)?.base;
         let dram_end = geometry
@@ -389,6 +404,8 @@ impl<B: IntelBoard> Machine<B> {
         let ram_end = dram_end.min(self.chipset.ram_end()?);
         let mut store =
             crate::store::bootblock(geometry, ram_end, boot_path == BootPath::S3Resume)?;
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        crate::store::save_region(&mut store, &self.region, boot_path == BootPath::S3Resume)?;
         crate::store::move_timestamps(&mut store, TIMESTAMP_CAPACITY);
         crate::store::move_console(
             &mut store,
@@ -419,9 +436,11 @@ impl<B: IntelBoard> Machine<B> {
             unsafe { crate::memory_cache::publish_pending(pending, key, payload)? };
         }
 
-        fstart_log::info!(
-            "boot trust: development-integrity; RO root and rollback enforcement not established"
-        );
+        if self.region.handoff().is_none() {
+            fstart_log::info!(
+                "boot trust: development-integrity; RO root and rollback enforcement not established"
+            );
+        }
         // FSP-T caches the flash. Another range could flush the caches, which
         // still hold the stack.
         if <B::Platform as crate::IntelPlatform>::FSP
@@ -451,14 +470,16 @@ impl<B: IntelBoard> Machine<B> {
             .map_err(|_| ServiceError::HardwareError)?;
         if B::FACTS.memory_cache
             && let Some(CachedTraining { key, .. }) = training
-            && crate::memory_cache::runtime_key::<B>(&self.chipset, geometry)? != key
+            && crate::memory_cache::runtime_key::<B>(&self.chipset, self.region.ffs)? != key
         {
             return Err(ServiceError::HardwareError);
         }
         use fstart_ffs::root::BootstrapRole;
         let stage = |role| {
-            let mut stages = root.descriptors().iter().flatten();
-            stages.find(|stage| stage.role == role)
+            root.descriptors()
+                .iter()
+                .flatten()
+                .find(|stage| stage.role == role)
         };
         let (Some(postcar), Some(ramstage)) = (
             stage(BootstrapRole::Postcar),
@@ -496,12 +517,15 @@ impl<B: IntelBoard> Machine<B> {
         } else {
             0
         };
+        let (bios_base, bios_size) = geometry.firmware()?;
         let published = unsafe {
             fstart_arch::x86::boot::car_teardown::write_postcar_stash(
                 ram_end,
-                firmware_base,
-                firmware_size as u64,
+                bios_base,
+                bios_size as u64,
                 fstart_arch::x86::boot::car_teardown::PostcarBootContext {
+                    image_base: firmware_base,
+                    image_size: firmware_size as u64,
                     descriptor: ramstage.encode(),
                     directory: root.directory().encode(),
                     image_family: root.root().image_family,
@@ -521,7 +545,6 @@ impl<B: IntelBoard> Machine<B> {
             verified.entry()
         );
         crate::store::write_back(&store);
-        restore_rom_page_tables();
         fstart_arch::x86::boot::jump_to(verified.entry())
     }
 }

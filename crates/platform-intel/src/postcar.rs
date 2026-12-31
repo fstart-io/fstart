@@ -77,24 +77,12 @@ pub fn run<B: IntelBoard, C: ConsoleDevice + 'static>(
     let flash_log = dram_page_tables();
     crate::debug_console::install::<B>(flash_log);
     fstart_log::info!("{} postcar: entered ({} console ready)", platform, C::NAME);
-    // The bootblock's console level, which it resolved from the options.
-    if let Ok((base, size)) = geometry.firmware()
-        && let Ok(stash) = crate::boot::handoff(base, size)
-    {
-        // SAFETY: the BSP, before MP.
-        unsafe { fstart_log::set_max_level(fstart_log::option::level(stash.log_level)) };
-    }
-
-    // Postcar keeps the bootblock's ROM page tables: it runs uncached from
-    // DRAM, so it stays small, and the ramstage builds the DRAM tables first.
-    let (firmware_base, firmware_size) = match geometry.firmware() {
-        Ok(window) => window,
-        Err(_) => fstart_arch::x86::boot::halt(),
-    };
-    let stash = crate::boot::handoff(firmware_base, firmware_size).unwrap_or_else(|_| {
+    let stash = crate::boot::handoff(geometry).unwrap_or_else(|_| {
         fstart_log::error!("postcar: invalid handoff, boot path unknown; resetting");
         crate::reset_failed_resume::<B>()
     });
+    // SAFETY: the BSP, before MP. Inherit the bootblock's console level.
+    unsafe { fstart_log::set_max_level(fstart_log::option::level(stash.log_level)) };
     let resume = stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0;
     let entry = (|| -> Result<u64, ServiceError> {
         let descriptor = fstart_ffs::root::BootstrapDescriptor::parse(&stash.descriptor)
@@ -113,8 +101,8 @@ pub fn run<B: IntelBoard, C: ConsoleDevice + 'static>(
         // the media mapping is trusted configuration, not descriptor data.
         let media = unsafe {
             fstart_core::services::boot_media::MemoryMapped::from_raw_addr(
-                firmware_base,
-                firmware_size,
+                stash.image_base,
+                stash.image_size as usize,
             )
         };
         let store = store.as_mut().ok_or(ServiceError::NotInitialized)?;

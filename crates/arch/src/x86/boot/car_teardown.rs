@@ -276,6 +276,10 @@ impl PostcarMtrrStash {
 /// Authenticated boot metadata encoded by the image-format layer.
 #[derive(Debug, Clone, Copy)]
 pub struct PostcarBootContext {
+    /// Selected FFS within the BIOS. MTRRs still cover the whole BIOS, since
+    /// caching an unaligned slot alone may need more ranges than the CPU has.
+    pub image_base: u64,
+    pub image_size: u64,
     pub descriptor: [u8; 160],
     pub directory: [u8; 64],
     pub image_family: [u8; 16],
@@ -326,7 +330,17 @@ pub unsafe fn write_postcar_stash(
     let Some(size) = ram_end.checked_next_power_of_two() else {
         return false;
     };
-    if ram_end == 0 || rom_size == 0 || rom_base.checked_add(rom_size).is_none() {
+    let Some(rom_end) = rom_base.checked_add(rom_size) else {
+        return false;
+    };
+    if ram_end == 0
+        || boot.image_size == 0
+        || boot.image_base < rom_base
+        || boot
+            .image_base
+            .checked_add(boot.image_size)
+            .is_none_or(|end| end > rom_end)
+    {
         return false;
     }
     let mut count = 0usize;
@@ -376,8 +390,8 @@ pub unsafe fn write_postcar_stash(
         core::ptr::addr_of_mut!((*stash).directory).write_volatile(boot.directory);
         core::ptr::addr_of_mut!((*stash).image_family).write_volatile(boot.image_family);
         core::ptr::addr_of_mut!((*stash).security_version).write_volatile(boot.security_version);
-        core::ptr::addr_of_mut!((*stash).image_base).write_volatile(rom_base);
-        core::ptr::addr_of_mut!((*stash).image_size).write_volatile(rom_size);
+        core::ptr::addr_of_mut!((*stash).image_base).write_volatile(boot.image_base);
+        core::ptr::addr_of_mut!((*stash).image_size).write_volatile(boot.image_size);
         core::ptr::addr_of_mut!((*stash).ram_end).write_volatile(ram_end);
         core::ptr::addr_of_mut!((*stash).locator).write_volatile(boot.locator);
         core::ptr::addr_of_mut!((*stash).boot_flags).write_volatile(boot.boot_flags);

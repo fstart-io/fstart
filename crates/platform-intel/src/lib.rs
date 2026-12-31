@@ -55,6 +55,14 @@ macro_rules! entry {
         $crate::stage_runtime::stage_bin!(main: $main);
     };
     ($main:path, reset_vector) => {
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        $crate::stage_runtime::stage_bin!(main_handoff: __fstart_bootblock);
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        fn __fstart_bootblock(handoff: usize) -> ! {
+            $crate::stage_runtime::slot::prolog::set_entry_handoff(handoff);
+            $main()
+        }
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         $crate::stage_runtime::stage_bin!(main: $main);
         $crate::arch_runtime::x86_reset_entry!();
     };
@@ -63,6 +71,7 @@ macro_rules! entry {
         const _: () = {
             use $cpu as cpu;
             /// The reset path finds the configuration of FSP-T by this name.
+            #[unsafe(link_section = ".rodata.fsp_t_upd")]
             #[unsafe(export_name = "_fsp_t_upd")]
             static FSP_T_UPD: cpu::TempRamConfig = cpu::TEMP_RAM_CONFIG;
         };
@@ -189,15 +198,6 @@ pub trait IntelStages: IntelPlatform<Config: IntelChipsetConfig> {
     /// are up.
     #[cfg(feature = "bundle")]
     fn bootblock_car_log() -> Option<&'static mut [u8]> {
-        None
-    }
-    /// Take platform-owned CAR storage for a copy of the bootblock's entry
-    /// page tables so `--debug flash-console` can program SPI flash without
-    /// page-table walks hitting the busy flash chip. Only platforms with
-    /// ample CAR space (e.g. Skylake 256 KiB CAR) opt in.
-    #[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
-    fn bootblock_car_page_tables()
-    -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
         None
     }
 }

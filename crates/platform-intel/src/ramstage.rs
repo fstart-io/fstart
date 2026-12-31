@@ -29,7 +29,8 @@ pub struct Cpus(Hardware, MpHandle);
 pub struct Displayed(Shown, MpHandle);
 pub struct Cold(Shown, MpHandle);
 pub struct Resume(MpHandle);
-pub struct Ready(Os, MpHandle);
+/// The chipset is locked and the other processors are parked.
+pub struct Ready(Os);
 
 /// The console the payload inherits.
 type Output = &'static dyn fstart_core::services::Console;
@@ -75,13 +76,27 @@ struct PciDisplay {
 
 /// How the boot ends.
 enum Os {
-    Payload(Shown, Tables),
+    Payload(Box<Payload>),
     /// At the wake vector of the suspended OS, if its tables still have one.
     Wake(Option<u32>),
 }
 
-/// What the payload learns from the tables and their store entries.
-struct Tables {
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+type SlotAuthority =
+    fstart_payload::slots::Authority<fstart_driver_intel::southbridge::spi::SlotWriter>;
+
+#[cfg(feature = "payload-uefi-basic")]
+type VariableStorage = fstart_payload::crabefi::settings::FlashStorage<
+    fstart_driver_intel::southbridge::spi::CacheSpi,
+>;
+
+/// The tables and the flash services they describe travel together to launch.
+struct Payload {
+    shown: Shown,
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    slots: SlotAuthority,
+    #[cfg(feature = "payload-uefi-basic")]
+    storage: Option<VariableStorage>,
     acpi: fstart_core::description::AcpiTables,
     acpi_s5: fstart_core::description::AcpiSleepControl,
     smbios: u64,
@@ -107,8 +122,12 @@ pub struct Ramstage<B: IntelBoard, S = Entered> {
 struct Machine<B: IntelBoard> {
     chipset: ChipsetOf<B>,
     e820: E820State,
-    /// The mapped firmware image: base and size.
-    firmware: (u64, usize),
+    region: fstart_stage::slot::BootRegion,
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    updates: Option<(
+        fstart_driver_intel::southbridge::spi::SlotReservation,
+        fstart_ffs::root::SlotContract,
+    )>,
     geometry: layout::IntelBootLayout<'static>,
     store: fstart_store::Store,
     resume: bool,
@@ -152,6 +171,16 @@ impl<B: IntelBoard> Machine<B> {
 
     fn refresh_load_policy(&mut self) -> Result<(), ServiceError> {
         install_intel_load_policy(self.e820.entries(), self.geometry)
+    }
+
+    /// The chipset's last locks can still change SPI write access. Open
+    /// payload services and advertise updates only after they are in force.
+    fn finalize(&mut self, mp: MpHandle) {
+        self.step(fstart_timestamp::id::FINALIZE, |machine| {
+            machine.chipset.lock_memory()?;
+            // SAFETY: both paths here have initialized the devices and CPUs.
+            unsafe { machine.chipset.finish(mp) }
+        });
     }
 }
 
@@ -241,19 +270,18 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             fstart_arch::x86::boot::halt()
         }
         let geometry = layout::IntelBootLayout::current(2).unwrap_or_else(halt);
-        let (firmware_base, firmware_size) = geometry.firmware().unwrap_or_else(halt);
         // S3 resume is bootblock policy transported through the postcar stash.
-        let resume = crate::boot::handoff(firmware_base, firmware_size)
-            .map(|stash| {
-                stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0
-            })
-            .unwrap_or_else(|_| crate::reset_failed_resume::<B>());
-        let store = crate::store::open(geometry).unwrap_or_else(|e| {
+        let stash =
+            crate::boot::handoff(geometry).unwrap_or_else(|_| crate::reset_failed_resume::<B>());
+        let resume =
+            stash.boot_flags & fstart_arch::x86::boot::car_teardown::BOOT_FLAG_S3_RESUME != 0;
+        let abort = || -> ! {
             if resume {
                 crate::reset_failed_resume::<B>();
             }
-            halt(e)
-        });
+            fstart_arch::x86::boot::halt()
+        };
+        let store = crate::store::open(geometry).unwrap_or_else(|_| abort());
         crate::store::attach_timestamps(&store);
         crate::store::attach_console(&store);
         fstart_timestamp::add_at(fstart_timestamp::id::RAMSTAGE_START, entry);
@@ -261,7 +289,17 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         // by the bounded directory reference, its verified bytes kept in RAM.
         // Drivers use the published verified asset service, not a new signature.
         fstart_timestamp::add(fstart_timestamp::id::IMPORT_BOOT_CONTEXT);
-        let mounted = mount_intel_ffs(firmware_base, firmware_size);
+        let image = fstart_core::description::Range::new(stash.image_base, stash.image_size);
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        let config = crate::boot::prolog().unwrap_or_else(|_| abort());
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        let region = crate::store::region(&store, &config)
+            .ok()
+            .filter(|region| region.ffs == image)
+            .unwrap_or_else(|| abort());
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+        let region = fstart_stage::slot::BootRegion::plain(image);
+        let mounted = mount_intel_ffs(stash);
         fstart_timestamp::add(fstart_timestamp::id::PRE_BUS_SCAN);
         let chipset = RamstageChipset::open(B::CONFIG, resume).unwrap_or_else(|e| {
             fstart_log::error!("{} ramstage: chipset: {:?}", B::Platform::NAME, e);
@@ -270,10 +308,25 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
             }
             halt(e)
         });
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        let updates = crate::boot::Updates::from_prolog::<B>(geometry, &config)
+            .unwrap_or_else(|_| abort())
+            .map(|update| {
+                let bios = update.bios(geometry).unwrap_or_else(|_| abort());
+                // SAFETY: chipset open bound ECAM. The BSP still owns SPI and
+                // no writer is open. The linked slots exclude the mutable prefix.
+                let slots = unsafe {
+                    Sb::<B>::SPI.verify_ro(bios, update.capacity..update.chip_size, update.slots)
+                }
+                .unwrap_or_else(|_| abort());
+                (slots, update.contract)
+            });
         let machine = Box::new(Machine::<B> {
             chipset,
             e820: E820State::new(),
-            firmware: (firmware_base, firmware_size),
+            region,
+            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+            updates,
             geometry,
             store,
             resume,
@@ -398,7 +451,7 @@ impl<B: IntelBoard> Machine<B> {
         fstart_timestamp::add(fstart_timestamp::id::COMMIT_MEMORY_CACHE);
         let store = &self.store;
         let persisted =
-            crate::memory_cache::commit_pending::<B>(&self.chipset, self.geometry, store);
+            crate::memory_cache::commit_pending::<B>(&self.chipset, self.region.ffs, store);
         use fstart_resume::stage_cache::CachedStage;
         let enabled = <ChipsetOf<B> as crate::Chipset>::S3_RESUME
             && persisted.is_ok()
@@ -786,24 +839,41 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
             mut machine,
             phase: Cold(shown, mp),
         } = self;
-        machine.step(fstart_timestamp::id::FINALIZE, |machine| {
-            machine.chipset.lock_memory()
-        });
-        let tables = machine.step(fstart_timestamp::id::EMIT_TABLES, |machine| {
+        machine.finalize(mp);
+        let payload = machine.step(fstart_timestamp::id::EMIT_TABLES, |machine| {
             let pci = &shown.hardware.pci;
             let video = match &shown.display {
                 Some(Display::Pci(display)) => display.aml.as_slice(),
                 Some(Display::Integrated(_)) | None => &[],
             };
-            let (acpi, acpi_s5) = machine.emit_acpi(pci, board, video)?;
-            Ok(Tables {
+            // Open the disjoint SPI reservations in order, while the BSP owns
+            // the controller. Neither service runs until payload handoff.
+            #[cfg(feature = "payload-uefi-basic")]
+            let storage = B::FACTS
+                .varstore_offset()
+                .and_then(open_variable_storage::<B>);
+            #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+            let slots = machine.open_slots();
+            let (acpi, acpi_s5) = machine.emit_acpi(
+                pci,
+                board,
+                video,
+                #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+                &slots,
+            )?;
+            Ok(Box::new(Payload {
+                #[cfg(feature = "payload-uefi-basic")]
+                storage,
+                #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+                slots,
                 acpi,
                 acpi_s5,
                 smbios: machine.emit_smbios(pci, identity, extra_onboard)?,
                 mainboard: (identity.bb_manufacturer.into(), identity.bb_product.into()),
                 #[cfg(feature = "payload-coreboot")]
                 coreboot_window: machine.reserve_coreboot_window()?,
-            })
+                shown,
+            }))
         });
         // Nothing is added to the store after the tables; a resume reuses it.
         machine.step(fstart_timestamp::id::SEAL_STORE, Machine::seal_store);
@@ -814,17 +884,49 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
         );
         Ramstage {
             machine,
-            phase: Ready(Os::Payload(shown, tables), mp),
+            phase: Ready(Os::Payload(payload)),
         }
     }
 }
 
 impl<B: IntelBoard> Machine<B> {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    fn open_slots(&mut self) -> SlotAuthority {
+        use fstart_driver_intel::southbridge::spi::SlotWriter;
+        use fstart_payload::slots::{Geometry, Writer};
+        let Some((reservation, contract)) = self.updates.take() else {
+            return SlotAuthority::unavailable(ServiceError::NoDevice);
+        };
+        // SAFETY: the BSP runs in DRAM, with SPI idle. A mark-only writer
+        // goes only to the confirmation service below.
+        let flash = match unsafe { reservation.open() } {
+            Ok(flash) => flash,
+            Err(error) => return SlotAuthority::unavailable(error),
+        };
+        let writer = Writer {
+            flash,
+            lock: SlotWriter::lock,
+        };
+        let Some(ro) = writer.flash.protected_ro() else {
+            return SlotAuthority::confirm_only(writer, ServiceError::NotSupported);
+        };
+        let geometry = Geometry {
+            chip_size: ro.end,
+            origin: 0,
+            capacity: ro.start,
+            contract,
+        };
+        // SAFETY: the open writer carries the verified RO range. Intel's
+        // slot layout and the SPI reservation both count from chip byte zero.
+        unsafe { SlotAuthority::protected(writer, geometry) }
+    }
+
     fn emit_acpi(
         &mut self,
         pci: &fstart_pci::PciEcam,
         board: &impl fstart_acpi::device::AcpiDevice<Config = ()>,
         video: &[u8],
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))] slots: &SlotAuthority,
     ) -> Result<
         (
             fstart_core::description::AcpiTables,
@@ -858,6 +960,14 @@ impl<B: IntelBoard> Machine<B> {
         // was given.
         let tables = crate::acpi::collect(northbridge, southbridge, pci.roots(), board, video)
             .map_err(|_| ServiceError::HardwareError)?;
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        let tables = {
+            let mut tables = tables;
+            if let Some(table) = slots.update_table(&self.region) {
+                tables.extra.push(table.encode().to_vec());
+            }
+            tables
+        };
         let store = &mut self.store;
         let acpi = crate::tables::prepare_acpi(
             store,
@@ -953,9 +1063,10 @@ impl<B: IntelBoard> Ramstage<B, Resume> {
             fstart_timestamp::id::LOAD_MEMORY_POLICY,
             Machine::refresh_load_policy,
         );
+        machine.finalize(mp);
         Ramstage {
             machine,
-            phase: Ready(Os::Wake(vector), mp),
+            phase: Ready(Os::Wake(vector)),
         }
     }
 }
@@ -963,19 +1074,11 @@ impl<B: IntelBoard> Ramstage<B, Resume> {
 impl<B: IntelBoard> Ramstage<B, Ready> {
     pub fn boot(self) -> ! {
         let Self {
-            mut machine,
-            phase: Ready(os, mp),
+            machine,
+            phase: Ready(os),
         } = self;
-        machine.step(fstart_timestamp::id::FINALIZE, |machine| {
-            // A cold boot locked the northbridge before the tables.
-            if matches!(os, Os::Wake(_)) {
-                machine.chipset.lock_memory()?;
-            }
-            // SAFETY: the phases before this one initialized the devices.
-            unsafe { machine.chipset.finish(mp) }
-        });
-        let (shown, tables) = match os {
-            Os::Payload(shown, tables) => (shown, tables),
+        let payload = match os {
+            Os::Payload(payload) => payload,
             Os::Wake(Some(vector)) => {
                 fstart_log::info!("resuming OS at wake vector {:#x}", vector);
                 fstart_log::flush();
@@ -990,24 +1093,21 @@ impl<B: IntelBoard> Ramstage<B, Ready> {
             }
         };
         fstart_timestamp::add(fstart_timestamp::id::LOAD_PAYLOAD);
-        machine.hand_off(&shown, &tables)
+        machine.hand_off(*payload)
     }
 }
 
 impl<B: IntelBoard> Machine<B> {
-    fn hand_off(&self, shown: &Shown, tables: &Tables) -> ! {
+    fn hand_off(&self, payload: Payload) -> ! {
         use fstart_payload::{Description, Handoff, Placement, Range};
-        let (firmware_base, firmware_size) = self.firmware;
+        let shown = &payload.shown;
         let Hardware { mapped, pci } = &shown.hardware;
         // ACPI, SMBIOS and the coreboot window all live in the store.
         let store = [Range::new(
             self.store.base() as u64,
             self.store.used() as u64,
         )];
-        let mut description = Description::new(
-            self.e820.entries(),
-            Range::new(firmware_base, firmware_size as u64),
-        );
+        let mut description = Description::new(self.e820.entries(), self.region.ffs);
         description.console = Some(mapped.console);
         // The payload is told about the buses of all root bridges, which are in
         // one segment.
@@ -1023,10 +1123,10 @@ impl<B: IntelBoard> Machine<B> {
             Display::Integrated(framebuffer) => *framebuffer,
             Display::Pci(display) => display.framebuffer,
         });
-        description.acpi = Some(tables.acpi);
-        description.acpi_s5 = core::slice::from_ref(&tables.acpi_s5);
-        description.smbios = Some(tables.smbios);
-        description.mainboard = (&tables.mainboard.0, &tables.mainboard.1);
+        description.acpi = Some(payload.acpi);
+        description.acpi_s5 = core::slice::from_ref(&payload.acpi_s5);
+        description.smbios = Some(payload.smbios);
+        description.mainboard = (&payload.mainboard.0, &payload.mainboard.1);
         description.tables = &store;
         let placement = Placement {
             // SAFETY: the northbridge opened the PAM shadow at early init and
@@ -1034,7 +1134,7 @@ impl<B: IntelBoard> Machine<B> {
             // reserved store entry.
             #[cfg(feature = "payload-coreboot")]
             coreboot_window: Some(unsafe {
-                let (base, size) = tables.coreboot_window;
+                let (base, size) = payload.coreboot_window;
                 fstart_payload::coreboot::Window::new(base, size)
             }),
             ..Placement::default()
@@ -1053,12 +1153,9 @@ impl<B: IntelBoard> Machine<B> {
             if B::FACTS.uefi_usb_on_demand {
                 handoff.uefi.boot_policy.usb_init = fstart_payload::crabefi::UsbInit::OnDemand;
             }
-            let storage = B::FACTS
-                .varstore_offset()
-                .and_then(open_variable_storage::<B>);
             let deferred = mapped.deferred_buffer.map(|d| Range::new(d.base, d.size));
             handoff.attach_uefi_options(
-                storage,
+                payload.storage,
                 deferred,
                 Some((&self.options, Some(crate::options::store()))),
             );
@@ -1071,23 +1168,20 @@ impl<B: IntelBoard> Machine<B> {
                 });
             }
         }
+        #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+        payload
+            .slots
+            .boot(handoff, &self.region, fstart_driver_rtc::Cmos);
+        #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
         fstart_payload::boot(handoff)
     }
 }
 
 #[cfg(feature = "payload-uefi-basic")]
-fn open_variable_storage<B: IntelBoard>(
-    relative_offset: u32,
-) -> Option<
-    fstart_payload::crabefi::settings::FlashStorage<
-        fstart_driver_intel::southbridge::spi::CacheSpi,
-    >,
-> {
+fn open_variable_storage<B: IntelBoard>(relative_offset: u32) -> Option<VariableStorage> {
     use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
     let size = crate::facts::VARSTORE_SIZE;
-    if !fstart_stage::ffs::mounted()
-        .is_some_and(|ffs| ffs.has_raw_region("varstore", relative_offset, size, 0xff))
-    {
+    if !crate::boot::reserved_flash("varstore", relative_offset, size) {
         fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
         return None;
     }
@@ -1101,7 +1195,7 @@ fn open_variable_storage<B: IntelBoard>(
         chip_size: B::FACTS.flash_size,
     };
     // SAFETY: ramstage executes from RAM and `varstore` was verified against
-    // the authenticated directory reservation above.
+    // the flash reservation above.
     let flash = match unsafe { crate::mutable_flash::<B>(extent) } {
         Ok(flash) => flash,
         Err(error) => {

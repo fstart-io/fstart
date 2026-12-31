@@ -10,6 +10,7 @@ use fstart_image_build::{
     plan::{
         BuildSelection, FlashTransport, HostPlan, PlanError, ResolvedPlan, Span, X86LinuxOptions,
     },
+    x86_flash::{SlotBoot, SlotPlan, X86FlashKind},
     x86_payload::X86Payload,
 };
 
@@ -231,7 +232,13 @@ pub fn reservations<P: IntelPlatform>(
             // The linker places the actual initialized image at its upper end.
             image: span(firmware.base + cache_prefix, firmware.size - cache_prefix),
             writable: car,
-            stack: P::BOOTBLOCK_STACK,
+            // RO verifies slot signatures on this stack. The smallest CAR
+            // also has to hold the handoff, IDT, data and BSS.
+            stack: if facts.protected_mode {
+                P::BOOTBLOCK_STACK
+            } else {
+                P::BOOTBLOCK_STACK.max(22 * 1024)
+            },
             heap: 0,
         },
         postcar,
@@ -357,6 +364,11 @@ fn resolve_for<P: IntelPlatform>(
         return Err("mutable cache and reset image geometry differ".into());
     }
 
+    let prolog = if facts.protected_mode {
+        None
+    } else {
+        Some(reservations.prolog_body(P::FIT)?)
+    };
     let smm = fstart_core::SmmConfig {
         entry_points: Some(max_cpus),
         stack_size: 0x1000,
@@ -428,26 +440,38 @@ fn resolve_for<P: IntelPlatform>(
                 environment: "FSTART_SMM_COREBOOT_HEADER".into(),
             });
         }
+        let (linker_script, expectations, storage) = match &prolog {
+            Some(reset) if boot => {
+                let mut expectations = reset.elf_expectations()?;
+                expectations.stack_audit = reservations.stack_audit(role);
+                (reset.linker_script()?, expectations, reset.body_storage())
+            }
+            _ => (
+                fstart_image_build::linker::resolved_intel(
+                    &reservations,
+                    role,
+                    !P::FIT,
+                    platform,
+                    P::FIT,
+                )?,
+                reservations.elf_expectations(role, platform)?,
+                if boot {
+                    reservation.image
+                } else {
+                    reservation.load_window()?
+                },
+            ),
+        };
         let mut stage = CompilationUnit::from(StageUnit {
             name: role.name().into(),
             platform,
             features,
             codegen,
-            linker_script: fstart_image_build::linker::resolved_intel(
-                &reservations,
-                role,
-                !P::FIT,
-                platform,
-                P::FIT,
-            )?,
+            linker_script,
             output: UnitOutput::Executable {
-                expectations: reservations.elf_expectations(role, platform)?,
-                load_address: reservation.image.base,
-                flat_capacity: if boot {
-                    reservation.image.size
-                } else {
-                    reservation.load_window()?.size
-                },
+                expectations,
+                load_address: storage.base,
+                flat_capacity: storage.size,
             },
         });
         stage.rustflags.push("-Zemit-stack-sizes".into());
@@ -455,14 +479,14 @@ fn resolve_for<P: IntelPlatform>(
         units.push(stage);
         ffs_stages.push(FfsStage {
             name: role.name().into(),
-            load_addr: reservation.image.base,
+            load_addr: storage.base,
             compression: match role {
                 IntelStage::Bootblock => fstart_core::Compression::None,
                 IntelStage::Postcar => crate::compression::POSTCAR,
                 IntelStage::Ramstage => ramstage_compression,
             },
             external: false,
-            xip: boot,
+            xip: boot && prolog.is_none(),
             load_next_stage: match role {
                 IntelStage::Bootblock => Some("postcar".into()),
                 IntelStage::Postcar => Some("ramstage".into()),
@@ -526,12 +550,66 @@ fn resolve_for<P: IntelPlatform>(
         })
         .into_iter()
         .collect::<Vec<_>>();
+    let mut bootstrap = vec![
+        ("postcar".into(), BootstrapRole::Postcar),
+        ("ramstage".into(), BootstrapRole::Mainstage),
+    ];
+    let mut file_alignments = vec![];
+    let mut firmware = reservations.firmware;
+    let (kind, slots) = if let Some(reset) = prolog {
+        bootstrap.insert(0, ("bootblock".into(), BootstrapRole::First));
+        file_alignments.push(fstart_image_build::build_plan::FileAlignment {
+            file: "bootblock".into(),
+            alignment: 4096,
+        });
+        // Slots count from the chip, not from the start of the BIOS region.
+        // Keep the descriptor, ME and mutable BIOS prefix below every copy,
+        // and the silicon's fixed-address code beside the reset prolog in RO.
+        const BLOCK: u64 = 0x1_0000;
+        let reserved = (u64::from(bios_offset) + prefix).next_multiple_of(BLOCK);
+        let top = P::FSP.map_or(reset.prolog.base, |fsp| u64::from(fsp.fixed_base));
+        let size = reservations.flash.size;
+        let base = reservations.flash.base + reserved;
+        let area = Span {
+            base,
+            size: top.checked_sub(base).ok_or("no room for Intel FFS")?,
+        };
+        firmware = Span {
+            base,
+            size: size - reserved,
+        };
+        let slots = SlotPlan {
+            flash: reservations.flash,
+            area,
+            alignment: BLOCK,
+            boot: SlotBoot::Prolog {
+                prolog: reset.prolog,
+                end: firmware.end()?,
+            },
+        };
+        // Plain images only overlay the reset path and RO's own tables.
+        // SlotPlan retains the full space needed by a slotted deployment.
+        let reset_size = fstart_core::prolog::CAR_RESET_SIZE;
+        let reset_base = reservations.flash.end()? - reset_size;
+        let plain_top = P::FSP.map_or(reset_base, |fsp| u64::from(fsp.fixed_base));
+        let mut config = reset.flash_config(plain_top - base, None)?;
+        config.prolog = Span {
+            base: reset_base,
+            size: reset_size,
+        };
+        let kind = X86FlashKind::PrologBody {
+            size,
+            ffs_offset: reserved,
+            config,
+            intel: Some(std::boxed::Box::new(flash)),
+        };
+        (kind, Some(slots))
+    } else {
+        (X86FlashKind::Intel(flash), None)
+    };
     let assembly = FfsAssembly {
         platform,
-        bootstrap: vec![
-            ("postcar".into(), BootstrapRole::Postcar),
-            ("ramstage".into(), BootstrapRole::Mainstage),
-        ],
+        bootstrap,
         stages: ffs_stages,
         security: fstart_core::default_security_config(),
         payload: payload_config,
@@ -545,7 +623,7 @@ fn resolve_for<P: IntelPlatform>(
         )),
         data_assets: facts.data_assets.iter().map(ToString::to_string).collect(),
         file_assets: vec![],
-        file_alignments: vec![],
+        file_alignments,
         smm: Some(SmmFfsImage {
             unit: "smm".into(),
             amd_tseg_check: None,
@@ -555,8 +633,8 @@ fn resolve_for<P: IntelPlatform>(
         build: fstart_core::BoardBuildPolicy {
             mutable_regions,
             firmware_image: fstart_core::FirmwareImagePolicy::memory_mapped(
-                reservations.firmware.base,
-                reservations.firmware.size,
+                firmware.base,
+                firmware.size,
             ),
             ..Default::default()
         },
@@ -567,12 +645,12 @@ fn resolve_for<P: IntelPlatform>(
             fstart_image_build::x86_flash::X86FlashAssembly {
                 ffs: fstart_image_build::build_plan::ImageStep::FFS.into(),
                 stage_unit: IntelStage::Bootblock.name().into(),
-                kind: fstart_image_build::x86_flash::X86FlashKind::Intel(flash),
+                kind,
             },
         )),
     );
-    let resolved = BuildPlan {
-        slots: None,
+    BuildPlan {
+        slots,
         options: Default::default(),
         payload: payload.name().into(),
         units,
@@ -583,9 +661,8 @@ fn resolve_for<P: IntelPlatform>(
         // its own boards (fstart-platform-qemu) carry its run recipe.
         run: None,
         inputs,
-    };
-    resolved.validate()?;
-    Ok(resolved)
+    }
+    .place(selection.layout)
 }
 
 #[cfg(test)]
@@ -915,7 +992,7 @@ mod tests {
                 unit.linker_script
                     .as_ref()
                     .unwrap()
-                    .contains("SIZEOF(.got)")
+                    .contains("*(.got) *(.got.plt)")
                     || name != "bootblock"
             );
         }
@@ -976,7 +1053,7 @@ mod tests {
             dense_halt.ffs_assembly().unwrap().stages[2].compression,
             fstart_core::Compression::Lzma
         );
-        let roomy = select(0x20_0000, "uefi-ui").unwrap();
+        let roomy = select(0x40_0000, "uefi-ui").unwrap();
         assert_eq!(
             roomy.ffs_assembly().unwrap().stages[2].compression,
             Gm965::RAMSTAGE_COMPRESSION
@@ -984,8 +1061,8 @@ mod tests {
         assert_eq!(
             reservations::<Gm965>(
                 BoardFacts::new(
-                    FlashLayout::X86Legacy(X86LegacyFlashLayout { size: 0x20_0000 }),
-                    0x20_0000,
+                    FlashLayout::X86Legacy(X86LegacyFlashLayout { size: 0x40_0000 }),
+                    0x40_0000,
                 ),
                 false
             )
@@ -1011,8 +1088,8 @@ mod tests {
             0
         );
         let large_lzma_facts = BoardFacts::new(
-            FlashLayout::X86Legacy(X86LegacyFlashLayout { size: 0x20_0000 }),
-            0x20_0000,
+            FlashLayout::X86Legacy(X86LegacyFlashLayout { size: 0x40_0000 }),
+            0x40_0000,
         )
         .with_ramstage_compression(fstart_core::Compression::Lzma);
         let large_lzma = resolve(large_lzma_facts, BuildSelection::default()).unwrap();

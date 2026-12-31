@@ -1,8 +1,6 @@
 /// Add the debug consoles the build selects (`--debug ehci`, `--debug flash-console`).
 /// ECAM and RCBA must be mapped and the board's console already installed.
-/// `flash_log` requires page tables off flash (in DRAM or CAR) and, for XIP
-/// bootblock execution, a WP-cached BIOS window so `XipImage` warming keeps
-/// instruction/rodata fetches in cache.
+/// Enable `flash_log` only when code and page tables are both in DRAM.
 #[cfg(feature = "bundle")]
 #[cfg_attr(
     not(any(feature = "ehci-console", feature = "flash-console")),
@@ -89,7 +87,7 @@ mod ehci {
 ))]
 mod flash {
     use fstart_core::FlashLayout;
-    use fstart_driver_flash_console::{FlashConsole, XipImage};
+    use fstart_driver_flash_console::FlashConsole;
     use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
     use fstart_log::StaticConsole;
 
@@ -121,21 +119,9 @@ mod flash {
         if !spi.writable() {
             return;
         }
-        let console = FlashConsole::open(spi, size, running_xip_image(facts.flash_size));
+        let console = FlashConsole::open(spi, size, None);
         if console.online() {
             LOG.install_debug(console);
         }
-    }
-
-    /// The running image when it executes in place from the flash mapping
-    /// below 4 GiB: the bootblock. Later stages run from RAM.
-    fn running_xip_image(flash_size: u32) -> Option<XipImage> {
-        let [image, _] = fstart_stage::boot::running_stage_windows().ok()?;
-        let flash_base = (1u64 << 32) - u64::from(flash_size);
-        let end = image.start.checked_add(image.size)?;
-        (image.start >= flash_base && end <= 1 << 32).then_some(XipImage {
-            base: image.start as usize,
-            size: image.size as usize,
-        })
     }
 }

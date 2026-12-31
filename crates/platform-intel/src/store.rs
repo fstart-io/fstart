@@ -64,6 +64,72 @@ pub(crate) fn open(geometry: IntelBootLayout<'static>) -> Result<Store, ServiceE
     open_window(geometry.region(RegionKind::FirmwareStore)?, false)
 }
 
+/// Retain RO's choice across CAR teardown. An S3 wake may only resume the
+/// same copy that populated the retained stage cache.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) fn save_region(
+    store: &mut Store,
+    region: &fstart_stage::slot::BootRegion,
+    resume: bool,
+) -> Result<(), ServiceError> {
+    use fstart_store::tag::SLOT_HANDOFF;
+    let Some(bytes) = region.encode() else {
+        return if store.find(SLOT_HANDOFF).is_none() {
+            Ok(())
+        } else {
+            Err(ServiceError::InvalidParam)
+        };
+    };
+    let entry = if resume {
+        store
+            .find(SLOT_HANDOFF)
+            .ok_or(ServiceError::NotInitialized)?
+    } else {
+        store
+            .add(SLOT_HANDOFF, bytes.len(), 3)
+            .map_err(|_| ServiceError::InvalidParam)?
+    };
+    // SAFETY: the boot CPU owns this store entry until CAR teardown.
+    let record = unsafe { store.bytes_mut(&entry) }
+        .get_mut(..bytes.len())
+        .ok_or(ServiceError::InvalidParam)?;
+    if resume {
+        // The payload may have confirmed its trial before sleeping. Match
+        // the signed root and selected extent, not the old trial flag.
+        let previous = fstart_stage::slot::BootRegion::decode(record, &crate::boot::prolog()?)
+            .ok_or(ServiceError::InvalidParam)?;
+        if previous.ffs != region.ffs
+            || previous.handoff().map(|h| h.root_digest) != region.handoff().map(|h| h.root_digest)
+        {
+            return Err(ServiceError::InvalidParam);
+        }
+    }
+    record.copy_from_slice(&bytes);
+    Ok(())
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) fn region(
+    store: &Store,
+    config: &fstart_core::prolog::PrologConfig,
+) -> Result<fstart_stage::slot::BootRegion, ServiceError> {
+    use fstart_stage::slot::{BootRegion, RECORD_SIZE};
+    if config.slot_count.get() == 0 {
+        return Ok(BootRegion::plain(fstart_core::description::Range::new(
+            config.region_base.get(),
+            config.region_size.get(),
+        )));
+    }
+    let entry = store
+        .find(fstart_store::tag::SLOT_HANDOFF)
+        .ok_or(ServiceError::NotInitialized)?;
+    // SAFETY: the bootblock wrote this entry, which no other service uses.
+    let bytes = unsafe { store.bytes_mut(&entry) }
+        .get(..RECORD_SIZE)
+        .ok_or(ServiceError::InvalidParam)?;
+    BootRegion::decode(bytes, config).ok_or(ServiceError::InvalidParam)
+}
+
 /// Move the boot timestamps from CAR into the store, reusing the entry a
 /// resumed store already has. Timestamps are diagnostics: without room
 /// they stay in CAR and are lost with it.

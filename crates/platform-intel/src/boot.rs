@@ -1,14 +1,126 @@
 //! Intel-owned bootstrap memory and retained-directory handoff policy.
 //!
-//! Current boards use development-integrity: no claim is made that flash write
-//! protection or persistent rollback enforcement has been established. The
-//! software chain still authenticates each executable before entry.
+//! The BIOS mapping bounds the selected FFS. Slot updates require a verified
+//! hardware lock on RO. Plain boots retain the development trust model.
 
 use crate::layout::IntelBootLayout;
+use fstart_arch::x86::boot::car_teardown::PostcarMtrrStash;
 use fstart_core::layout::RegionKind;
 use fstart_core::services::ServiceError;
 use fstart_ffs::root::{BootstrapDescriptor, BootstrapRole};
 use fstart_stage::boot::MemoryWindow;
+
+/// The same windows and codecs govern admission at reset and at update time.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) fn stages<B: crate::IntelBoard>(
+    geometry: IntelBootLayout<'static>,
+    config: &fstart_core::prolog::PrologConfig,
+) -> Option<fstart_ffs::root::SlotContract> {
+    use fstart_ffs::root::{SlotContract, StageContract, StageStart};
+    let later = |role, kind, compression| {
+        let window = geometry.region(kind).ok()?;
+        Some(StageContract {
+            role,
+            load_addr: window.base,
+            capacity: window.size,
+            start: StageStart::Loaded {
+                compression,
+                workspace: window.size,
+            },
+        })
+    };
+    Some(SlotContract::Chain([
+        fstart_stage::slot::prolog::body(
+            config,
+            BootstrapRole::First,
+            fstart_core::prolog::CAR_ALIAS_SIZE,
+        ),
+        later(
+            BootstrapRole::Postcar,
+            RegionKind::BootstrapPostcar,
+            crate::compression::POSTCAR,
+        )?,
+        later(
+            BootstrapRole::Mainstage,
+            RegionKind::BootstrapMainstage,
+            B::FACTS.ramstage_compression::<B::Platform>(),
+        )?,
+    ]))
+}
+
+/// Hardware ranges in chip offsets. Only a locked layout can be offered for
+/// updates to the payload or the OS.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) struct Updates {
+    pub chip_size: u32,
+    pub capacity: u32,
+    pub contract: fstart_ffs::root::SlotContract,
+    pub slots: core::ops::Range<u32>,
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+impl Updates {
+    pub fn from_prolog<B: crate::IntelBoard>(
+        geometry: IntelBootLayout<'static>,
+        config: &fstart_core::prolog::PrologConfig,
+    ) -> Result<Option<Self>, ServiceError> {
+        use fstart_stage::slot::{Slot, SlotLayout};
+        let invalid = ServiceError::InvalidParam;
+        let chip = geometry.region(RegionKind::Flash)?;
+        let bios = geometry.region(RegionKind::Firmware)?;
+        let chip_size = B::FACTS.flash_size;
+        let capacity = config.ro_flash_offset().ok_or(invalid)?;
+        let prefix = B::FACTS.mutable_prefix(cfg!(feature = "flash-console"));
+        let first = bios.base.checked_sub(chip.base).ok_or(invalid)? + u64::from(prefix);
+        if config.rom_tables.get() == 0
+            || config.flash_base.get() != chip.base
+            || config.flash_size.get() != chip.size
+            || chip.size != u64::from(chip_size)
+            || u64::from(capacity) < first
+            || config.region_base.get() + config.region_size.get() > bios.end().ok_or(invalid)?
+        {
+            return Err(invalid);
+        }
+        if config.slot_count.get() == 0 {
+            return Ok(None);
+        }
+        let layout = SlotLayout::from_prolog(config).ok_or(invalid)?;
+        layout.validate(capacity).map_err(|_| invalid)?;
+        let a = layout.extent(Slot::A).ok_or(invalid)?;
+        let last = layout.extent(Slot::B).unwrap_or(a);
+        if u64::from(a.offset) < first || (layout.is_ab() && a.end() != Some(last.offset)) {
+            return Err(invalid);
+        }
+        Ok(Some(Self {
+            chip_size,
+            capacity,
+            contract: stages::<B>(geometry, config).ok_or(invalid)?,
+            slots: a.offset..last.end().ok_or(invalid)?,
+        }))
+    }
+
+    pub fn bios(
+        &self,
+        geometry: IntelBootLayout<'static>,
+    ) -> Result<core::ops::Range<u32>, ServiceError> {
+        let size = u32::try_from(geometry.region(RegionKind::Firmware)?.size)
+            .map_err(|_| ServiceError::InvalidParam)?;
+        Ok(self
+            .chip_size
+            .checked_sub(size)
+            .ok_or(ServiceError::InvalidParam)?..self.chip_size)
+    }
+}
+
+/// Later stages do not link the prolog, but its record has a fixed address
+/// in the identity-mapped reset page.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) fn prolog() -> Result<fstart_core::prolog::PrologConfig, ServiceError> {
+    use fstart_core::prolog::{PROLOG_CONFIG_ADDR, PROLOG_CONFIG_SIZE, PrologConfig};
+    // SAFETY: this stage runs under the reset identity map or its DRAM copy.
+    let bytes = unsafe { &*(PROLOG_CONFIG_ADDR as *const [u8; PROLOG_CONFIG_SIZE]) };
+    unsafe { PrologConfig::read_volatile(bytes) }.ok_or(ServiceError::InvalidParam)
+}
 
 /// Initial stage windows come from the linked descriptor, not authored
 /// board bounds. Each contains code plus loader scratch and leaves the
@@ -48,21 +160,23 @@ pub(crate) fn bootstrap_window(
 /// The stash remains reserved through mainstage import. Its provenance comes
 /// from the predecessor, not from validation of its magic/version fields.
 pub(crate) fn handoff(
-    image_base: u64,
-    image_size: usize,
-) -> Result<&'static fstart_arch::x86::boot::car_teardown::PostcarMtrrStash, ServiceError> {
-    use fstart_arch::x86::boot::car_teardown::{POSTCAR_STASH_ADDR, PostcarMtrrStash};
+    geometry: IntelBootLayout<'static>,
+) -> Result<&'static PostcarMtrrStash, ServiceError> {
+    use fstart_arch::x86::boot::car_teardown::POSTCAR_STASH_ADDR;
     // SAFETY: Intel's fixed flow reserves this low-DRAM page across CAR teardown.
     let stash = unsafe { &*(POSTCAR_STASH_ADDR as *const PostcarMtrrStash) };
+    let bios = geometry.region(RegionKind::Firmware)?;
     if !stash.valid_header()
-        || stash.image_base != image_base
-        || stash.image_size != image_size as u64
+        || stash.image_base < bios.base
+        || stash.image_base + stash.image_size > bios.end().ok_or(ServiceError::InvalidParam)?
+        || (cfg!(target_arch = "x86")
+            && (stash.image_base != bios.base || stash.image_size != bios.size))
     {
         return Err(ServiceError::InvalidParam);
     }
     let locator = fstart_core::ffs::locator::LocatorBlock::parse(&stash.locator)
         .ok_or(ServiceError::InvalidParam)?;
-    if locator.image_offset != 0 || !locator.media().validate(image_size as u64) {
+    if locator.image_offset != 0 || !locator.media().validate(stash.image_size) {
         return Err(ServiceError::InvalidParam);
     }
     Ok(stash)
@@ -122,10 +236,11 @@ pub(crate) fn load_stage_with_cache(
 }
 
 #[cfg(feature = "bundle")]
-pub(crate) fn mount_intel_ffs(image_base: u64, image_size: usize) -> Result<(), ServiceError> {
+pub(crate) fn mount_intel_ffs(stash: &PostcarMtrrStash) -> Result<(), ServiceError> {
     use fstart_core::services::boot_media::MemoryMapped;
     use fstart_ffs::root::DirectoryRef;
-    let stash = handoff(image_base, image_size)?;
+    let image_base = stash.image_base;
+    let image_size = usize::try_from(stash.image_size).map_err(|_| ServiceError::InvalidParam)?;
     let descriptor =
         BootstrapDescriptor::parse(&stash.descriptor).map_err(|_| ServiceError::InvalidParam)?;
     if descriptor.role != BootstrapRole::Mainstage {
@@ -147,6 +262,31 @@ pub(crate) fn mount_intel_ffs(image_base: u64, image_size: usize) -> Result<(), 
         .map_err(|_| ServiceError::InvalidParam)?;
     unsafe { fstart_stage::ffs::mount_trusted(media, directory) }
         .map_err(|_| ServiceError::HardwareError)
+}
+
+/// The legacy FFS contains the mutable prefix. The split prolog puts it
+/// below every FFS, so check against the beginning of the first copy.
+pub(crate) fn reserved_flash(name: &str, offset: u32, size: u32) -> bool {
+    #[cfg(all(target_arch = "x86_64", target_os = "none"))]
+    {
+        let _ = name;
+        let Ok(config) = prolog() else {
+            return false;
+        };
+        let Ok(geometry) = IntelBootLayout::current(2) else {
+            return false;
+        };
+        let Ok(bios) = geometry.region(RegionKind::Firmware) else {
+            return false;
+        };
+        let first = fstart_stage::slot::SlotLayout::from_prolog(&config)
+            .map_or(config.region_base.get(), |layout| {
+                config.flash_base.get() + u64::from(layout.start())
+            });
+        bios.base + u64::from(offset) + u64::from(size) <= first
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_os = "none")))]
+    fstart_stage::ffs::mounted().is_some_and(|ffs| ffs.has_raw_region(name, offset, size, 0xff))
 }
 
 pub(crate) fn running_reservations(
