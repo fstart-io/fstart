@@ -7,9 +7,14 @@ use fstart_stage::{fail, step};
 
 use crate::virt::{QemuVirtConfig, enumerate_pci};
 
+#[cfg(target_arch = "aarch64")]
+mod slots;
+
 pub struct Virt<C: 'static> {
     config: &'static QemuVirtConfig,
     layout: Layout<'static>,
+    /// The mapped FFS this boot takes its files from.
+    firmware: Range,
     console: &'static C,
     dtb: u64,
     hart: u64,
@@ -26,6 +31,17 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
             fstart_arch::halt()
         };
         let console = Self::start_console(slot, console);
+        let dtb = source_dtb(config);
+        // RO of a slot image does not come back from this if a slot starts.
+        #[cfg(target_arch = "aarch64")]
+        let firmware = slots::resolve(config.name, &layout, config.ram_base, dtb)
+            .unwrap_or_else(|error| {
+                fstart_log::error!("{}: {}", config.name, error);
+                fstart_arch::halt()
+            })
+            .ffs;
+        #[cfg(not(target_arch = "aarch64"))]
+        let firmware = range(&layout, RegionKind::Firmware);
         fstart_log::info!(
             "{} {} ({} console ready)",
             config.name,
@@ -35,8 +51,9 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
         let virt = Self {
             config,
             layout,
+            firmware,
             console,
-            dtb: source_dtb(config),
+            dtb,
             #[cfg(target_arch = "riscv64")]
             hart: fstart_arch::riscv64::boot_hart_id(),
             #[cfg(not(target_arch = "riscv64"))]
@@ -62,14 +79,13 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
     }
 
     pub fn boot_media(self) -> Self {
-        let firmware = self.region(RegionKind::Firmware);
         step("boot media", || {
             crate::boot::from_dtb_with_layout(
                 self.dtb,
                 self.layout.region(RegionKind::DeviceTree).map(|r| r.base),
                 self.config.ram_base,
-                firmware.base,
-                firmware.size,
+                self.firmware.base,
+                self.firmware.size,
                 Some(self.layout),
             )
         });
@@ -105,9 +121,7 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
     }
 
     fn range(&self, kind: RegionKind) -> Range {
-        self.layout
-            .region(kind)
-            .map_or(Range::default(), |r| Range::new(r.base, r.size))
+        range(&self.layout, kind)
     }
 
     fn hand_off(&self, boot: impl FnOnce(Handoff<'_>) -> !) -> ! {
@@ -151,6 +165,12 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
     }
 }
 
+fn range(layout: &Layout<'_>, kind: RegionKind) -> Range {
+    layout
+        .region(kind)
+        .map_or(Range::default(), |r| Range::new(r.base, r.size))
+}
+
 /// The device tree QEMU passed: the boot register, else where QEMU leaves it
 /// for firmware boots.
 fn source_dtb(config: &QemuVirtConfig) -> u64 {
@@ -187,6 +207,7 @@ impl<C: ConsoleDevice + 'static> Virt<C> {
         Self {
             config,
             layout,
+            firmware: range(&layout, RegionKind::Firmware),
             console,
             dtb: dtb_addr,
             hart: hart_id,

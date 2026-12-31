@@ -487,6 +487,40 @@ mod tests {
     }
 
     #[test]
+    fn arm_virt_reuses_the_linked_stage_for_all_factory_layouts() {
+        use fstart_image_build::slots::{SlotLayoutKind, SlotSupport};
+        for payload in ["halt", "linux", "uefi"] {
+            let selection = BuildSelection {
+                payload: Some(payload.into()),
+                ..Default::default()
+            };
+            let plain = resolve(VirtMachine::Aarch64, selection.clone()).unwrap();
+            let units = serde_json::to_value(&plain.units).unwrap();
+            for layout in [SlotLayoutKind::RoA, SlotLayoutKind::RoAB] {
+                let selected = resolve(
+                    VirtMachine::Aarch64,
+                    BuildSelection {
+                        layout,
+                        ..selection.clone()
+                    },
+                )
+                .unwrap();
+                let packed = plain.clone().place(layout).unwrap();
+                assert_eq!(packed.slot_support(), SlotSupport::FactoryOnly);
+                assert_eq!(
+                    serde_json::to_value(&packed.inputs).unwrap(),
+                    serde_json::to_value(&plain.inputs).unwrap()
+                );
+                assert_eq!(serde_json::to_value(&packed.units).unwrap(), units);
+                assert_eq!(
+                    serde_json::to_value(selected).unwrap(),
+                    serde_json::to_value(packed).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn q35_slot_layouts_keep_compilation_units_identical_and_use_pflash() {
         use fstart_image_build::slots::SlotLayoutKind::{RoA, RoAB};
         for mode in ["load-and-jump", "xip-alias"] {

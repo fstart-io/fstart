@@ -5,6 +5,7 @@ use core::arch::global_asm;
 use aarch64_cpu::asm::barrier;
 use aarch64_cpu::registers::{CNTFRQ_EL0, CNTPCT_EL0, CurrentEL, Readable};
 
+pub mod chain;
 pub mod cortex_a53;
 pub mod mmu;
 
@@ -17,6 +18,7 @@ global_asm!(
     .section .text.entry
     .global _start
 _start:
+    adr x22, _start             // see chain::entry_address
     b fstart_aarch64_entry
     "#
 );
@@ -29,6 +31,7 @@ global_asm!(
 _start:
     // Preserve QEMU's x0 = DTB pointer while relocating.
     mov x20, x0
+    adr x22, _start             // see chain::entry_address
     msr daifset, #0xf
 
     // QEMU virt starts at secure EL3; TF-A-first boards enter at EL2.
@@ -397,6 +400,8 @@ fstart_aarch64_entry:
     str x19, [x0]
     ldr x0, =BOOT_SECURE_EL1
     str x21, [x0]
+    ldr x0, =BOOT_ENTRY_ADDR
+    str x22, [x0]
 
     // Clear .page_tables section (separate from BSS to prevent
     // corruption from CrabEFI or other BSS-resident statics).

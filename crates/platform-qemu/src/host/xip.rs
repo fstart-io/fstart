@@ -389,6 +389,22 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
     ] {
         regions.extend(range.map(|range| range.region(kind)));
     }
+    // A banked reset stub linked for RAM can run at either its reset
+    // address or the selected FFS entry. Reserve the predecessor's page
+    // in the same link on all layouts, including plain.
+    let slots = match machine.execution {
+        Some(execution) if machine.flash.base == 0 && machine.firmware.base != 0 => {
+            let handoff = execution.base.checked_sub(0x1000).ok_or("slot handoff")?;
+            regions.push(span(handoff, 0x1000).region(Kind::Reserved));
+            Some(fstart_image_build::slots::SlotPlan {
+                flash: machine.flash,
+                area: machine.firmware,
+                alignment: 0x40000,
+                boot: fstart_image_build::slots::SlotBoot::Banked,
+            })
+        }
+        _ => None,
+    };
     let layout = Xip {
         platform: machine.platform,
         boot_image_format: BootImageFormat::None,
@@ -473,7 +489,7 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
         .map(Into::into)
         .collect();
     let plan = BuildPlan {
-        slots: None,
+        slots,
         options: Default::default(),
         payload: name,
         units: vec![
@@ -486,7 +502,7 @@ pub(super) fn resolve(machine: Machine, selection: BuildSelection) -> Result<Bui
                 output: UnitOutput::Executable {
                     expectations: layout.elf_expectations()?,
                     load_address,
-                    flat_capacity: machine.image.size,
+                    flat_capacity: layout.code_reservation().size,
                 },
             }
             .into(),
