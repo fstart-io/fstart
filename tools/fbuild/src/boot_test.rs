@@ -333,14 +333,34 @@ fn build_update(
 ) -> Result<(crate::board_tool::QemuImage, PathBuf), String> {
     let mut key = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
     fstart_image_build::boot_test::write_update_key(&mut key)?;
-    args.signing_key = Some(key.path().to_owned());
-    let mut build = |version| {
-        args.fw_version = std::num::NonZeroU32::new(version);
-        crate::board_tool::qemu_image(board, resolved, true, supplied.clone(), &args)
-    };
-    let installed = build(1)?;
-    let candidate = build(2)?;
-    Ok((installed, candidate.image.image.with_extension("cap")))
+    args.release.signing_key = Some(key.path().to_owned());
+    args.release.fw_version = std::num::NonZeroU32::new(1);
+    let installed = crate::board_tool::qemu_image(board, resolved, true, supplied.clone(), &args)?;
+
+    // Exercise the field-release path against the exact ROM the guest boots.
+    // External media belong to the guest, not to the update image.
+    args.release.fw_version = std::num::NonZeroU32::new(2);
+    args.release.deployed = Some(installed.image.image.clone());
+    let mut inputs = supplied;
+    inputs.retain(|name, _| !installed.external.contains_key(name));
+    let settings = crate::payload::store_settings(&args.settings, &args.secure_boot)?;
+    let mut candidate = resolved.assemble(
+        &crate::build_board::workspace_root()?,
+        board,
+        &crate::plan_executor::AssembleRequest {
+            release: true,
+            supplied: &inputs,
+            payload_files: &args.payload_files,
+            signing_key: args.release.signing_key.as_deref(),
+            mode: args.release.mode()?,
+            settings: &settings,
+        },
+    )?;
+    let capsule = candidate
+        .artifacts
+        .remove("cap")
+        .ok_or("missing field capsule")?;
+    Ok((installed, capsule))
 }
 
 /// Copy the flash image to `copy` for a pflash or slot-damage test so neither

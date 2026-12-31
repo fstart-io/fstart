@@ -14,7 +14,7 @@ use fstart_image_build::{
     plan::{BuildSelection, PlanError, Span, X86LinuxOptions},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
     smm_image::ImageOptions,
-    x86_flash::{SlotLayoutKind, X86FlashAssembly, X86FlashKind, compute_slot_layout},
+    x86_flash::{SlotBoot, SlotPlan, X86FlashAssembly, X86FlashKind},
     x86_payload::X86Payload,
 };
 extern crate std;
@@ -51,6 +51,7 @@ struct Linked {
     output: UnitOutput,
     load_address: u64,
     firmware: Span,
+    slots: Option<SlotPlan>,
     flash: X86FlashAssembly,
 }
 
@@ -68,7 +69,6 @@ pub(super) fn long_mode(
             .into());
         }
     };
-    let slots = SlotLayoutKind::from_option(options.layout.as_deref())?;
     let supported = {
         use X86Payload::{Coreboot, Crabios, Halt, Uefi};
         [Halt, Uefi, Crabios, Coreboot]
@@ -81,9 +81,12 @@ pub(super) fn long_mode(
             "crabios needs the load-and-jump entry mode",
         ));
     }
-    let linked = link_prolog_body(entry_mode, slots)?;
-    let run = recipe(VirtMachine::Q35, slots);
-    build_plan(Platform::X86_64, payload, linked, run)
+    build_plan(
+        Platform::X86_64,
+        payload,
+        link_prolog_body(entry_mode)?,
+        recipe(VirtMachine::Q35),
+    )
 }
 
 pub(super) fn protected_mode(selection: BuildSelection) -> Result<BuildPlan, PlanError> {
@@ -96,24 +99,13 @@ pub(super) fn protected_mode(selection: BuildSelection) -> Result<BuildPlan, Pla
     )?;
     let run = RunRecipe {
         cpu: Some("coreduo".into()),
-        ..recipe(VirtMachine::Q35ProtectedMode, SlotLayoutKind::Plain)
+        ..recipe(VirtMachine::Q35ProtectedMode)
     };
     build_plan(Platform::X86, payload, link_top_aligned()?, run)
 }
 
-/// Plain images boot from `-bios`; slot layouts (`ro-a`, `ro-a-b`) boot from
-/// writable `-drive if=pflash`, so that a slot can be updated and marked.
-fn recipe(machine: VirtMachine, slots: SlotLayoutKind) -> RunRecipe {
+fn recipe(machine: VirtMachine) -> RunRecipe {
     let artifact = RunArtifact::Step(FLASH_STEP.into());
-    let media = match slots {
-        SlotLayoutKind::Plain => RunMedia::Bios { artifact },
-        SlotLayoutKind::RoA | SlotLayoutKind::RoAB => RunMedia::Pflash {
-            artifact,
-            unit: 0,
-            size: crate::QEMU_Q35_PFLASH_SIZE,
-            readonly: false,
-        },
-    };
     RunRecipe {
         qemu: "qemu-system-x86_64".into(),
         machine: "q35".into(),
@@ -122,7 +114,7 @@ fn recipe(machine: VirtMachine, slots: SlotLayoutKind) -> RunRecipe {
         memory: Some("1G".into()),
         smp: Some("1".into()),
         nographic: false,
-        media: vec![media],
+        media: vec![RunMedia::Bios { artifact }],
         devices: strings(&["bochs-display"]),
         args: strings(&[
             "-no-reboot",
@@ -143,7 +135,7 @@ fn recipe(machine: VirtMachine, slots: SlotLayoutKind) -> RunRecipe {
     }
 }
 
-fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Linked, PlanError> {
+fn link_prolog_body(entry_mode: EntryMode) -> Result<Linked, PlanError> {
     let (stack, heap) = stack_heap(RAM, STACK_SIZE, HEAP_SIZE)?;
     let prolog = span(crate::QEMU_Q35_PROLOG_BASE, crate::QEMU_Q35_PROLOG_SIZE);
     let prolog_ram = span(
@@ -179,26 +171,20 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
         boot_hart_id: 0,
         descriptor: EncodedLayout::encode(0, &regions).map_err(|e| e.to_string())?,
     };
-    let firmware = span(FFS_BASE, crate::QEMU_Q35_PROLOG_BASE - FFS_BASE);
-    let (size, ffs_offset, region_size, slot_layout) = match slots {
-        SlotLayoutKind::Plain => (FLASH.size, FFS_BASE - FLASH.base, firmware.size, None),
-        SlotLayoutKind::RoA | SlotLayoutKind::RoAB => {
-            let size = crate::QEMU_Q35_PFLASH_SIZE;
-            let layout = compute_slot_layout(
-                size,
-                crate::QEMU_Q35_PROLOG_SIZE,
-                crate::QEMU_Q35_VARSTORE_SIZE,
-                slots,
-            )?;
-            (
-                size,
-                layout.ro_offset,
-                layout.region_size,
-                layout.slot_layout,
-            )
-        }
-    };
+    let firmware = span(FFS_BASE, prolog.base - FFS_BASE);
+    let bytes = crate::QEMU_Q35_PFLASH_SIZE;
+    let flash = span((1u64 << 32) - bytes, bytes);
+    let start = flash.base + u64::from(crate::QEMU_Q35_VARSTORE_SIZE);
     Ok(Linked {
+        slots: Some(SlotPlan {
+            flash,
+            area: span(start, prolog.base - start),
+            alignment: 4096,
+            boot: SlotBoot::Prolog {
+                prolog,
+                end: firmware.end()?,
+            },
+        }),
         linker_script: layout.linker_script()?,
         output: UnitOutput::Executable {
             expectations: layout.elf_expectations()?,
@@ -212,9 +198,9 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
             stage_unit: "stage".into(),
             kind: X86FlashKind::PrologBody {
                 intel: None,
-                size,
-                ffs_offset,
-                config: layout.flash_config(region_size, slot_layout)?,
+                size: FLASH.size,
+                ffs_offset: FFS_BASE - FLASH.base,
+                config: layout.flash_config(firmware.size, None)?,
             },
         },
     })
@@ -258,6 +244,7 @@ fn link_top_aligned() -> Result<Linked, PlanError> {
     };
     expectations.validate()?;
     Ok(Linked {
+        slots: None,
         linker_script: top_aligned_script(heap, stack, &descriptor)?,
         output: UnitOutput::Executable {
             expectations,
@@ -445,8 +432,8 @@ fn build_plan(
         linker_script: linked.linker_script,
         output: linked.output,
     };
-    let plan = BuildPlan {
-        slots: None,
+    Ok(BuildPlan {
+        slots: linked.slots,
         options: Default::default(),
         payload: payload.name().into(),
         units: vec![smm.into(), stage.into()],
@@ -458,7 +445,5 @@ fn build_plan(
         ],
         inputs,
         run: Some(run),
-    };
-    plan.order()?;
-    Ok(plan)
+    })
 }

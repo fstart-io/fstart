@@ -577,21 +577,28 @@ fn include_inputs(
 }
 
 /// Compiler-free native counterpart of the browser assembler.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the CLI's bundle and release arguments"
+)]
 pub fn compose(
     bundle: &Path,
     out: &Path,
     donor: Option<&Path>,
     intel_flash: Option<&Path>,
     inputs: &[String],
-    key: Option<&Path>,
+    layout: fstart_image_build::x86_flash::SlotLayoutKind,
+    release: &crate::payload::ReleaseArgs,
     settings: &fstart_image_build::options::Settings,
 ) -> Result<(), String> {
     let read = |path: &Path| fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     let bundle = Bundle::decode(&read(bundle)?)?;
     let donor = donor.map(crate::blobs::read_donor).transpose()?;
     let intel_flash = intel_flash.map(crate::blobs::read_donor).transpose()?;
-    let key = key.map(read).transpose()?;
+    let key = release.signing_key.as_deref().map(read).transpose()?;
     let mut supplied = Supplied {
+        layout: Some(layout),
+        mode: &release.mode()?,
         intel_flash: intel_flash.as_deref(),
         donor: donor.as_deref(),
         signing_key: key.as_deref(),

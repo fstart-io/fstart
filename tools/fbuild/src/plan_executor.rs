@@ -26,7 +26,7 @@ pub struct AssembleRequest<'a> {
     pub supplied: &'a BTreeMap<String, PathBuf>,
     pub payload_files: &'a [(String, String)],
     pub signing_key: Option<&'a Path>,
-    pub version: Option<fstart_image_build::image_steps::Release>,
+    pub mode: fstart_image_build::image_steps::ImageMode,
     pub settings: &'a fstart_image_build::options::Settings,
 }
 
@@ -66,6 +66,7 @@ impl Resolved {
         selection.validate_compiler_files()?;
         use fstart_image_build::plan::options::{BLOBS, DONOR};
         let mut selection = selection;
+        selection.normalize_layout()?;
         if let Some(donor) = selection.options.remove(DONOR) {
             let blobs = crate::blobs::from_donor(root, source, Path::new(&donor))?;
             selection.set_option(BLOBS, blobs.to_string_lossy().into_owned());
@@ -452,16 +453,7 @@ impl Resolved {
         let directory = self
             .artifact_dir(root, &board.board, request.release)?
             .join("image")
-            .join(self.assembly_key(
-                &files,
-                &build.stages,
-                &smm_images,
-                &inputs,
-                request.payload_files,
-                request.signing_key,
-                request.version,
-                request.settings,
-            )?);
+            .join(self.assembly_key(&files, &build.stages, &smm_images, &inputs, request)?);
         let outputs = fstart_image_build::image_steps::execute(
             &self.plan,
             &fstart_image_build::image_steps::ImageContext {
@@ -475,7 +467,7 @@ impl Resolved {
                 inputs: &inputs,
                 payload_files: request.payload_files,
                 signing_key: request.signing_key,
-                version: request.version,
+                mode: &request.mode,
                 settings: request.settings,
             },
         )?;
@@ -494,20 +486,13 @@ impl Resolved {
     /// the caller's inputs, payload files, signing key and settings. Two
     /// assemblies share their intermediate files only if they make the
     /// same ones.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "every input that keys one assembly"
-    )]
     fn assembly_key(
         &self,
         files: &dyn Files,
         stages: &[fstart_image_build::StageBinary],
         smm_images: &BTreeMap<String, PathBuf>,
         inputs: &BTreeMap<String, PathBuf>,
-        payload_files: &[(String, String)],
-        signing_key: Option<&Path>,
-        version: Option<fstart_image_build::image_steps::Release>,
-        settings: &fstart_image_build::options::Settings,
+        request: &AssembleRequest<'_>,
     ) -> Result<String, String> {
         // Length-prefixed fields, each list counted: no two inputs hash alike.
         fn field(hash: &mut Sha256, bytes: &[u8]) {
@@ -551,17 +536,24 @@ impl Resolved {
             field(&mut hash, name.as_bytes());
             field(&mut hash, &read(path)?);
         }
-        count(&mut hash, payload_files.len());
-        for (name, path) in payload_files {
+        count(&mut hash, request.payload_files.len());
+        for (name, path) in request.payload_files {
             field(&mut hash, name.as_bytes());
             field(&mut hash, &read(Path::new(path))?);
         }
-        file(&mut hash, signing_key.map(read).transpose()?.as_deref());
+        file(
+            &mut hash,
+            request.signing_key.map(read).transpose()?.as_deref(),
+        );
+        file(&mut hash, request.mode.installed());
+        let version = request.mode.release();
         count(&mut hash, usize::from(version.is_some()));
         if let Some(version) = version {
             field(&mut hash, &version.firmware.get().to_le_bytes());
             field(&mut hash, &version.security.to_le_bytes());
+            hash.update([u8::from(version.capsule)]);
         }
+        let settings = request.settings;
         count(&mut hash, settings.options.len());
         for (key, value) in &settings.options {
             field(&mut hash, key.as_bytes());

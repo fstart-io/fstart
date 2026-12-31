@@ -1,4 +1,5 @@
 use clap::{Args, ValueEnum};
+use fstart_image_build::image_steps::{ImageMode, Release};
 use fstart_image_build::plan::{BuildSelection, CompilerFileSelection};
 use std::path::PathBuf;
 
@@ -79,6 +80,27 @@ impl PayloadChoice {
     }
 }
 
+/// Flash layout selected at assembly, independent of the compiled payload.
+#[derive(Debug, Default, Clone, Copy, ValueEnum)]
+pub enum Layout {
+    #[default]
+    Plain,
+    /// One writable slot. Repair from RO only, no inactive slot for a live update.
+    RoA,
+    #[value(name = "ro-a-b", alias = "ro-ab")]
+    RoAb,
+}
+
+impl From<Layout> for fstart_image_build::x86_flash::SlotLayoutKind {
+    fn from(layout: Layout) -> Self {
+        match layout {
+            Layout::Plain => Self::Plain,
+            Layout::RoA => Self::RoA,
+            Layout::RoAb => Self::RoAB,
+        }
+    }
+}
+
 /// Build-time firmware plan and compiler policy selected from the fbuild CLI.
 ///
 /// The SMBIOS date defaults to the current UTC date. Direct x86 Linux fields
@@ -88,6 +110,9 @@ impl PayloadChoice {
 /// memory override.
 #[derive(Debug, Clone, Args)]
 pub struct PlanArgs {
+    /// Factory flash layout, or the layout of the installed ROM for updates.
+    #[arg(long, value_enum, default_value = "plain")]
+    pub layout: Layout,
     /// Explicit compiler file namespace and path; repeat as ENV=PATH.
     /// The selected platform must bind each request unchanged, without fallback.
     #[arg(long = "compiler-input", value_parser = CompilerFileSelection::parse)]
@@ -142,18 +167,8 @@ pub struct AssembleArgs {
     /// payload finds it by NAME, e.g. `vgaroms/seavgabios.bin` for SeaBIOS.
     #[arg(long = "payload-file", value_parser = parse_payload_file)]
     pub payload_files: Vec<(String, String)>,
-    /// ECDSA P-384 PKCS#8 private key (PEM or DER) that signs the image, e.g.
-    /// from `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384`.
-    /// Without it the image is signed with an ephemeral key that is
-    /// discarded after the build.
-    #[arg(long)]
-    pub signing_key: Option<PathBuf>,
-    /// Sign a capsule for this firmware release alongside the slot image.
-    #[arg(long, requires = "signing_key")]
-    pub fw_version: Option<core::num::NonZeroU32>,
-    /// Anti-rollback version of the signed slot, independent of the release.
-    #[arg(long, requires = "fw_version")]
-    pub security_version: Option<u64>,
+    #[command(flatten)]
+    pub release: ReleaseArgs,
     /// A firmware option the image's settings store starts with, as
     /// KEY=VALUE; repeatable. KEY is one of the options the build offers
     /// (`fbuild options`), VALUE one of its values: a number, `true` or
@@ -165,13 +180,54 @@ pub struct AssembleArgs {
     pub secure_boot: SecureBootArgs,
 }
 
-impl AssembleArgs {
-    pub fn version(&self) -> Option<fstart_image_build::image_steps::Release> {
-        self.fw_version
-            .map(|firmware| fstart_image_build::image_steps::Release {
-                firmware,
-                security: self.security_version.unwrap_or_default(),
-            })
+/// Signing and release inputs shared by native and compiler-free assembly.
+#[derive(Debug, Clone, Default, Args)]
+pub struct ReleaseArgs {
+    /// Persistent ECDSA P-384 PKCS#8 private key (PEM or DER), e.g. from
+    /// `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384`.
+    /// Unversioned builds default to a throwaway key.
+    #[arg(long)]
+    pub signing_key: Option<PathBuf>,
+    /// Sign a padded, unmarked update for either writable slot.
+    #[arg(long, requires = "signing_key")]
+    pub fw_version: Option<core::num::NonZeroU32>,
+    /// Anti-rollback version of the signed slot, independent of the release.
+    #[arg(long, requires = "fw_version")]
+    pub security_version: Option<u64>,
+    /// Also wrap the slot in a CrabEFI capsule (default true; --capsule=false for raw only).
+    #[arg(long, requires = "fw_version", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    pub capsule: Option<bool>,
+    /// Build only an update, checked against this installed ROM or deployment JSON.
+    #[arg(long, requires = "fw_version")]
+    pub deployed: Option<PathBuf>,
+}
+
+impl ReleaseArgs {
+    fn release(&self) -> Option<Release> {
+        self.fw_version.map(|firmware| Release {
+            firmware,
+            security: self.security_version.unwrap_or_default(),
+            capsule: self.capsule.unwrap_or(true),
+        })
+    }
+
+    /// QEMU and probe-rs need a complete image, never a slot update.
+    pub(crate) fn factory(&self) -> Result<ImageMode, String> {
+        if self.deployed.is_some() {
+            return Err("a field update is not a full flash image".into());
+        }
+        Ok(ImageMode::Factory(self.release()))
+    }
+
+    pub(crate) fn mode(&self) -> Result<ImageMode, String> {
+        let Some(path) = &self.deployed else {
+            return Ok(ImageMode::Factory(self.release()));
+        };
+        let release = self
+            .release()
+            .ok_or("a deployed update requires a firmware version")?;
+        let installed = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(ImageMode::Update { installed, release })
     }
 }
 
@@ -235,6 +291,7 @@ impl SecureBootArgs {
 impl Default for PlanArgs {
     fn default() -> Self {
         Self {
+            layout: Layout::Plain,
             compiler_inputs: Vec::new(),
             blobs: None,
             donor: None,
@@ -253,6 +310,7 @@ impl PlanArgs {
     pub fn selection(&self, payload: Option<PayloadChoice>) -> BuildSelection {
         use fstart_image_build::plan::options as opt;
         let mut selection = BuildSelection {
+            layout: self.layout.into(),
             payload: payload.map(|choice| choice.as_str().to_owned()),
             compiler_files: self.compiler_inputs.clone(),
             options: self.plan_options.iter().cloned().collect(),

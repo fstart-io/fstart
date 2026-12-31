@@ -1,6 +1,7 @@
-use crate::build_plan::{BootImageFormat, FfsAssembly, FfsStage};
+use crate::build_plan::{BootImageFormat, BuildPlan, FfsAssembly, FfsStage};
+use crate::deployment::{self, Contract};
 use crate::files::Files;
-use crate::image_steps::ImageContext;
+use crate::image_steps::{ImageContext, ImageError};
 use fstart_core::ffs::{
     Compression, FileType, ImageManifest, SegmentFlags, SegmentKind, Signature, VerificationKey,
     trust::TRUST_SIZE,
@@ -16,7 +17,25 @@ use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
 
-/// Artefacts produced by [`FfsStep::assemble`] for downstream flash steps.
+/// Nothing is written until the caller chooses which artifacts to publish.
+pub(crate) struct PackedFfs {
+    ffs: FfsImage,
+    manifest: ImageManifest,
+    fit: Option<crate::intel_fit::Resolved>,
+    pub deployment: Option<DeploymentFiles>,
+}
+
+pub(crate) struct DeploymentFiles {
+    pub manifest: Vec<u8>,
+    pub update: Option<SlotUpdate>,
+}
+
+pub(crate) struct SlotUpdate {
+    pub slot: Vec<u8>,
+    pub capsule: Option<Vec<u8>>,
+}
+
+/// The written FFS and metadata for downstream flash steps.
 pub(crate) struct FfsOutput {
     pub path: PathBuf,
     pub ffs_size: u64,
@@ -25,6 +44,38 @@ pub(crate) struct FfsOutput {
     pub external_files: Vec<FinalizedExternalFile>,
     pub fit: Option<crate::intel_fit::Resolved>,
     pub manifest: ImageManifest,
+    pub deployment: Option<DeploymentFiles>,
+}
+
+impl PackedFfs {
+    pub fn write_factory(self, ctx: &ImageContext<'_>) -> Result<FfsOutput, ImageError> {
+        let image_path = ctx.output_dir.join(format!("{}.ffs", ctx.board_name));
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let identities = self.ffs.patched_inputs.iter().map(|input| format!(
+            "region={:?} file={:?} segment={} patched_input_sha256={} constant_trust_sha256={}\n",
+            input.region, input.file, input.segment, hex(&input.sha256), hex(&input.trust_sha256),
+        )).collect::<String>();
+        ctx.files
+            .write(
+                &ctx.output_dir
+                    .join(format!("{}.inputs.txt", ctx.board_name)),
+                identities.as_bytes(),
+            )
+            .map_err(|e| format!("write patched artifact identities: {e}"))?;
+        ctx.files
+            .write(&image_path, &self.ffs.image)
+            .map_err(|e| format!("failed to write FFS image: {e}"))?;
+        Ok(FfsOutput {
+            path: image_path,
+            ffs_size: self.ffs.image.len() as u64,
+            anchor_offset: self.ffs.anchor_offset,
+            trust_bytes: self.ffs.trust_bytes,
+            external_files: self.ffs.external_files,
+            fit: self.fit,
+            manifest: self.manifest,
+            deployment: self.deployment,
+        })
+    }
 }
 
 /// One FFS image step.
@@ -37,10 +88,8 @@ pub(crate) struct FfsStep<'a> {
     pub smm_image: Option<&'a [u8]>,
     /// The signed root opens the image, where an x86 prolog looks for it.
     pub root_at_start: bool,
-    /// The image goes into slots.
-    pub slots: bool,
-    /// Release and deployed slot capacity for a signed update.
-    pub capsule: Option<(crate::image_steps::Release, u32)>,
+    /// The installed flash and stage entry contract comes from the same plan.
+    pub plan: &'a BuildPlan,
 }
 
 /// Who can start or install this image: the same board, and with slots, the
@@ -55,9 +104,8 @@ fn image_family(board: &str, slots: bool) -> [u8; 16] {
 }
 
 impl FfsStep<'_> {
-    /// Collect the files, lay them out, sign them and write `.ffs` (and `.cap`
-    /// if a signed update was requested).
-    pub(crate) fn assemble(&self) -> Result<FfsOutput, String> {
+    /// Pack and sign once. Both the factory flash and the update use these bytes.
+    pub(crate) fn assemble(&self) -> Result<PackedFfs, ImageError> {
         let ctx = self.ctx;
         let image = self.image;
         let (signing_key, verification_key) =
@@ -80,21 +128,56 @@ impl FfsStep<'_> {
         } else {
             None
         };
+        let split_intel = self.root_at_start && self.flash_layout.is_some();
         let mut image_config = FfsImageConfig {
             keys: vec![verification_key],
-            regions: ffs_input_regions(image, self.flash_layout, ro_files)?,
+            regions: if split_intel {
+                // The descriptor, mutable prefix and fixed silicon files are
+                // outside the slot. Its offsets all start at the signed Root.
+                vec![InputRegion::container("ro", ro_files)]
+            } else {
+                ffs_input_regions(image, self.flash_layout, ro_files)?
+            },
         };
+        let mut fixed = vec![];
         if let Some(fsp) = &image.fsp {
             let fd = ctx
                 .files
                 .read_named(ctx.workspace_root, Path::new(&fsp.path))?;
-            crate::fsp::place(&mut image_config.regions, fsp, &fd)?;
+            if split_intel {
+                fixed = crate::fsp::fixed(
+                    &mut image_config.regions,
+                    fsp,
+                    &fd,
+                    firmware_window_size_u32(image)?,
+                )?;
+            } else {
+                crate::fsp::place(&mut image_config.regions, fsp, &fd)?;
+            }
         }
 
+        let slots = self.plan.slot_layout().is_some();
+        let family = image_family(ctx.board_name, slots);
+        let release = ctx.mode.release();
+        let deployment = if slots {
+            let contract =
+                Contract::new(self.plan, ctx.board_name, family, &verification_key, &fixed)?;
+            let (contract, bytes) = contract.prepare(ctx.mode, &signing_key, &verification_key)?;
+            let [InputRegion::Container { files, .. }] = image_config.regions.as_mut_slice() else {
+                return Err("a slot must be a single self-contained FFS region".into());
+            };
+            if files.iter().any(|file| file.name == deployment::FILE) {
+                return Err("deployment.json is reserved for the installed RO contract".into());
+            }
+            files.push(data_file(deployment::FILE.into(), bytes.clone()));
+            Some((contract, bytes))
+        } else {
+            None
+        };
         let root_config = BootRootConfig {
-            image_family: image_family(ctx.board_name, self.slots),
-            security_version: self.capsule.map_or(0, |(v, _)| v.security),
-            fw_version: self.capsule.map_or(0, |(v, _)| v.firmware.get()),
+            image_family: family,
+            security_version: release.map_or(0, |v| v.security),
+            fw_version: release.map_or(0, |v| v.firmware.get()),
             bootstrap: (image.bootstrap.iter())
                 .map(|(name, role)| (name.clone(), role.wire()))
                 .collect(),
@@ -139,7 +222,9 @@ impl FfsStep<'_> {
         if image.boot_image_format == BootImageFormat::AllwinnerEgon {
             finalize_egon(&mut ffs_image, ctx.stages, &sign)?;
         }
+        ffs_image.external_files.extend(fixed);
         if fit_enabled
+            && !split_intel
             && ffs_image
                 .external_files
                 .iter()
@@ -161,59 +246,39 @@ impl FfsStep<'_> {
                 image_bytes.len(),
                 region.name,
                 region.offset
-            ));
-        }
-
-        ctx.files
-            .create_dir_all(ctx.output_dir)
-            .map_err(|e| format!("failed to create output dir: {e}"))?;
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let identities = ffs_image.patched_inputs.iter().map(|input| format!(
-            "region={:?} file={:?} segment={} patched_input_sha256={} constant_trust_sha256={}\n",
-            input.region, input.file, input.segment, hex(&input.sha256), hex(&input.trust_sha256),
-        )).collect::<String>();
-        ctx.files
-            .write(
-                &ctx.output_dir
-                    .join(format!("{}.inputs.txt", ctx.board_name)),
-                identities.as_bytes(),
             )
-            .map_err(|e| format!("write patched artifact identities: {e}"))?;
-        let image_path = ctx.output_dir.join(format!("{}.ffs", ctx.board_name));
-        ctx.files
-            .write(&image_path, image_bytes)
-            .map_err(|e| format!("failed to write FFS image: {e}"))?;
-
-        if let Some((_, size)) = self.capsule {
-            if image_bytes.len() > size as usize {
-                return Err(format!("FFS image exceeds the {size}-byte update slot"));
-            }
-            let mut slot = image_bytes.to_vec();
-            slot.resize(size as usize, fstart_ffs::slot_state::ERASED_BYTE);
-            let path = image_path.with_extension("cap");
-            ctx.files
-                .write(&path, &crate::capsule::sign(&slot, &signing_key)?)?;
-            eprintln!("[fstart] signed update: {}", path.display());
+            .into());
         }
 
-        let manifest = {
-            let reader = fstart_ffs::FfsReader::new(image_bytes);
-            let anchor = reader
-                .read_anchor(ffs_image.anchor_offset)
-                .map_err(|e| format!("failed to re-read FFS anchor: {e:?}"))?;
-            reader
-                .read_manifest(&anchor)
-                .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?
+        let reader = fstart_ffs::FfsReader::new(image_bytes);
+        let anchor = reader
+            .read_anchor(ffs_image.anchor_offset)
+            .map_err(|e| format!("failed to re-read FFS anchor: {e:?}"))?;
+        let manifest = reader
+            .read_manifest(&anchor)
+            .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?;
+        let deployment = if let Some((contract, manifest)) = deployment {
+            contract.check_slot(image_bytes)?;
+            let update = if let Some(release) = release {
+                let mut slot = image_bytes.to_vec();
+                slot.resize(contract.slot_size(), fstart_ffs::slot_state::ERASED_BYTE);
+                let capsule = release
+                    .capsule
+                    .then(|| crate::capsule::sign(&slot, &signing_key))
+                    .transpose()?;
+                Some(SlotUpdate { slot, capsule })
+            } else {
+                None
+            };
+            Some(DeploymentFiles { manifest, update })
+        } else {
+            None
         };
-
-        Ok(FfsOutput {
-            path: image_path,
-            ffs_size: image_bytes.len() as u64,
-            anchor_offset: ffs_image.anchor_offset,
-            trust_bytes: ffs_image.trust_bytes,
-            external_files: ffs_image.external_files,
-            fit: resolved_fit,
+        Ok(PackedFfs {
+            ffs: ffs_image,
             manifest,
+            fit: resolved_fit,
+            deployment,
         })
     }
 
@@ -252,8 +317,16 @@ impl FfsStep<'_> {
         }
         let mut ro_files = Vec::new();
         for (i, stage) in ctx.stages.iter().enumerate() {
+            // An RO loader can enter any of the SoCs' bootstrap images. They
+            // aren't necessarily consecutive links of a stage-load chain.
+            let slot_bootstrap = self.plan.slot_layout().is_some()
+                && self
+                    .image
+                    .bootstrap
+                    .iter()
+                    .any(|(name, _)| *name == stage.name);
             let mut compression = Compression::None;
-            if i != 0 {
+            if i != 0 || slot_bootstrap {
                 compression = self
                     .image
                     .stages
@@ -262,6 +335,7 @@ impl FfsStep<'_> {
                     .ok_or_else(|| format!("stage '{}' missing from FFS assembly", stage.name))?
                     .compression;
                 if compression != Compression::None
+                    && !slot_bootstrap
                     && !stage_loaded_via_stage_load(&self.image.stages, &stage.name)
                 {
                     return Err(format!(
@@ -292,21 +366,7 @@ impl FfsStep<'_> {
             )?;
         }
 
-        let mut data_file = |name: String, data: Vec<u8>| {
-            ro_files.push(InputFile {
-                name,
-                file_type: FileType::Data,
-                segments: vec![InputSegment {
-                    name: ".data".to_string(),
-                    kind: SegmentKind::ReadOnlyData,
-                    data,
-                    mem_size: None,
-                    load_addr: 0,
-                    compression: Compression::None,
-                    flags: SegmentFlags::RODATA,
-                }],
-            });
-        };
+        let mut add = |name, data| ro_files.push(data_file(name, data));
         // Board-shipped files and files from the image configuration use the
         // same authenticated data-file path.
         for name in &self.image.data_assets {
@@ -315,7 +375,7 @@ impl FfsStep<'_> {
                 .files
                 .read(Path::new(&path))
                 .map_err(|e| format!("failed to read data asset {name}: {e}"))?;
-            data_file(name.clone(), data);
+            add(name.clone(), data);
         }
         for asset in &self.image.file_assets {
             let path = Path::new(asset.path.as_str());
@@ -323,10 +383,10 @@ impl FfsStep<'_> {
                 .files
                 .read_named(ctx.workspace_root, path)
                 .map_err(|e| format!("failed to read data asset {}: {e}", path.display()))?;
-            data_file(asset.name.as_str().to_string(), data);
+            add(asset.name.as_str().to_string(), data);
         }
         if let Some(bytes) = self.smm_image {
-            data_file(
+            add(
                 fstart_core::ffs::SMM_IMAGE_ASSET.to_string(),
                 bytes.to_vec(),
             );
@@ -440,6 +500,22 @@ impl FfsStep<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn data_file(name: String, data: Vec<u8>) -> InputFile {
+    InputFile {
+        name,
+        file_type: FileType::Data,
+        segments: vec![InputSegment {
+            name: ".data".to_string(),
+            kind: SegmentKind::ReadOnlyData,
+            data,
+            mem_size: None,
+            load_addr: 0,
+            compression: Compression::None,
+            flags: SegmentFlags::RODATA,
+        }],
     }
 }
 
@@ -1226,6 +1302,10 @@ mod trust_copy_tests {
         assert_eq!(image_family("qemu-q35", false), old[..16]);
         let slots = image_family("qemu-q35", true);
         assert_ne!(slots, old[..16]);
+        // A v2 RO would hand off at a different address even when the slot
+        // has exactly the same size, signing key and stage load address.
+        let v2 = fstart_crypto::digest::hash_sha256(b"tyan-s8030\0slots 2");
+        assert_ne!(image_family("tyan-s8030", true), v2[..16]);
         assert_ne!(slots, image_family("qemu-q36", true));
     }
 

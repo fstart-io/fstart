@@ -19,8 +19,6 @@ mod xip;
 pub struct QemuOptions {
     /// Entry mechanism for x86_64 `qemu-q35`: `load-and-jump` (default) or `xip-alias`.
     pub entry_mode: Option<String>,
-    /// Flash slot layout for x86_64 `qemu-q35`: `plain` (default), `ro-a`, or `ro-a-b`.
-    pub layout: Option<String>,
 }
 
 pub struct Plan<B>(core::marker::PhantomData<B>);
@@ -66,7 +64,11 @@ fn stack_heap(writable: Span, stack_size: u64, heap_size: u64) -> Result<(Span, 
     Ok((stack, heap))
 }
 
-pub fn resolve(machine: VirtMachine, selection: BuildSelection) -> Result<BuildPlan, PlanError> {
+pub fn resolve(
+    machine: VirtMachine,
+    mut selection: BuildSelection,
+) -> Result<BuildPlan, PlanError> {
+    selection.normalize_layout()?;
     let options = selection.options::<QemuOptions>()?;
     resolve_with_options(machine, selection, options)
 }
@@ -77,18 +79,12 @@ fn resolve_with_options(
     options: QemuOptions,
 ) -> Result<BuildPlan, PlanError> {
     selection.reject_debug()?;
-    if !matches!(machine, VirtMachine::Q35) {
-        for (option, set) in [
-            ("entry-mode", options.entry_mode.is_some()),
-            ("layout", options.layout.is_some()),
-        ] {
-            if set {
-                return Err(PlanError::unsupported_option(std::format!(
-                    "{option} is only supported on qemu-q35"
-                )));
-            }
-        }
+    if !matches!(machine, VirtMachine::Q35) && options.entry_mode.is_some() {
+        return Err(PlanError::unsupported_option(
+            "entry-mode is only supported on qemu-q35",
+        ));
     }
+    let layout = selection.layout;
     match machine {
         VirtMachine::Q35 => q35::long_mode(selection, options),
         VirtMachine::Q35ProtectedMode => q35::protected_mode(selection),
@@ -97,7 +93,8 @@ fn resolve_with_options(
         VirtMachine::Aarch64 => xip::resolve(xip::aarch64(), selection),
         VirtMachine::Sbsa => xip::resolve(xip::sbsa(), selection),
         VirtMachine::SifiveU => xip::resolve(xip::sifive_u(), selection),
-    }
+    }?
+    .place(layout)
 }
 
 #[cfg(test)]
@@ -491,6 +488,7 @@ mod tests {
 
     #[test]
     fn q35_slot_layouts_keep_compilation_units_identical_and_use_pflash() {
+        use fstart_image_build::x86_flash::SlotLayoutKind::{RoA, RoAB};
         for mode in ["load-and-jump", "xip-alias"] {
             let mut plain_sel = BuildSelection::default();
             plain_sel.set_option("entry-mode", mode);
@@ -498,7 +496,8 @@ mod tests {
             let plain = resolve(VirtMachine::Q35, plain_sel).unwrap();
             let plain_units = serde_json::to_value(&plain.units).unwrap();
 
-            for layout in ["ro-a", "ro-a-b"] {
+            for kind in [RoA, RoAB] {
+                let layout = kind.name();
                 let mut sel = BuildSelection::default();
                 sel.set_option("entry-mode", mode);
                 sel.set_option("layout", layout);
@@ -509,6 +508,11 @@ mod tests {
                     "units differed for mode={mode} layout={layout}"
                 );
                 assert_eq!(plan.stages, plain.stages);
+                let placed = plain.clone().place(kind).unwrap();
+                assert_eq!(
+                    serde_json::to_value(&plan).unwrap(),
+                    serde_json::to_value(placed).unwrap()
+                );
                 let run = plan.run.as_ref().unwrap();
                 assert!(
                     matches!(

@@ -88,8 +88,10 @@ enum Command {
         /// Named external input, e.g. kernel=bzImage.
         #[arg(long = "input")]
         inputs: Vec<String>,
-        #[arg(long)]
-        signing_key: Option<std::path::PathBuf>,
+        #[arg(long, value_enum, default_value = "plain")]
+        layout: fbuild::payload::Layout,
+        #[command(flatten)]
+        release: fbuild::payload::ReleaseArgs,
         /// Full raw Intel SPI backup. Preserve its non-BIOS bytes in an additional full ROM.
         #[arg(long, conflicts_with = "donor")]
         intel_flash: Option<std::path::PathBuf>,
@@ -550,7 +552,8 @@ fn main() {
             donor,
             intel_flash,
             inputs,
-            signing_key,
+            layout,
+            release,
             settings,
             secure_boot,
         } => fbuild::payload::store_settings(&settings, &secure_boot).and_then(|settings| {
@@ -560,7 +563,8 @@ fn main() {
                 donor.as_deref(),
                 intel_flash.as_deref(),
                 &inputs,
-                signing_key.as_deref(),
+                layout.into(),
+                &release,
                 &settings,
             )
         }),

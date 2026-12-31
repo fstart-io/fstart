@@ -21,6 +21,78 @@ pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> 
         return Err("an FSP needs a sized read-only container at the top of 4 GiB".into());
     };
     let start = (1u64 << 32) - size;
+    for component in checked_components(plan, fd)? {
+        let kind = component.kind();
+        let base = u64::from(component.base());
+        let offset = base
+            .checked_sub(start)
+            .and_then(|offset| u32::try_from(offset).ok())
+            .ok_or_else(|| format!("{}: {kind:?} at {base:#x} lies below the flash", plan.path))?;
+        external_files.push(ExternalInputFile {
+            name: kind.file_name().into(),
+            file_type: FileType::Data,
+            offset,
+            segments: vec![InputSegment {
+                name: ".fsp".into(),
+                kind: SegmentKind::Code,
+                data: component.bytes().to_vec(),
+                mem_size: None,
+                load_addr: base,
+                compression: Compression::None,
+                flags: SegmentFlags::CODE,
+            }],
+        });
+    }
+    Ok(())
+}
+
+/// The FSP has absolute 32-bit entry addresses. All copies share the same
+/// components in RO, so sign their digests in each FFS rather than pretending
+/// that each one has a local copy. Placement is relative to RO, like FIT.
+pub(crate) fn fixed(
+    regions: &mut [InputRegion],
+    plan: &FspImage,
+    fd: &[u8],
+    ro_size: u32,
+) -> Result<Vec<fstart_ffs::builder::FinalizedExternalFile>, String> {
+    use fstart_ffs::builder::{FinalizedExternalFile, InputFile};
+    let [InputRegion::Container { files, .. }] = regions else {
+        return Err("a split Intel image needs one RO container".into());
+    };
+    let ro_base = (1u64 << 32) - u64::from(ro_size);
+    let mut fixed = Vec::new();
+    for component in checked_components(plan, fd)? {
+        let name = component.kind().file_name();
+        let digest = fstart_crypto::digest::hash_sha256(component.bytes());
+        files.push(InputFile {
+            name: name.into(),
+            file_type: FileType::Data,
+            segments: vec![InputSegment {
+                name: ".sha256".into(),
+                kind: SegmentKind::ReadOnlyData,
+                data: digest.to_vec(),
+                mem_size: None,
+                load_addr: 0,
+                compression: Compression::None,
+                flags: SegmentFlags::RODATA,
+            }],
+        });
+        fixed.push(FinalizedExternalFile {
+            file: name.into(),
+            offset: u64::from(component.base())
+                .checked_sub(ro_base)
+                .and_then(|offset| u32::try_from(offset).ok())
+                .ok_or_else(|| format!("{name} lies below RO"))?,
+            data: component.bytes().to_vec(),
+        });
+    }
+    Ok(fixed)
+}
+
+fn checked_components<'a>(
+    plan: &FspImage,
+    fd: &'a [u8],
+) -> Result<Vec<fstart_fsp::Component<'a>>, String> {
     let find = |kind| {
         let mut matching = (components(fd).map(|(_, component)| component))
             .filter(|component| component.kind() == kind);
@@ -59,6 +131,7 @@ pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> 
         ),
         (Kind::Silicon, identity(&plan.silicon), None),
     ]);
+    let mut checked = Vec::new();
     for (kind, build, linked) in wanted {
         let component = find(kind)?;
         // FSP-T takes its configuration before any code could check this.
@@ -83,24 +156,7 @@ pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> 
                 plan.path
             ));
         }
-        let offset = base
-            .checked_sub(start)
-            .and_then(|offset| u32::try_from(offset).ok())
-            .ok_or_else(|| format!("{}: {kind:?} at {base:#x} lies below the flash", plan.path))?;
-        external_files.push(ExternalInputFile {
-            name: kind.file_name().into(),
-            file_type: FileType::Data,
-            offset,
-            segments: vec![InputSegment {
-                name: ".fsp".into(),
-                kind: SegmentKind::Code,
-                data: component.bytes().to_vec(),
-                mem_size: None,
-                load_addr: base,
-                compression: Compression::None,
-                flags: SegmentFlags::CODE,
-            }],
-        });
+        checked.push(component);
     }
-    Ok(())
+    Ok(checked)
 }
