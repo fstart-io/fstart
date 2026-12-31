@@ -20,7 +20,7 @@ use zerocopy::IntoBytes;
 
 use super::{OrHalt, fail};
 
-const STAGE: StageContract = StageContract {
+pub(crate) const STAGE: StageContract = StageContract {
     load_addr: RESET.destination,
     capacity: RESET.size as u64,
     start: StageStart::Loaded {

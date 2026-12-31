@@ -187,7 +187,7 @@ dependencies = [
 [[package]]
 name = "crabefi-efi-types"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=2aa4cf6b7088216c85867d9b6b3d566910fa5691#2aa4cf6b7088216c85867d9b6b3d566910fa5691"
 dependencies = [
  "zerocopy",
 ]
@@ -195,16 +195,16 @@ dependencies = [
 [[package]]
 name = "crabefi-hw"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=2aa4cf6b7088216c85867d9b6b3d566910fa5691#2aa4cf6b7088216c85867d9b6b3d566910fa5691"
 dependencies = [
  "embedded-hal",
- "tock-registers 0.10.1",
+ "tock-registers 0.12.0",
 ]
 
 [[package]]
 name = "crabefi-pkcs7"
 version = "0.1.0"
-source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=b32cb340837799b3a663aabf881afd5086edade4#b32cb340837799b3a663aabf881afd5086edade4"
+source = "git+https://github.com/ArthurHeymans/CrabEFI.git?rev=2aa4cf6b7088216c85867d9b6b3d566910fa5691#2aa4cf6b7088216c85867d9b6b3d566910fa5691"
 dependencies = [
  "sha2",
 ]
@@ -597,6 +597,7 @@ name = "fstart-fsp"
 version = "0.1.0"
 dependencies = [
  "fstart-arch",
+ "heapless",
  "tock-registers 0.11.0",
  "zerocopy",
 ]
@@ -1407,7 +1408,16 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "928f3adf9b9d80a5852412dcdd7be7a4bd762605fdefa3c413f9d9eba4c7c52d"
 dependencies = [
- "tock-registers-macros",
+ "tock-registers-macros 0.11.0",
+]
+
+[[package]]
+name = "tock-registers"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc2477fb5e50cca83e3c38fd91757ffd87382baf2a3e032f10e9b29a9a50474b"
+dependencies = [
+ "tock-registers-macros 0.12.0",
 ]
 
 [[package]]
@@ -1422,12 +1432,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "tock-registers-codegen"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ad0d3248c0eae7e1f35a6c0ac7c44f186c5753d256b8b2fab6623f6cc874a04e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "tock-registers-macros"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3136dc98c59bfe0f674306357576c1e2962d98897486c47c88bdfae9220beaf2"
 dependencies = [
- "tock-registers-codegen",
+ "tock-registers-codegen 0.11.0",
+]
+
+[[package]]
+name = "tock-registers-macros"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54cca8ecbbf8a53416ded79fd5d5ff92c0762521f712a4a606f727b5135ca370"
+dependencies = [
+ "tock-registers-codegen 0.12.0",
 ]
 
 [[package]]

@@ -83,9 +83,9 @@ pub(crate) unsafe fn locate(fch: &impl FchHw, clock: Tsc, booted: &Booted) -> Op
 /// storage, if [`locate`] finds the half.
 ///
 /// # Safety
-/// As [`locate`], and the command engine is the payload's from its start on.
-/// Until then the store is idle, and [`writer`] may use the engine. `nvram` is
-/// reserved for EFI variables.
+/// As [`locate`], and the command engine is the payload's from its start on. A
+/// [`writer`] made later is never called at the same time, and dropped first,
+/// if at all. `nvram` is reserved for EFI variables.
 #[cfg(feature = "payload-uefi")]
 pub(crate) unsafe fn storage(
     fch: &impl FchHw,
@@ -108,8 +108,8 @@ pub(crate) unsafe fn storage(
 /// [`locate`] finds that.
 ///
 /// # Safety
-/// As [`locate`], as long as the writer exists. A [`storage`] made before may
-/// exist, idle until the writer is dropped. Nothing runs from `extent`.
+/// As [`locate`], during each call to the writer. A [`storage`] made before may
+/// exist: see there. Nothing runs from `extent`.
 pub(crate) unsafe fn writer(
     fch: &impl FchHw,
     clock: Tsc,

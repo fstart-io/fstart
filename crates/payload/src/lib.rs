@@ -661,6 +661,9 @@ where
     /// Set it on every boot of a slot layout, also without a `context`
     /// ([`update_context`](fstart_stage::slot::BootRegion::update_context)):
     /// nothing else locks the flash. Halts without a valid policy or layout.
+    ///
+    /// A platform without capsule updates adds
+    /// [`without_capsules`](crabefi::capsule::SlotUpdate::without_capsules).
     pub fn updater(
         self,
         context: Option<fstart_stage::slot::TrialConfirm>,

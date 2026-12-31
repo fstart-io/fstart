@@ -454,19 +454,53 @@ pub(crate) fn launch<F>(
             });
         }
     }
+    // CrabEFI confirms the slot, once it has storage and before its boot
+    // manager starts.
+    #[cfg(feature = "payload-uefi")]
+    if let Some((slots, region)) = &flow.slots
+        // SAFETY: as below; CrabEFI calls the store and this one at a time.
+        && let Some(flash) = unsafe { slot_writer(state, flow) }
+    {
+        use alloc::boxed::Box;
+        let confirm = fstart_payload::SlotFlash {
+            flash,
+            capacity: slots.extent.size,
+            stage: parts::slots::STAGE,
+            // SP3 has no flash lock yet.
+            lock: |_: &mut _| Ok(()),
+        };
+        let confirm = confirm.updater(region.update_context()).without_capsules();
+        handoff.uefi.capsule_backend = Some(Box::leak(Box::new(confirm)));
+    }
     fstart_payload::boot_and_confirm(handoff, || {
-        if let Some((slots, region)) = &flow.slots
-            && region.rw_slot().is_some()
-        {
+        if !cfg!(feature = "payload-uefi")
+            && let Some((_, region)) = &flow.slots
             // SAFETY: the BSP, from DRAM; the payload does not have the
             // command engine yet, and nothing uses the settings store now.
-            match unsafe { crate::server::writer(&soc.fch, soc.timer, &flow.booted, slots.extent) }
-            {
-                Some(mut flash) => region.confirm(&mut flash),
-                None => fstart_log::warn!("sp3: no flash writer, the slot stays unmarked"),
-            }
+            && let Some(mut flash) = unsafe { slot_writer(state, flow) }
+        {
+            region.confirm(&mut flash);
         }
     })
+}
+
+/// The writer to mark the slot this boot runs from, if it runs from one.
+///
+/// # Safety
+/// As [`crate::server::writer`].
+unsafe fn slot_writer<F>(
+    state: &State<F>,
+    flow: &Flow,
+) -> Option<fstart_driver_amd::fch::spi::flash::Flash<hw::Tsc>> {
+    let (slots, region) = flow.slots.as_ref()?;
+    region.rw_slot()?;
+    let soc = &state.soc;
+    // SAFETY: the caller's contract.
+    let writer = unsafe { crate::server::writer(&soc.fch, soc.timer, &flow.booted, slots.extent) };
+    if writer.is_none() {
+        fstart_log::warn!("sp3: no flash writer, the slot stays unmarked");
+    }
+    writer
 }
 
 impl<S: Steps> Init for S {

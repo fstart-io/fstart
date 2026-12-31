@@ -42,7 +42,7 @@ spin = { workspace = true, features = ["once"], optional = true }
 fstart-fdt = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 # Upstream split into a workspace; package `crabefi-core` keeps lib name `crabefi`.
-crabefi = { package = "crabefi-core", git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "b32cb340837799b3a663aabf881afd5086edade4", default-features = false, features = ["bundled-runtime-image", "variable-store"], optional = true }
+crabefi = { package = "crabefi-core", git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691", default-features = false, features = ["bundled-runtime-image", "variable-store"], optional = true }
 crabefi-drivers = { workspace = true, optional = true }
 crabefi-memmap = { workspace = true, optional = true }
 crabefi-ui = { workspace = true, optional = true }
@@ -51,7 +51,7 @@ ufmt = { workspace = true, optional = true }
 
 [target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))'.dependencies]
 fstart-arch = { workspace = true, features = ["x86_64"], optional = true }
-crabios-core = { git = "https://github.com/ArthurHeymans/crabios", rev = "3b4e70c76925552d67242e3fcebde085d6fbe656", default-features = false, features = ["xhci"], optional = true }
+crabios-core = { git = "https://github.com/ArthurHeymans/crabios", rev = "6793d41fb47a427c00daf49afbbd70b5504893ec", default-features = false, features = ["xhci"], optional = true }
 
 [target.'cfg(target_arch = "riscv64")'.dependencies]
 fstart-arch = { workspace = true, features = ["riscv64"], optional = true }
