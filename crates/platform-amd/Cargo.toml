@@ -1186,6 +1186,7 @@ file = "genoa/PSP/Typex66_0_3_0_UCodePatch.bin"
 bios-directory = "Family19h"
 levels = 2
 generation-mask = 1
+generation-word = 0xfffffffe
 efs-offset = 0x20000
 partition-end = 0x800000
 
