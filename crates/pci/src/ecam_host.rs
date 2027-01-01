@@ -3356,13 +3356,24 @@ impl<R: EcamReads> PciEcam<R> {
             .bars
             .iter()
             .find(|bar| bar.reg == register && bar.allocated)?;
-        let low = u64::from(self.read32(address, register) & !0xf);
-        let base = match bar.bar_type {
-            BarType::Memory32 => low,
-            BarType::Memory64 => low | u64::from(self.read32(address, register + 4)) << 32,
-            BarType::None | BarType::Io => return None,
-        };
-        Some(PciWindow::mmio(base, bar.size))
+        self.bar_window(address, bar)
+            .filter(|window| window.kind == PciWindowKind::Mmio)
+    }
+
+    /// Where `bar` of `address` is now. `None` if the device no longer
+    /// answers, which it can stop doing between two reads: all ones is the
+    /// value of neither a BAR nor its upper half.
+    fn bar_window(&self, address: PciAddress, bar: &BarInfo) -> Option<PciWindow> {
+        let read = |register| Some(self.read32(address, register)).filter(|&v| v != u32::MAX);
+        Some(match bar.bar_type {
+            BarType::None => return None,
+            BarType::Io => PciWindow::io(u64::from(read(bar.reg)? & !3), bar.size),
+            BarType::Memory32 => PciWindow::mmio(u64::from(read(bar.reg)? & !0xf), bar.size),
+            BarType::Memory64 => {
+                let low = u64::from(read(bar.reg)? & !0xf);
+                PciWindow::mmio(low | u64::from(read(bar.reg + 4)?) << 32, bar.size)
+            }
+        })
     }
 
     /// The assigned BARs, each with whether it is prefetchable.
@@ -3374,16 +3385,7 @@ impl<R: EcamReads> PciEcam<R> {
                 if !bar.allocated {
                     return None;
                 }
-                let low = self.read32(addr, bar.reg);
-                let window = match bar.bar_type {
-                    BarType::None => return None,
-                    BarType::Io => PciWindow::io(u64::from(low & !3), bar.size),
-                    BarType::Memory32 => PciWindow::mmio(u64::from(low & !0xf), bar.size),
-                    BarType::Memory64 => PciWindow::mmio(
-                        u64::from(low & !0xf) | (u64::from(self.read32(addr, bar.reg + 4)) << 32),
-                        bar.size,
-                    ),
-                };
+                let window = self.bar_window(addr, &bar)?;
                 Some((addr, window, bar.prefetchable))
             })
         })
