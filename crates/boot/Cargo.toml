@@ -11,8 +11,9 @@ fit = ["dep:fstart-fdt", "dep:heapless"]
 # Capabilities are additive: UI includes the full core, and combining full and
 # basic still selects the full runtime bundle.
 # This is CrabEFI's `full` without `spi-flash`, its own flash driver: fstart
-# hands over the variable store as a `FlashStorage`.
-crabefi = ["crabefi-basic", "crabefi/tpm", "crabefi/xhci", "crabefi/virtio", "crabefi/secure-boot", "crabefi/capsule-update", "crabefi/cfr", "fstart-ffs/ecdsa-p384", "fstart-ffs/sha2-digest", "fstart-crypto/ecdsa-p384"]
+# hands over the variable store as a `FlashStorage`. `net-boot` is not part of
+# `full`: with nothing to boot on disk or USB, CrabEFI then tries the network.
+crabefi = ["crabefi-basic", "crabefi/tpm", "crabefi/xhci", "crabefi/virtio", "crabefi/net-boot", "crabefi/secure-boot", "crabefi/capsule-update", "crabefi/cfr", "fstart-ffs/ecdsa-p384", "fstart-ffs/sha2-digest", "fstart-crypto/ecdsa-p384"]
 crabefi-ui = ["crabefi", "crabefi/ui"]
 crabefi-elan-i2c = ["crabefi-basic", "crabefi/elan-i2c"]
 crabefi-hid-i2c = ["crabefi-basic", "crabefi/hid-i2c"]

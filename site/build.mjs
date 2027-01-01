@@ -2,8 +2,8 @@
 // Assemble the static fstart.io site using relative URLs so the same artifact
 // works at both https://fstart.io/ and https://fstart-io.github.io/fstart/:
 //   /                     landing page
-//   /docs/                docs shell (Quick start + todo!() placeholders)
-//   /docs/architecture/   mdBook output (--book)
+//   /docs/                unified docs shell (Quick start + todo!() placeholders)
+//   /docs/architecture/   The fstart Book chapters rendered inside the docs shell (--book)
 //   /build/               web firmware assembler (--assembler, optional)
 
 import fs from "node:fs";
@@ -34,12 +34,18 @@ const EXAMPLES = [
   ["Single-board computers", [["orangepi-pc2", "Orange Pi PC2"], ["sifive-unmatched", "HiFive Unmatched"]]],
 ];
 
+const ASSET_EXT = /\.(?:svg|png|jpe?g|webp|gif)$/i;
+
 function escapeHtml(text) {
   return text
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function stripTags(html) {
+  return html.replace(/<[^>]+>/g, "").trim();
 }
 
 function loadInlineCrab() {
@@ -57,9 +63,10 @@ function loadBookChapters() {
   const summary = fs.readFileSync(path.join(REPO_ROOT, "docs/book/SUMMARY.md"), "utf8");
   const chapters = [];
   for (const match of summary.matchAll(/^\s*-\s+\[([^\]]+)\]\(([^)]+\.md)\)/gm)) {
-    const [, title, file] = match;
-    if (file === "introduction.md") continue;
-    chapters.push({ title, href: `architecture/${file.replace(/\.md$/, ".html")}` });
+    const [, title, mdFile] = match;
+    if (mdFile === "introduction.md") continue;
+    const htmlFile = mdFile.replace(/\.md$/, ".html");
+    chapters.push({ title, file: htmlFile, href: `architecture/${htmlFile}` });
   }
   if (chapters.length === 0) {
     throw new Error("docs/book/SUMMARY.md contains no chapter links");
@@ -67,25 +74,38 @@ function loadBookChapters() {
   return chapters;
 }
 
+function extractMainHtml(bookHtml, label) {
+  const match = bookHtml.match(/<main>([\s\S]*?)<\/main>/);
+  if (!match) {
+    throw new Error(`book page ${label} does not contain <main>...</main>`);
+  }
+  return match[1].trim();
+}
+
 function extractTocHtml(articleHtml) {
   const entries = [];
-  for (const match of articleHtml.matchAll(/<li id="([^"]+)">\s*<h2>([^<]+)<\/h2>|<h2 id="([^"]+)">([^<]+)<\/h2>/g)) {
+  for (const match of articleHtml.matchAll(
+    /<li id="([^"]+)">\s*<h2>([\s\S]*?)<\/h2>|<h2 id="([^"]+)">([\s\S]*?)<\/h2>/g,
+  )) {
     const id = match[1] ?? match[3];
-    const title = match[2] ?? match[4];
-    entries.push(`<li><a href="#${escapeHtml(id)}">${escapeHtml(title)}</a></li>`);
+    const title = stripTags(match[2] ?? match[4]);
+    if (title) {
+      entries.push(`<li><a href="#${escapeHtml(id)}">${title}</a></li>`);
+    }
   }
   return entries.length > 0 ? `<h3>On this page</h3><ul class="plain">${entries.join("")}</ul>` : "";
 }
 
-function headerHtml(crab, rootPrefix) {
+function headerHtml(crab, rootPrefix, activeNav = null) {
   const home = rootPrefix || "./";
+  const cur = (name) => (activeNav === name ? ' aria-current="page"' : "");
   return (
     `<header class="nav"><div class="wrap">` +
     `<a class="brand" href="${home}">${crab}<b>fstart</b></a>` +
     `<nav aria-label="Site">` +
-    `<a href="${rootPrefix}build/">Assembler</a>` +
-    `<a href="${rootPrefix}docs/">Docs</a>` +
-    `<a href="${rootPrefix}docs/architecture/">Architecture</a>` +
+    `<a href="${rootPrefix}build/"${cur("build")}>Assembler</a>` +
+    `<a href="${rootPrefix}docs/"${cur("docs")}>Docs</a>` +
+    `<a href="${rootPrefix}docs/architecture/"${cur("architecture")}>Architecture</a>` +
     `<a href="${REPO_URL}">GitHub</a>` +
     `${THEME_BUTTON}</nav></div></header>`
   );
@@ -102,7 +122,8 @@ function footerHtml() {
   );
 }
 
-function documentHtml({ title, description, rootPrefix, extraCss = "", body }) {
+function documentHtml({ title, description, rootPrefix, extraCss = "", bodyClass = "", body }) {
+  const cls = bodyClass ? ` class="${bodyClass}"` : "";
   return (
     `<!doctype html><html lang="en"><head>` +
     `<meta charset="utf-8">` +
@@ -113,7 +134,7 @@ function documentHtml({ title, description, rootPrefix, extraCss = "", body }) {
     `<link rel="stylesheet" href="${rootPrefix}base.css">` +
     `${extraCss}` +
     `<script src="${rootPrefix}theme.js"></script>` +
-    `</head><body>${body}</body></html>\n`
+    `</head><body${cls}>${body}</body></html>\n`
   );
 }
 
@@ -171,47 +192,77 @@ function landingHtml(crab) {
   });
 }
 
-function sidebarHtml(sections, chapters, currentSlug) {
+function sidebarHtml(sections, chapters, currentHref, docsPrefix) {
   const sectionHtml = sections
     .map((section) => {
       const items = section.items
         .map((item) => {
           const href = `${item.slug}.html`;
-          const cur = item.slug === currentSlug ? ' aria-current="page"' : "";
+          const cur = href === currentHref ? ' aria-current="page"' : "";
           const cls = item.file ? "" : ' class="todo"';
           const badge = item.file ? "" : " <code>todo!()</code>";
-          return `<li><a${cls} href="${href}"${cur}>${escapeHtml(item.title)}${badge}</a></li>`;
+          return `<li><a${cls} href="${docsPrefix}${href}"${cur}>${escapeHtml(item.title)}${badge}</a></li>`;
         })
         .join("");
       return `<h3>${escapeHtml(section.title)}</h3><ul class="plain">${items}</ul>`;
     })
     .join("");
 
+  const introCur = currentHref === "architecture/index.html" ? ' aria-current="page"' : "";
   const chapterHtml = chapters
-    .map((ch) => `<li><a href="${ch.href}">${escapeHtml(ch.title)}</a></li>`)
+    .map((ch) => {
+      const cur = ch.href === currentHref ? ' aria-current="page"' : "";
+      return `<li><a href="${docsPrefix}${ch.href}"${cur}>${escapeHtml(ch.title)}</a></li>`;
+    })
     .join("");
 
   return (
     `<nav class="side" aria-label="Documentation">${sectionHtml}` +
-    `<h3>Architecture</h3><ol class="chapters" start="1">${chapterHtml}</ol></nav>`
+    `<h3>Architecture</h3>` +
+    `<ul class="plain"><li><a href="${docsPrefix}architecture/"${introCur}>Introduction</a></li></ul>` +
+    `<ol class="chapters" start="1">${chapterHtml}</ol></nav>`
   );
 }
 
-function docsPageHtml(crab, sections, chapters, item, articleHtml, tocHtml = "") {
+function docsPageHtml({
+  crab,
+  sections,
+  chapters,
+  title,
+  currentHref,
+  rootPrefix,
+  docsPrefix,
+  activeNav,
+  articleHtml,
+  tocHtml = "",
+  includeTabs = false,
+}) {
   const body =
-    headerHtml(crab, "../") +
-    `<main class="sh">${sidebarHtml(sections, chapters, item.slug)}` +
+    headerHtml(crab, rootPrefix, activeNav) +
+    `<main class="sh">${sidebarHtml(sections, chapters, currentHref, docsPrefix)}` +
     `<article>${articleHtml}</article>` +
     `<aside class="toc">${tocHtml}</aside></main>` +
-    (item.file ? TABS_SCRIPT : "");
+    (includeTabs ? TABS_SCRIPT : "");
 
   return documentHtml({
-    title: `${item.title} | fstart docs`,
+    title: `${title} | fstart docs`,
     description: "fstart documentation.",
-    rootPrefix: "../",
-    extraCss: '<link rel="stylesheet" href="docs.css">',
+    rootPrefix,
+    extraCss: `<link rel="stylesheet" href="${docsPrefix}docs.css">`,
+    bodyClass: "docs",
     body,
   });
+}
+
+function chapterPagerHtml(prev, next) {
+  if (!prev && !next) return "";
+  const prevHtml = prev
+    ? `<a href="${prev.file}"><small>Previous</small><span>${escapeHtml(prev.title)}</span></a>`
+    : "";
+  const nextHtml = next
+    ? `<a class="next-link" href="${next.file}"><small>Next</small><span>${escapeHtml(next.title)}</span></a>`
+    : "";
+  return `<nav class="pager" aria-label="Chapter navigation">${prevHtml}${nextHtml}</nav>`;
 }
 
 function todoArticleHtml(item) {
@@ -231,6 +282,44 @@ function validateArtifact(dir, label) {
     throw new Error(`${label} directory ${resolved} does not contain index.html`);
   }
   return resolved;
+}
+
+function mountBook(srcDir, dstDir, { crab, sections, chapters }) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    if (entry.isFile() && ASSET_EXT.test(entry.name)) {
+      fs.copyFileSync(path.join(srcDir, entry.name), path.join(dstDir, entry.name));
+    }
+  }
+
+  const ordered = [
+    { title: "The architecture of fstart", file: "index.html", href: "architecture/index.html" },
+    ...chapters,
+  ];
+
+  for (let i = 0; i < ordered.length; i++) {
+    const page = ordered[i];
+    const raw = fs.readFileSync(path.join(srcDir, page.file), "utf8");
+    const main = extractMainHtml(raw, page.file);
+    const toc = extractTocHtml(main);
+    const pager = chapterPagerHtml(ordered[i - 1] ?? null, ordered[i + 1] ?? null);
+    const html = docsPageHtml({
+      crab,
+      sections,
+      chapters,
+      title: page.title,
+      currentHref: page.href,
+      rootPrefix: "../../",
+      docsPrefix: "../",
+      activeNav: "architecture",
+      articleHtml: main + pager,
+      tocHtml: toc,
+    });
+    fs.writeFileSync(path.join(dstDir, page.file), html);
+    if (page.file === "index.html") {
+      fs.writeFileSync(path.join(dstDir, "introduction.html"), html);
+    }
+  }
 }
 
 function mountAssembler(srcDir, dstDir) {
@@ -271,7 +360,19 @@ export function buildSite({ outDir, bookDir = null, assemblerDir = null }) {
       const toc = item.file ? extractTocHtml(article) : "";
       renderedDocs.push([
         `${item.slug}.html`,
-        docsPageHtml(crab, sections, chapters, item, article, toc),
+        docsPageHtml({
+          crab,
+          sections,
+          chapters,
+          title: item.title,
+          currentHref: `${item.slug}.html`,
+          rootPrefix: "../",
+          docsPrefix: "",
+          activeNav: "docs",
+          articleHtml: article,
+          tocHtml: toc,
+          includeTabs: Boolean(item.file),
+        }),
       ]);
     }
   }
@@ -292,7 +393,7 @@ export function buildSite({ outDir, bookDir = null, assemblerDir = null }) {
     }
 
     if (resolvedBook) {
-      fs.cpSync(resolvedBook, path.join(stage, "docs/architecture"), { recursive: true });
+      mountBook(resolvedBook, path.join(stage, "docs/architecture"), { crab, sections, chapters });
     }
     if (resolvedAssembler) {
       mountAssembler(resolvedAssembler, path.join(stage, "build"));

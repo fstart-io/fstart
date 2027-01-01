@@ -14,7 +14,7 @@ cargo fbuild assemble --board ocp-tiogapass --blobs DIR
 
 `DIR` holds the FSP as `skylake-sp-fsp.fd`: FSP-T, FSP-M and FSP-S in one
 file, with FSP-T linked to `0xffef0000` and FSP-M to `0xffc00000`. fstart does
-not ship it. The FIT needs the CPU microcode (`intel-microcode/`).
+not ship it. The FIT needs the CPU microcode (`3rdparty/intel-microcode/`).
 
 FSP-T and FSP-M run before the bootblock can verify anything, so they are part
 of the boot root like the bootblock itself: the manifest lists their digests,

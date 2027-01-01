@@ -21,7 +21,7 @@ use std::{format, string::ToString, vec, vec::Vec};
 pub struct Options {
     #[serde(rename = "file-assets")]
     pub file_assets: Option<std::string::String>,
-    /// The directory with the FSP of a platform that runs on one.
+    /// The directory with the FSP of a platform whose FSP is not public.
     pub blobs: Option<std::string::String>,
     #[serde(flatten)]
     pub linux: X86LinuxOptions,
@@ -32,8 +32,10 @@ impl<B: IntelBoardFacts> HostPlan<B> for Plan<B> {
     type Options = Options;
 
     fn resolve(selection: BuildSelection, options: Options) -> Result<ResolvedPlan, PlanError> {
-        if options.blobs.is_some() && B::Platform::FSP.is_none() {
-            return Err("this platform packs no vendor firmware".into());
+        let takes_blobs = B::Platform::FSP
+            .is_some_and(|fsp| matches!(fsp.image, crate::facts::FspSource::Supplied(_)));
+        if options.blobs.is_some() && !takes_blobs {
+            return Err("this platform takes no blob directory".into());
         }
         // Explicit image configuration carries private authenticated data (such
         // as a discrete GPU ROM), never silently discovered board-local files.
@@ -474,7 +476,7 @@ fn resolve_for<P: IntelPlatform>(
     for name in P::MICROCODE_SIGNATURES {
         microcode
             .push(
-                format!("intel-microcode/intel-ucode/{name}")
+                format!("3rdparty/intel-microcode/intel-ucode/{name}")
                     .as_str()
                     .try_into()
                     .map_err(|_| "microcode path too long")?,
@@ -488,7 +490,14 @@ fn resolve_for<P: IntelPlatform>(
             extended_image_revision: build.extended_image_revision,
         };
         FspImage {
-            path: format!("{}/{}", fstart_image_build::files::BLOBS_DIR, fsp.image),
+            path: match fsp.image {
+                crate::facts::FspSource::Public(path) => {
+                    format!("{}/{path}", FspImage::PUBLIC)
+                }
+                crate::facts::FspSource::Supplied(name) => {
+                    format!("{}/{name}", fstart_image_build::files::BLOBS_DIR)
+                }
+            },
             temp_ram: fsp.temp_ram.map(|temp_ram| PlacedFspComponent {
                 build: component(temp_ram.build),
                 base: temp_ram.base.into(),
@@ -1324,8 +1333,8 @@ mod tests {
         assert_eq!(
             microcode_files(&plan),
             [
-                "intel-microcode/intel-ucode/06-1c-02",
-                "intel-microcode/intel-ucode/06-1c-0a"
+                "3rdparty/intel-microcode/intel-ucode/06-1c-02",
+                "3rdparty/intel-microcode/intel-ucode/06-1c-0a"
             ]
         );
         assert_eq!(
@@ -1383,8 +1392,8 @@ mod tests {
         assert_eq!(
             microcode_files(&plan),
             [
-                "intel-microcode/intel-ucode/06-1c-02",
-                "intel-microcode/intel-ucode/06-1c-0a"
+                "3rdparty/intel-microcode/intel-ucode/06-1c-02",
+                "3rdparty/intel-microcode/intel-ucode/06-1c-0a"
             ]
         );
         assert!(matches!(

@@ -308,7 +308,8 @@ pub struct PlacedFspComponent {
 /// A combined Intel FSP image. FSP-T is only packed if it is used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FspImage {
-    /// Its path, in the blob directory ([`crate::files::BLOBS_DIR`]).
+    /// Its path: in the workspace ([`Self::PUBLIC`]), or in the blob
+    /// directory ([`crate::files::BLOBS_DIR`]) if the user supplies it.
     pub path: String,
     /// FSP-T and where the bootblock was linked to find it, if that sets up
     /// cache-as-RAM.
@@ -318,6 +319,11 @@ pub struct FspImage {
     pub memory: PlacedFspComponent,
     /// FSP-S.
     pub silicon: FspComponent,
+}
+
+impl FspImage {
+    /// Intel's public FSP repository, whose license lets a bundle ship them.
+    pub const PUBLIC: &'static str = "3rdparty/fsp";
 }
 
 /// A standalone `FSMM` image produced by an SMM compilation unit and packed
