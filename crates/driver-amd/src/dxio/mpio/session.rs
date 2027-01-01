@@ -293,8 +293,8 @@ impl<F> Prepared<F> {
         self.power = power.value;
         self
     }
-    /// Explicit firmware-policy selection. Siena's donor enables vetting;
-    /// public Onyx sets CfgSkipPspMessage=1. This is not an error fallback.
+    /// Explicit firmware-policy selection. Siena's vendors skip vetting, as
+    /// does public Onyx (CfgSkipPspMessage=1). This is not an error fallback.
     pub fn with_psp_vetting(mut self, enabled: bool) -> Self {
         self.psp_vetting = enabled;
         self
