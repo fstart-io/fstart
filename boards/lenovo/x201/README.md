@@ -5,7 +5,7 @@ Arrandale (Ironlake) / QM57 (Ibex Peak).
 ## Build
 
 Requires `intel-ucode/06-25-02` and `intel-ucode/06-25-05` from the pinned
-`intel-microcode` submodule.
+`3rdparty/intel-microcode` submodule.
 
 ```sh
 cargo fbuild assemble --board lenovo-x201 --release --payload uefi-ui \

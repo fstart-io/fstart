@@ -8,15 +8,12 @@ coreboot (no physical check possible).
 
 ## Blobs
 
-Pass `--blobs <dir>` containing:
-
-- `raptorlake-p-fsp.fd` — copied from
-  `coreboot/3rdparty/fsp/RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd`
-  (`$RPLFSP$`, rev `0x0c01c850`, FSP-M `0xffe5_f000`, FSP-S `0xffe0_0000`;
-  FSP-T at `0xfff1_f000` is unused).
+The FSP is `RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd` from the pinned
+`3rdparty/fsp` submodule (`$RPLFSP$`, rev `0x0c01c850`,
+FSP-M `0xffe5_f000`, FSP-S `0xffe0_0000`; FSP-T at `0xfff1_f000` is unused).
 
 Microcode blobs (`06-9a-03`, `06-9a-04`, `06-ba-02`) are read from
-`intel-microcode/intel-ucode/`.
+`3rdparty/intel-microcode/intel-ucode/`.
 
 ## Flash layout (32 MiB)
 

@@ -204,7 +204,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Intel board builds read microcode blobs from intel-microcode/
+          # Intel board builds read microcode and Intel FSPs from 3rdparty/
           # (see fstart-platform-intel/src/host.rs).
           submodules: true
       - uses: ./.github/actions/setup

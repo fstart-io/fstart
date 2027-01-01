@@ -3,7 +3,7 @@ use super::{Ctx, Mapped, Memory, Silicon, Soc, Tables};
 use crate::mp;
 use crate::soc::Entered;
 use fstart_arch::x86::cpu::msr::NativeMsr;
-use fstart_core::services::memory_detect::E820State;
+use fstart_core::services::{ConsoleDevice, memory_detect::E820State};
 use fstart_driver_amd::{apob::Apob, ccx::tsc::Tsc, fch::post_native as post};
 use fstart_driver_uart::ns16550::Ns16550;
 use fstart_log::{Hex, StaticConsole};
@@ -90,6 +90,9 @@ impl<S: Soc> Early<S> {
         if console.init().is_err() {
             fail::<S>("console")
         }
+        // Also in a slot's stage: the RO that started it can be an older build,
+        // which leaves the input there.
+        console.discard_input();
         let console = slot.install(console);
         fstart_timestamp::add(fstart_timestamp::id::CONSOLE_READY);
         fstart_log::info!("{} ramstage: entered", S::NAME);

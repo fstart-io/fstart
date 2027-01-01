@@ -4,7 +4,7 @@ Sandy Bridge / Cougar Point (`bd82x6x`). **Not tested on hardware.**
 
 ## Build
 
-Requires `intel-ucode/06-2a-07` from the pinned `intel-microcode` submodule.
+Requires `intel-ucode/06-2a-07` from the pinned `3rdparty/intel-microcode` submodule.
 
 ```sh
 cargo fbuild assemble --board lenovo-t420s --release --payload uefi \

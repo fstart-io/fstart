@@ -1,0 +1,100 @@
+name: Deploy site
+# Build and deploy the unified fstart.io site (landing page, docs, The fstart
+# Book, and WASM web assembler) to GitHub Pages independently of nightly
+# firmware bundle builds.
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'tools/image-web/**'
+      - 'tools/fbuild/**'
+      - 'tools/release/**'
+      - 'crates/image-build/**'
+      - 'crates/core/**'
+      - 'crates/options/**'
+      - 'crates/amdfw-format/**'
+      - 'crates/coreboot/**'
+      - 'crates/ffs/**'
+      - 'crates/fsp/**'
+      - 'crates/pci/**'
+      - 'crates/boot/**'
+      - 'crates/crypto/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/actions/setup/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          wasm: "true"
+      - name: Build web assembler
+        run: |
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export SOURCE_DATE_EPOCH
+          revision="$(git rev-parse HEAD)"
+          cargo build --locked --release -p fbuild -p fstart-release
+          target/release/fbuild web build --revision "$revision" --out target/image-web
+      - name: Point the UI at the release proxy
+        env:
+          PROXY: ${{ vars.RELEASE_PROXY_URL }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Without a proxy the page still assembles downloaded bundles.
+          jq -n --arg proxy "$PROXY" --arg repository "$GITHUB_REPOSITORY" \
+            '{proxy: $proxy, repository: $repository}' \
+            > target/image-web/config.json
+          # Releases of older bundle formats open in their own sites.
+          if [ -n "$PROXY" ] && ! target/release/fstart-release \
+            archive-sites --proxy "$PROXY" --out target/image-web; then
+            echo "::warning::older bundle formats have no web assembler"
+          fi
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Assemble fstart.io site
+        run: |
+          nix develop .#lint --command mdbook build docs
+          node site/build.mjs --out target/site --book target/book --assembler target/image-web
+          node --test site/build.test.mjs
+      # actions/upload-pages-artifact v5.0.0
+      - uses: >-
+          actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: target/site
+          include-hidden-files: true
+          retention-days: 2
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy fstart.io to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
