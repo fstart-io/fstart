@@ -1792,6 +1792,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-tyan-s8047"
+version = "0.1.0"
+dependencies = [
+ "fstart-acpi",
+ "fstart-core",
+ "fstart-driver-amd",
+ "fstart-driver-aspeed",
+ "fstart-driver-ipmi",
+ "fstart-driver-superio",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-options",
+ "fstart-platform-amd",
+ "heapless",
+ "tock-registers 0.11.0",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-boot"
 version = "0.1.0"
 dependencies = [
