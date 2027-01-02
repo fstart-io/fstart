@@ -455,19 +455,27 @@ impl<B: IntelBoard> Machine<B> {
         {
             return Err(ServiceError::HardwareError);
         }
-        let [Some(postcar), Some(ramstage)] = root.descriptors() else {
+        use fstart_ffs::root::BootstrapRole;
+        let stage = |role| {
+            let mut stages = root.descriptors().iter().flatten();
+            stages.find(|stage| stage.role == role)
+        };
+        let (Some(postcar), Some(ramstage)) = (
+            stage(BootstrapRole::Postcar),
+            stage(BootstrapRole::Mainstage),
+        ) else {
             return Err(ServiceError::InvalidParam);
         };
         let postcar_window = crate::boot::bootstrap_window(
             postcar,
-            fstart_ffs::root::BootstrapRole::Postcar,
+            BootstrapRole::Postcar,
             postcar_load_addr,
             ram_end,
             geometry,
         )?;
         crate::boot::bootstrap_window(
             ramstage,
-            fstart_ffs::root::BootstrapRole::Mainstage,
+            BootstrapRole::Mainstage,
             ramstage_load_addr,
             ram_end,
             geometry,

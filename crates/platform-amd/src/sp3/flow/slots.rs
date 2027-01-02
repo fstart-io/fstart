@@ -15,6 +15,7 @@ use zerocopy::IntoBytes;
 use super::{OrHalt, fail};
 
 pub(crate) const STAGE: StageContract = StageContract {
+    role: ro::BootstrapRole::Mainstage,
     load_addr: RESET.destination,
     capacity: RESET.size as u64,
     start: StageStart::Loaded {

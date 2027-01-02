@@ -743,7 +743,9 @@ core::arch::global_asm!(
 #[cfg(target_os = "none")]
 core::arch::global_asm!(
     ".section .bss, \"aw\", @nobits",
-    ".align 4096",
+    // A gate is 16 bytes at most. Page alignment would waste nearly 4 KiB
+    // between .data and .bss on CPUs with only 32 KiB of CAR.
+    ".balign 16",
     ".global _idt_table",
     "_idt_table:",
     ".skip 4096",

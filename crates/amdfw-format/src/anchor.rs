@@ -8,16 +8,16 @@ pub const ANCHOR_MAGIC: [u8; 8] = *b"SP3FLASH";
 pub const ANCHOR_VERSION: u32 = 3;
 pub const ANCHOR_SIZE: usize = 40;
 
-/// Where the reset image's FFS lives in the SPI flash, as absolute flash
-/// offsets (read through ROM3, so it does not matter which half ROM2
-/// shows). The reset image links a [`FlashAnchor::placeholder`] at an
+/// Offsets in one PSP image: the booted half of a paired image, or the
+/// whole part for a vendor image. The slots and RO must share one mapped
+/// page. The reset image links a [`FlashAnchor::placeholder`] at an
 /// 8-byte aligned address; the image builder fills it in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C, align(8))]
 pub struct FlashAnchor {
     pub magic: [u8; 8],
     pub version: U32,
-    /// Size of the flash part.
+    /// Size of the PSP image.
     pub flash_size: U32,
     /// FFS start, flash offset.
     pub ffs_offset: U32,
@@ -61,6 +61,19 @@ impl FlashAnchor {
         self
     }
 
+    /// Plain images retain the unpatched site. A bad patched anchor must
+    /// not silently switch a slot image to plain boot.
+    pub fn unpatched(bytes: &[u8; ANCHOR_SIZE]) -> bool {
+        // Comparing a whole placeholder can link a second patch site.
+        Self::read_from_bytes(bytes).is_ok_and(|a| {
+            a.magic == ANCHOR_MAGIC
+                && a.version.get() == ANCHOR_VERSION
+                && bytes[core::mem::offset_of!(Self, flash_size)..]
+                    .iter()
+                    .all(|&b| b == 0)
+        })
+    }
+
     /// A patched anchor: right magic and version, an FFS inside a flash
     /// of 16, 32 or 64 MiB.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
@@ -72,8 +85,7 @@ impl FlashAnchor {
             u64::from(anchor.slot_start.get()),
             u64::from(anchor.slot_size.get()),
         );
-        // The slots and RO's FFS, all in the lower half and
-        // on the part's 4 KiB sectors.
+        // RO sees a single 16 MiB page, not necessarily the first one.
         let slots = match count {
             0 => start == 0 && size == 0,
             1 | 2 => {
@@ -81,7 +93,8 @@ impl FlashAnchor {
                     && start.is_multiple_of(0x1000)
                     && size.is_multiple_of(0x1000)
                     && start + count * size <= u64::from(anchor.ffs_offset.get())
-                    && end as usize <= crate::HALF_SIZE
+                    && start / crate::HALF_SIZE as u64
+                        == u64::from(end.checked_sub(1)?) / crate::HALF_SIZE as u64
             }
             _ => false,
         };
@@ -127,7 +140,7 @@ mod tests {
         ] {
             assert!(!slots(count, start, size), "{count} {start:#x} {size:#x}");
         }
-        // RO's FFS reaches into the upper half, which slots do not allow.
+        // RO's FFS must not straddle the two pages.
         let upper = FlashAnchor::new(2 * HALF, 0xf8_0000, 0x10_0000);
         assert!(parses(upper));
         assert!(!parses(upper.with_slots(1, 0x60_0000, 0x1000)));

@@ -28,8 +28,9 @@ pub struct Placement<'a> {
     pub reset_destination: u64,
     /// Where the PSP writes the APOB.
     pub apob_destination: u64,
-    /// The FFS in its window.
+    /// The FFS in its window, and the complete writable extents below it.
     pub ffs: Option<Window<'a>>,
+    pub slots: Option<fstart_ffs::slot_state::SlotLayout>,
     /// The settings store, starting with its seed if it has one.
     pub nvram: Option<Window<'a>>,
 }
@@ -196,12 +197,22 @@ pub fn compose(
         .ffs
         .map(|ffs| reserve(&ffs, donor.len(), &vendor.kept, "FFS"))
         .transpose()?;
+    // Reserve the entire slot area, not just the bytes this release fills:
+    // an update can erase every sector of a slot.
+    let mut area = ffs.as_ref().map(|(range, _)| range.clone());
+    if let Some(slots) = &place.slots {
+        let area = area.as_mut().ok_or("vendor slots need an RO FFS")?;
+        let end = u32::try_from(area.end).map_err(|_| "vendor FFS offset exceeds 32 bits")?;
+        super::assembly::check_slots(slots, area.start as u32..end)?;
+        area.start = slots.start() as usize;
+        clear_of(&vendor.kept, area, "slots")?;
+    }
     let nvram = place
         .nvram
         .map(|store| {
             let (range, seed) = reserve(&store, donor.len(), &vendor.kept, "settings store")?;
-            if let Some((ffs, _)) = &ffs {
-                clear_of(core::slice::from_ref(ffs), &range, "settings store")?;
+            if let Some(area) = &area {
+                clear_of(core::slice::from_ref(area), &range, "settings store")?;
             }
             if store.content.is_some() && seed.len() != range.len() {
                 return Err("the settings store's seed is not as large as the store".to_string());
@@ -213,7 +224,8 @@ pub fn compose(
         vendor
             .kept
             .iter()
-            .chain(ffs.iter().chain(&nvram).map(|(range, _)| range))
+            .chain(&area)
+            .chain(nvram.iter().map(|(range, _)| range))
             .cloned()
             .collect(),
     );
@@ -273,6 +285,9 @@ pub fn compose(
     image[reset.clone()].copy_from_slice(place.stage);
     for (range, content) in ffs.iter().chain(&nvram) {
         image[range.start..][..content.len()].copy_from_slice(content);
+    }
+    if let (Some(slots), Some((_, content))) = (&place.slots, &ffs) {
+        super::assembly::place_slots(&mut image, slots, content)?;
     }
     verify(donor, &image, profile, bios, &vendor, &reset, place)?;
     Ok(Composed {

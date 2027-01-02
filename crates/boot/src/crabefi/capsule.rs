@@ -159,7 +159,7 @@ where
         }
         // A valid family signature alone does not make the stage runnable
         // here. Check before the first erase.
-        let stage = self.stage.mainstage(root)?;
+        let stage = self.stage.stage(root)?;
         let bytes = |offset: u64, size: u64| {
             image
                 .get(usize::try_from(offset).ok()?..)?
@@ -410,6 +410,7 @@ mod tests {
 
     const FAMILY: [u8; 16] = *b"CAPSULE-TEST-FAM";
     const STAGE: StageContract = StageContract {
+        role: BootstrapRole::Mainstage,
         load_addr: 0x100_0000,
         capacity: 0x1000,
         start: StageStart::Loaded {

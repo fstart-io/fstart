@@ -281,15 +281,34 @@ pub fn read_bios_directory(
     read_bios_directory_as(image, kept, Profile::for_source(bios), bios)
 }
 
-/// Whether `slots` lie where the firmware takes them from the flash anchor,
-/// which has only the start and the size of slot A.
-fn anchored(slots: &SlotLayout) -> bool {
-    match slots {
-        SlotLayout::RoA { .. } => true,
-        SlotLayout::RoAB { slot_a, slot_b } => {
-            slot_a.end() == Some(slot_b.offset) && slot_a.size == slot_b.size
-        }
+/// The anchor records only the start and size of A. Both slots must be
+/// contiguous and reachable through the same mapped page as RO.
+pub(super) fn check_slots(slots: &SlotLayout, ro: core::ops::Range<u32>) -> Result<(), String> {
+    if let SlotLayout::RoAB { slot_a, slot_b } = slots
+        && slot_a.end() != Some(slot_b.offset)
+    {
+        return Err("slot B does not follow slot A".into());
     }
+    slots
+        .validate(ro.start)
+        .map_err(|e| format!("AMD slot layout: {e:?}"))?;
+    if slots.start() as usize / fstart_amdfw_format::HALF_SIZE
+        != (ro.end - 1) as usize / fstart_amdfw_format::HALF_SIZE
+    {
+        return Err("AMD slots and RO must share one flash page".into());
+    }
+    Ok(())
+}
+
+/// New images carry the same marked release in every RW slot.
+pub(super) fn place_slots(image: &mut [u8], slots: &SlotLayout, ffs: &[u8]) -> Result<(), String> {
+    for extent in [Slot::A, Slot::B]
+        .into_iter()
+        .filter_map(|s| slots.extent(s))
+    {
+        crate::x86_flash::place_slot(image, extent, ffs)?;
+    }
+    Ok(())
 }
 
 /// [`read_bios_directory`] as the boot ROM of `profile` reads the EFS.
@@ -429,10 +448,13 @@ impl AmdAssembly {
         {
             return Err("FFS window outside AMD flash".into());
         }
-        if (self.slots).is_some_and(|slots| !anchored(&slots.to_slot_layout())) {
-            return Err("slot B does not follow slot A".into());
+        let mut area = self.ffs.as_ref().map(|w| w.offset..w.offset + w.size);
+        if let Some(slots) = self.slots.map(|s| s.to_slot_layout()) {
+            let area = area.as_mut().ok_or("AMD slots need an RO FFS")?;
+            check_slots(&slots, area.clone())?;
+            area.start = slots.start();
         }
-        match (&self.firmware, &self.ffs) {
+        match (&self.firmware, &area) {
             (
                 Firmware::Vendor {
                     image,
@@ -449,9 +471,9 @@ impl AmdAssembly {
                         || !store.size.is_multiple_of(0x1000)
                         || store_end > self.flash_size
                         || (store.offset < reset_end && store_end > *reset_offset)
-                        || ffs.as_ref().is_some_and(|ffs| {
-                            store.offset < ffs.offset + ffs.size && store_end > ffs.offset
-                        })
+                        || ffs
+                            .as_ref()
+                            .is_some_and(|ffs| store.offset < ffs.end && store_end > ffs.start)
                     {
                         return Err(
                             "vendor AMD settings store overlaps flash content or is misaligned"
@@ -464,9 +486,9 @@ impl AmdAssembly {
                     || reset_end > self.flash_size
                     || self.psp.compress_reset
                     || self.shared_memory.is_some()
-                    || ffs.as_ref().is_some_and(|ffs| {
-                        ffs.offset < reset_end && ffs.offset + ffs.size > *reset_offset
-                    })
+                    || ffs
+                        .as_ref()
+                        .is_some_and(|ffs| ffs.start < reset_end && ffs.end > *reset_offset)
                 {
                     return Err("invalid vendor AMD image: its reset image and FFS windows \
                                 overlap or leave the flash, or it has a setting only packed \
@@ -497,9 +519,7 @@ impl AmdAssembly {
                         || !store.offset.is_multiple_of(0x1000)
                         || !store.size.is_multiple_of(0x1000)
                         || reset_offset.is_none_or(|reset| store_end > reset)
-                        || ffs
-                            .as_ref()
-                            .is_some_and(|ffs| ffs.offset + ffs.size > store.offset)
+                        || ffs.as_ref().is_some_and(|ffs| ffs.end > store.offset)
                     {
                         return Err(
                             "AMD settings store overlaps flash content or is misaligned".into()
@@ -511,8 +531,8 @@ impl AmdAssembly {
                         let reset_end = end(*reset, self.reset_size)?;
                         if !outside(*reset, self.reset_size)?
                             || ffs.as_ref().is_some_and(|ffs| {
-                                !outside(ffs.offset, ffs.size).unwrap_or(false)
-                                    || (ffs.offset < reset_end && ffs.offset + ffs.size > *reset)
+                                !outside(ffs.start, ffs.end - ffs.start).unwrap_or(false)
+                                    || (ffs.start < reset_end && ffs.end > *reset)
                             })
                         {
                             return Err("native AMD flash windows overlap".into());
@@ -525,10 +545,6 @@ impl AmdAssembly {
                         return Err("only a native image's reset image is compressed".into());
                     }
                     (None, None) => {}
-                }
-                let start = |slots: crate::x86_flash::X86SlotLayout| slots.to_slot_layout().start();
-                if self.slots.is_some_and(|slots| start(slots) < partition.end) {
-                    return Err("the slots overlap the PSP partition".into());
                 }
                 if files.flash_size != self.flash_size
                     || files.efs_offset >= files.partition_end
@@ -765,6 +781,7 @@ impl AmdAssembly {
                         reset_offset: *reset_offset,
                         reset_destination: self.reset_destination,
                         apob_destination: self.apob_destination,
+                        slots,
                         ffs: self
                             .ffs
                             .as_ref()
@@ -823,12 +840,8 @@ impl AmdAssembly {
                 };
                 image[*reset_offset as usize..][..reset.len()].copy_from_slice(&reset);
                 if let (Some(window), Some(ffs)) = (&self.ffs, ffs) {
-                    // A new image has the same release everywhere and no
-                    // slot state.
-                    for slot in [Slot::A, Slot::B] {
-                        if let Some(extent) = slots.as_ref().and_then(|s| s.extent(slot)) {
-                            crate::x86_flash::place_slot(&mut image, extent, ffs)?;
-                        }
+                    if let Some(slots) = &slots {
+                        place_slots(&mut image, slots, ffs)?;
                     }
                     image[window.offset as usize..][..ffs.len()].copy_from_slice(ffs);
                 }

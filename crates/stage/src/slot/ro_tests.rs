@@ -498,6 +498,7 @@ impl Board {
                 tpm: TpmFloorPolicy::IfPresent,
                 rollback_nv_index: NV_INDEX,
                 stage: StageContract {
+                    role: BootstrapRole::Mainstage,
                     load_addr: WINDOW.start,
                     capacity: WINDOW.size,
                     start: StageStart::Loaded {

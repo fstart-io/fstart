@@ -27,7 +27,7 @@ fn root_wire_golden_and_reserved_bytes() {
         fw_version: 0x0001_0002,
         image_family: [0x21; 16],
         key_id: 7,
-        descriptors: [Some(descriptor()), None],
+        descriptors: [Some(descriptor()), None, None],
         directory: DirectoryRef {
             offset: 0x22334455,
             size: 28,

@@ -9,7 +9,7 @@ use fstart_driver_tpm::tpm20::{self, StartupType};
 use fstart_ffs::mark;
 pub use fstart_ffs::root::BootstrapDescriptor;
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
-pub use fstart_ffs::root::{StageContract, StageStart};
+pub use fstart_ffs::root::{BootstrapRole, StageContract, StageStart};
 use fstart_ffs::slot_state::{SlotExtent, SlotLayout};
 use fstart_options::cmos::Ram;
 
@@ -275,7 +275,7 @@ fn read_slot<M: BootMedia + ?Sized>(
         keys: trust.valid_keys(),
     };
     let (root, root_digest) = read_boot_root_with_digest(&slot, 0, &policy).ok()?;
-    let stage = contract.mainstage(root.root())?;
+    let stage = contract.stage(root.root())?;
     let mut marks = [0; mark::MARKS_SIZE];
     let read = slot.read_at(mark::MARKS_OFFSET, &mut marks).ok()?;
     Some(Found {
