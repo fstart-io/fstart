@@ -232,22 +232,25 @@ impl X86FlashAssembly {
         stage_elf: &[u8],
         stage_path: &Path,
     ) -> Result<(Vec<u8>, Vec<String>), String> {
+        self.compose_with_slots(
+            ffs,
+            &crate::assemble::SlotImages::Shared,
+            stage_elf,
+            stage_path,
+        )
+    }
+
+    pub(crate) fn compose_with_slots(
+        &self,
+        ffs: &[u8],
+        slot_images: &crate::assemble::SlotImages,
+        stage_elf: &[u8],
+        stage_path: &Path,
+    ) -> Result<(Vec<u8>, Vec<String>), String> {
         let (flash_size, ffs_off) = match &self.kind {
             X86FlashKind::TopAligned { size, ffs_offset } => (*size, *ffs_offset),
-            X86FlashKind::PrologBody {
-                size,
-                ffs_offset,
-                config,
-                ..
-            } => {
-                return self.compose_prolog_body(
-                    *size,
-                    *ffs_offset,
-                    config,
-                    ffs,
-                    stage_elf,
-                    stage_path,
-                );
+            X86FlashKind::PrologBody { .. } => {
+                return self.compose_prolog_body(ffs, slot_images, stage_elf, stage_path);
             }
             X86FlashKind::Intel(_) => {
                 return Err("Intel flash images must be composed via compose_intel".into());
@@ -468,15 +471,25 @@ impl X86FlashAssembly {
 
     fn compose_prolog_body(
         &self,
-        flash_size: u64,
-        ffs_off: u64,
-        cfg: &X86PrologBodyFlash,
         ffs: &[u8],
+        slot_images: &crate::assemble::SlotImages,
         stage_elf: &[u8],
         stage_path: &Path,
     ) -> Result<(Vec<u8>, Vec<String>), String> {
         use fstart_core::ffs::{Compression, EntryContent, FileType};
         use fstart_ffs::FfsReader;
+
+        let X86FlashKind::PrologBody {
+            size: flash_size,
+            ffs_offset: ffs_off,
+            config: cfg,
+            ..
+        } = &self.kind
+        else {
+            return Err("expected a PrologBody x86 flash image".into());
+        };
+        let flash_size = *flash_size;
+        let ffs_off = *ffs_off;
 
         let size = usize::try_from(flash_size).map_err(|_| "x86 flash size exceeds memory")?;
         let flash_base = (1u64 << 32) - flash_size;
@@ -552,9 +565,10 @@ impl X86FlashAssembly {
                 let Some(extent) = layout.extent(slot) else {
                     continue;
                 };
-                if ffs.len() as u64 > u64::from(extent.size) {
+                let slot_ffs = slot_images.for_slot(slot, ffs)?;
+                if slot_ffs.len() as u64 > u64::from(extent.size) {
                     return Err(format_unfitting_layout_error(
-                        ffs.len() as u64,
+                        slot_ffs.len() as u64,
                         flash_size,
                         cfg.prolog.size,
                         layout.start(),
@@ -562,7 +576,7 @@ impl X86FlashAssembly {
                         u64::from(extent.size),
                     ));
                 }
-                place_slot(&mut flash, extent, ffs)?;
+                place_slot(&mut flash, extent, slot_ffs)?;
             }
         }
 
@@ -687,45 +701,62 @@ impl X86FlashAssembly {
                 self.stage_unit,
             ));
         }
-        if cfg.slot_layout.is_some() {
+        if let Some(layout) = cfg.slot_layout {
             use fstart_ffs::root::{BootstrapRole, ROOT_SIZE, Root};
+            use fstart_ffs::slot_state::Slot;
             if anchor.root_offset.get() != 0 {
                 return Err(format!(
                     "slot layout requires FFS Root at offset 0 (found {:#x})",
                     anchor.root_offset.get()
                 ));
             }
-            let root = ffs
-                .get(..ROOT_SIZE)
-                .ok_or_else(|| "FFS smaller than Root".to_string())
-                .and_then(|bytes| {
-                    Root::parse(bytes).map_err(|e| format!("invalid Root at offset 0: {e:?}"))
-                })?;
-            let desc = root
-                .descriptors
-                .iter()
-                .flatten()
-                .find(|d| {
-                    d.role
-                        == if self.intel_layout().is_some() {
-                            BootstrapRole::First
-                        } else {
-                            BootstrapRole::Mainstage
-                        }
-                })
-                .ok_or("slot FFS Root missing entry descriptor")?;
-            if desc.offset != entry_ffs_off
-                || (desc.role == BootstrapRole::First && desc.offset != SECTOR_SIZE as u64)
-                || desc.stored_size != body_len
-                || desc.loaded_size != body_len
-                || desc.load_addr != cfg.body_entry
-                || desc.entry_offset != 0
-                || desc.compression != Compression::None
-            {
-                return Err(format!(
-                    "slot FFS Root entry descriptor does not match stage '{}' (offset={:#x}/{entry_ffs_off:#x}, size={:#x}/{body_len:#x}, load={:#x}/{:#x})",
-                    self.stage_unit, desc.offset, desc.stored_size, desc.load_addr, cfg.body_entry
-                ));
+            let check_root = |label: &str, bytes: &[u8]| -> Result<(), String> {
+                let root = bytes
+                    .get(..ROOT_SIZE)
+                    .ok_or_else(|| format!("{label} FFS smaller than Root"))
+                    .and_then(|b| {
+                        Root::parse(b)
+                            .map_err(|e| format!("invalid {label} Root at offset 0: {e:?}"))
+                    })?;
+                let desc = root
+                    .descriptors
+                    .iter()
+                    .flatten()
+                    .find(|d| {
+                        d.role
+                            == if self.intel_layout().is_some() {
+                                BootstrapRole::First
+                            } else {
+                                BootstrapRole::Mainstage
+                            }
+                    })
+                    .ok_or_else(|| format!("{label} FFS Root missing entry descriptor"))?;
+                if desc.offset != entry_ffs_off
+                    || (desc.role == BootstrapRole::First && desc.offset != SECTOR_SIZE as u64)
+                    || desc.stored_size != body_len
+                    || desc.loaded_size != body_len
+                    || desc.load_addr != cfg.body_entry
+                    || desc.entry_offset != 0
+                    || desc.compression != Compression::None
+                {
+                    return Err(format!(
+                        "{label} FFS Root entry descriptor does not match stage '{}' (offset={:#x}/{entry_ffs_off:#x}, size={:#x}/{body_len:#x}, load={:#x}/{:#x})",
+                        self.stage_unit,
+                        desc.offset,
+                        desc.stored_size,
+                        desc.load_addr,
+                        cfg.body_entry
+                    ));
+                }
+                Ok(())
+            };
+            check_root("RO", ffs)?;
+            if matches!(slot_images, crate::assemble::SlotImages::PerSlot { .. }) {
+                for slot in [Slot::A, Slot::B] {
+                    if layout.extent(slot).is_some() {
+                        check_root(slot.name(), slot_images.for_slot(slot, ffs)?)?;
+                    }
+                }
             }
         }
 

@@ -265,11 +265,12 @@ impl SpiHost {
         ))
     }
 
-    /// Bind protection to the BIOS aperture size from the linked image.
-    pub fn protection(self, bios_size: u64) -> IntelFlashProtection {
+    /// Bind protection to the BIOS aperture size and board `WRSDIS` policy.
+    pub fn protection(self, bios_size: u64, disable_write_status: bool) -> IntelFlashProtection {
         IntelFlashProtection {
             host: self,
             bios_size,
+            disable_write_status,
         }
     }
 
@@ -278,6 +279,7 @@ impl SpiHost {
         action: ProtectionAction,
         bios: Range<u32>,
         ro: Range<u32>,
+        disable_write_status: bool,
     ) -> Result<(), ServiceError> {
         // SAFETY: the caller owns ECAM and the decoded controller window.
         let lpc = unsafe { lpc::flash_config() };
@@ -288,7 +290,9 @@ impl SpiHost {
         }
         if let FirmwareHost::Pci(device) = host {
             // SAFETY: the caller owns the live Fast SPI BAR and PCI function.
-            return unsafe { crate::pch::spi::protect(&device, action, bios, ro) };
+            return unsafe {
+                crate::pch::spi::protect(&device, action, bios, ro, disable_write_status)
+            };
         }
         let base = rflasher_internal::ichspi::get_spibar_address_with_host(&host, &chipset)
             .map_err(|_| ServiceError::HardwareError)?;
@@ -320,6 +324,7 @@ impl SpiHost {
 pub struct IntelFlashProtection {
     host: SpiHost,
     bios_size: u64,
+    disable_write_status: bool,
 }
 
 impl IntelFlashProtection {
@@ -374,7 +379,10 @@ impl FlashProtection for IntelFlashProtection {
     ) -> Result<VerifiedProtection, ServiceError> {
         let bios = self.bios_range(&layout)?;
         // SAFETY: the caller owns the live controller and supplied its layout.
-        unsafe { self.host.protect_ranges(action, bios, layout.immutable())? };
+        unsafe {
+            self.host
+                .protect_ranges(action, bios, layout.immutable(), self.disable_write_status)?
+        };
         // SAFETY: both Intel sequencers check BIOS access and the erase
         // boundary and read back the exact PR, lock, and opcode menu.
         Ok(unsafe { VerifiedProtection::from_hardware(layout) })
@@ -943,7 +951,7 @@ mod tests {
     #[test]
     fn slot_protection_cannot_authorize_writes_outside_the_linked_bios_aperture() {
         // MinnowBoard MAX maps the upper 4 MiB of an 8 MiB part as BIOS.
-        let protection = SpiHost::LpcBridge.protection(0x400000);
+        let protection = SpiHost::LpcBridge.protection(0x400000, false);
         let layout =
             |writable| ProtectionLayout::new(0x800000, 0x780000..0x800000, writable).unwrap();
         assert_eq!(

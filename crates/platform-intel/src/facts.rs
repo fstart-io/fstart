@@ -48,16 +48,13 @@ pub enum FspSource {
     Supplied(&'static str),
 }
 
-/// The Intel FSP a platform runs on, and the addresses its build was linked
-/// to.
+/// The Intel FSP a platform runs on. Only `temp_ram` (FSP-T) has a fixed
+/// address in immutable RO; `FSP-M` and `FSP-S` are rebased per slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FspFacts {
     pub image: FspSource,
     /// `None` where fstart sets up cache-as-RAM itself.
     pub temp_ram: Option<TempRamFacts>,
-    /// First erase block reserved for fixed-address components in RO.
-    pub fixed_base: u32,
-    pub memory_base: u32,
     /// The build FSP-M's configuration layout is for.
     pub memory_build: fstart_fsp::Identity,
     /// The build FSP-S's configuration layout is for.

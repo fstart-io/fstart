@@ -424,6 +424,7 @@ pub struct FfsAssembly {
 }
 /// What identifies one FSP component build ([`fstart_fsp::Identity`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FspComponent {
     pub image_id: [u8; 8],
     pub image_revision: u32,
@@ -432,6 +433,7 @@ pub struct FspComponent {
 
 /// An FSP component placed at a linked address in the flash image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlacedFspComponent {
     #[serde(flatten)]
     pub build: FspComponent,
@@ -440,6 +442,7 @@ pub struct PlacedFspComponent {
 
 /// A combined Intel FSP image. FSP-T is only packed if it is used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FspImage {
     /// Its path: in the workspace ([`Self::PUBLIC`]), or in the blob
     /// directory ([`crate::files::BLOBS_DIR`]) if the user supplies it.
@@ -448,9 +451,9 @@ pub struct FspImage {
     /// cache-as-RAM.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temp_ram: Option<PlacedFspComponent>,
-    /// FSP-M and where the bootblock looks for it.
-    pub memory: PlacedFspComponent,
-    /// FSP-S.
+    /// FSP-M (slot-local, rebased per destination FFS).
+    pub memory: FspComponent,
+    /// FSP-S (slot-local, rebased per destination FFS).
     pub silicon: FspComponent,
 }
 

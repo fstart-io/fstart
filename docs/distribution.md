@@ -18,7 +18,7 @@ master CI ── fbuild bundle ──> GitHub Release nightly-YYYY-MM-DD-<commit
 
 ## Building and assembling bundles
 
-A bundle (format version 5) is a ZIP containing `manifest.json` (board,
+A bundle (format version 8) is a ZIP containing `manifest.json` (board,
 payload, build plan, required local inputs, SHA-256 of every member), compiled
 stage binaries, redistributable assets (microcode, public Intel FSPs, VBTs,
 DTBs), and a prebuilt image when no local inputs are needed.
@@ -66,8 +66,8 @@ its size and SHA-256 against `catalog.json`.
 
 The **Nightly releases** workflow (`.github/workflows/nightly.yml`) builds the
 newest master commit with passing CI (`fstart-release pending`), runs
-`ci/build-distribution.sh`, stages assets in a draft release, promotes the
-release, and expires nightlies older than 30 days (always keeping the newest).
+`fstart-release build-distribution`, stages assets in a draft release, promotes
+the release, and expires nightlies older than 30 days (always keeping the newest).
 
 The **Deploy site** workflow (`.github/workflows/pages.yml`) independently
 builds the WASM web assembler, The fstart Book, and the `site/` shell on
@@ -106,7 +106,8 @@ npm ci && npm test && npm run deploy
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
-bash ci/build-distribution.sh
+nix build .#boot-assets # provides result/aarch64/bl31.bin (or set QEMU_BL31)
+cargo run --locked --release -p fstart-release -- build-distribution
 node tools/image-web/dev-server.mjs target/image-web target/distribution 8080
 ```
 

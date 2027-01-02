@@ -311,7 +311,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let region = fstart_stage::slot::BootRegion::plain(image);
         let mounted = mount_intel_ffs(stash);
         fstart_timestamp::add(fstart_timestamp::id::PRE_BUS_SCAN);
-        let chipset = RamstageChipset::open(B::CONFIG, resume).unwrap_or_else(|e| {
+        let chipset: ChipsetOf<B> = RamstageChipset::open(B::CONFIG, resume).unwrap_or_else(|e| {
             fstart_log::error!("{} ramstage: chipset: {:?}", B::Platform::NAME, e);
             if resume {
                 crate::reset_failed_resume::<B>();
@@ -322,7 +322,10 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let updates = crate::boot::Updates::from_prolog::<B>(geometry, &config)
             .unwrap_or_else(|_| abort())
             .map(|update| {
-                let protection = Sb::<B>::SPI.protection(update.bios_size);
+                let protection = Sb::<B>::SPI.protection(
+                    update.bios_size,
+                    chipset.chips().1.disable_spi_write_status(),
+                );
                 // SAFETY: chipset open bound ECAM. The BSP still owns SPI and
                 // no writer is open. The linked slots exclude the mutable prefix.
                 let slots = unsafe { protection.verify_slots(update.protection.clone()) }

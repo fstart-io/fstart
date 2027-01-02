@@ -135,7 +135,16 @@ RW_B (optional; identical format/size to RW_A)
 Persistent data (EFI variable store, MRC/APOB cache)
 ```
 
-- Slot geometry is RO-owned. `RW_A` and `RW_B` take the same signed bytes.
+- Slot geometry is RO-owned. `RW_A` and `RW_B` take the same signed bytes on
+  non-FSP platforms. On Intel FSP platforms, `FSP-M` and `FSP-S` are slot-local
+  and rebased in place to each slot's physical flash address at assembly time
+  (while `FSP-T`, when present on Skylake-SP, remains fixed in immutable RO
+  beside the reset prolog). The dual-target `SLOT_A`/`SLOT_B` RMAP update
+  format is wired in the image builder, CrabEFI, and `fbuild update` so one
+  `.cap` or `.update.bin` can install into whichever slot is inactive; current
+  FSP chipsets (`AlderLakePch`, `Lewisburg`) still report `SpiHost::Unsupported`
+  (`factory-only`) until their SPI flash protection and writer drivers are
+  implemented, so live field updates on those boards remain gated.
 - The first 4 KiB of a slot belong to its `Root` and, in the last 256 bytes,
   to the marks of a slot that has booted well (`crates/ffs/src/mark.rs`). The image
   builder keeps them erased and no digest covers them. In an image of the whole

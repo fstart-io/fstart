@@ -439,6 +439,26 @@ impl<'a> DirectoryView<'a> {
         found.ok_or(ReaderError::FileNotFound)
     }
 
+    /// Locate a single-segment, uncompressed `FileType::Data` file and return
+    /// its `(offset, size, stored_digest)` within the FFS image.
+    pub fn in_place_data_file(&self, name: &str) -> Result<(u64, u32, [u8; 32]), ReaderError> {
+        let file = self.find_file_by_name(name)?;
+        if file.file_type()? != FileType::Data {
+            return Err(ReaderError::DeserializeError);
+        }
+        let [segment] = file.segments() else {
+            return Err(ReaderError::DeserializeError);
+        };
+        if segment.compression()? != Compression::None {
+            return Err(ReaderError::DeserializeError);
+        }
+        let offset = u64::from(file.region_offset())
+            .checked_add(u64::from(file.entry_offset()))
+            .and_then(|o| o.checked_add(u64::from(segment.offset())))
+            .ok_or(ReaderError::DeserializeError)?;
+        Ok((offset, segment.stored_size(), segment.stored_digest()))
+    }
+
     fn file_view(
         &self,
         region: &'a RegionRecord,

@@ -37,6 +37,21 @@ impl Verified {
         contract: &SlotContract,
         image: &[u8],
     ) -> Result<Self, RootError> {
+        Self::authenticate_with(boot, capacity, trust, contract, image, |_, _, _| Ok(()))
+    }
+
+    /// Authenticate a slot image and run `check_in_place(name, offset, bytes)`
+    /// on each authenticated in-place FSP asset (`"fsp-m"`, `"fsp-s"`) present
+    /// in the slot directory so both CrabEFI and the Linux updater enforce
+    /// destination-address admission identically.
+    pub fn authenticate_with(
+        boot: &UpdateContext,
+        capacity: u32,
+        trust: &TrustBlock,
+        contract: &SlotContract,
+        image: &[u8],
+        mut check_in_place: impl FnMut(&str, u64, &[u8]) -> Result<(), RootError>,
+    ) -> Result<Self, RootError> {
         boot.layout
             .validate(capacity)
             .map_err(|_| RootError::OutOfBounds)?;
@@ -71,6 +86,24 @@ impl Verified {
         let dir = auth.directory();
         let directory = bytes(dir.offset, dir.size);
         dir.verify_bytes(directory)?;
+        // Verify slot-local in-place FSP assets in both no_std (CrabEFI) and
+        // std (Linux CLI) installers so a mis-addressed or corrupted component
+        // is rejected before writing flash.
+        let view = crate::DirectoryView::parse(directory).map_err(|_| RootError::InvalidFormat)?;
+        for name in ["fsp-m", "fsp-s"] {
+            let (offset, size, digest) = match view.in_place_data_file(name) {
+                Ok(found) => found,
+                Err(crate::ReaderError::FileNotFound) => continue,
+                Err(_) => return Err(RootError::InvalidFormat),
+            };
+            let start = usize::try_from(offset).map_err(|_| RootError::OutOfBounds)?;
+            let end = start
+                .checked_add(usize::try_from(size).map_err(|_| RootError::OutOfBounds)?)
+                .ok_or(RootError::OutOfBounds)?;
+            let asset = image.get(start..end).ok_or(RootError::OutOfBounds)?;
+            verify_digest(asset, &digest)?;
+            check_in_place(name, offset, asset)?;
+        }
         // Unlike a capsule, the standalone image has no outer signature
         // covering later files such as the OS payload.
         #[cfg(feature = "std")]

@@ -14,5 +14,8 @@ zerocopy = { workspace = true }
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 fstart-arch = { workspace = true, features = ["x86_64"] }
 
+[dev-dependencies]
+fstart-crypto = { workspace = true, features = ["sha2-digest"] }
+
 [lints]
 workspace = true

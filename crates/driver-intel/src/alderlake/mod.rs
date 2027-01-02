@@ -56,11 +56,10 @@ pub const CAR_SIZE: u32 = 0x10_0000;
 /// on the bootblock stack rather than this region.
 pub const FSP_M_HEAP_SIZE: usize = 0x02_8000;
 
-/// Expected FSP binary identity and placement for an [`AlderLake`] pairing.
+/// Expected FSP binary identity for an [`AlderLake`] pairing.
 pub trait FspRevision: 'static {
     /// The combined image in Intel's public FSP repository.
     const IMAGE: &'static str;
-    const MEMORY_BASE: u32;
     const FSPM_BUILD: fstart_fsp::Identity;
     const FSPS_BUILD: fstart_fsp::Identity;
 }
@@ -74,7 +73,6 @@ pub const FSP_REVISION_S: u32 = 0x0c00_c850;
 pub enum RevP {}
 impl FspRevision for RevP {
     const IMAGE: &'static str = "RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd";
-    const MEMORY_BASE: u32 = 0xffe5_f000;
     const FSPM_BUILD: fstart_fsp::Identity = fstart_fsp::Identity {
         image_id: FspmUpd::IMAGE_ID,
         image_revision: FSP_REVISION_P,
@@ -91,7 +89,6 @@ impl FspRevision for RevP {
 pub enum RevS {}
 impl FspRevision for RevS {
     const IMAGE: &'static str = "RaptorLakeFspBinPkg/Client/RaptorLakeS/Fsp.fd";
-    const MEMORY_BASE: u32 = 0xffe5_f000;
     const FSPM_BUILD: fstart_fsp::Identity = fstart_fsp::Identity {
         image_id: FspmUpd::IMAGE_ID,
         image_revision: FSP_REVISION_S,

@@ -301,6 +301,24 @@ pub fn restore(storage: &(impl Storage + ?Sized)) {
     }
 }
 
+/// Initialize a missing or damaged record like [`restore`], and clear any
+/// leftover planned-reset continuation state back to [`Mode::Choice`].
+/// For a fresh reset that enters a confirmed slot or unrequested RO recovery,
+/// where no continuation can still be active.
+pub fn settle(storage: &(impl Storage + ?Sized)) {
+    match State::load(storage) {
+        None => restore(storage),
+        Some(state) if matches!(state.mode, Mode::Continue(..) | Mode::Continued(..)) => {
+            let _ = State {
+                mode: Mode::Choice,
+                ..state
+            }
+            .store(storage);
+        }
+        Some(_) => {}
+    }
+}
+
 /// Give the image with this root all its tries, also if it had used them up.
 /// For an update, while `slot` has no valid root.
 #[must_use]
@@ -557,6 +575,36 @@ mod tests {
                 bytes = after;
             }
         }
+    }
+
+    #[test]
+    fn settle_clears_stale_continuation_without_touching_tries_or_recovery() {
+        let bank = bank();
+        assert!(take(&bank, RwSlot::B, &NEW));
+        assert!(continue_boot(&bank, Slot::B));
+        let left_before = State::load(&bank).unwrap().slots[RwSlot::B.index()].left;
+        settle(&bank);
+        assert_eq!(State::load(&bank).unwrap().mode, Mode::Choice);
+        assert_eq!(
+            State::load(&bank).unwrap().slots[RwSlot::B.index()].left,
+            left_before
+        );
+
+        assert!(take(&bank, RwSlot::B, &NEW));
+        assert!(continue_boot(&bank, Slot::B));
+        assert!(take(&bank, RwSlot::B, &NEW));
+        assert!(matches!(
+            State::load(&bank).unwrap().mode,
+            Mode::Continued(Slot::B, Pass::First)
+        ));
+        settle(&bank);
+        assert_eq!(State::load(&bank).unwrap().mode, Mode::Choice);
+
+        // Requested recovery keeps its state unless cleared by take_recovery.
+        assert!(request_recovery(&bank));
+        assert!(take_recovery(&bank, true));
+        settle(&bank);
+        assert!(in_recovery(&bank));
     }
 
     #[test]

@@ -9,9 +9,11 @@ pub mod hob;
 pub mod memmap;
 #[cfg(target_arch = "x86_64")]
 pub mod ppi;
+pub mod rebase;
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 mod reset;
 mod status;
 
 pub use component::{Component, Identity, ImageError, Kind, components};
+pub use rebase::{RebaseError, rebase_in_place};
 pub use status::{Error, Reset, Status};

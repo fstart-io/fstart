@@ -768,7 +768,11 @@ pub mod slots {
                     writer.confirm(handoff, region)
                 }
                 Access::Protected(writer, g) => {
-                    writer.with_capsules(handoff, region, g.capacity, g.contract, storage)
+                    let flash_base = (1u64 << 32)
+                        .checked_sub(u64::from(g.layout.chip_size()))
+                        .and_then(|base| base.checked_add(u64::from(g.origin)));
+                    writer
+                        .with_capsules(handoff, region, g.capacity, flash_base, g.contract, storage)
                 }
             }
         }
@@ -792,7 +796,7 @@ pub mod slots {
         {
             fstart_log::info!("boot: region={}", region.label());
             fstart_log::info!("emulated flash: no hardware RO protection");
-            self.with_capsules(handoff, region, capacity, contract, storage)
+            self.with_capsules(handoff, region, capacity, None, contract, storage)
         }
 
         fn with_capsules(
@@ -800,6 +804,7 @@ pub mod slots {
             handoff: Handoff<'_>,
             region: &BootRegion,
             capacity: u32,
+            flash_base: Option<u64>,
             contract: SlotContract,
             storage: impl tries::Persistent + 'static,
         ) -> ! {
@@ -811,6 +816,7 @@ pub mod slots {
                     SlotUpdate::new(
                         self.flash,
                         capacity,
+                        flash_base,
                         region.update_context(),
                         trust,
                         contract,
@@ -830,7 +836,7 @@ pub mod slots {
             }
             #[cfg(not(feature = "crabefi"))]
             {
-                let _ = (capacity, contract, storage);
+                let _ = (capacity, flash_base, contract, storage);
                 self.confirm(handoff, region)
             }
         }

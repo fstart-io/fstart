@@ -17,11 +17,57 @@ use std::path::{Path, PathBuf};
 
 use crate::StageBinary;
 
+/// Per-slot FFS images for factory flash placement.
+pub(crate) enum SlotImages {
+    /// One slot-independent FFS copied into RO, Slot A, and Slot B.
+    Shared,
+    /// Slot-specific FFS images (e.g., Intel FSP-M/FSP-S rebased per slot base).
+    PerSlot {
+        slot_a: Vec<u8>,
+        slot_b: Option<Vec<u8>>,
+    },
+}
+
+impl SlotImages {
+    pub(crate) fn for_slot<'a>(
+        &'a self,
+        slot: fstart_ffs::slot_state::Slot,
+        shared: &'a [u8],
+    ) -> Result<&'a [u8], String> {
+        match self {
+            Self::Shared => Ok(shared),
+            Self::PerSlot { slot_a, slot_b } => match slot {
+                fstart_ffs::slot_state::Slot::A => Ok(slot_a),
+                fstart_ffs::slot_state::Slot::B => slot_b
+                    .as_deref()
+                    .ok_or_else(|| "missing rebased Slot B FFS".into()),
+                fstart_ffs::slot_state::Slot::Recovery => {
+                    Err("RO uses the primary FFS image, not SlotImages::for_slot".into())
+                }
+            },
+        }
+    }
+}
+
+/// How FFS destinations are rebased across flash regions.
+enum FspPlacement {
+    /// No per-destination FSP rebasing; RO and RW slots share identical bytes.
+    Shared,
+    /// Split Intel FSP: each destination (`RO`, `Slot A`, `Slot B`) rebases
+    /// `fsp-m` and `fsp-s` to its physical flash address.
+    PerDestination {
+        flash_base: u64,
+        ro_offset: u64,
+        slot_layout: Option<fstart_ffs::slot_state::SlotLayout>,
+    },
+}
+
 /// Nothing is written until the caller chooses which artifacts to publish.
 pub(crate) struct PackedFfs {
     ffs: FfsImage,
     manifest: ImageManifest,
     fit: Option<crate::intel_fit::Resolved>,
+    pub slot_images: SlotImages,
     pub deployment: Option<DeploymentFiles>,
 }
 
@@ -44,6 +90,7 @@ pub(crate) struct FfsOutput {
     pub external_files: Vec<FinalizedExternalFile>,
     pub fit: Option<crate::intel_fit::Resolved>,
     pub manifest: ImageManifest,
+    pub slot_images: SlotImages,
     pub deployment: Option<DeploymentFiles>,
 }
 
@@ -73,6 +120,7 @@ impl PackedFfs {
             external_files: self.ffs.external_files,
             fit: self.fit,
             manifest: self.manifest,
+            slot_images: self.slot_images,
             deployment: self.deployment,
         })
     }
@@ -151,22 +199,56 @@ impl FfsStep<'_> {
                 ffs_input_regions(image, self.flash_layout, ro_files)?
             },
         };
+        let mut alignments: Vec<FileAlignment> = (image.file_alignments.iter())
+            .map(|req| FileAlignment {
+                file: req.file.clone(),
+                alignment: req.alignment,
+            })
+            .collect();
+        if fit_enabled {
+            alignments.push(FileAlignment {
+                file: crate::intel_fit::NAME.into(),
+                alignment: 16,
+            });
+        }
         let mut fixed = vec![];
-        if let Some(fsp) = &image.fsp {
+        let fsp_placement = if let Some(fsp) = &image.fsp {
+            if !split_intel {
+                return Err("Intel FSP requires a split Intel PrologBody image".into());
+            }
             let fd = ctx
                 .files
                 .read_named(ctx.workspace_root, Path::new(&fsp.path))?;
-            if split_intel {
-                fixed = crate::fsp::fixed(
-                    &mut image_config.regions,
-                    fsp,
-                    &fd,
-                    firmware_window_size_u32(image)?,
-                )?;
-            } else {
-                crate::fsp::place(&mut image_config.regions, fsp, &fd)?;
-            }
-        }
+            fixed = crate::fsp::stage_split(
+                &mut image_config.regions,
+                &mut alignments,
+                fsp,
+                &fd,
+                firmware_window_size_u32(image)?,
+            )?;
+            self.plan
+                .images
+                .iter()
+                .find_map(|step| match &step.operation {
+                    crate::build_plan::ImageOperation::X86Flash(op) => match &op.kind {
+                        crate::x86_flash::X86FlashKind::PrologBody {
+                            size,
+                            ffs_offset,
+                            config,
+                            ..
+                        } => Some(FspPlacement::PerDestination {
+                            flash_base: (1u64 << 32) - *size,
+                            ro_offset: *ffs_offset,
+                            slot_layout: config.slot_layout,
+                        }),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .ok_or("split Intel FSP requires a PrologBody flash step")?
+        } else {
+            FspPlacement::Shared
+        };
 
         let slots = self.plan.slot_layout().is_some();
         let family = image_family(ctx.board_name, slots);
@@ -200,36 +282,42 @@ impl FfsStep<'_> {
             root_config.fw_version, root_config.security_version
         );
         let sign = |manifest_bytes: &[u8]| sign_with_p384(&signing_key, manifest_bytes);
-        let mut resolved_fit = None;
-        let mut alignments: Vec<FileAlignment> = (image.file_alignments.iter())
-            .map(|req| FileAlignment {
-                file: req.file.clone(),
-                alignment: req.alignment,
-            })
-            .collect();
-        if fit_enabled {
-            alignments.push(FileAlignment {
-                file: crate::intel_fit::NAME.into(),
-                alignment: 16,
-            });
-        }
-        let mut ffs_image = build_image_with_root_and_fixups(
-            &image_config,
-            &root_config,
-            &alignments,
-            |files| {
-                if let Some(plan) = &fit_plan {
-                    let firmware = policy_window(image.build.firmware_image)
-                        .ok_or("FIT requires a firmware mapping")?;
-                    let (patches, resolved) = plan.resolve(files, firmware, &ctx.stages[0].name)?;
-                    resolved_fit = Some(resolved);
+        let pack_at = |dest_base: Option<u64>,
+                       resolved_fit: &mut Option<crate::intel_fit::Resolved>|
+         -> Result<FfsImage, String> {
+            build_image_with_root_and_fixups(
+                &image_config,
+                &root_config,
+                &alignments,
+                |files| {
+                    let mut patches = Vec::new();
+                    if let Some(plan) = &fit_plan {
+                        let firmware = policy_window(image.build.firmware_image)
+                            .ok_or("FIT requires a firmware mapping")?;
+                        let (fit_patches, resolved) =
+                            plan.resolve(files, firmware, &ctx.stages[0].name)?;
+                        *resolved_fit = Some(resolved);
+                        patches.extend(fit_patches);
+                    }
+                    if let Some(base) = dest_base {
+                        patches.extend(crate::fsp::rebase_in_ffs(files, base)?);
+                    }
                     Ok(patches)
-                } else {
-                    Ok(vec![])
-                }
-            },
-            &sign,
-        )?;
+                },
+                &sign,
+            )
+        };
+
+        let mut resolved_fit = None;
+        let ro_dest_base = match fsp_placement {
+            FspPlacement::PerDestination {
+                flash_base,
+                ro_offset,
+                ..
+            } => Some(flash_base + ro_offset),
+            FspPlacement::Shared => None,
+        };
+        let mut ffs_image = pack_at(ro_dest_base, &mut resolved_fit)?;
 
         if image.boot_image_format == BootImageFormat::AllwinnerEgon {
             finalize_egon(&mut ffs_image, ctx.stages, &sign)?;
@@ -269,20 +357,90 @@ impl FfsStep<'_> {
         let manifest = reader
             .read_manifest(&anchor)
             .map_err(|e| format!("failed to re-read FFS manifest: {e:?}"))?;
+
+        let mut slot_images = SlotImages::Shared;
         let deployment = if let Some((contract, manifest)) = deployment {
             contract.check_slot(image_bytes)?;
-            let update = if let Some(release) = release
-                && self.plan.slot_support().can_update()
-            {
-                let mut slot = image_bytes.to_vec();
-                slot.resize(contract.slot_size(), fstart_ffs::slot_state::ERASED_BYTE);
-                let capsule = release
-                    .capsule
-                    .then(|| crate::capsule::sign(&slot, &signing_key))
-                    .transpose()?;
-                Some(SlotUpdate { slot, capsule })
-            } else {
-                None
+            let update = match fsp_placement {
+                FspPlacement::PerDestination {
+                    flash_base,
+                    slot_layout,
+                    ..
+                } => {
+                    use fstart_ffs::capsule::{SLOT_A, SLOT_B};
+                    use fstart_ffs::slot_state::{ERASED_BYTE, Slot};
+                    let layout = slot_layout.ok_or("split Intel FSP slot layout missing")?;
+                    let a_extent = layout.extent(Slot::A).ok_or("slot layout missing Slot A")?;
+                    let mut discard_fit = None;
+                    let slot_a = pack_at(
+                        Some(flash_base + u64::from(a_extent.offset)),
+                        &mut discard_fit,
+                    )?
+                    .image;
+                    contract.check_slot(&slot_a)?;
+                    let slot_b = match layout.extent(Slot::B) {
+                        Some(b_extent) => {
+                            let b = pack_at(
+                                Some(flash_base + u64::from(b_extent.offset)),
+                                &mut discard_fit,
+                            )?
+                            .image;
+                            contract.check_slot(&b)?;
+                            Some(b)
+                        }
+                        None => None,
+                    };
+                    let update = if let Some(release) = release
+                        && self.plan.slot_support().can_update()
+                    {
+                        let mut pad_a = slot_a.clone();
+                        pad_a.resize(contract.slot_size(), ERASED_BYTE);
+                        if let Some(b) = &slot_b {
+                            let mut pad_b = b.clone();
+                            pad_b.resize(contract.slot_size(), ERASED_BYTE);
+                            let targets = [(SLOT_A, pad_a.as_slice()), (SLOT_B, pad_b.as_slice())];
+                            let slot = crate::capsule::pack_rmap(&targets)?;
+                            let capsule = release
+                                .capsule
+                                .then(|| crate::capsule::sign_targets(&targets, &signing_key))
+                                .transpose()?;
+                            Some(SlotUpdate { slot, capsule })
+                        } else {
+                            let capsule = release
+                                .capsule
+                                .then(|| {
+                                    crate::capsule::sign_targets(
+                                        &[(SLOT_A, pad_a.as_slice())],
+                                        &signing_key,
+                                    )
+                                })
+                                .transpose()?;
+                            Some(SlotUpdate {
+                                slot: pad_a,
+                                capsule,
+                            })
+                        }
+                    } else {
+                        None
+                    };
+                    slot_images = SlotImages::PerSlot { slot_a, slot_b };
+                    update
+                }
+                FspPlacement::Shared => {
+                    if let Some(release) = release
+                        && self.plan.slot_support().can_update()
+                    {
+                        let mut slot = image_bytes.to_vec();
+                        slot.resize(contract.slot_size(), fstart_ffs::slot_state::ERASED_BYTE);
+                        let capsule = release
+                            .capsule
+                            .then(|| crate::capsule::sign(&slot, &signing_key))
+                            .transpose()?;
+                        Some(SlotUpdate { slot, capsule })
+                    } else {
+                        None
+                    }
+                }
             };
             Some(DeploymentFiles { manifest, update })
         } else {
@@ -292,6 +450,7 @@ impl FfsStep<'_> {
             ffs: ffs_image,
             manifest,
             fit: resolved_fit,
+            slot_images,
             deployment,
         })
     }

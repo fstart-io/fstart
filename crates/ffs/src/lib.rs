@@ -9,7 +9,7 @@ pub mod bank;
 pub mod capsule;
 #[cfg(feature = "directory")]
 pub mod directory;
-#[cfg(feature = "sha2-digest")]
+#[cfg(all(feature = "sha2-digest", feature = "directory"))]
 pub mod install;
 pub mod lz4;
 #[cfg(feature = "sha2-digest")]

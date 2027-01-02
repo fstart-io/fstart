@@ -772,6 +772,7 @@ dependencies = [
  "fstart-core",
  "fstart-crypto",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-image-build",
  "fstart-options",
  "fstart-pci",
@@ -1844,6 +1845,7 @@ dependencies = [
  "fstart-driver-tpm",
  "fstart-fdt",
  "fstart-ffs",
+ "fstart-fsp",
  "fstart-image-build",
  "fstart-log",
  "fstart-options",
@@ -2182,6 +2184,7 @@ name = "fstart-fsp"
 version = "0.1.0"
 dependencies = [
  "fstart-arch",
+ "fstart-crypto",
  "heapless",
  "tock-registers 0.11.0",
  "zerocopy",

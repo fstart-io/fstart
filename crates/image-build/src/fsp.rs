@@ -1,92 +1,109 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Intel FSP components in the flash image. They run in place, so each goes
-//! to the address its header says it was linked or rebased to.
+//! Intel FSP components in the flash image.
+//!
+//! On split Intel images, `FSP-T` (when present) stays at its fixed reset/CAR
+//! address in immutable RO, while `FSP-M` and `FSP-S` are placed inside each
+//! slot's FFS as uncompressed 4 KiB-aligned files and rebased in place to each
+//! destination's physical flash address.
+
 use crate::build_plan::FspImage;
 use fstart_core::ffs::{Compression, FileType, SegmentFlags, SegmentKind};
-use fstart_ffs::builder::{ExternalInputFile, InputRegion, InputSegment};
-use fstart_fsp::{Identity, Kind, components};
+use fstart_ffs::builder::{
+    FileAlignment, FileLayout, FilePatch, FinalizedExternalFile, InputFile, InputRegion,
+    InputSegment,
+};
+use fstart_fsp::{Identity, Kind, components, rebase_in_place};
 
-/// Describe the components of the combined image `fd` as external files of
-/// the read-only container, which ends at 4 GiB. The FFS builder rejects one
-/// that overlaps another file or the FFS itself.
-pub(crate) fn place(regions: &mut [InputRegion], plan: &FspImage, fd: &[u8]) -> Result<(), String> {
-    let Some((external_files, size)) = regions.iter_mut().find_map(|region| match region {
-        InputRegion::Container {
-            external_files,
-            size: Some(size),
-            ..
-        } => Some((external_files, u64::from(*size))),
-        _ => None,
-    }) else {
-        return Err("an FSP needs a sized read-only container at the top of 4 GiB".into());
-    };
-    let start = (1u64 << 32) - size;
-    for component in checked_components(plan, fd)? {
-        let kind = component.kind();
-        let base = u64::from(component.base());
-        let offset = base
-            .checked_sub(start)
-            .and_then(|offset| u32::try_from(offset).ok())
-            .ok_or_else(|| format!("{}: {kind:?} at {base:#x} lies below the flash", plan.path))?;
-        external_files.push(ExternalInputFile {
-            name: kind.file_name().into(),
-            file_type: FileType::Data,
-            offset,
-            segments: vec![InputSegment {
-                name: ".fsp".into(),
-                kind: SegmentKind::Code,
-                data: component.bytes().to_vec(),
-                mem_size: None,
-                load_addr: base,
-                compression: Compression::None,
-                flags: SegmentFlags::CODE,
-            }],
-        });
-    }
-    Ok(())
-}
-
-/// The FSP has absolute 32-bit entry addresses. All copies share the same
-/// components in RO, so sign their digests in each FFS rather than pretending
-/// that each one has a local copy. Placement is relative to RO, like FIT.
-pub(crate) fn fixed(
+/// Place `FSP-T` (when used) as a fixed external RO file and add `FSP-M` and
+/// `FSP-S` as uncompressed, 4 KiB-aligned slot-local FFS files ready to be
+/// rebased for each destination (`RO`, `Slot A`, `Slot B`).
+pub(crate) fn stage_split(
     regions: &mut [InputRegion],
+    alignments: &mut Vec<FileAlignment>,
     plan: &FspImage,
     fd: &[u8],
     ro_size: u32,
-) -> Result<Vec<fstart_ffs::builder::FinalizedExternalFile>, String> {
-    use fstart_ffs::builder::{FinalizedExternalFile, InputFile};
+) -> Result<Vec<FinalizedExternalFile>, String> {
     let [InputRegion::Container { files, .. }] = regions else {
         return Err("a split Intel image needs one RO container".into());
     };
     let ro_base = (1u64 << 32) - u64::from(ro_size);
     let mut fixed = Vec::new();
     for component in checked_components(plan, fd)? {
-        let name = component.kind().file_name();
-        let digest = fstart_crypto::digest::hash_sha256(component.bytes());
-        files.push(InputFile {
-            name: name.into(),
-            file_type: FileType::Data,
-            segments: vec![InputSegment {
-                name: ".sha256".into(),
-                kind: SegmentKind::ReadOnlyData,
-                data: digest.to_vec(),
-                mem_size: None,
-                load_addr: 0,
-                compression: Compression::None,
-                flags: SegmentFlags::RODATA,
-            }],
-        });
-        fixed.push(FinalizedExternalFile {
-            file: name.into(),
-            offset: u64::from(component.base())
-                .checked_sub(ro_base)
-                .and_then(|offset| u32::try_from(offset).ok())
-                .ok_or_else(|| format!("{name} lies below RO"))?,
-            data: component.bytes().to_vec(),
-        });
+        let kind = component.kind();
+        let name = kind.file_name();
+        match kind {
+            Kind::TempRam => {
+                fixed.push(FinalizedExternalFile {
+                    file: name.into(),
+                    offset: u64::from(component.base())
+                        .checked_sub(ro_base)
+                        .and_then(|offset| u32::try_from(offset).ok())
+                        .ok_or_else(|| format!("{name} lies below RO"))?,
+                    data: component.bytes().to_vec(),
+                });
+            }
+            Kind::Memory | Kind::Silicon => {
+                if files.iter().any(|f| f.name == name) {
+                    return Err(format!("duplicate FFS file '{name}'"));
+                }
+                files.push(InputFile {
+                    name: name.into(),
+                    file_type: FileType::Data,
+                    segments: vec![InputSegment {
+                        name: ".fsp".into(),
+                        kind: SegmentKind::Code,
+                        data: component.bytes().to_vec(),
+                        mem_size: None,
+                        load_addr: 0,
+                        compression: Compression::None,
+                        flags: SegmentFlags::CODE,
+                    }],
+                });
+                alignments.push(FileAlignment {
+                    file: name.into(),
+                    alignment: 4096,
+                });
+            }
+        }
     }
     Ok(fixed)
+}
+
+/// Rebase slot-local `fsp-m` and `fsp-s` files inside an FFS layout to the
+/// exact physical CPU addresses they will occupy when placed at
+/// `destination_base`.
+pub(crate) fn rebase_in_ffs(
+    files: &[FileLayout],
+    destination_base: u64,
+) -> Result<Vec<FilePatch>, String> {
+    let mut patches = Vec::new();
+    for kind in [Kind::Memory, Kind::Silicon] {
+        let name = kind.file_name();
+        let file = files
+            .iter()
+            .find(|f| f.file == name)
+            .ok_or_else(|| format!("missing slot-local FSP file '{name}' in FFS layout"))?;
+        let target = destination_base
+            .checked_add(u64::from(file.offset))
+            .and_then(|addr| u32::try_from(addr).ok())
+            .ok_or_else(|| format!("{name} physical address exceeds 32-bit FSP range"))?;
+        if target & 0xfff != 0 {
+            return Err(format!(
+                "{name} at {target:#x} is not 4 KiB-aligned in destination {destination_base:#x}"
+            ));
+        }
+        let mut rebased = file.data.clone();
+        rebase_in_place(&mut rebased, target)
+            .map_err(|e| format!("failed to rebase {name} to {target:#x}: {e:?}"))?;
+        patches.push(FilePatch {
+            file: name.into(),
+            offset: 0,
+            expected: file.data.clone(),
+            bytes: rebased,
+        });
+    }
+    Ok(patches)
 }
 
 fn checked_components<'a>(
@@ -109,7 +126,7 @@ fn checked_components<'a>(
         image_revision: component.image_revision,
         extended_image_revision: component.extended_image_revision,
     };
-    // The bootblock has the addresses of FSP-T and FSP-M linked in. Client
+    // Only FSP-T has a fixed address linked into the reset prolog. Client
     // FSPs can ship FSP-M and FSP-S at different revisions, so verify each
     // component against its own expected build.
     let wanted = (plan
@@ -124,11 +141,7 @@ fn checked_components<'a>(
         })
         .into_iter())
     .chain([
-        (
-            Kind::Memory,
-            identity(&plan.memory.build),
-            Some(plan.memory.base),
-        ),
+        (Kind::Memory, identity(&plan.memory), None),
         (Kind::Silicon, identity(&plan.silicon), None),
     ]);
     let mut checked = Vec::new();

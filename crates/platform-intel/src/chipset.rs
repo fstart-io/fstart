@@ -63,10 +63,11 @@ impl TrainingIdentity {
     }
 }
 
-/// The linked DRAM windows of the next stages.
+/// The linked DRAM windows of the next stages and the active slot FFS.
 pub struct BootstrapWindows {
     pub postcar: Range<u64>,
     pub ramstage: Range<u64>,
+    pub ffs: fstart_core::description::Range,
 }
 
 /// What the graphics device is set up for.

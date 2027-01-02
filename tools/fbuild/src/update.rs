@@ -3,7 +3,8 @@
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Padded, signed slot image, not a whole ROM or an EFI capsule.
+    /// Padded, signed slot update image (single-slot or RMAP dual-slot `.update.bin`),
+    /// not a whole ROM or an EFI capsule.
     image: std::path::PathBuf,
     /// Install after verification. By default only check the image.
     #[arg(long)]
@@ -28,6 +29,7 @@ mod linux {
     use super::Args;
     use embassy_futures::block_on;
     use fstart_core::services::{FlashRegion, ServiceError};
+    use fstart_ffs::capsule::select_rmap_target;
     use fstart_ffs::install::{Install, Verified};
     use fstart_ffs::mark;
     use fstart_ffs::root::ROOT_SIZE;
@@ -90,10 +92,38 @@ mod linux {
         let target = boot
             .destination()
             .ok_or("no replaceable slot this boot (trial or no inactive slot)")?;
-        let image = fs::read(&args.image).map_err(|e| format!("{}: {e}", args.image.display()))?;
-        let release =
-            Verified::authenticate(boot, table.capacity, &table.trust, &table.contract, &image)
-                .map_err(|e| format!("slot image rejected: {e:?}"))?;
+        let raw = fs::read(&args.image).map_err(|e| format!("{}: {e}", args.image.display()))?;
+        let image = if raw.len() == target.size as usize {
+            raw.as_slice()
+        } else {
+            select_rmap_target(&raw, boot.target, target.size as usize)
+                .map(|(_, slice)| slice)
+                .ok_or("update image size or RMAP target does not match the inactive slot")?
+        };
+        let slot_base = (1u64 << 32)
+            .checked_sub(u64::from(table.chip_size))
+            .and_then(|base| base.checked_add(u64::from(table.origin)))
+            .and_then(|base| base.checked_add(u64::from(target.offset)))
+            .ok_or("slot base address overflow")?;
+        let release = Verified::authenticate_with(
+            boot,
+            table.capacity,
+            &table.trust,
+            &table.contract,
+            image,
+            |name, offset, bytes| {
+                let kind = fstart_fsp::Kind::from_file_name(name)
+                    .ok_or(fstart_ffs::root::RootError::PolicyRejected)?;
+                let expected = slot_base
+                    .checked_add(offset)
+                    .and_then(|addr| u32::try_from(addr).ok())
+                    .ok_or(fstart_ffs::root::RootError::OutOfBounds)?;
+                fstart_fsp::Component::verify_in_place(bytes, kind, expected)
+                    .map(|_| ())
+                    .map_err(|_| fstart_ffs::root::RootError::PolicyRejected)
+            },
+        )
+        .map_err(|e| format!("slot image rejected: {e:?}"))?;
         let version = release.fw_version();
         let install = release
             .authorize()
@@ -129,7 +159,7 @@ mod linux {
             table: &table,
             target,
             install,
-            image: &image,
+            image,
             cmos: &cmos,
             tries,
         };

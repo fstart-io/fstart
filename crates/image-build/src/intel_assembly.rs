@@ -25,7 +25,8 @@ pub(crate) fn compose(
         return Err("expected a split Intel image".into());
     };
     let (chip, bios) = transport.windows()?;
-    let (mut image, composed) = operation.compose(ffs, elf, path)?;
+    let (mut image, composed) =
+        operation.compose_with_slots(ffs, &output.slot_images, elf, path)?;
     notes.extend(composed);
     let mut areas = Vec::new();
     if let fstart_core::FlashLayout::IntelIfd(ifd) = transport.decode()? {
@@ -59,10 +60,7 @@ pub(crate) fn compose(
         let offset = *ffs_offset + u64::from(file.offset);
         let base = chip.base + offset;
         let size = file.data.len() as u64;
-        if base < cursor
-            || base + size > config.prolog.base
-            || (file.file == fstart_fsp::Kind::Silicon.file_name() && base != fixed)
-        {
+        if base < cursor || base + size > config.prolog.base {
             return Err(format!(
                 "{} at {base:#x}+{size:#x} conflicts with the fixed RO layout",
                 file.file

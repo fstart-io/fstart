@@ -25,7 +25,9 @@ register_bitfields![u16,
 
 /// Every component's header follows its firmware volume, FFS file and raw
 /// section headers.
-const HEADER_OFFSET: usize = 0x94;
+pub(crate) const HEADER_OFFSET: usize = 0x94;
+/// Offset of `image_base` inside `FSP_INFO_HEADER`.
+pub(crate) const HEADER_IMAGE_BASE_OFFSET: usize = core::mem::offset_of!(Header, image_base);
 /// Components are whole flash pages of an FSP image.
 const PAGE: usize = 0x1000;
 
@@ -86,6 +88,16 @@ impl Kind {
             Self::Silicon => "fsp-s",
         }
     }
+
+    #[must_use]
+    pub fn from_file_name(name: &str) -> Option<Self> {
+        match name {
+            "fsp-t" => Some(Self::TempRam),
+            "fsp-m" => Some(Self::Memory),
+            "fsp-s" => Some(Self::Silicon),
+            _ => None,
+        }
+    }
 }
 
 /// Which FSP build a component belongs to. The layout of its configuration
@@ -124,6 +136,25 @@ pub struct Component<'a> {
 }
 
 impl<'a> Component<'a> {
+    /// Verify that `bytes` holds an exact-size FSP component of `kind` rebased
+    /// to `expected_base`.
+    pub fn verify_in_place(
+        bytes: &'a [u8],
+        kind: Kind,
+        expected_base: u32,
+    ) -> Result<Self, ImageError> {
+        let comp = Self::parse(bytes)?;
+        if comp.kind() != kind || comp.bytes().len() != bytes.len() {
+            return Err(ImageError::OutOfBounds);
+        }
+        if comp.base() != expected_base {
+            return Err(ImageError::WrongAddress {
+                expected: expected_base,
+            });
+        }
+        Ok(comp)
+    }
+
     pub fn parse(bytes: &'a [u8]) -> Result<Self, ImageError> {
         let (header, _) = bytes
             .get(HEADER_OFFSET..)

@@ -218,7 +218,10 @@ impl<B: IntelBoard> Bootblock<B, Early> {
                 "flash layout",
                 crate::boot::Updates::from_prolog::<B>(machine.geometry, &config),
             ) {
-                let protection = Sb::<B>::SPI.protection(update.bios_size);
+                let protection = Sb::<B>::SPI.protection(
+                    update.bios_size,
+                    machine.chipset.chips().1.disable_spi_write_status(),
+                );
                 // SAFETY: pre-console init opened ECAM and the SPI decode.
                 // The BSP owns the idle controller. Lock its range registers
                 // before RO can enter another image, without writing flash.
@@ -232,14 +235,26 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             }
             // SAFETY: the boot CPU entered through this prolog, on its ROM
             // page tables. The linker keeps the handoff page outside our CAR.
-            machine.region = unsafe {
-                fstart_stage::slot::prolog::resolve(
-                    B::Platform::NAME,
-                    start,
-                    fstart_stage::slot::mapped::Rollback::Disabled,
-                    |config| crate::boot::stages::<B>(machine.geometry, config),
-                    &fstart_driver_rtc::Cmos,
-                )
+            machine.region = if const { B::Platform::FSP.is_some() } {
+                unsafe {
+                    fstart_stage::slot::prolog::resolve_with::<crate::boot::IntelFspAssets>(
+                        B::Platform::NAME,
+                        start,
+                        fstart_stage::slot::mapped::Rollback::Disabled,
+                        |config| crate::boot::stages::<B>(machine.geometry, config),
+                        &fstart_driver_rtc::Cmos,
+                    )
+                }
+            } else {
+                unsafe {
+                    fstart_stage::slot::prolog::resolve(
+                        B::Platform::NAME,
+                        start,
+                        fstart_stage::slot::mapped::Rollback::Disabled,
+                        |config| crate::boot::stages::<B>(machine.geometry, config),
+                        &fstart_driver_rtc::Cmos,
+                    )
+                }
             }
             .unwrap_or_else(|what| machine.fail(what));
             fstart_log::info!(
@@ -314,6 +329,7 @@ impl<B: IntelBoard> Machine<B> {
         Ok(BootstrapWindows {
             postcar: window(RegionKind::BootstrapPostcar)?,
             ramstage: window(RegionKind::BootstrapMainstage)?,
+            ffs: self.region.ffs,
         })
     }
 
@@ -467,25 +483,10 @@ impl<B: IntelBoard> Machine<B> {
         {
             fstart_arch::x86::boot::enable_boot_media_rom_cache();
         }
-        let media = unsafe {
-            fstart_core::services::boot_media::MemoryMapped::from_raw_addr(
-                firmware_base,
-                firmware_size,
-            )
-        };
-        let locator = unsafe {
-            fstart_core::ffs::locator::LocatorRef::read_volatile(fstart_stage::locator_bytes())
-        }
-        .ok_or(ServiceError::InvalidParam)?
-        .value();
-        if locator.image_offset != 0 || !locator.media().validate(firmware_size as u64) {
-            return Err(ServiceError::InvalidParam);
-        }
-        let mut locator_bytes = [0; fstart_core::ffs::locator::LOCATOR_SIZE];
-        locator.write_to(&mut locator_bytes);
         fstart_timestamp::add(fstart_timestamp::id::VERIFY_BOOT_ROOT);
-        let root = fstart_stage::root::authenticate_boot_root(&locator_bytes, &media)
-            .map_err(|_| ServiceError::HardwareError)?;
+        // SAFETY: `self.region.ffs` is the selected flash window mapped below 4 GiB.
+        let (media, locator_bytes, root) =
+            unsafe { crate::boot::authenticate_bootblock_root(self.region.ffs) }?;
         if B::FACTS.memory_cache
             && let Some(CachedTraining { key, .. }) = training
             && crate::memory_cache::runtime_key::<B>(&self.chipset, self.region.ffs)? != key

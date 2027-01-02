@@ -72,6 +72,22 @@ pub unsafe fn resolve<E>(
     load: &mut LoadStage<'_, MemoryMapped, E>,
     enter: impl FnOnce(E, u64) -> Result<core::convert::Infallible, &'static str>,
 ) -> Result<BootRegion, &'static str> {
+    // SAFETY: caller's contract.
+    unsafe { resolve_with::<ro::NoExtraAssets, E>(label, source, stage, storage, load, enter) }
+}
+
+/// Like [`resolve`], also checking platform-supplied in-place slot assets `A`.
+///
+/// # Safety
+/// Same as [`resolve`].
+pub unsafe fn resolve_with<A: ro::SlotAssetCheck, E>(
+    label: &str,
+    source: Source<'_>,
+    stage: SlotContract,
+    storage: &impl Storage,
+    load: &mut LoadStage<'_, MemoryMapped, E>,
+    enter: impl FnOnce(E, u64) -> Result<core::convert::Infallible, &'static str>,
+) -> Result<BootRegion, &'static str> {
     let Source {
         rollback,
         start,
@@ -110,7 +126,7 @@ pub unsafe fn resolve<E>(
     };
     // SAFETY: the source names this boot's mapped flash, not a writable SPI service.
     let media = unsafe { MemoryMapped::from_raw_addr(flash_base, capacity as usize) };
-    let outcome = ro::run(
+    let outcome = ro::run_with_assets::<A, _, _, _>(
         label,
         layout,
         &trust,

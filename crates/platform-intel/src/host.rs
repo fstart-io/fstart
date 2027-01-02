@@ -527,10 +527,7 @@ fn resolve_for<P: IntelPlatform>(
                 build: component(temp_ram.build),
                 base: temp_ram.base.into(),
             }),
-            memory: PlacedFspComponent {
-                build: component(fsp.memory_build),
-                base: fsp.memory_base.into(),
-            },
+            memory: component(fsp.memory_build),
             silicon: component(fsp.silicon_build),
         }
     });
@@ -568,7 +565,9 @@ fn resolve_for<P: IntelPlatform>(
         // and the silicon's fixed-address code beside the reset prolog in RO.
         const BLOCK: u64 = 0x1_0000;
         let reserved = (u64::from(bios_offset) + prefix).next_multiple_of(BLOCK);
-        let top = P::FSP.map_or(reset.prolog.base, |fsp| u64::from(fsp.fixed_base));
+        let top = P::FSP
+            .and_then(|fsp| fsp.temp_ram)
+            .map_or(reset.prolog.base, |t| u64::from(t.base));
         let size = reservations.flash.size;
         let base = reservations.flash.base + reserved;
         let area = Span {
@@ -592,7 +591,9 @@ fn resolve_for<P: IntelPlatform>(
         // SlotPlan retains the full space needed by a slotted deployment.
         let reset_size = fstart_core::prolog::CAR_RESET_SIZE;
         let reset_base = reservations.flash.end()? - reset_size;
-        let plain_top = P::FSP.map_or(reset_base, |fsp| u64::from(fsp.fixed_base));
+        let plain_top = P::FSP
+            .and_then(|fsp| fsp.temp_ram)
+            .map_or(reset_base, |t| u64::from(t.base));
         let mut config = reset.flash_config(plain_top - base, None)?;
         config.prolog = Span {
             base: reset_base,

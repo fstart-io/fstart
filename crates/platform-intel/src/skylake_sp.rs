@@ -33,7 +33,6 @@ impl IntelPlatform for SkylakeSpLewisburg {
     const STAGE_WINDOWS: crate::facts::StageWindows = crate::facts::StageWindows::ABOVE_128M;
     const RETAINING_WARM_RESET: bool = false;
     const MICROCODE_SIGNATURES: &'static [&'static str] = &["06-55-04"];
-    /// The layout the FSP build is rebased to.
     const FSP: Option<FspFacts> = Some(FspFacts {
         image: FspSource::Supplied("skylake-sp-fsp.fd"),
         temp_ram: Some(TempRamFacts {
@@ -41,8 +40,6 @@ impl IntelPlatform for SkylakeSpLewisburg {
             build: cpu::FSP_BUILD,
             car: (CAR_BASE, CAR_SIZE),
         }),
-        fixed_base: 0xff90_0000,
-        memory_base: 0xffc0_0000,
         memory_build: cpu::FSP_BUILD,
         silicon_build: cpu::FSP_BUILD,
     });
