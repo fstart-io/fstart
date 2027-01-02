@@ -1,6 +1,6 @@
 use crate::layout::{
-    FIRMWARE_WINDOW_SIZE, FLASH_ALIAS, FLASH_CALIBRATION, FLASH_CALIBRATION_SIZE, Layout,
-    PAYLOAD_COMPRESSION, TIMESTAMPS_SIZE,
+    FLASH_ALIAS, FLASH_CALIBRATION, FLASH_CALIBRATION_SIZE, Layout, PAYLOAD_COMPRESSION,
+    TIMESTAMPS_SIZE,
 };
 use aspeed_hal::fmc;
 #[cfg(feature = "armv5te")]
@@ -210,7 +210,7 @@ pub(crate) fn enter_main_stage(soc: &Soc, usable: u64) -> ! {
 fn load_main(l: &Layout, usable: u64) -> Result<u64, &'static str> {
     // SAFETY: CE0's decode window maps the boot flash, readable for the
     // whole boot.
-    let media = unsafe { MemoryMapped::from_raw_addr(FLASH_ALIAS, FIRMWARE_WINDOW_SIZE as usize) };
+    let media = unsafe { MemoryMapped::from_raw_addr(FLASH_ALIAS, l.flash_window as usize) };
     fstart_timestamp::add(id::VERIFY_BOOT_ROOT);
     let root = fstart_stage::root::authenticate_boot_root(fstart_stage::locator_bytes(), &media)
         .map_err(|_| "FFS root authentication failed")?;
@@ -267,7 +267,7 @@ pub(crate) fn main_stage(
             l.dram_base,
             l.main_stage_base + l.main_stage_size - l.dram_base,
         ),
-        (FLASH_ALIAS, FIRMWARE_WINDOW_SIZE),
+        (FLASH_ALIAS, l.flash_window),
     ]);
     if timestamps {
         fstart_timestamp::set_counter(&TIMESTAMP_COUNTER);
@@ -286,11 +286,9 @@ pub(crate) fn main_stage(
         fail(soc, "no handoff");
     };
     let dram_size = handoff.dram_size.get();
-    // SAFETY: single-threaded stage entry; the capacity is CE0's firmware
+    // SAFETY: single-threaded stage entry; the capacity is CE0's
     // window, not taken from the locator.
-    if unsafe { fstart_stage::anchor::install_locator(handoff.locator, FIRMWARE_WINDOW_SIZE) }
-        .is_err()
-    {
+    if unsafe { fstart_stage::anchor::install_locator(handoff.locator, l.flash_window) }.is_err() {
         fail(soc, "bad locator");
     }
 
