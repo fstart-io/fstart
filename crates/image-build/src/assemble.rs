@@ -307,7 +307,8 @@ impl FfsStep<'_> {
             if mono.external {
                 return Ok(vec![]);
             }
-            let data = read(&ctx.stages[0])?;
+            // A single-generation donor need not retain the first linked unit.
+            let data = read(crate::image_steps::stage(ctx.stages, &mono.name)?)?;
             return Ok(vec![file(
                 &mono.name,
                 data,

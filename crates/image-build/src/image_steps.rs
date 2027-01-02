@@ -175,7 +175,7 @@ fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn stage<'a>(stages: &'a [StageBinary], unit: &str) -> Result<&'a StageBinary, String> {
+pub(crate) fn stage<'a>(stages: &'a [StageBinary], unit: &str) -> Result<&'a StageBinary, String> {
     stages
         .iter()
         .find(|stage| stage.name == unit)

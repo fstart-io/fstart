@@ -17,7 +17,6 @@ const PCI_TO_PCI_BRIDGE: u16 = 0x0604;
 #[cfg(feature = "media")]
 pub struct Booted {
     pub media: super::Media,
-    pub ffs: crate::layout::Region,
     pub nvram: crate::layout::Region,
 }
 
@@ -75,10 +74,10 @@ pub fn install_smm(
             .at(lpc::SPI_BASE_ADDRESS)
             .read(lpc::SpiBase::BASE);
         if spi_base == SPI_BASE >> 8 {
-            let probe_offset = (booted.ffs.base - media.rom.as_ptr() as u64) as u32;
+            let probe_offset = 0x2_0000;
             let probe = &media.rom[probe_offset as usize..probe_offset as usize + 64];
             // SAFETY: BSP only, before SMM install; probes SPI100 addressing
-            // against the mapped FFS header and reads the part's SFDP.
+            // against the lower page's EFS and reads the part's SFDP.
             match unsafe {
                 flash::Flash::probe_smm(ctx.clock, &[nvram, rpmc_nvram], probe_offset, probe)
             } {
@@ -340,7 +339,7 @@ pub fn ready_to_boot(
         // because QueryCaps (0x05) before LockDFReg causes LockDFReg to time out
         // on Phoenix A1.
         unsafe {
-            crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, false)?;
+            crate::tpm::init_amd_ftpm(bar.into(), late.psp()?, ctx.clock, reset_image, ctx.boot)?;
         }
     }
     if fstart_core::task::block_on(late.mpio.post.enable_clock_gating(&ctx.clock)).is_err() {

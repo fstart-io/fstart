@@ -7,20 +7,18 @@
 extern crate std;
 use super::{Host, bounded};
 use crate::HostOptions;
-use crate::layout::{Layout, Region};
+use crate::layout::Layout;
 use fstart_amdfw_format::efs::BiosDirectorySlot;
-use fstart_core::FirmwareImagePolicy;
 use fstart_core::board::{AmdMicrocodeConfig, MicrocodeConfig};
 use fstart_image_build::{
     amd::{
-        assembly::{AmdAssembly, FfsWindow, Firmware, PspFiles, PspOptions},
+        assembly::{AmdAssembly, Firmware, PspFiles, PspOptions},
         blobs,
         halves::FlashHalf,
     },
-    build_plan::{BootstrapRole, FfsAssembly, ImageOperation, ImageStep},
+    build_plan::{FfsAssembly, ImageOperation, ImageStep},
     files::BLOBS_DIR,
     plan::BuildSelection,
-    x86_flash::{SlotLayoutKind, X86SlotLayout, compute_slot_layout},
 };
 use std::{format, path::Path, string::String, vec, vec::Vec};
 
@@ -56,28 +54,17 @@ pub(super) fn images(
     selection: &BuildSelection,
     options: &HostOptions,
     board_apcb: &impl Fn(crate::board::SocId) -> fstart_image_build::amd::apcb::ApcbOverlay,
-    ffs: impl FnOnce(Option<MicrocodeConfig>, bool) -> Option<FfsAssembly>,
+    firmware: &super::FfsWindow,
+    ffs: impl FnOnce(Option<MicrocodeConfig>) -> FfsAssembly,
 ) -> Result<Vec<ImageStep>, String> {
     let packed = match options.blobs {
         Some(_) => packed(halves, host, selection, board_apcb)?,
         None => Vec::new(),
     };
     let files = || packed.iter().map(|(files, _)| files);
-    // Without a flash the FFS has no slots to go into.
-    let slots = slots(host.layout(), options)?.filter(|_| !packed.is_empty());
-    let mut ffs = ffs(microcode(files())?, slots.is_none());
-    if let Some(ffs) = &mut ffs {
-        // The video BIOSes of the SoCs' blob tables go into the FFS.
-        ffs.file_assets = files().flat_map(|f| f.assets.iter().cloned()).collect();
-        if let Some((_, ro)) = slots {
-            // The same FFS goes into RO's region and every slot.
-            ffs.build.firmware_image = FirmwareImagePolicy::memory_mapped(ro.base, ro.size);
-            ffs.stages[0].compression = crate::compression::STAGE;
-            ffs.bootstrap = vec![(halves[0].stage.clone(), BootstrapRole::Mainstage)];
-        }
-    }
-    let has_ffs = ffs.is_some();
-    let mut steps: Vec<ImageStep> = ffs.map(ImageStep::from).into_iter().collect();
+    let mut ffs = ffs(microcode(files())?);
+    ffs.file_assets = files().flat_map(|f| f.assets.iter().cloned()).collect();
+    let mut steps = vec![ImageStep::from(ffs)];
     if packed.is_empty() {
         return Ok(steps);
     }
@@ -90,18 +77,13 @@ pub(super) fn images(
     let assemblies = (halves.iter().zip(packed))
         .map(|(half, (files, apob_destination))| {
             let layout = &half.layout;
-            let window = slots.map_or(layout.ffs, |(_, ro)| Some(ro));
             AmdAssembly {
                 firmware: Firmware::Packed {
                     files,
                     reset_offset: Some(half.source.reset_offset),
                 },
-                ffs: window.filter(|_| has_ffs).map(|window| FfsWindow {
-                    step: ImageStep::FFS.into(),
-                    offset: (window.base - layout.flash.base) as u32,
-                    size: window.size as u32,
-                }),
-                slots: slots.map(|(slots, _)| slots),
+                ffs: Some(firmware.clone()),
+                slots: None,
                 nvram,
                 stage_unit: half.stage.clone(),
                 flash_size: layout.flash.size as u32,
@@ -118,25 +100,6 @@ pub(super) fn images(
         .collect();
     steps.push(ImageStep::new("flash", ImageOperation::AmdEfs(assemblies)));
     Ok(steps)
-}
-
-/// The slots of `--option layout=` in the FFS window of `layout`, and what of
-/// the window is left for RO's FFS.
-fn slots(
-    layout: &Layout,
-    options: &HostOptions,
-) -> Result<Option<(X86SlotLayout, Region)>, String> {
-    let kind = SlotLayoutKind::from_option(options.layout.as_deref())?;
-    let Some(window) = layout.ffs else {
-        return Ok(None);
-    };
-    let above = layout.flash.end() - window.end();
-    let offset = (window.base - layout.flash.base) as u32;
-    let computed = compute_slot_layout(layout.flash.size, above, offset, kind)?;
-    Ok(computed.slot_layout.map(|slots| {
-        let ro = layout.flash.base + computed.ro_offset;
-        (slots, Region::new(ro, window.end() - ro))
-    }))
 }
 
 /// The files of each of `halves` and where its PSP writes the APOB: the SoC's

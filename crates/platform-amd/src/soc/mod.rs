@@ -33,6 +33,8 @@ pub struct Memory<'a> {
 pub struct Ctx<'a, S: Init> {
     pub config: &'a S::Config,
     pub board: &'a crate::board::Facts,
+    #[cfg(all(feature = "bundle", target_os = "none"))]
+    pub boot: &'a crate::flow::Boot,
     pub identity: S::Identity,
     pub hw: &'a S::Hw,
     pub msr: &'a NativeMsr,

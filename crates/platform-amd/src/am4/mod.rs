@@ -67,14 +67,15 @@ pub fn host(max_cpus: u16) -> crate::host::Host {
         tseg_size: crate::noncar::TSEG_SIZE.into(),
         release_only: true,
         i2c_input: false,
-        image: Image::Vendor(vendor::Image {
+        image: Image::Vendor(Box::new(vendor::Image {
             layout: LAYOUT,
             soc: "am4",
             bios_directory: fstart_amdfw_format::efs::BiosDirectorySlot::Family17hModel30.into(),
             apob_destination: APOB.base,
-            flash_size: LAYOUT.flash.size as u32,
+            flash: LAYOUT.flash,
+            firmware: LAYOUT.ffs.unwrap(),
             reset_offset: RESET_FLASH_OFFSET,
-        }),
+        })),
         option_store: Some(fstart_image_build::options::OptionStore::Varstore {
             offset: (NVRAM.base - LAYOUT.flash.base) as u32,
             size: NVRAM.size as u32,

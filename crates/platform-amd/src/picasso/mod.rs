@@ -44,7 +44,9 @@ pub const LAYOUT: Layout = Layout {
     // reserved 16-bit entry at the image's end.
     image: Region::new(0x0300_0000, 0x40_0000),
     flash: Region::new(0xff00_0000, 0x100_0000),
-    ffs: Some(Region::new(0xffb8_0000, 0x29_f000)),
+    // The PSP partition starts at 0xe20000. Leave its preceding sector
+    // untouched and give the FFS up to 8 MiB for RO and its copies.
+    ffs: Some(Region::new(0xff62_0000, 0x7f_f000)),
 }
 .check();
 

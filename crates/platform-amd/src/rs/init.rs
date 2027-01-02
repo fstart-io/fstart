@@ -757,12 +757,16 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         Some(fstart_pci::pcie::FabricPolicy::SERVER);
     type Flow = ();
 
+    fn flash(_: &Config, board: &crate::board::Facts) -> Result<crate::flow::View, &'static str> {
+        crate::flow::View::rom2(super::placement::<V>(board).0)
+    }
+
     fn map(
         _: &mut Hw,
         _: &mut Config,
         board: &crate::board::Facts,
         msr: &NativeMsr,
-        _: Tsc,
+        boot: &crate::flow::Boot,
     ) -> Result<Mapped<Self>, &'static str> {
         let (layout, apob_region) = super::placement::<V>(board);
         // SAFETY: the PSP wrote the APOB here before releasing the BSP and
@@ -785,8 +789,7 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
                 apob_at: crate::memory::Reservation::reserved(apob_region),
                 regions: &regions,
                 booted: booted(),
-                ffs: layout.ffs.ok_or("boot media")?,
-                slot_root: None,
+                boot,
                 nvram: V::NVRAM,
             },
             board,
@@ -802,30 +805,28 @@ impl<V: Variant> crate::flow::Soc for Rs<V> {
         crate::noncar::boot::map_ram(e820, pci)
     }
 
-    #[cfg_attr(
-        not(feature = "payload-uefi"),
-        expect(unused_mut, reason = "only the UEFI launcher writes to the handoff")
-    )]
-    fn launch(
-        mut handoff: fstart_payload::Handoff<'_>,
-        _ctx: &Ctx<'_, Self>,
+    fn prepare_payload(
+        _handoff: &mut fstart_payload::Handoff<'_>,
+        ctx: &Ctx<'_, Self>,
         _state: &State,
         (): &(),
         _options: &fstart_options::Report,
-    ) -> ! {
+    ) -> Option<crate::flow::Writer> {
+        let fch = &ctx.hw.fch;
+        let media = booted();
         #[cfg(feature = "payload-uefi")]
         if let Some(nvram) = V::NVRAM {
-            let fch = &_ctx.hw.fch;
             // SAFETY: the BSP, from DRAM, launching the payload; `nvram` is
             // the SoC's settings store.
-            let storage = unsafe { crate::server::storage(fch, _ctx.clock, &booted(), nvram) };
-            handoff.attach_uefi_options(
+            let storage = unsafe { crate::server::storage(fch, ctx.clock, &media, nvram) };
+            _handoff.attach_uefi_options(
                 storage,
                 V::DEFERRED_BUFFER.map(Into::into),
                 Some((_options, None)),
             );
         }
-        fstart_payload::boot(handoff)
+        // SAFETY: BSP only, from DRAM. The payload serializes SPI100 calls.
+        unsafe { crate::server::writer(fch, ctx.clock, &media, ctx.boot.extent()?) }
     }
 
     /// The PSP's SMM ([`super::smm`]) in TSEG on every thread, then SW

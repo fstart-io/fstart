@@ -137,14 +137,23 @@ fn picasso_packs_the_blob_tables_into_a_native_image() {
     else {
         panic!("a packed image")
     };
-    assert_eq!(*reset_offset, Some(0x78_0000));
+    assert_eq!(*reset_offset, Some(0x22_0000));
     assert_eq!(image.reset_size, 0x40_0000);
     assert_eq!(image.reset_destination, 0x0300_0000);
     assert!(files.psp_app && image.psp.compress_reset);
     let window = image.ffs.as_ref().unwrap();
-    assert_eq!(window.offset, 0xb8_0000);
+    assert_eq!(window.offset, 0x62_0000);
     assert_eq!(reset_offset.unwrap() + image.reset_size, window.offset);
-    assert_eq!(window.size, 0x29_f000);
+    assert_eq!(window.offset + window.size + 0x1000, files.efs_offset);
+    let split = plan
+        .clone()
+        .place(fstart_image_build::x86_flash::SlotLayoutKind::RoAB)
+        .unwrap();
+    let layout = split.slot_layout().unwrap();
+    assert_eq!(layout.start(), window.offset);
+    layout
+        .validate(amd(&split).ffs.as_ref().unwrap().offset)
+        .unwrap();
     assert_eq!(files.bios[0].path, "/inputs/blobs/test-board/apcb/0.bin");
     let ffs = plan.ffs_assembly().unwrap();
     assert_eq!(ffs.file_assets[0].name.as_str(), "pci1002,15dd.rom");

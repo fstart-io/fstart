@@ -134,18 +134,6 @@ const _: () = assert!(EARLY_REGION.contains(&LAYOUT.store.unwrap()));
 const _: () =
     assert!(LAYOUT.early.contains(&DEFERRED_BUFFER) && DEFERRED_BUFFER.end() <= RESET.destination);
 
-pub const SLOT_WORKSPACE: Region = Region::new(0x7530_0000, 0x70_0000);
-pub const SLOT_HANDOFF: Region = Region::new(0x75a4_0000, 0x1000);
-pub const SLOT_TRAMPOLINE: Region = Region::new(0x75a4_1000, 0x1000);
-
-const _: () = {
-    assert!(SLOT_WORKSPACE.base >= LAYOUT.data.end());
-    assert!(SLOT_WORKSPACE.end() <= LAYOUT.heap.end());
-    assert!(SLOT_HANDOFF.base >= LAYOUT.stack.end());
-    assert!(SLOT_TRAMPOLINE.base >= SLOT_HANDOFF.end());
-    assert!(SLOT_TRAMPOLINE.end() <= LAYOUT.store.unwrap().base);
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;

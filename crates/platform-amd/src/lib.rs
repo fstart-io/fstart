@@ -66,8 +66,6 @@ pub struct HostOptions {
     /// and event-store (`0x60/1`, `0x68/9`) slots.
     #[serde(deserialize_with = "deserialize_bool_or_str")]
     pub vendor_apcb: bool,
-    /// SP3 flash layout: `plain` (default), `ro-a`, or `ro-a-b`.
-    pub layout: Option<String>,
     #[serde(flatten)]
     pub x86_linux: fstart_image_build::plan::X86LinuxOptions,
 }

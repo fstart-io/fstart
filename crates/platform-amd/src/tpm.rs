@@ -159,7 +159,7 @@ pub unsafe fn init_amd_ftpm<T: C2pTransport>(
     psp: &mut psp::Session<T>,
     clock: fstart_driver_amd::ccx::tsc::Tsc,
     image: Option<&'static [u8]>,
-    server: bool,
+    boot: &crate::flow::Boot,
 ) -> Result<(), &'static str> {
     if KIND.lock().is_some() {
         return Ok(());
@@ -190,7 +190,8 @@ pub unsafe fn init_amd_ftpm<T: C2pTransport>(
         Slot::AmdFtpm(ftpm) => ftpm,
         _ => unreachable!(),
     };
-    if start_tcg(transport, image, server)? {
+    if start_tcg(transport, image, false)? {
+        boot.measure_root();
         // SMM is installed already, from this image.
         match fstart_core::services::ffs_context::read_verified_asset(
             fstart_core::ffs::SMM_IMAGE_ASSET,

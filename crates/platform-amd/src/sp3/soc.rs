@@ -102,10 +102,7 @@ impl<F> State<F> {
     }
 }
 
-pub struct Flow {
-    booted: crate::media::Booted,
-    slots: Option<(parts::slots::Slots, fstart_stage::slot::BootRegion)>,
-}
+pub type Flow = crate::media::Booted;
 
 /// CPUID → revision: the generation picks the silicon steps. An unknown
 /// CPU or a non-SP3 package halts at POST 13 (SOC_DF §2.3: no "unknown
@@ -258,15 +255,11 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
     config: &mut Config,
     board: &crate::board::Facts,
     msr: &NativeMsr,
+    boot: &crate::flow::Boot,
 ) -> Result<Mapped<S>, &'static str> {
     let generation = Generation::of(hw.identity.silicon());
     step(0x14, "APOB");
-    let parts::Flash {
-        booted,
-        ffs,
-        slot_root,
-        slots,
-    } = parts::flash(&hw.fch, generation, hw.timer);
+    let booted = crate::server::booted(generation.profile(), generation.bios_directory());
     let (apob, span) = parts::read_apob(&booted, generation);
     let kind = match generation {
         // AGESA has it as boot-services data, but the firmware may still read
@@ -281,13 +274,12 @@ pub(crate) fn map<S: crate::flow::Soc<Flow = Flow>>(
             apob,
             apob_at: Reservation { span, kind },
             booted,
-            ffs,
-            slot_root,
+            boot,
             nvram: Some(layout::NVRAM),
         },
         board,
         msr,
-        Flow { booted, slots },
+        booted,
     )?;
     crate::options::resolve(
         mapped.nvram,
@@ -413,20 +405,13 @@ pub(crate) fn tables<S: crate::flow::Soc<State = State<F>>, F>(
     }
 }
 
-#[cfg_attr(
-    not(feature = "payload-uefi"),
-    expect(
-        unused_mut,
-        unused_variables,
-        reason = "only the UEFI launcher writes to the handoff"
-    )
-)]
-pub(crate) fn launch<F>(
-    mut handoff: fstart_payload::Handoff<'_>,
+pub(crate) fn prepare_payload<F>(
+    _handoff: &mut fstart_payload::Handoff<'_>,
     state: &State<F>,
-    flow: &Flow,
-    options: &fstart_options::Report,
-) -> ! {
+    booted: &Flow,
+    _options: &fstart_options::Report,
+    boot: &crate::flow::Boot,
+) -> Option<crate::flow::Writer> {
     step(0x90, "payload");
     let soc = &state.soc;
     fstart_log::flush();
@@ -434,70 +419,27 @@ pub(crate) fn launch<F>(
     {
         // SAFETY: the BSP, from DRAM, launching the payload; the region is the
         // half's settings store.
-        let storage =
-            unsafe { crate::server::storage(&soc.fch, soc.timer, &flow.booted, layout::NVRAM) };
-        handoff.attach_uefi_options(
+        let storage = unsafe { crate::server::storage(&soc.fch, soc.timer, booted, layout::NVRAM) };
+        _handoff.attach_uefi_options(
             storage,
             Some(layout::DEFERRED_BUFFER.into()),
-            Some((options, None)),
+            Some((_options, None)),
         );
-        if handoff.uefi.variable_storage.is_some()
+        if _handoff.uefi.variable_storage.is_some()
             && Generation::of(state.soc.generation) == Generation::Rome
         {
             use fstart_payload::crabefi::{RuntimeResetConfig, reset_mechanism};
             // Keeps RAM: the running image starts again. In a slot layout it
             // is the slot's, and RO does not choose again.
-            handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
+            _handoff.uefi.runtime_reset = Some(RuntimeResetConfig {
                 mechanism: reset_mechanism::X86_CF9_INIT,
                 reserved: 0,
                 io_or_mmio_base: 0xcf9,
             });
         }
     }
-    // CrabEFI confirms the slot, once it has storage and before its boot
-    // manager starts.
-    #[cfg(feature = "payload-uefi")]
-    if let Some((_, region)) = &flow.slots
-        // SAFETY: as below; CrabEFI calls the store and this one at a time.
-        && let Some(flash) = unsafe { slot_writer(state, flow) }
-    {
-        use alloc::boxed::Box;
-        let confirm = fstart_payload::crabefi::capsule::SlotConfirmation::new(
-            flash,
-            region.update_context(),
-            |_: &mut _| Ok(()),
-        );
-        handoff.uefi.capsule_backend = Some(Box::leak(Box::new(confirm)));
-    }
-    fstart_payload::boot_and_confirm(handoff, || {
-        if !cfg!(feature = "payload-uefi")
-            && let Some((_, region)) = &flow.slots
-            // SAFETY: the BSP, from DRAM; the payload does not have the
-            // command engine yet, and nothing uses the settings store now.
-            && let Some(mut flash) = unsafe { slot_writer(state, flow) }
-        {
-            region.confirm(&mut flash);
-        }
-    })
-}
-
-/// The writer to mark the slot this boot runs from, if it runs from one.
-///
-/// # Safety
-/// As [`crate::server::writer`].
-unsafe fn slot_writer<F>(
-    state: &State<F>,
-    flow: &Flow,
-) -> Option<fstart_driver_amd::fch::spi::flash::Flash<hw::Tsc>> {
-    let (slots, region) = flow.slots.as_ref()?;
-    region.rw_slot()?;
-    let soc = &state.soc;
-    // SAFETY: the caller's contract.
-    let writer = unsafe { crate::server::writer(&soc.fch, soc.timer, &flow.booted, slots.extent) };
-    if writer.is_none() {
-        fstart_log::warn!("sp3: no flash writer, the slot stays unmarked");
-    }
-    writer
+    // SAFETY: BSP only, from DRAM. The payload serializes SPI100 calls.
+    unsafe { crate::server::writer(&soc.fch, soc.timer, booted, boot.extent()?) }
 }
 
 impl<S: Steps> Init for S {
@@ -669,14 +611,18 @@ macro_rules! flow_soc {
             const PCIE: Option<fstart_pci::pcie::FabricPolicy> = <Self as crate::sp3::soc::Steps>::PCIE;
             type Flow = crate::sp3::soc::Flow;
 
+            fn flash(_: &Self::Config, _: &crate::board::Facts) -> Result<crate::flow::View, &'static str> {
+                crate::flow::View::rom2(crate::sp3::layout::LAYOUT)
+            }
+
             fn map(
                 hw: &mut crate::sp3::soc::Hw,
                 config: &mut crate::sp3::soc::Config,
                 board: &crate::board::Facts,
                 msr: &fstart_arch::x86::cpu::msr::NativeMsr,
-                _: fstart_driver_amd::ccx::tsc::Tsc,
+                boot: &crate::flow::Boot,
             ) -> Result<crate::flow::Mapped<Self>, &'static str> {
-                crate::sp3::soc::map(hw, config, board, msr)
+                crate::sp3::soc::map(hw, config, board, msr, boot)
             }
 
             fn smm_memory(
@@ -722,14 +668,14 @@ macro_rules! flow_soc {
                 )
             }
 
-            fn launch(
-                handoff: fstart_payload::Handoff<'_>,
-                _: &crate::flow::Ctx<'_, Self>,
+            fn prepare_payload(
+                handoff: &mut fstart_payload::Handoff<'_>,
+                ctx: &crate::flow::Ctx<'_, Self>,
                 state: &crate::sp3::soc::State<$silicon>,
                 flow: &crate::sp3::soc::Flow,
                 options: &fstart_options::Report,
-            ) -> ! {
-                crate::sp3::soc::launch(handoff, state, flow, options)
+            ) -> Option<crate::flow::Writer> {
+                crate::sp3::soc::prepare_payload(handoff, state, flow, options, ctx.boot)
             }
         }
 
