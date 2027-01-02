@@ -638,7 +638,9 @@ impl<'a, R: EcamReads> Fabric<'a, R> {
     }
 }
 
-/// Set `fields` in the word at `reg`. Returns whether that changed it.
+/// Set `fields` in the word at `reg`. Returns whether that changed it. All
+/// ones is a device that does not answer, not something to write back: it may
+/// answer again.
 fn modify16<R: RegisterLongName>(
     dev: EcamDevice<impl EcamReads>,
     reg: u16,
@@ -646,13 +648,14 @@ fn modify16<R: RegisterLongName>(
 ) -> bool {
     let old = dev.read16(reg);
     let new = fields.modify(old);
-    if new != old {
+    let changed = old != u16::MAX && new != old;
+    if changed {
         dev.write16(reg, new);
     }
-    new != old
+    changed
 }
 
-/// Set `fields` in the dword at `reg`.
+/// Set `fields` in the dword at `reg`, as [`modify16`] does.
 fn modify32<R: RegisterLongName>(
     dev: EcamDevice<impl EcamReads>,
     reg: u16,
@@ -660,7 +663,7 @@ fn modify32<R: RegisterLongName>(
 ) {
     let old = dev.read32(reg);
     let new = fields.modify(old);
-    if new != old {
+    if old != u32::MAX && new != old {
         dev.write32(reg, new);
     }
 }
@@ -708,10 +711,13 @@ fn retrain<R: EcamReads>(port: Function<R>, timer: &dyn Timer) -> bool {
         return false;
     }
     let control = port.cap + PCI_EXP_LNKCTL;
-    port.dev.write16(
-        control,
-        LinkCtl::RETRAIN_LINK::SET.modify(port.dev.read16(control)),
-    );
+    // A port of a switch can stop answering as well (`modify16`).
+    let old = port.dev.read16(control);
+    if old == u16::MAX {
+        return false;
+    }
+    port.dev
+        .write16(control, LinkCtl::RETRAIN_LINK::SET.modify(old));
     let reports = LinkCap::DLL_ACTIVE_REPORTING.is_set(port.dev.read32(port.cap + PCI_EXP_LNKCAP));
     link_status(port, timer, |status| {
         !training(status) && (!reports || LinkStatus::DLL_ACTIVE.is_set(status))

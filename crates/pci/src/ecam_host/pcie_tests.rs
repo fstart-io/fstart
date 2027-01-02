@@ -326,6 +326,28 @@ fn a_link_that_does_not_retrain_gets_its_clock_configuration_back() {
     assert!(common_clock(port) && !common_clock(endpoint));
 }
 
+/// An NVMe drive with a bad link came and went like that on a Tyan S8047.
+#[test]
+fn a_device_that_stops_answering_is_not_written_what_it_read_as() {
+    let (mut pci, _ram) = empty();
+    let port = function(&pci, 0, Kind::RootPort, 0);
+    let endpoint = function(&pci, 1, Kind::Endpoint, 0);
+    pci.enumerate_and_allocate(None).unwrap();
+
+    // It is gone once the link retrains, which does not end.
+    let clock = Clock::new(|_| {
+        if LinkCtl::RETRAIN_LINK.is_set(port.read16(CAP + PCI_EXP_LNKCTL)) {
+            port.write16(CAP + PCI_EXP_LNKSTA, LinkStatus::TRAINING::SET.value);
+            endpoint.write16(CAP + PCI_EXP_LNKCTL, u16::MAX);
+        }
+    });
+    let report = pci.configure_pcie(&FabricPolicy::SERVER, &clock, |_| LinkPower::KEEP);
+
+    assert_eq!(report.links_retrained, 0);
+    assert!(!common_clock(port));
+    assert_eq!(endpoint.read16(CAP + PCI_EXP_LNKCTL), u16::MAX);
+}
+
 #[test]
 fn a_link_that_is_not_active_again_gets_its_clock_configuration_back() {
     let (mut pci, _ram) = empty();

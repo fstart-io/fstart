@@ -145,7 +145,7 @@ pub fn config() -> Config {
         },
         ccx: ccx::Policy::default(),
         mpio: Mpio {
-            // CONFIG_MPIO_SKIP_PSP_MSG=1, unlike Siena's vendor firmware.
+            // CONFIG_MPIO_SKIP_PSP_MSG=1.
             psp_vetting: false,
             encoding: Encoding::LowByte,
             required: REQUIRED.into_iter().collect(),

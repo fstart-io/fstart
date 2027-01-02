@@ -107,7 +107,7 @@ pub fn config() -> Config {
     }
 }
 
-/// Disabled devices are not trained.
+/// No display without its link, which [`mpio_ports`] leaves out then.
 pub fn configure_pcie(config: &mut Config, options: &mpio::Options) {
     config.display = options.vga.then_some(mpio::BMC_VGA);
 }
