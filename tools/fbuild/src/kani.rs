@@ -59,6 +59,13 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
         "directory::proofs::verify_from_utf8_ascii_matches_core",
         "lz4::proofs::verify_read_length_extension_meets_spec",
         "slot_state::proofs::verify_record_transitions_preserve_invariants",
+        "x86_split::proofs::verify_step_restores_what_was_split",
+        "x86_split::proofs::verify_put_undoes_operands",
+        "x86_split::proofs::verify_put_quick_does_what_put_does",
+        "x86_split::proofs::verify_step_is_safe_and_goes_on",
+        "x86_split::proofs::verify_put_is_safe_anywhere",
+        "x86_split::proofs::verify_scan_depends_on_the_head_alone",
+        "x86_split::proofs::verify_quick_agrees_with_scan",
     ],
 };
 
@@ -76,6 +83,7 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
             "root::proofs::verify_authenticate_root_enforces_policy",
             "directory::proofs::verify_directory_validate_segments_enforces_segment_rules",
             "directory::proofs::verify_directory_validate_files_bounds_segments",
+            "x86_split::proofs::verify_join_is_safe_on_any_header",
         ],
     },
     ProofGroup {
@@ -427,7 +435,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 51);
+        assert_eq!(total, 59);
     }
 
     #[test]

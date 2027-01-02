@@ -196,7 +196,10 @@ pub fn reservations<P: IntelPlatform>(
         return Err("mutable flash regions leave no reset image capacity".into());
     }
     let windows = P::STAGE_WINDOWS;
-    let postcar = if facts.ramstage_compression::<P>() == fstart_core::Compression::Lzma {
+    let postcar = if matches!(
+        facts.ramstage_compression::<P>(),
+        fstart_core::Compression::Lzma | fstart_core::Compression::SplitLzma
+    ) {
         let stack = 0x1_0000;
         // 1088 KiB for the decoder's bounded allocations, rounded up for
         // heap metadata. Leave another 64 KiB for BSS and alignment.
@@ -807,7 +810,7 @@ mod tests {
             [
                 fstart_core::Compression::None,
                 crate::compression::POSTCAR,
-                fstart_core::Compression::Lzma,
+                fstart_core::Compression::SplitLzma,
             ]
         );
         assert_ne!(reservations::<Gm965>(FACTS, false).unwrap().postcar.heap, 0);
@@ -823,7 +826,7 @@ mod tests {
         assert_eq!(uefi.unit("postcar").unwrap().features, ["bundle"]);
         assert_eq!(
             uefi.ffs_assembly().unwrap().stages[2].compression,
-            fstart_core::Compression::Lzma
+            fstart_core::Compression::SplitLzma
         );
         assert_eq!(
             uefi.unit("ramstage").unwrap().features,
@@ -955,7 +958,7 @@ mod tests {
         let dense = select(0x10_0000, "uefi").unwrap();
         assert_eq!(
             dense.ffs_assembly().unwrap().stages[2].compression,
-            fstart_core::Compression::Lzma
+            fstart_core::Compression::SplitLzma
         );
         assert_ne!(
             reservations::<Gm965>(
@@ -973,7 +976,7 @@ mod tests {
         let dense_halt = select(0x10_0000, "halt").unwrap();
         assert_eq!(
             dense_halt.ffs_assembly().unwrap().stages[2].compression,
-            fstart_core::Compression::Lzma
+            fstart_core::Compression::SplitLzma
         );
         let roomy = select(0x20_0000, "uefi-ui").unwrap();
         assert_eq!(
@@ -1013,11 +1016,11 @@ mod tests {
             FlashLayout::X86Legacy(X86LegacyFlashLayout { size: 0x20_0000 }),
             0x20_0000,
         )
-        .with_ramstage_compression(fstart_core::Compression::Lzma);
+        .with_ramstage_compression(fstart_core::Compression::SplitLzma);
         let large_lzma = resolve(large_lzma_facts, BuildSelection::default()).unwrap();
         assert_eq!(
             large_lzma.ffs_assembly().unwrap().stages[2].compression,
-            fstart_core::Compression::Lzma
+            fstart_core::Compression::SplitLzma
         );
         assert_ne!(
             reservations::<Gm965>(large_lzma_facts, false)
@@ -1029,7 +1032,7 @@ mod tests {
     }
 
     #[test]
-    fn baytrail_defaults_to_lzma_ramstage() {
+    fn baytrail_defaults_to_split_lzma_ramstage() {
         let facts = BoardFacts::new(
             fstart_core::FlashLayout::X86Legacy(fstart_core::X86LegacyFlashLayout {
                 size: 0x20_0000,
@@ -1046,7 +1049,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             plan.ffs_assembly().unwrap().stages[2].compression,
-            fstart_core::Compression::Lzma
+            fstart_core::Compression::SplitLzma
         );
         assert_ne!(
             reservations::<crate::baytrail::Baytrail>(facts, false)

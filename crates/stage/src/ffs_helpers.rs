@@ -33,7 +33,7 @@ fn descriptor(file: &FileView<'_>) -> Option<BootstrapDescriptor> {
         load_addr: segment.load_addr(),
         entry_offset: 0,
         scratch_size: if compression != Compression::None {
-            loaded_size.checked_add(stored_size)?
+            fstart_ffs::root::workspace(compression, loaded_size, stored_size)?
         } else {
             0
         },

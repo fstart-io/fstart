@@ -2,7 +2,7 @@
 
 ## Where is everything in flash?
 
-Each **fstart firmware filesystem (FFS)** image has its own **manifest**, called the *directory* in the source code. It lists the files in the image, their locations and their digests. Each file can have several segments. The manifest records where to load each segment and whether it’s uncompressed, LZ4 or LZMA.
+Each **fstart firmware filesystem (FFS)** image has its own **manifest**, called the *directory* in the source code. It lists the files in the image, their locations and their digests. Each file can have several segments. The manifest records where to load each segment and whether it’s uncompressed or how it’s compressed: LZ4, LZMA, misa77 or split LZMA. Split LZMA moves the operands of x86-64 instructions into streams of their own first. The ramstages we measured got 13 to 15% smaller than with LZMA alone. Firmware from before split LZMA can’t read a manifest that uses it.
 
 The write-protected region (**RO**) contains a complete recovery image. The slot table in RO tells us where the writable images start.
 

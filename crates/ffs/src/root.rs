@@ -92,6 +92,19 @@ pub struct BootstrapDescriptor {
     pub loaded_digest: [u8; 32],
 }
 
+/// Bytes that decoding needs from the load address on: the output, the stored
+/// bytes behind it and, for a split image, its split form behind both.
+#[must_use]
+pub fn workspace(compression: Compression, loaded: u64, stored: u64) -> Option<u64> {
+    match compression {
+        Compression::None => Some(loaded),
+        Compression::Lz4 | Compression::Lzma | Compression::Misa77 => loaded.checked_add(stored),
+        Compression::SplitLzma => loaded
+            .checked_add(stored)?
+            .checked_add(crate::x86_split::split_size(loaded)?),
+    }
+}
+
 impl BootstrapDescriptor {
     pub fn validate(&self, image_size: u64) -> Result<(), RootError> {
         if self.stored_size == 0 || self.loaded_size == 0 || self.entry_offset >= self.loaded_size {
@@ -103,9 +116,7 @@ impl BootstrapDescriptor {
             .ok_or(RootError::OutOfBounds)?;
         if self.compression != Compression::None
             && self.scratch_size
-                < self
-                    .stored_size
-                    .checked_add(self.loaded_size)
+                < workspace(self.compression, self.loaded_size, self.stored_size)
                     .ok_or(RootError::OutOfBounds)?
         {
             return Err(RootError::InvalidFormat);
@@ -128,6 +139,7 @@ impl BootstrapDescriptor {
                 Compression::Lz4 => 1,
                 Compression::Lzma => 2,
                 Compression::Misa77 => 3,
+                Compression::SplitLzma => 4,
             },
             reserved_3: [0; 5],
             offset: U64::new(self.offset),
@@ -161,6 +173,7 @@ impl BootstrapDescriptor {
                 1 => Compression::Lz4,
                 2 => Compression::Lzma,
                 3 => Compression::Misa77,
+                4 => Compression::SplitLzma,
                 _ => return Err(RootError::UnsupportedAlgorithm),
             },
             offset: wire.offset.get(),
@@ -498,6 +511,13 @@ mod proofs {
                     u128::from(e.scratch_size)
                         >= u128::from(e.stored_size) + u128::from(e.loaded_size)
                 );
+                if e.compression == Compression::SplitLzma {
+                    kani::cover!(true, "split descriptor accepted");
+                    assert!(
+                        u128::from(e.scratch_size)
+                            > u128::from(e.stored_size) + 2 * u128::from(e.loaded_size)
+                    );
+                }
             } else {
                 assert!(e.scratch_size == 0 && e.stored_size == e.loaded_size);
                 assert!(e.stored_digest == e.loaded_digest);

@@ -15,6 +15,7 @@ pub mod mark;
 pub mod reader;
 pub mod root;
 pub mod slot_state;
+pub mod x86_split;
 
 #[cfg(feature = "std")]
 pub mod builder;
