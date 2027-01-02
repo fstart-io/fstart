@@ -34,7 +34,9 @@ pub const HWM_BASE: u16 = 0x290;
 
 /// libgfxinit `DP2, HDMI1, HDMI2, HDMI3, Analog`. DDI-B is the DVI-I digital
 /// link, DDI-C the DisplayPort connector (DP or dual-mode HDMI), DDI-D the
-/// HDMI connector. The DVI-I analog pins (PCH DAC) are not driven natively.
+/// HDMI connector, the PCH DAC the DVI-I analog pins. VGA's EDID shares
+/// DDI-B's DDC pins, which the VBT names (CRT DDC pin 5); the EDID's
+/// analog/digital bit picks VGA or DVI-D.
 pub const DISPLAY: IgdDisplayPolicy = IgdDisplayPolicy {
     outputs: &[
         OutputConfig {
@@ -51,6 +53,10 @@ pub const DISPLAY: IgdDisplayPolicy = IgdDisplayPolicy {
         },
         OutputConfig {
             port: Port::HdmiC,
+            enabled: true,
+        },
+        OutputConfig {
+            port: Port::Vga,
             enabled: true,
         },
     ],

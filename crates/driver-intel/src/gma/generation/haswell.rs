@@ -1,7 +1,8 @@
 use crate::gma::config::OutputConfig;
 use crate::gma::ddi::{
-    DDI_BUF_CTL_IDLE_STATUS, DdiLaneCount, DdiPort, HSW_PORT_CLK_SEL_BASE, calculate_hsw_wrpll,
-    ddi_buf_ctl_dp_rmw, ddi_buf_ctl_hdmi_rmw, hsw_ddi_buffer_translations,
+    DDI_BUF_CTL_IDLE_STATUS, DP_TP_CTL_REG, DP_TP_STATUS_REG, DdiLaneCount, DdiPort,
+    HSW_PORT_CLK_SEL_BASE, calculate_hsw_wrpll, ddi_buf_ctl_dp_rmw, ddi_buf_ctl_hdmi_rmw,
+    hsw_ddi_buffer_translations,
 };
 use crate::gma::dp_aux::{
     DPCD_DOWNSPREAD_CTRL, DPCD_LINK_BW_SET, DPCD_LINK_STATUS, DPCD_RECEIVER_CAPS,
@@ -21,10 +22,13 @@ use crate::gma::panel::{
 };
 use crate::gma::pipe::PipeConfig;
 use crate::gma::plane::{PlaneAddressModel, PlaneConfig, primary_for_pipe};
-use crate::gma::regs::{PP_CONTROL, PP_STATUS};
+use crate::gma::port_detect;
+use crate::gma::regs::{PP_CONTROL, PP_STATUS, SPLL_CTL as SPLL_CTL_FIELDS};
 use crate::gma::scaler::{self, IronlakePfitRegs, ScalingPolicy};
 use crate::gma::types::{Cpu, Generation, Pipe, Port};
 use crate::gma::vbt::Vbt;
+
+mod lpt;
 
 const CPU_VGACNTRL: usize = 0x41000;
 const VGA_DISPLAY_DISABLE: u32 = 1 << 31;
@@ -52,6 +56,7 @@ const WRPLL_CTL_ENABLE: u32 = 1 << 31;
 const PORT_CLK_SEL_LCPLL2700: u32 = 0 << 29;
 const PORT_CLK_SEL_LCPLL1350: u32 = 1 << 29;
 const PORT_CLK_SEL_LCPLL810: u32 = 2 << 29;
+const PORT_CLK_SEL_SPLL: u32 = 3 << 29;
 const PORT_CLK_SEL_WRPLL1: u32 = 4 << 29;
 const PORT_CLK_SEL_WRPLL2: u32 = 5 << 29;
 const PORT_CLK_SEL_NONE: u32 = 7 << 29;
@@ -64,6 +69,7 @@ const TRANS_CLK_SEL_NONE: u32 = 0;
 const TRANS_CLK_SEL_DDIB: u32 = 2 << 29;
 const TRANS_CLK_SEL_DDIC: u32 = 3 << 29;
 const TRANS_CLK_SEL_DDID: u32 = 4 << 29;
+const TRANS_CLK_SEL_DDIE: u32 = 5 << 29;
 
 const NDE_RSTWRN_OPT: usize = 0x46408;
 const RST_PCH_HANDSHAKE_EN: u32 = 1 << 4;
@@ -93,8 +99,10 @@ const DDI_FUNC_CTL_ENABLE: u32 = 1 << 31;
 const DDI_FUNC_CTL_DDI_SELECT_B: u32 = 1 << 28;
 const DDI_FUNC_CTL_DDI_SELECT_C: u32 = 2 << 28;
 const DDI_FUNC_CTL_DDI_SELECT_D: u32 = 3 << 28;
+const DDI_FUNC_CTL_DDI_SELECT_E: u32 = 4 << 28;
 const DDI_FUNC_CTL_MODE_DVI: u32 = 1 << 24;
 const DDI_FUNC_CTL_MODE_DP_SST: u32 = 2 << 24;
+const DDI_FUNC_CTL_MODE_FDI: u32 = 4 << 24;
 const DDI_FUNC_CTL_BPC_8: u32 = 0 << 20;
 const DDI_FUNC_CTL_VSYNC_HIGH: u32 = 1 << 17;
 const DDI_FUNC_CTL_HSYNC_HIGH: u32 = 1 << 16;
@@ -214,6 +222,14 @@ impl GenerationOps for Haswell {
 
     fn clean(mmio: &Mmio, cpu: Cpu) {
         clean_state(mmio, cpu);
+    }
+
+    fn accepts_mode(_cpu: Cpu, port: Port, mode: &Mode) -> bool {
+        port != Port::Vga || VgaPlan::new(*mode).is_some()
+    }
+
+    fn has_hotplug(port: Port) -> bool {
+        port != Port::Vga
     }
 
     fn prepare_port_probe(mmio: &Mmio, cpu: Cpu, outputs: &[OutputConfig], vbt: Option<&[u8]>) {
@@ -994,6 +1010,7 @@ fn train_haswell_dp(
 }
 
 fn clean_state(mmio: &Mmio, cpu: Cpu) {
+    let vga = port_detect::haswell_vga(cpu, mmio);
     pre_all_off(mmio, cpu);
     panel_off(mmio);
     mmio.write32(CPU_VGACNTRL, VGA_DISPLAY_DISABLE);
@@ -1010,6 +1027,9 @@ fn clean_state(mmio: &Mmio, cpu: Cpu) {
     };
     for &ddi in ddis {
         digital_off(mmio, ddi);
+    }
+    if vga {
+        vga_off(mmio);
     }
 
     mmio.update32(WRPLL_CTL_1, WRPLL_CTL_ENABLE, 0);
@@ -1080,6 +1100,275 @@ fn allocate_wrpll(mmio: &Mmio, pipe: Pipe) -> (usize, u32) {
     }
 }
 
+/// FDI: 2.7 Gbit/s (270 MHz symbols, 8 bits each) per lane, at most two
+/// lanes into Lynx Point, which takes 8 bpc only.
+const FDI_SYMBOL_KHZ: u64 = 270_000;
+const FDI_MAX_LANES: u8 = 2;
+
+/// Voltage swing / pre-emphasis entries of the FDI `DDI_BUF_TRANS` table;
+/// training tries each twice.
+const FDI_BUF_TRANS_ENTRIES: u8 = 9;
+
+/// The Lynx Point DAC's dot clock range in kHz (Linux `intel_crt_mode_valid`).
+const VGA_DOTCLOCK_KHZ: core::ops::RangeInclusive<u32> = 25_000..=180_000;
+
+/// A mode VGA can show, with the pixel clock and FDI link that carry it.
+#[derive(Clone, Copy)]
+struct VgaPlan {
+    /// The mode at the clock iCLKIP makes, which both ends run at.
+    mode: Mode,
+    clock: lpt::IclkIp,
+    link: DpLinkConfig,
+}
+
+impl VgaPlan {
+    /// `None` outside the DAC's clock range, FDI's two lanes and 4096-pixel
+    /// line, or for interlaced modes, which neither transcoder is set up for.
+    ///
+    /// The link takes the fewest lanes at 24 bpp, with 5% headroom for the
+    /// spread of its CLKOUT_DP reference (Linux `ilk_get_lanes_required`;
+    /// libgfxinit leaves none). That allows about 171 MHz.
+    fn new(mut mode: Mode) -> Option<Self> {
+        if !VGA_DOTCLOCK_KHZ.contains(&mode.pixel_clock_khz)
+            || mode.hdisplay > 4096
+            || mode.flags.contains(ModeFlags::INTERLACE)
+        {
+            return None;
+        }
+        let clock = lpt::IclkIp::for_clock(mode.pixel_clock_khz)?;
+        mode.pixel_clock_khz = clock.clock_khz();
+        let bandwidth = u64::from(mode.pixel_clock_khz) * 24 * 21 / 20;
+        let lane_count = u8::try_from(bandwidth.div_ceil(FDI_SYMBOL_KHZ * 8))
+            .ok()
+            .filter(|lanes| (1..=FDI_MAX_LANES).contains(lanes))?;
+        Some(Self {
+            mode,
+            clock,
+            link: DpLinkConfig {
+                link_rate: DpLinkRate::Hbr,
+                lane_count,
+                enhanced_framing: true,
+                tps3_supported: false,
+                aux_rd_interval: 0,
+            },
+        })
+    }
+}
+
+const fn ddi_func_sync_bits(mode: Mode) -> u32 {
+    (if mode.flags.contains(ModeFlags::PVSYNC) {
+        DDI_FUNC_CTL_VSYNC_HIGH
+    } else {
+        0
+    }) | (if mode.flags.contains(ModeFlags::PHSYNC) {
+        DDI_FUNC_CTL_HSYNC_HIGH
+    } else {
+        0
+    })
+}
+
+/// Train FDI from DDI E with the PCH receiver's auto-training, clocked by
+/// SPLL from CLKOUT_DP. Each buffer translation is tried twice.
+fn train_fdi(mmio: &Mmio, cpu: Cpu, plan: &VgaPlan) -> Result<(), GmaError> {
+    let lanes = DdiLaneCount::new(plan.link.lane_count)?;
+    init_ddi_buf_trans(mmio, cpu, DdiPort::E)?;
+    lpt::rx_pre_train(mmio, plan.link.lane_count);
+
+    mmio.write32(
+        SPLL_CTL,
+        (SPLL_CTL_FIELDS::ENABLE::SET
+            + SPLL_CTL_FIELDS::REFERENCE::PchSsc
+            + SPLL_CTL_FIELDS::FREQUENCY::Mhz1350)
+            .value,
+    );
+    mmio.posting_read(SPLL_CTL);
+    delay_us(20);
+    let (buf_ctl, tp_ctl, tp_status, clk_sel) = ddi_regs_offsets(DdiPort::E);
+    let tp_status = tp_status.ok_or(GmaError::UnsupportedPort)?;
+    mmio.write32(clk_sel, PORT_CLK_SEL_SPLL);
+
+    let fdi_tp = (DP_TP_CTL_REG::TRANSPORT_ENABLE::SET
+        + DP_TP_CTL_REG::ENHANCED_FRAME_ENABLE::SET
+        + DP_TP_CTL_REG::FDI_AUTOTRAIN::SET)
+        .value;
+    for trans_select in (0..FDI_BUF_TRANS_ENTRIES).flat_map(|entry| [entry; 2]) {
+        mmio.write32(tp_ctl, fdi_tp | DP_TP_CTL_LINK_TRAIN_PAT1);
+        let current = mmio.read32(buf_ctl);
+        mmio.write32(
+            buf_ctl,
+            ddi_buf_ctl_dp_rmw(current, trans_select, lanes, true),
+        );
+        mmio.posting_read(buf_ctl);
+        delay_us(600);
+        lpt::rx_auto_train(mmio);
+        if mmio.read32(tp_status) & DP_TP_STATUS_REG::FDI_AUTOTRAIN_DONE::SET.value != 0 {
+            mmio.write32(tp_ctl, fdi_tp | DP_TP_CTL_LINK_TRAIN_NORMAL);
+            return Ok(());
+        }
+        // Linux `hsw_fdi_link_train`: receiver, buffer, transport, then
+        // the lanes once DDI E is idle.
+        lpt::rx_disable(mmio);
+        mmio.update32(buf_ctl, DDI_BUF_CTL_ENABLE, 0);
+        mmio.posting_read(buf_ctl);
+        mmio.update32(
+            tp_ctl,
+            DP_TP_CTL_TRANSPORT_ENABLE | DP_TP_CTL_LINK_TRAIN_MASK,
+            DP_TP_CTL_LINK_TRAIN_PAT1,
+        );
+        mmio.posting_read(tp_ctl);
+        let _ = mmio.wait_mask(
+            buf_ctl,
+            DDI_BUF_CTL_IDLE_STATUS,
+            DDI_BUF_CTL_IDLE_STATUS,
+            POLL_TIMEOUT_DDI_IDLE_US,
+        );
+        lpt::rx_lanes_off(mmio);
+    }
+    fstart_log::warn!("intel-gma: FDI training failed");
+    mmio.write32(clk_sel, PORT_CLK_SEL_NONE);
+    mmio.update32(SPLL_CTL, SPLL_CTL_ENABLE, 0);
+    lpt::rx_clock_off(mmio);
+    Err(GmaError::HardwareError)
+}
+
+/// VGA off after the CPU transcoder: DAC, PCH transcoder and pixel clock,
+/// then FDI in Linux `hsw_fdi_disable` order, then SPLL.
+fn vga_off(mmio: &Mmio) {
+    lpt::dac_off(mmio);
+    lpt::transcoder_off(mmio);
+    if lpt::disable_iclkip(mmio).is_err() {
+        fstart_log::warn!("intel-gma: iCLKIP did not answer on the sideband");
+    }
+    lpt::rx_disable(mmio);
+    digital_off(mmio, DdiPort::E);
+    lpt::rx_lanes_off(mmio);
+    lpt::rx_clock_off(mmio);
+    mmio.update32(SPLL_CTL, SPLL_CTL_ENABLE, 0);
+}
+
+/// VGA modeset: FDI from DDI E, the pipe's transcoder in FDI mode, then iCLKIP,
+/// PCH transcoder A and the DAC (Linux `hsw_pre_enable_crt` and
+/// `hsw_enable_crt`, libgfxinit `Connectors.DDI` with `Display = VGA`).
+fn init_vga(
+    mmio: &Mmio,
+    cpu: Cpu,
+    pipe: Pipe,
+    mode: Mode,
+    surface: SurfaceConfig,
+    scaling: ScalingPolicy,
+) -> Result<(), GmaError> {
+    if !port_detect::haswell_vga(cpu, mmio) {
+        return Err(GmaError::UnsupportedPort);
+    }
+    let plan = VgaPlan::new(mode).ok_or(GmaError::ModeUnavailable)?;
+    let VgaPlan { mode, clock, link } = plan;
+    pdw_on(mmio);
+
+    // SPLL's spread reference (Linux `lpt_init_pch_refclk` with FDI).
+    lpt::enable_clkout_dp_for_fdi(mmio)?;
+    train_fdi(mmio, cpu, &plan)?;
+
+    prepare_pipe(mmio, pipe, mode);
+    let tregs = Transcoder::for_pipe(pipe).regs();
+    if let Some(clk_sel) = tregs.clk_sel {
+        mmio.write32(clk_sel, TRANS_CLK_SEL_DDIE);
+    }
+    let mn = link.m_n(mode, 8);
+    mmio.write32(tregs.data_m1, TRANS_DATA_M_TU_64 | mn.data_m);
+    mmio.write32(tregs.data_n1, mn.data_n);
+    mmio.write32(tregs.link_m1, mn.link_m);
+    mmio.write32(tregs.link_n1, mn.link_n);
+    program_pipe(mmio, cpu, pipe, tregs, mode, surface, scaling)?;
+
+    let ddi_func = DDI_FUNC_CTL_DDI_SELECT_E
+        | DDI_FUNC_CTL_MODE_FDI
+        | DDI_FUNC_CTL_BPC_8
+        | ddi_func_sync_bits(mode)
+        | (u32::from(link.lane_count - 1) << 1);
+    mmio.write32(tregs.ddi_func_ctl, ddi_func);
+    mmio.write32(tregs.ddi_func_ctl, ddi_func | DDI_FUNC_CTL_ENABLE);
+    mmio.write32(tregs.conf, TRANS_CONF_ENABLE);
+    mmio.posting_read(tregs.conf);
+
+    lpt::program_iclkip(mmio, clock)?;
+    lpt::transcoder_on(mmio, tregs.htotal)?;
+    lpt::dac_on(mmio, mode);
+    Ok(())
+}
+
+/// Pipe setup before its transcoder: legacy VGA plane, cursor and watermark
+/// line time off or programmed.
+fn prepare_pipe(mmio: &Mmio, pipe: Pipe, mode: Mode) {
+    mmio.write32(CPU_VGACNTRL, VGA_DISPLAY_DISABLE);
+    let base = pipe_base(pipe);
+    mmio.write32(base + 0x80, 0); // CUR_CTL
+    mmio.write32(base + 0xa0, 0); // CUR_FBC_CTL
+    mmio.write32(wm_linetime_reg(pipe), wm_linetime(mode));
+}
+
+/// Transcoder timings, pipe source, panel fitter and primary plane.
+fn program_pipe(
+    mmio: &Mmio,
+    cpu: Cpu,
+    pipe: Pipe,
+    tregs: TranscoderRegs,
+    mode: Mode,
+    surface: SurfaceConfig,
+    scaling: ScalingPolicy,
+) -> Result<(), GmaError> {
+    let base = pipe_base(pipe);
+    let pipe_cfg = PipeConfig::new(pipe, mode);
+    mmio.write32(tregs.htotal, pipe_cfg.htotal());
+    mmio.write32(tregs.hblank, pipe_cfg.hblank());
+    mmio.write32(tregs.hsync, pipe_cfg.hsync());
+    mmio.write32(tregs.vtotal, pipe_cfg.vtotal());
+    mmio.write32(tregs.vblank, pipe_cfg.vblank());
+    mmio.write32(tregs.vsync, pipe_cfg.vsync());
+    mmio.write32(pipesrc_reg(pipe), PipeConfig::surface_source(surface)?);
+
+    let pfit = IronlakePfitRegs::for_pipe(pipe);
+    if scaler::requires_scaling(surface, mode) {
+        let enc = scaler::encode_ironlake_pfit(
+            pipe,
+            surface.width,
+            surface.height,
+            mode.hdisplay,
+            mode.vdisplay,
+            scaling,
+            true,
+        )?;
+        mmio.write32(pfit.control, enc.control);
+        mmio.write32(pfit.win_pos, enc.win_pos);
+        mmio.write32(pfit.win_size, enc.win_size);
+    } else {
+        mmio.update32(pfit.control, 1 << 31, 0);
+        mmio.write32(pfit.win_size, 0);
+    }
+
+    let plane = PlaneConfig::new(
+        primary_for_pipe(pipe),
+        pipe,
+        PlaneAddressModel::Surface,
+        surface,
+    );
+    let plane_fmt = DSPCNTR_FORMAT_BGRX8888 | plane.legacy_tiling_bits();
+    mmio.write32(base + 0x180, plane_fmt); // DSPCNTR (disabled while configuring)
+    mmio.write32(base + 0x188, plane.stride_bytes()?); // DSPSTRIDE
+    mmio.write32(base + 0x184, 0); // DSPLINOFF
+    mmio.write32(base + 0x1a4, plane.tile_offset()); // DSPTILEOFF
+    mmio.write32(base + 0x19c, surface.plane_surface_offset()); // DSPSURF
+    mmio.write32(base + 0x180, DSPCNTR_ENABLE | plane_fmt);
+    mmio.write32(base + 0x19c, surface.plane_surface_offset());
+
+    if cpu.is_broadwell() {
+        // Broadwell moved pipe BPC/dither config from PIPECONF to PIPE_MISC
+        // (offset +0x30 from pipe base); 0 selects 8 bpc with dithering off.
+        mmio.write32(base + 0x30, 0);
+    }
+
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "one output's port, pipe, mode and plane"
@@ -1097,6 +1386,9 @@ fn init_output(
 ) -> Result<(), GmaError> {
     if !cpu.is_haswell_family() {
         return Err(GmaError::UnsupportedPlatform);
+    }
+    if port == Port::Vga {
+        return init_vga(mmio, cpu, pipe, mode, surface, scaling);
     }
     let ddi = DdiPort::from_port(port)?;
     if cpu.is_haswell_lp() && ddi == DdiPort::D {
@@ -1140,12 +1432,7 @@ fn init_output(
         None
     };
 
-    mmio.write32(CPU_VGACNTRL, VGA_DISPLAY_DISABLE);
-    let base = pipe_base(pipe);
-    mmio.write32(base + 0x80, 0); // CUR_CTL
-    mmio.write32(base + 0xa0, 0); // CUR_FBC_CTL
-    mmio.write32(wm_linetime_reg(pipe), wm_linetime(mode));
-
+    prepare_pipe(mmio, pipe, mode);
     let trans = Transcoder::for_output(pipe, ddi);
     let tregs = trans.regs();
     if let Some(clk_sel_reg) = tregs.clk_sel {
@@ -1164,54 +1451,7 @@ fn init_output(
         );
     }
 
-    let pipe_cfg = PipeConfig::new(pipe, mode);
-    mmio.write32(tregs.htotal, pipe_cfg.htotal());
-    mmio.write32(tregs.hblank, pipe_cfg.hblank());
-    mmio.write32(tregs.hsync, pipe_cfg.hsync());
-    mmio.write32(tregs.vtotal, pipe_cfg.vtotal());
-    mmio.write32(tregs.vblank, pipe_cfg.vblank());
-    mmio.write32(tregs.vsync, pipe_cfg.vsync());
-    mmio.write32(pipesrc_reg(pipe), PipeConfig::surface_source(surface)?);
-
-    let pfit = IronlakePfitRegs::for_pipe(pipe);
-    if scaled {
-        let enc = scaler::encode_ironlake_pfit(
-            pipe,
-            surface.width,
-            surface.height,
-            mode.hdisplay,
-            mode.vdisplay,
-            scaling,
-            true,
-        )?;
-        mmio.write32(pfit.control, enc.control);
-        mmio.write32(pfit.win_pos, enc.win_pos);
-        mmio.write32(pfit.win_size, enc.win_size);
-    } else {
-        mmio.update32(pfit.control, 1 << 31, 0);
-        mmio.write32(pfit.win_size, 0);
-    }
-
-    let plane = PlaneConfig::new(
-        primary_for_pipe(pipe),
-        pipe,
-        PlaneAddressModel::Surface,
-        surface,
-    );
-    let plane_fmt = DSPCNTR_FORMAT_BGRX8888 | plane.legacy_tiling_bits();
-    mmio.write32(base + 0x180, plane_fmt); // DSPCNTR (disabled while configuring)
-    mmio.write32(base + 0x188, plane.stride_bytes()?); // DSPSTRIDE
-    mmio.write32(base + 0x184, 0); // DSPLINOFF
-    mmio.write32(base + 0x1a4, plane.tile_offset()); // DSPTILEOFF
-    mmio.write32(base + 0x19c, surface.plane_surface_offset()); // DSPSURF
-    mmio.write32(base + 0x180, DSPCNTR_ENABLE | plane_fmt);
-    mmio.write32(base + 0x19c, surface.plane_surface_offset());
-
-    if cpu.is_broadwell() {
-        // Broadwell moved pipe BPC/dither config from PIPECONF to PIPE_MISC
-        // (offset +0x30 from pipe base); 0 selects 8 bpc with dithering off.
-        mmio.write32(base + 0x30, 0);
-    }
+    program_pipe(mmio, cpu, pipe, tregs, mode, surface, scaling)?;
 
     let ddi_select = match ddi {
         DdiPort::A => 0,
@@ -1225,15 +1465,7 @@ fn init_output(
     } else {
         DDI_FUNC_CTL_MODE_DVI
     };
-    let sync_bits = (if mode.flags.contains(ModeFlags::PVSYNC) {
-        DDI_FUNC_CTL_VSYNC_HIGH
-    } else {
-        0
-    }) | (if mode.flags.contains(ModeFlags::PHSYNC) {
-        DDI_FUNC_CTL_HSYNC_HIGH
-    } else {
-        0
-    });
+    let sync_bits = ddi_func_sync_bits(mode);
     let edp_sel = if trans == Transcoder::Edp {
         edp_select_bits(cpu, pipe, scaled)
     } else {
@@ -1273,6 +1505,12 @@ fn init_output(
 }
 
 fn disable_output_on(mmio: &Mmio, cpu: Cpu, pipe: Pipe, port: Port) -> Result<(), GmaError> {
+    if port == Port::Vga {
+        disable_pipe_planes_and_pfit(mmio, pipe);
+        disable_pipe_transcoders(mmio, cpu, pipe);
+        vga_off(mmio);
+        return Ok(());
+    }
     let ddi = DdiPort::from_port(port)?;
     if port == Port::Edp {
         panel_off(mmio);
@@ -1416,5 +1654,15 @@ mod tests {
         assert!(!trad.use_16_granularity);
         assert_eq!(trad.pwm_period, 1054);
         assert_eq!(trad.pwm_duty, 1054);
+    }
+
+    #[test]
+    fn vga_takes_the_dmt_modes_two_fdi_lanes_carry() {
+        let lanes = |w, h| {
+            let mode = crate::gma::edid::dmt_mode(w, h, 60).unwrap();
+            VgaPlan::new(mode).map(|plan| plan.link.lane_count)
+        };
+        assert_eq!(lanes(1024, 768), Some(1));
+        assert_eq!(lanes(1280, 1024), Some(2));
     }
 }

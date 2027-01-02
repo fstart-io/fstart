@@ -99,6 +99,18 @@ const PORTS_DDI: &[Port] = &[
     Port::DpC,
     Port::DpD,
 ];
+/// Desktop Haswell and Broadwell add VGA through FDI to the Lynx Point-H DAC.
+const PORTS_LGA1150: &[Port] = &[
+    Port::Edp,
+    Port::Vga,
+    Port::HdmiA,
+    Port::HdmiB,
+    Port::HdmiC,
+    Port::DpA,
+    Port::DpB,
+    Port::DpC,
+    Port::DpD,
+];
 /// Haswell ULT/ULX (Lynx Point-LP) expose DDI A, B, C (no DDI-D).
 const PORTS_HASWELL_LP: &[Port] = &[
     Port::Edp,
@@ -220,9 +232,11 @@ pub const fn caps_for(cpu: Cpu) -> PlatformCaps {
             generation: Generation::Haswell,
             cpu,
             pipes: PIPES_ABC,
-            ports: PORTS_DDI,
+            // One socket takes either CPU, so a board lists VGA for both;
+            // port detection leaves it out on Broadwell.
+            ports: PORTS_LGA1150,
             has_pch_split: true,
-            has_fdi: false,
+            has_fdi: true,
             has_gmbus: true,
             has_lvds: false,
             has_ddi: true,
@@ -512,15 +526,8 @@ pub(crate) fn selected_enabled_port(outputs: &[OutputConfig]) -> Result<Port, Gm
         .ok_or(GmaError::UnsupportedPort)
 }
 
-pub(crate) fn choose_mode(
-    resources: &GmaResources,
-    config: &GmaInitConfig<'_>,
-) -> Result<Mode, GmaError> {
-    choose_mode_where(resources, config, |_| true)
-}
-
-/// [`choose_mode`], taking only the EDID modes `accept` passes (what the
-/// display engine can drive), in EDID order.
+/// Select `config`'s mode, taking only the EDID modes `accept` passes (what
+/// the display engine can drive), in EDID order.
 pub(crate) fn choose_mode_where(
     resources: &GmaResources,
     config: &GmaInitConfig<'_>,
@@ -997,7 +1004,7 @@ mod tests {
             },
             vbt: None,
         };
-        let mode = choose_mode(&dummy_resources(), &config).unwrap();
+        let mode = choose_mode_where(&dummy_resources(), &config, |_| true).unwrap();
         assert_eq!(
             (mode.hdisplay, mode.vdisplay, mode.pixel_clock_khz),
             (1024, 768, 65_000)
