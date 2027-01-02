@@ -8,7 +8,7 @@ pub use fstart_ffs::slot_state::{HANDOFF_VERSION, Slot, SlotExtent, SlotLayout, 
 #[cfg(feature = "ffs-signature")]
 pub use fstart_ffs::update_table::UpdateTable;
 use zerocopy::byteorder::{LE, U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, TryFromBytes, Unaligned};
 
 #[cfg(any(feature = "ffs-signature", kani))]
 mod choice;
@@ -65,10 +65,13 @@ impl From<RwSlot> for Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryReason {
     InvalidLayout,
-    /// This boot can't reach the slots.
-    SlotsOutOfReach,
     /// No slot may start. An update goes to `replace`.
     NoValidRwSlot {
+        replace: RwSlot,
+    },
+    /// The OS asked for it, once. The slots may be fine. An update goes to
+    /// `replace`.
+    Requested {
         replace: RwSlot,
     },
 }
@@ -77,8 +80,8 @@ impl RecoveryReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::InvalidLayout => "invalid_layout",
-            Self::SlotsOutOfReach => "slots_out_of_reach",
             Self::NoValidRwSlot { .. } => "no_valid_rw_slot",
+            Self::Requested { .. } => "requested",
         }
     }
 }
@@ -101,6 +104,7 @@ pub struct ActiveSlotHandoff {
     pub slot_a_size: U32<LE>,
     pub slot_b_offset: U32<LE>,
     pub slot_b_size: U32<LE>,
+    /// Running release or, in requested recovery, the retained update floor.
     pub fw_version: U32<LE>,
     pub effective_floor: U64<LE>,
     pub sec_version: U64<LE>,
@@ -146,6 +150,7 @@ impl ActiveSlotHandoff {
         layout: SlotLayout,
         effective_floor: u64,
         ro_security_version: u64,
+        minimum_fw_version: u32,
     ) -> Self {
         let (slot_a, slot_b, slot_count) = match layout {
             SlotLayout::RoA { slot_a, .. } => (slot_a, SlotExtent { offset: 0, size: 0 }, 1),
@@ -161,7 +166,7 @@ impl ActiveSlotHandoff {
             slot_a_size: U32::new(slot_a.size),
             slot_b_offset: U32::new(slot_b.offset),
             slot_b_size: U32::new(slot_b.size),
-            fw_version: U32::new(0),
+            fw_version: U32::new(minimum_fw_version),
             effective_floor: U64::new(effective_floor),
             sec_version: U64::new(ro_security_version),
             root_digest: [0; 32],
@@ -265,6 +270,17 @@ pub struct BootRegion {
 /// crosses a firmware update: the wire ABI from RO is `ActiveSlotHandoff`.
 pub const RECORD_SIZE: usize = size_of::<ActiveSlotHandoff>() + 1;
 
+/// The final byte in the volatile store. No other value permits a repair.
+#[derive(TryFromBytes, Immutable, KnownLayout, PartialEq)]
+#[repr(u8)]
+enum Repair {
+    Disabled = 0,
+    FailedA = 1,
+    FailedB = 2,
+    RequestedA = 0x81,
+    RequestedB = 0x82,
+}
+
 impl BootRegion {
     /// A plain boot has no record. Otherwise the last byte names the slot RO
     /// offers for repair, or zero when no repair is allowed.
@@ -273,22 +289,25 @@ impl BootRegion {
         let (target, record) = bytes.split_last_mut()?;
         record.copy_from_slice(self.handoff()?.as_bytes());
         *target = match self.recovery_reason() {
-            Some(RecoveryReason::NoValidRwSlot { replace }) => 1 + replace.as_slot() as u8,
-            Some(RecoveryReason::SlotsOutOfReach) => u8::MAX,
-            Some(RecoveryReason::InvalidLayout) | None => 0,
-        };
+            Some(RecoveryReason::NoValidRwSlot { replace: RwSlot::A }) => Repair::FailedA,
+            Some(RecoveryReason::NoValidRwSlot { replace: RwSlot::B }) => Repair::FailedB,
+            Some(RecoveryReason::Requested { replace: RwSlot::A }) => Repair::RequestedA,
+            Some(RecoveryReason::Requested { replace: RwSlot::B }) => Repair::RequestedB,
+            Some(RecoveryReason::InvalidLayout) | None => Repair::Disabled,
+        } as u8;
         Some(bytes)
     }
 
     /// Restore the selected FFS across the loss of cache-as-RAM. The reset
     /// prolog, not the volatile store, supplies its physical bounds.
     pub fn decode(bytes: &[u8], config: &fstart_core::prolog::PrologConfig) -> Option<Self> {
-        let (&target, record) = bytes.split_last()?;
+        let (target, record) = bytes.split_last()?;
+        let repair = Repair::try_read_from_bytes(core::slice::from_ref(target)).ok()?;
         let handoff = ActiveSlotHandoff::read_from_bytes(record).ok()?;
         let layout = SlotLayout::from_prolog(config)?;
         let capacity = config.ro_flash_offset()?;
         if !handoff.is_recovery() {
-            if target != 0 {
+            if repair != Repair::Disabled {
                 return None;
             }
             return Self::from_rw_handoff(handoff, layout, config.flash_base.get(), capacity);
@@ -296,18 +315,19 @@ impl BootRegion {
         if handoff.layout()? != layout || handoff.trial_active != 0 {
             return None;
         }
-        let reason = match target {
-            0 => RecoveryReason::InvalidLayout,
-            u8::MAX => RecoveryReason::SlotsOutOfReach,
-            _ => {
-                let slot = Slot::from_u8(target - 1)?;
-                layout.validate(capacity).ok()?;
-                layout.extent(slot)?;
-                RecoveryReason::NoValidRwSlot {
-                    replace: RwSlot::from_slot(slot)?,
-                }
-            }
+        let reason = match repair {
+            Repair::Disabled => RecoveryReason::InvalidLayout,
+            Repair::FailedA => RecoveryReason::NoValidRwSlot { replace: RwSlot::A },
+            Repair::FailedB => RecoveryReason::NoValidRwSlot { replace: RwSlot::B },
+            Repair::RequestedA => RecoveryReason::Requested { replace: RwSlot::A },
+            Repair::RequestedB => RecoveryReason::Requested { replace: RwSlot::B },
         };
+        if let RecoveryReason::NoValidRwSlot { replace } | RecoveryReason::Requested { replace } =
+            reason
+        {
+            layout.validate(capacity).ok()?;
+            layout.extent(replace.as_slot())?;
+        }
         let ffs = fstart_core::description::Range::new(
             config.region_base.get(),
             config.region_size.get(),
@@ -377,7 +397,7 @@ impl BootRegion {
     }
 
     /// For marking the running slot and installing an update. From RO only if
-    /// no slot may start.
+    /// no slot may start, or if the OS asked for recovery.
     pub fn update_context(&self) -> Option<UpdateContext> {
         match &self.mode {
             BootMode::RwSlot { handoff, slot } => {
@@ -385,7 +405,8 @@ impl BootRegion {
             }
             BootMode::RoRecovery {
                 handoff,
-                reason: RecoveryReason::NoValidRwSlot { replace },
+                reason:
+                    RecoveryReason::NoValidRwSlot { replace } | RecoveryReason::Requested { replace },
             } => handoff.update_context(replace.as_slot()),
             BootMode::Plain | BootMode::RoRecovery { .. } => None,
         }

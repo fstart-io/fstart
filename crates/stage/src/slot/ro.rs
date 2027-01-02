@@ -11,7 +11,6 @@ pub use fstart_ffs::root::BootstrapDescriptor;
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
 pub use fstart_ffs::root::{BootstrapRole, SlotContract, StageContract, StageStart};
 use fstart_ffs::slot_state::{SlotExtent, SlotLayout};
-use fstart_options::cmos::Ram;
 
 use super::choice::{self, Candidate, Shown};
 use super::{ActiveSlotHandoff, RecoveryReason, RwSlot, tries};
@@ -112,13 +111,20 @@ impl<E> RwBoot<E> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoRecovery {
     pub reason: RecoveryReason,
+    /// A requested recovery retains the last intact confirmed release's update floor.
+    pub minimum_fw_version: u32,
     pub effective_floor: u64,
     pub ro_security_version: u64,
 }
 
 impl RoRecovery {
     pub fn handoff(&self, layout: SlotLayout) -> ActiveSlotHandoff {
-        ActiveSlotHandoff::from_recovery(layout, self.effective_floor, self.ro_security_version)
+        ActiveSlotHandoff::from_recovery(
+            layout,
+            self.effective_floor,
+            self.ro_security_version,
+            self.minimum_fw_version,
+        )
     }
 }
 
@@ -167,7 +173,7 @@ fn tpm_policy_halt(label: &str, what: &'static str) -> Halt {
 /// Check the RO-below-floor policy and build an RO recovery result.
 fn boot_ro(
     label: &str,
-    reason: RecoveryReason,
+    choice::Recovery { reason, retained }: choice::Recovery,
     effective_floor: u64,
     ro_security_version: u64,
     policy: &RoPolicy,
@@ -199,7 +205,10 @@ fn boot_ro(
     }
     Ok(RoRecovery {
         reason,
-        effective_floor,
+        minimum_fw_version: retained.map_or(0, |release| release.fw_version),
+        effective_floor: retained.map_or(effective_floor, |release| {
+            effective_floor.max(release.security_version)
+        }),
         ro_security_version,
     })
 }
@@ -300,6 +309,14 @@ impl Found {
         }
         Ok(())
     }
+
+    /// Hash every stage where it is, without loading one.
+    fn verify<M: BootMedia + ?Sized>(&self, media: &M) -> Result<(), LoadError> {
+        let (at, size) = (self.extent.offset as usize, self.extent.size as usize);
+        let slice = SliceBootMedia::new(media, at, size).ok_or(LoadError::Bounds)?;
+        self.verify_successors(&slice)?;
+        verify_stage_digest(&slice, &self.stage)
+    }
 }
 
 /// Read a slot's root, versions and mark, for the choice and for the TPM floor.
@@ -376,10 +393,7 @@ fn confirmed_version<M: BootMedia + ?Sized>(
         return None;
     }
     for slot in slots[..count].iter().flatten() {
-        let (at, size) = (slot.extent.offset as usize, slot.extent.size as usize);
-        let slice = SliceBootMedia::new(media, at, size)?;
-        slot.verify_successors(&slice).ok()?;
-        verify_stage_digest(&slice, &slot.stage).ok()?;
+        slot.verify(media).ok()?;
     }
     Some(lowest)
 }
@@ -465,12 +479,16 @@ fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
 /// Run the RO stage: the TPM floor, the choice of a slot, and loading it.
 /// Writes no flash.
 ///
+/// If the OS asked for it ([`tries::request_recovery`]), RO starts itself once
+/// instead of a slot. That takes no try, and the policy for an RO below the
+/// floor holds: if it would halt, the request is dropped.
+///
 /// The platform enters the slot right after this returns: if the slot is not
 /// confirmed, the start is counted.
 ///
 /// `ro_security_version` is RO's own security version, checked against the
 /// effective rollback floor if RO must boot itself ([`RoBelowFloorPolicy`]).
-/// `cmos` counts the tries ([`tries`]) and `media` maps the slots. `tpm` is the
+/// `storage` holds the tries ([`tries`]) and `media` maps the slots. `tpm` is the
 /// probed TPM 2.0 FIFO transport, if one answered. `load` places the stage
 /// ([`LoadStage`]).
 #[expect(
@@ -483,7 +501,7 @@ pub fn run<M, T, E>(
     trust: &TrustBlock,
     ro_security_version: u64,
     policy: &RoPolicy,
-    cmos: &(impl Ram + ?Sized),
+    storage: &(impl tries::Storage + ?Sized),
     media: &M,
     mut tpm: Option<&mut T>,
     load: &mut LoadStage<'_, M, E>,
@@ -541,49 +559,63 @@ where
             security_version: found.version(),
             mark: found.mark,
             tries: match policy.start {
-                Start::Reset => tries::left(cmos, slot, &found.root_digest),
+                Start::Reset => tries::left(storage, slot, &found.root_digest),
                 Start::Resume => 0,
             },
         })
     });
-    let started = choice::start(
-        &mut slots,
-        |slot| {
-            let found = found[slot.index()].as_ref()?;
-            load_slot(media, found, policy.stage.entry(), load)
-                .inspect_err(|error| {
-                    fstart_log::error!("{}: slot {}: {:?}", label, slot.name(), *error);
-                })
-                .ok()
-        },
-        |slot| {
-            let found = found[slot.index()].as_ref();
-            found.is_some_and(|found| tries::take(cmos, slot, &found.root_digest))
-        },
-    );
+    let recovery = match policy.start {
+        Start::Reset => {
+            let halts = policy.ro_below_floor == RoBelowFloorPolicy::Halt;
+            tries::take_recovery(storage, !(halts && ro_security_version < floor))
+        }
+        Start::Resume => tries::in_recovery(storage),
+    };
+    let started = if recovery {
+        // No slot is loaded, which would have shown the damaged ones.
+        for (slot, found) in slots.iter_mut().zip(&found) {
+            if found
+                .as_ref()
+                .is_some_and(|found| found.verify(media).is_err())
+            {
+                *slot = None;
+            }
+        }
+        None
+    } else {
+        choice::start(
+            &mut slots,
+            |slot| {
+                let found = found[slot.index()].as_ref()?;
+                load_slot(media, found, policy.stage.entry(), load)
+                    .inspect_err(|error| {
+                        fstart_log::error!("{}: slot {}: {:?}", label, slot.name(), *error);
+                    })
+                    .ok()
+            },
+            |slot| {
+                let found = found[slot.index()].as_ref();
+                found.is_some_and(|found| tries::take(storage, slot, &found.root_digest))
+            },
+        )
+    };
 
     let started =
         started.and_then(|(slot, stage)| Some((slot, stage, found[slot.index()].take()?)));
     let [a, b] = slots.map(Shown::Slot);
     let b = if layout.is_ab() { b } else { Shown::Absent };
     let Some((slot, stage, found)) = started else {
-        let reason = if valid_layout {
-            let replace = choice::replace(&slots, layout.is_ab());
-            RecoveryReason::NoValidRwSlot { replace }
-        } else {
-            RecoveryReason::InvalidLayout
-        };
+        let decision = choice::recovery(&slots, valid_layout.then_some(layout), recovery);
         fstart_log::warn!("{}: starting RO (A: {}; B: {})", label, a, b);
-        // The policy may halt instead.
-        let ro = boot_ro(label, reason, floor, ro_security_version, policy)?;
+        let ro = boot_ro(label, decision, floor, ro_security_version, policy)?;
         if policy.start == Start::Reset {
-            tries::restore(cmos);
+            tries::restore(storage);
         }
         return Ok(RoBoot::Ro(ro));
     };
     let trial_active = found.mark.is_none();
     if !trial_active && policy.start == Start::Reset {
-        tries::restore(cmos);
+        tries::restore(storage);
     }
     let why = if trial_active {
         "to try it"

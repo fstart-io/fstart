@@ -15,7 +15,7 @@ use fstart_ffs::slot_state::{
     DEFAULT_TRIAL_ATTEMPTS, ERASED_BYTE, SECTOR_SIZE, Slot, SlotExtent, SlotLayout, UpdateContext,
     erase_sector_verified,
 };
-use fstart_options::cmos::SLOT_TRIES;
+use fstart_options::cmos::{Ram, SLOT_TRIES};
 use p384::ecdsa::SigningKey;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -147,6 +147,12 @@ impl Bank {
             writes: Cell::new(0),
             stuck: false,
         }
+    }
+
+    fn with(record: [u8; 8]) -> Self {
+        let bank = Self::lost();
+        bank.bytes.borrow_mut()[SLOT_TRIES.into()..].copy_from_slice(&record);
+        bank
     }
 
     /// Power failed on the way.
@@ -779,6 +785,8 @@ struct Start {
     left: [[u8; 2]; 2],
     /// The power failed before anything started.
     died: bool,
+    /// RO started because it was asked to.
+    asked: bool,
 }
 
 impl Event {
@@ -786,8 +794,11 @@ impl Event {
     fn all(marked: [bool; 2], cmos: [u8; 8]) -> Vec<Self> {
         let mut damaged = cmos;
         damaged[2] ^= 1;
+        let asked = Bank::with(cmos);
+        // Not without a valid record, nor while RO runs because of one.
+        let asked = tries::request_recovery(&asked).then(|| asked.count());
         let mut events = Vec::new();
-        for cmos in [cmos, [0; 8], damaged] {
+        for cmos in [cmos, [0; 8], damaged].into_iter().chain(asked) {
             let mut add = |load_fails, cut| {
                 events.push(Self {
                     marked,
@@ -814,8 +825,7 @@ impl Event {
             }
         }
         board.load_fails = self.load_fails;
-        board.cmos = Bank::lost();
-        board.cmos.bytes.borrow_mut()[SLOT_TRIES.into()..].copy_from_slice(&self.cmos);
+        board.cmos = Bank::with(self.cmos);
         board.cmos.budget.set(self.cut);
         let left = |cmos: &Bank| {
             [RwSlot::A, RwSlot::B].map(|slot| tries::left(cmos, slot, &digests[slot.index()]))
@@ -833,6 +843,7 @@ impl Event {
             cmos: board.cmos.count(),
             left: [before, left(&board.cmos)],
             died: board.cmos.cut() && !restored,
+            asked: tries::in_recovery(&board.cmos),
         }
     }
 }
@@ -892,6 +903,10 @@ fn no_sequence_of_boots_tries_a_slot_more_than_its_tries() {
                         assert!(marked[slot.index()] && !event.load_fails[slot.index()]);
                         next = vec![(marked, start.cmos, [0; 2])];
                     }
+                    None if start.asked => {
+                        assert_eq!(start.left[0], start.left[1], "{event:?}");
+                        assert!(!tries::take_recovery(&Bank::with(start.cmos), true));
+                    }
                     None => {
                         let count = if layout.is_ab() { 2 } else { 1 };
                         assert!((0..count).all(|i| !marked[i] || event.load_fails[i]));
@@ -941,6 +956,37 @@ fn waking_does_not_start_a_pending_update_or_spend_a_try() {
     board.reboot();
     board.policy.start = super::Start::Reset;
     assert_eq!(expect_rw(board.ro().unwrap()).slot, RwSlot::B);
+}
+
+/// As on a platform without such storage: RO still starts what is marked.
+#[test]
+fn without_storage_only_a_marked_slot_starts() {
+    let key = ro_key();
+    let mut board = board_with(&key, [1, 1]);
+    let update = slot_image(&key, GOALS[0]).0;
+    board.slot(Slot::B).copy_from_slice(&update);
+    let run = |board: &Board| {
+        run(
+            "no storage",
+            board.layout,
+            &board.trust,
+            board.ro_security_version,
+            &RoPolicy {
+                tpm: TpmFloorPolicy::Disabled,
+                ..board.policy
+            },
+            &tries::Unavailable,
+            &Media(board.flash.data.clone()),
+            None::<&mut MockTpm>,
+            &mut |_, _, _| Ok(()),
+        )
+        .unwrap()
+    };
+    let boot = expect_rw(run(&board));
+    assert_eq!((boot.slot, boot.trial_active), (RwSlot::A, false));
+    assert!(!tries::request_recovery(&tries::Unavailable));
+    board.slot(Slot::A)[0] ^= 1;
+    expect_ro(run(&board));
 }
 
 #[test]
@@ -1290,6 +1336,140 @@ fn a_disabled_floor_leaves_the_tpm_alone() {
     board.policy.tpm = TpmFloorPolicy::Disabled;
     assert_eq!(expect_rw(board.ro().unwrap()).effective_floor, 1);
     assert_eq!(board.tpm.commands, 0);
+}
+
+impl Board {
+    fn asks_for_recovery(&mut self) {
+        assert!(tries::request_recovery(&self.cmos));
+    }
+
+    /// From the slot that starts after a recovery.
+    fn asks_after_reset(&mut self) {
+        self.reboot();
+        expect_rw(self.ro().unwrap());
+        self.asks_for_recovery();
+    }
+
+    /// The update that RO authorizes after consuming the request.
+    fn boots_ro(&mut self) -> UpdateContext {
+        self.reboot();
+        let ro = expect_ro(self.ro().unwrap());
+        let RecoveryReason::Requested { replace } = ro.reason else {
+            panic!("expected requested recovery")
+        };
+        ro.handoff(self.layout)
+            .update_context(replace.as_slot())
+            .unwrap()
+    }
+}
+
+/// The only way to replace slot A of a healthy RO/A board.
+#[test]
+fn a_requested_recovery_starts_ro_once_and_takes_an_update() {
+    let key = ro_key();
+    let (image, digest) = slot_image(&key, GOALS[0]);
+    // The slots of a new board are alike. It starts A, so B can go.
+    for (layout, target) in [(RO_A_LAYOUT, RwSlot::A), (LAYOUT, RwSlot::B)] {
+        let mut board = board_with(&key, [1, 1]);
+        board.layout = layout;
+        board.asks_for_recovery();
+        let ctx = board.boots_ro();
+        assert_eq!(
+            (ctx.running_slot, ctx.target),
+            (Slot::Recovery, target.as_slot())
+        );
+        assert_eq!(ctx.running_fw_version, V1.fw);
+        assert!(board.tpm.is_sealed());
+        // Nobody installed anything.
+        assert!(!board.boots_rw().trial_active);
+
+        board.asks_for_recovery();
+        let ctx = board.boots_ro();
+        board.install(&ctx, &image, &digest).unwrap();
+        for left in (0..DEFAULT_TRIAL_ATTEMPTS).rev() {
+            let boot = board.boots_rw();
+            assert_eq!((boot.slot, boot.trial_active), (target, true));
+            // A request in between costs no try.
+            board.asks_for_recovery();
+            board.boots_ro();
+            assert_eq!(tries::left(&board.cmos, target, &digest), left);
+        }
+    }
+}
+
+#[test]
+fn a_requested_recovery_replaces_the_slot_ro_can_spare() {
+    let key = ro_key();
+    let trial = slot_image(&key, GOALS[0]).0;
+    // B was confirmed last.
+    let mut board = board_with(&key, [2, 2]);
+    board.policy.tpm = TpmFloorPolicy::Disabled;
+    board.slot(Slot::B)[mark::MARKS_OFFSET..SECTOR_SIZE].fill(ERASED_BYTE);
+    let root = fstart_crypto::digest::hash_sha256(&board.slot(Slot::B)[..ROOT_SIZE]);
+    let [a, b] = [Slot::A, Slot::B].map(|slot| LAYOUT.extent(slot).unwrap());
+    mark::confirm(&mut board.flash, b, &root, Some(a)).unwrap();
+    board.asks_for_recovery();
+    let ctx = board.boots_ro();
+    // As from the slot: nothing below what is confirmed.
+    assert_eq!((ctx.target, ctx.effective_floor), (Slot::A, 2));
+    // Then its last stage breaks, so A is the one to keep.
+    board.slot(Slot::B)[SECTOR_SIZE] ^= 1;
+    board.asks_after_reset();
+    assert_eq!(board.boots_ro().target, Slot::B);
+    // Or it holds an update that is newer, but never ran.
+    board.slot(Slot::B).copy_from_slice(&trial);
+    board.asks_after_reset();
+    assert_eq!(board.boots_ro().target, Slot::B);
+}
+
+/// The OS that sleeps was started by RO, or by a slot. It is the same after it
+/// wakes, whatever it asked for or installed.
+#[test]
+fn a_resume_returns_to_what_was_running() {
+    let key = ro_key();
+    let (image, digest) = slot_image(&key, GOALS[0]);
+    let mut board = board_with(&key, [1, 1]);
+    let wakes = |board: &mut Board| {
+        board.policy.start = super::Start::Resume;
+        board.reboot();
+        let before = board.cmos.count();
+        let boot = board.ro().unwrap();
+        assert_eq!(board.cmos.count(), before);
+        board.policy.start = super::Start::Reset;
+        boot
+    };
+    board.boots_rw();
+    board.asks_for_recovery();
+    assert_eq!(expect_rw(wakes(&mut board)).slot, RwSlot::A);
+    let ctx = board.boots_ro();
+    expect_ro(wakes(&mut board));
+    // Else it could not tell any more what was running.
+    assert!(!tries::request_recovery(&board.cmos));
+    board.install(&ctx, &image, &digest).unwrap();
+    expect_ro(wakes(&mut board));
+    assert!(board.boots_rw().trial_active);
+}
+
+#[test]
+fn a_request_that_cannot_be_taken_back_or_is_against_the_policy_starts_a_slot() {
+    let key = ro_key();
+    let mut board = board_with(&key, [1, 1]);
+    board.asks_for_recovery();
+    board.cmos.stuck = true;
+    for _ in 0..2 {
+        assert_eq!(board.boots_rw().slot, RwSlot::A);
+    }
+    // RO below the floor may not run, but the board must not stop either.
+    let mut board = board_with(&key, [3, 3]);
+    board.tpm.floor = 3;
+    board.policy.ro_below_floor = RoBelowFloorPolicy::Halt;
+    board.asks_for_recovery();
+    board.boots_rw();
+    // The request is gone.
+    board.policy.ro_below_floor = RoBelowFloorPolicy::Boot;
+    board.boots_rw();
+    board.asks_for_recovery();
+    assert_eq!(board.boots_ro().effective_floor, 3);
 }
 
 /// Without a slot to boot, RO must still start.

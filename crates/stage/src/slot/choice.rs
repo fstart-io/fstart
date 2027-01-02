@@ -47,8 +47,12 @@ fn highest<K: Ord>(
     }
 }
 
+fn last_confirmed(slots: &Candidates) -> Option<(RwSlot, Candidate)> {
+    highest(slots, |slot| slot.mark)
+}
+
 fn next(slots: &Candidates) -> Option<RwSlot> {
-    let confirmed = highest(slots, |slot| slot.mark);
+    let confirmed = last_confirmed(slots);
     let trial = highest(slots, |slot| {
         let older = confirmed.is_some_and(|(_, confirmed)| slot.is_older_than(&confirmed));
         (slot.mark.is_none() && slot.tries > 0 && !older).then(|| slot.release())
@@ -88,6 +92,45 @@ pub(super) fn start<S>(
 pub(super) fn replace(slots: &Candidates, has_b: bool) -> RwSlot {
     let [a, b] = slots.map(|slot| slot.map(|slot| slot.release()));
     if has_b && b < a { RwSlot::B } else { RwSlot::A }
+}
+
+/// The same confirmed release decides both the slot we spare and the
+/// minimum release we accept. An automatic recovery has no such release.
+pub(super) struct Recovery {
+    pub reason: super::RecoveryReason,
+    pub retained: Option<Candidate>,
+}
+
+pub(super) fn recovery(
+    slots: &Candidates,
+    layout: Option<super::SlotLayout>,
+    requested: bool,
+) -> Recovery {
+    use super::RecoveryReason;
+    let Some(layout) = layout else {
+        return Recovery {
+            reason: RecoveryReason::InvalidLayout,
+            retained: None,
+        };
+    };
+    if !requested {
+        return Recovery {
+            reason: RecoveryReason::NoValidRwSlot {
+                replace: replace(slots, layout.is_ab()),
+            },
+            retained: None,
+        };
+    }
+    let keep = last_confirmed(slots);
+    let replace = match keep {
+        Some((RwSlot::A, _)) if layout.is_ab() => RwSlot::B,
+        Some(_) => RwSlot::A,
+        None => replace(slots, layout.is_ab()),
+    };
+    Recovery {
+        reason: RecoveryReason::Requested { replace },
+        retained: keep.map(|(_, release)| release),
+    }
 }
 
 /// A slot in the log line about the choice.
