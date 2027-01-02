@@ -35,6 +35,9 @@ pub struct Layout {
     pub main_stage_size: u64,
     /// The bootblock's handoff to the main stage, just below it.
     pub handoff_addr: u64,
+    /// How much of CE0 the image may take, from its start. Above
+    /// [`FIRMWARE_WINDOW_SIZE`] the bootblock has to change how CE0 reads.
+    pub flash_window: u64,
     /// On-chip SRAM: the bootblock's data, heap and stack, then the boot
     /// timestamp table, which the main stage takes over.
     pub sram_base: u64,
@@ -50,23 +53,25 @@ impl Layout {
 /// The main stage 64 MiB into DRAM and the handoff page below it, out of
 /// the way of what DRAM training tests at its start. The largest payload that
 /// builds fits below them, with its stored bytes behind it.
-const fn dram_stages(dram_base: u64, sram_base: u64, sram_size: u64) -> Layout {
+const fn dram_stages(dram_base: u64, flash_window: u64, sram_base: u64, sram_size: u64) -> Layout {
     Layout {
         dram_base,
         main_stage_base: dram_base + 0x0400_0000,
         main_stage_size: 0x0020_0000,
         handoff_addr: dram_base + 0x03FF_F000,
+        flash_window,
         sram_base,
         sram_size,
     }
 }
 
 /// AST2400 and AST1250: DDR2/DDR3 at 1 GiB, 32 KiB of SRAM.
-pub const AST2400: Layout = dram_stages(0x4000_0000, 0x1E72_0000, 0x8000);
-/// AST2500: DDR3/DDR4 at 2 GiB, 36 KiB of SRAM.
-pub const AST2500: Layout = dram_stages(0x8000_0000, 0x1E72_0000, 0x9000);
+pub const AST2400: Layout = dram_stages(0x4000_0000, FIRMWARE_WINDOW_SIZE, 0x1E72_0000, 0x8000);
+/// AST2500: DDR3/DDR4 at 2 GiB, 36 KiB of SRAM. CE0 decodes 128 MiB after
+/// reset.
+pub const AST2500: Layout = dram_stages(0x8000_0000, 128 << 20, 0x1E72_0000, 0x9000);
 /// AST2600: DDR4 at 2 GiB, 89 KiB of SRAM at 256 MiB.
-pub const AST2600: Layout = dram_stages(0x8000_0000, 0x1000_0000, 0x1_6400);
+pub const AST2600: Layout = dram_stages(0x8000_0000, FIRMWARE_WINDOW_SIZE, 0x1000_0000, 0x1_6400);
 
 #[cfg(test)]
 mod tests {

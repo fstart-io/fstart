@@ -1,4 +1,4 @@
-use crate::layout::AST2500 as LAYOUT;
+use crate::layout::{AST2500 as LAYOUT, FIRMWARE_WINDOW_SIZE};
 use crate::stage::{self, SCU_UNLOCK_KEY, Soc};
 pub use aspeed_hal::ast2500::mac::{Mac, MacConfig};
 use aspeed_hal::ast2500::reset::{self, InitialReset};
@@ -62,6 +62,7 @@ pub fn bootblock(
 ) -> ! {
     pac::SCU.PROTECT().write(|w| w.set_KEY(SCU_UNLOCK_KEY));
     early.apply();
+    crate::flash_window::close();
 
     fstart_stage::anchor::initial_stage();
     if timestamps {
@@ -106,6 +107,10 @@ pub fn bootblock(
     fstart_timestamp::add(id::EARLY_INIT);
     let (area, len) = stage::flash_calibration_area();
     stage::log_flash_read(fmc::fast_read(flash_max_hz, area, len));
+    if fstart_stage::anchor::image_size() as u64 > FIRMWARE_WINDOW_SIZE {
+        crate::flash_window::open();
+        fstart_log::info!("fmc: CE0 reads with 4 address bytes");
+    }
     mac::init(macs);
     fstart_log::info!(
         "mac: D2-PLL 250 MHz, MAC1 {}, MAC2 {}",

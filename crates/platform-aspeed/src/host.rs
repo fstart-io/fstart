@@ -86,9 +86,15 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
         base: FLASH_BASE,
         size: facts.flash_size,
     };
+    // The bootblock lies where 3 address bytes reach, the rest of the image may
+    // go on behind that.
     let image = Span {
         base: FLASH_BASE,
         size: FIRMWARE_WINDOW_SIZE,
+    };
+    let firmware = Span {
+        base: FLASH_BASE,
+        size: soc.flash_window.min(facts.flash_size),
     };
     let writable = stage_sram(soc);
     let stack = Span {
@@ -116,7 +122,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
                 stack.region(Kind::Stack),
                 heap.region(Kind::Heap),
                 flash.region(Kind::Flash),
-                image.region(Kind::Firmware),
+                firmware.region(Kind::Firmware),
             ],
         )
         .map_err(|e| e.to_string())?,
@@ -163,7 +169,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             } else {
                 Default::default()
             },
-            firmware_image: FirmwareImagePolicy::memory_mapped(image.base, image.size),
+            firmware_image: FirmwareImagePolicy::memory_mapped(firmware.base, firmware.size),
             ..Default::default()
         },
     };
@@ -173,7 +179,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
             ffs: ImageStep::FFS.into(),
             stage_unit: "bootblock".into(),
             flash,
-            firmware: image,
+            firmware,
         })),
     );
     // The payload ELF, as loaded: it goes below the main stage, and so do its
@@ -462,6 +468,28 @@ mod tests {
                 run.machine,
                 "palmetto-bmc,execute-in-place=on,fmc-model=n25q256a"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_ast2500_has_an_image_of_more_than_16_mib() {
+        for (soc, flash_size, mib) in [
+            (AspeedSoc::Ast2500, 64 << 20, 64),
+            (AspeedSoc::Ast2500, 32 << 20, 32),
+            (AspeedSoc::Ast2400, 32 << 20, 16),
+            (AspeedSoc::Ast2600, 64 << 20, 16),
+        ] {
+            let facts = BoardFacts {
+                soc,
+                flash_size,
+                emulator: None,
+            };
+            let plan = resolve(facts, BuildSelection::default()).unwrap();
+            let Some(ImageOperation::XipFlash(flash)) = plan.images.last().map(|i| &i.operation)
+            else {
+                panic!("a flash step")
+            };
+            assert_eq!(flash.firmware.size, mib << 20);
         }
     }
 
