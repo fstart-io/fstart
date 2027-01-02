@@ -120,22 +120,6 @@ mod stage {
                 crate::store::CarLogWorkspace::new();
             LOG.take()
         }
-
-        #[cfg(all(feature = "flash-console", feature = "bundle", target_arch = "x86_64"))]
-        fn bootblock_car_page_tables()
-        -> Option<&'static mut fstart_arch::x86::boot::paging::EntryTables> {
-            use core::sync::atomic::{AtomicBool, Ordering};
-            use fstart_arch::x86::boot::paging::EntryTables;
-            // Not a SpinMutex: its lock byte would pad the 4 KiB-aligned
-            // tables by another 4 KiB of CAR.
-            static TAKEN: AtomicBool = AtomicBool::new(false);
-            static mut TABLES: EntryTables = EntryTables::new();
-            if TAKEN.swap(true, Ordering::AcqRel) {
-                return None;
-            }
-            // SAFETY: one-shot exclusive take in BSP CAR BSS.
-            Some(unsafe { &mut *core::ptr::addr_of_mut!(TABLES) })
-        }
     }
 
     pub struct SkylakeChipset {

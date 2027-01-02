@@ -84,6 +84,13 @@ pub trait BootblockChipset: Chipset {
     fn open(config: &'static Self::Config) -> Result<Self, ServiceError>;
     /// The setup up to the SMBus, with the console and the user's options.
     fn early_init(&mut self) -> Result<(), ServiceError>;
+    /// Observe the ACPI wake without clearing SLP_TYP. The southbridge's
+    /// first decoded I/O block is the PM window. `boot_path` will also check
+    /// chipset-specific retention conditions before allowing a resume.
+    fn pending_s3(&self) -> bool {
+        use fstart_driver_intel::{IntelSouthbridgeDriver, southbridge::pmio_ich::PmIo};
+        Self::S3_RESUME && PmIo::new(self.chips().1.io_blocks()[0].base).is_s3_resume()
+    }
     /// Which boot this is. Asked once, since reading it can clear it.
     fn boot_path(&mut self) -> BootPath;
     /// What comes before the training cache is read.

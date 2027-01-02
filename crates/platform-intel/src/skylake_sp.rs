@@ -41,6 +41,7 @@ impl IntelPlatform for SkylakeSpLewisburg {
             build: cpu::FSP_BUILD,
             car: (CAR_BASE, CAR_SIZE),
         }),
+        fixed_base: 0xff90_0000,
         memory_base: 0xffc0_0000,
         memory_build: cpu::FSP_BUILD,
         silicon_build: cpu::FSP_BUILD,

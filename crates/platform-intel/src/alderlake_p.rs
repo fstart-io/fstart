@@ -79,6 +79,8 @@ impl<V: Variant> IntelPlatform for AlderLakePlatform<V> {
     const FSP: Option<FspFacts> = Some(FspFacts {
         image: FspSource::Public(V::FspRev::IMAGE),
         temp_ram: None,
+        // Both Raptor Lake images put FSP-S before FSP-M.
+        fixed_base: 0xffe0_0000,
         memory_base: V::FspRev::MEMORY_BASE,
         memory_build: V::FspRev::FSPM_BUILD,
         silicon_build: V::FspRev::FSPS_BUILD,

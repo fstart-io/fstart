@@ -149,8 +149,8 @@ impl IntelSunrisePoint {
             return;
         }
         assert!(
-            self.phase == Phase::Initialized && self.failure.is_none() && self.acpi.is_some(),
-            "PCH ACPI before successful PCI/device initialization"
+            self.phase == Phase::Finalized && self.failure.is_none() && self.acpi.is_some(),
+            "PCH ACPI before successful chipset lockdown"
         );
         // An installed handler, not merely a configured SMI command port.
         let control = unsafe { self.pmc.register::<u32, pmc::GenPmconA::Register>(0xa0) };

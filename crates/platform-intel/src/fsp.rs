@@ -101,7 +101,16 @@ impl<P: FspPlatform> Fsp<P> {
     /// Only once in the ramstage, on the BSP, before the PCI scan. No other
     /// processor may run code that needs what the FSP changes.
     pub(crate) unsafe fn init_silicon(&mut self) -> Result<Silicon, ServiceError> {
-        let fsp_s = silicon_component()?;
+        use sha2::{Digest, Sha256};
+        let base = const { P::FSP.expect("the platform describes its FSP").fixed_base };
+        // SAFETY: the PCH maps the fixed RO components through the reset page.
+        let fsp_s = unsafe { component(base, Kind::Silicon) }?;
+        let digest = fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
+            .ok_or(ServiceError::NotInitialized)?;
+        if Sha256::digest(fsp_s.bytes()).as_slice() != digest {
+            fstart_log::error!("FSP-S does not match the signed image");
+            return Err(ServiceError::HardwareError);
+        }
         // SAFETY: the caller's contract; flash stays mapped.
         let initialized = unsafe { self.processor.init_silicon(fsp_s) };
         self.check("FSP-S", initialized)
@@ -177,7 +186,7 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
     ) -> Result<Option<usize>, ServiceError> {
         let base = const { P::FSP.expect("the platform describes its FSP").memory_base };
         // SAFETY: the PCH decodes the last 16 MiB below 4 GiB to the flash.
-        let fsp_m = unsafe { memory_component(base) }?;
+        let fsp_m = unsafe { component(base, Kind::Memory) }?;
         // SAFETY: the caller's contract.
         let trained = unsafe { P::train_memory(self, fsp_m) };
         self.check("FSP-M", trained)?;
@@ -276,14 +285,12 @@ impl<P: FspPlatform> RamstageChipset for Fsp<P> {
     }
 }
 
-/// The FSP-M at `base`, up to the end of the flash.
-///
-/// It runs from there before anything could check it against the manifest: it is
-/// part of the boot root, like the bootblock.
+/// A fixed-address component in RO. FSP-M runs before the manifest is
+/// available. The ramstage verifies FSP-S against the selected FFS.
 ///
 /// # Safety
 /// `base` must be in flash that is mapped up to the end of 4 GiB, and stays so.
-unsafe fn memory_component(base: u32) -> Result<Component<'static>, ServiceError> {
+unsafe fn component(base: u32, kind: Kind) -> Result<Component<'static>, ServiceError> {
     // SAFETY: the caller's flash.
     let flash = unsafe {
         core::slice::from_raw_parts(
@@ -291,22 +298,11 @@ unsafe fn memory_component(base: u32) -> Result<Component<'static>, ServiceError
             base.wrapping_neg() as usize,
         )
     };
-    Component::parse(flash).map_err(|error| {
-        fstart_log::error!(
-            "no FSP-M at {:#x}: {:?}",
-            base,
-            fstart_log::DebugValue(&error)
-        );
-        ServiceError::NotSupported
-    })
-}
-
-/// The image's FSP-S, in place, once it matches the manifest.
-fn silicon_component() -> Result<Component<'static>, ServiceError> {
-    fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
-        .and_then(|bytes| Component::parse(bytes).ok())
+    Component::parse(flash)
+        .ok()
+        .filter(|component| component.kind() == kind && component.base() == base)
         .ok_or_else(|| {
-            fstart_log::error!("no FSP-S that matches the manifest");
+            fstart_log::error!("no {} at {:#x}", kind.file_name(), base);
             ServiceError::NotSupported
         })
 }

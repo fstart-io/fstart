@@ -332,10 +332,11 @@ pub const EXTENT_SIZE: u32 = 2 * BANK_SIZE;
 #[cfg(feature = "bundle")]
 pub(crate) fn runtime_key<B: crate::IntelBoard>(
     chipset: &crate::ChipsetOf<B>,
-    geometry: crate::layout::IntelBootLayout<'static>,
+    image: fstart_core::description::Range,
 ) -> Result<[u8; 32], ServiceError> {
     let identity = crate::Chipset::training_identity(chipset).ok_or(ServiceError::NotSupported)?;
-    let (base, size) = geometry.firmware()?;
+    let base = image.base;
+    let size = usize::try_from(image.size).map_err(|_| ServiceError::InvalidParam)?;
     let locator = unsafe {
         fstart_core::ffs::locator::LocatorRef::read_volatile(fstart_stage::locator_bytes())
     }
@@ -444,13 +445,11 @@ pub(crate) unsafe fn publish_pending(
 #[cfg(feature = "bundle")]
 pub(crate) fn commit_pending<B: crate::IntelBoard>(
     chipset: &crate::ChipsetOf<B>,
-    geometry: crate::layout::IntelBootLayout<'static>,
+    image: fstart_core::description::Range,
     store: &fstart_store::Store,
 ) -> Result<(), ServiceError> {
     use fstart_driver_intel::southbridge::spi::FlashExtent;
-    if !fstart_stage::ffs::mounted()
-        .is_some_and(|ffs| ffs.has_raw_region("mrc-cache", 0, EXTENT_SIZE, 0xff))
-    {
+    if !crate::boot::reserved_flash("mrc-cache", 0, EXTENT_SIZE) {
         return Err(ServiceError::InvalidParam);
     }
     // The bootblock publishes a record only after training; a replayed boot
@@ -462,7 +461,7 @@ pub(crate) fn commit_pending<B: crate::IntelBoard>(
     // its data here. Borrow the DRAM payload; do not allocate another copy.
     let bytes = unsafe { store.bytes_mut(&pending) };
     let record = Record::parse(bytes)?;
-    if record.key != runtime_key::<B>(chipset, geometry)? {
+    if record.key != runtime_key::<B>(chipset, image)? {
         return Err(ServiceError::HardwareError);
     }
     let bios_offset = match B::FACTS.flash {

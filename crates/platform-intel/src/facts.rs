@@ -55,6 +55,8 @@ pub struct FspFacts {
     pub image: FspSource,
     /// `None` where fstart sets up cache-as-RAM itself.
     pub temp_ram: Option<TempRamFacts>,
+    /// First erase block reserved for fixed-address components in RO.
+    pub fixed_base: u32,
     pub memory_base: u32,
     /// The build FSP-M's configuration layout is for.
     pub memory_build: fstart_fsp::Identity,
@@ -185,7 +187,7 @@ pub struct BoardFacts {
     /// for boards with an internal non-USB keyboard (e.g. PS/2 laptops).
     pub uefi_usb_on_demand: bool,
     /// Optional ramstage compression override; when `None`, 64-bit boards
-    /// with a BIOS region at most `0x18_0000` bytes use LZMA and all other
+    /// with a BIOS region at most 3 MiB use LZMA and all other
     /// boards use [`IntelPlatform::RAMSTAGE_COMPRESSION`].
     pub ramstage_compression: Option<Compression>,
 }
@@ -298,13 +300,14 @@ impl BoardFacts {
 
     /// Resolve the ramstage compression for a board on `P`: board override,
     /// then the small-BIOS rule (64-bit boards with a BIOS region of at most
-    /// `0x18_0000` bytes use LZMA), then `P::RAMSTAGE_COMPRESSION`.
+    /// 3 MiB have at most 1.5 MiB per copy even in RO/A), then
+    /// `P::RAMSTAGE_COMPRESSION`. Choose before linking, not per layout.
     #[must_use]
     pub const fn ramstage_compression<P: IntelPlatform>(&self) -> Compression {
         if let Some(compression) = self.ramstage_compression {
             return compression;
         }
-        if !self.protected_mode && self.bios_size() <= 0x18_0000 {
+        if !self.protected_mode && self.bios_size() <= 0x30_0000 {
             return Compression::Lzma;
         }
         P::RAMSTAGE_COMPRESSION
