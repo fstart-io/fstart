@@ -38,14 +38,13 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
     kani_args: FFS_KANI_ARGS,
     cbmc_args: &[],
     harnesses: &[
+        "root::proofs::verify_root_parse_enforces_layout_and_round_trips",
         "directory::proofs::verify_directory_validate_regions_enforces_unique_contained_names",
         "lz4::proofs::verify_wild_copy_meets_spec",
         "directory::proofs::verify_directory_find_file_by_name_is_exact",
         "lz4::proofs::verify_wild_copy_within_is_sound_and_meets_spec",
         "lz4::proofs::verify_copy_match_short_meets_spec",
         "lz4::proofs::verify_decode_sequence_matches_reference",
-        "root::proofs::verify_root_parse_enforces_layout_and_round_trips",
-        "root::proofs::verify_root_parse_v3_enforces_layout_and_round_trips",
         "lz4::proofs::verify_decode_sequence_with_literal_extension_matches_reference",
         "directory::proofs::verify_string_at_is_bounded_and_nul_terminated",
         "directory::proofs::verify_directory_parse_never_panics_on_arbitrary_bytes",
@@ -54,6 +53,7 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
         "directory::proofs::verify_directory_validate_partition_gives_unique_owners",
         "directory::proofs::verify_directory_raw_region_is_exact",
         "root::proofs::verify_bootstrap_descriptor_validate_encode_parse_round_trip",
+        "root::proofs::verify_root_parse_rejects_unsupported_version",
         "root::proofs::verify_root_parse_rejects_wrong_length",
         "root::proofs::verify_bootstrap_descriptor_parse_encode_round_trip",
         "root::proofs::verify_directory_ref_parse_validate_encode_round_trip",
@@ -74,10 +74,17 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
         cbmc_args: FFS_DIGEST_CBMC_ARGS,
         harnesses: &[
             "root::proofs::verify_authenticate_root_enforces_policy",
-            "root::proofs::verify_authenticate_root_v3_enforces_policy",
             "directory::proofs::verify_directory_validate_segments_enforces_segment_rules",
             "directory::proofs::verify_directory_validate_files_bounds_segments",
         ],
+    },
+    ProofGroup {
+        name: "fstart-ffs-root-v3",
+        package: "fstart-ffs",
+        features: FFS_FEATURES,
+        kani_args: FFS_KANI_ARGS,
+        cbmc_args: &[],
+        harnesses: &["root::proofs::verify_root_parse_v3_enforces_layout_and_round_trips"],
     },
     ProofGroup {
         name: "fstart-smm",
@@ -318,11 +325,12 @@ pub fn run(jobs: Option<usize>, list: bool, filters: &[String]) -> Result<(), St
 
     let run_both = !ffs_selected.is_empty() && !other_selected.is_empty() && total_jobs >= 2;
     let outcomes: Vec<GroupOutcome> = if run_both {
-        // `fstart-ffs-digest` spends most of its time on its two root
-        // authentication proofs, so give `other` up to 2 workers to run them in
-        // parallel while `ffs` keeps the remaining cores busy.
-        let other_jobs = (total_jobs / 2).clamp(1, 2);
-        let ffs_jobs = (total_jobs - 1).max(1);
+        // `fstart-ffs-digest` spends most of its time on `authenticate_root`
+        // (~5.5 GB RSS), while `fstart-ffs` runs the v2/v3 root parse proofs
+        // (~3-5 GB RSS each). Keep `other` at `-j 1` and cap `ffs` at `-j 2`
+        // (3 concurrent CBMC processes total) so 16 GB CI runners never OOM.
+        let other_jobs = 1;
+        let ffs_jobs = (total_jobs - other_jobs).clamp(1, 2);
         println!(
             "Running {total_harnesses} Kani proof(s) in 2 concurrent streams (ffs: -j {ffs_jobs}, other: -j {other_jobs})..."
         );

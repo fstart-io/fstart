@@ -183,11 +183,43 @@ impl BootstrapDescriptor {
         }
     }
 
-    fn to_compact_wire(self) -> CompactBootstrapWire {
-        CompactBootstrapWire {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "decodes the flat wire descriptor fields without an extra struct copy"
+    )]
+    fn from_wire_fields(
+        role: u16,
+        compression: u8,
+        offset: u64,
+        stored_size: u64,
+        loaded_size: u64,
+        load_addr: u64,
+        entry_offset: u64,
+        scratch_size: u64,
+        stored_digest: [u8; 32],
+        loaded_digest: [u8; 32],
+    ) -> Result<Self, RootError> {
+        let d = Self {
+            role: Self::decode_role(role)?,
+            compression: Self::decode_compression(compression)?,
+            offset,
+            stored_size,
+            loaded_size,
+            load_addr,
+            entry_offset,
+            scratch_size,
+            stored_digest,
+            loaded_digest,
+        };
+        d.validate(u64::MAX)?;
+        Ok(d)
+    }
+
+    pub fn encode(&self) -> [u8; 160] {
+        let wire = BootstrapWire {
             role: U16::new(self.role as u16),
             compression: Self::encode_compression(self.compression),
-            reserved: 0,
+            reserved_3: [0; 5],
             offset: U64::new(self.offset),
             stored_size: U64::new(self.stored_size),
             loaded_size: U64::new(self.loaded_size),
@@ -196,40 +228,6 @@ impl BootstrapDescriptor {
             scratch_size: U64::new(self.scratch_size),
             stored_digest: self.stored_digest,
             loaded_digest: self.loaded_digest,
-        }
-    }
-
-    fn from_compact_wire(wire: &CompactBootstrapWire) -> Result<Self, RootError> {
-        let d = Self {
-            role: Self::decode_role(wire.role.get())?,
-            compression: Self::decode_compression(wire.compression)?,
-            offset: wire.offset.get(),
-            stored_size: wire.stored_size.get(),
-            loaded_size: wire.loaded_size.get(),
-            load_addr: wire.load_addr.get(),
-            entry_offset: wire.entry_offset.get(),
-            scratch_size: wire.scratch_size.get(),
-            stored_digest: wire.stored_digest,
-            loaded_digest: wire.loaded_digest,
-        };
-        d.validate(u64::MAX)?;
-        Ok(d)
-    }
-
-    pub fn encode(&self) -> [u8; 160] {
-        let c = self.to_compact_wire();
-        let wire = BootstrapWire {
-            role: c.role,
-            compression: c.compression,
-            reserved_3: [0; 5],
-            offset: c.offset,
-            stored_size: c.stored_size,
-            loaded_size: c.loaded_size,
-            load_addr: c.load_addr,
-            entry_offset: c.entry_offset,
-            scratch_size: c.scratch_size,
-            stored_digest: c.stored_digest,
-            loaded_digest: c.loaded_digest,
             reserved_120: [0; 40],
         };
         let mut b = [0; 160];
@@ -242,34 +240,57 @@ impl BootstrapDescriptor {
         if wire.reserved_3 != [0; 5] || wire.reserved_120 != [0; 40] {
             return Err(RootError::InvalidFormat);
         }
-        Self::from_compact_wire(&CompactBootstrapWire {
-            role: wire.role,
-            compression: wire.compression,
-            reserved: 0,
-            offset: wire.offset,
-            stored_size: wire.stored_size,
-            loaded_size: wire.loaded_size,
-            load_addr: wire.load_addr,
-            entry_offset: wire.entry_offset,
-            scratch_size: wire.scratch_size,
-            stored_digest: wire.stored_digest,
-            loaded_digest: wire.loaded_digest,
-        })
+        Self::from_wire_fields(
+            wire.role.get(),
+            wire.compression,
+            wire.offset.get(),
+            wire.stored_size.get(),
+            wire.loaded_size.get(),
+            wire.load_addr.get(),
+            wire.entry_offset.get(),
+            wire.scratch_size.get(),
+            wire.stored_digest,
+            wire.loaded_digest,
+        )
     }
 
     fn encode_compact(&self) -> [u8; COMPACT_DESCRIPTOR] {
-        let wire = self.to_compact_wire();
+        let wire = CompactBootstrapWire {
+            role: U16::new(self.role as u16),
+            compression: Self::encode_compression(self.compression),
+            reserved: 0,
+            offset: U64::new(self.offset),
+            stored_size: U64::new(self.stored_size),
+            loaded_size: U64::new(self.loaded_size),
+            load_addr: U64::new(self.load_addr),
+            entry_offset: U64::new(self.entry_offset),
+            scratch_size: U64::new(self.scratch_size),
+            stored_digest: self.stored_digest,
+            loaded_digest: self.loaded_digest,
+        };
         let mut b = [0; COMPACT_DESCRIPTOR];
         b.copy_from_slice(wire.as_bytes());
         b
     }
 
     fn parse_compact(b: &[u8]) -> Result<Self, RootError> {
-        let wire = CompactBootstrapWire::ref_from_bytes(b).map_err(|_| RootError::InvalidFormat)?;
+        let wire =
+            CompactBootstrapWire::read_from_bytes(b).map_err(|_| RootError::InvalidFormat)?;
         if wire.reserved != 0 {
             return Err(RootError::InvalidFormat);
         }
-        Self::from_compact_wire(wire)
+        Self::from_wire_fields(
+            wire.role.get(),
+            wire.compression,
+            wire.offset.get(),
+            wire.stored_size.get(),
+            wire.loaded_size.get(),
+            wire.load_addr.get(),
+            wire.entry_offset.get(),
+            wire.scratch_size.get(),
+            wire.stored_digest,
+            wire.loaded_digest,
+        )
     }
 }
 
@@ -494,13 +515,50 @@ impl Root {
         }
     }
 
-    pub fn encode(&self) -> [u8; ROOT_SIZE] {
+    fn encode_v2(&self, header: &RootWire) -> [u8; ROOT_SIZE] {
         let mut b = [0; ROOT_SIZE];
+        b[..64].copy_from_slice(header.as_bytes());
+        if let Some(d) = &self.descriptors[0] {
+            b[64..224].copy_from_slice(&d.encode());
+        }
+        if let Some(d) = &self.descriptors[1] {
+            b[224..384].copy_from_slice(&d.encode());
+        }
+        b[384..SIGNED_SIZE].copy_from_slice(&self.directory.encode());
+        b[SIGNED_SIZE..].copy_from_slice(&self.signature);
+        b
+    }
+
+    fn encode_v3(&self, header: &RootWire) -> [u8; ROOT_SIZE] {
+        let mut b = [0; ROOT_SIZE];
+        b[..COMPACT_HEADER].copy_from_slice(&header.as_bytes()[..COMPACT_HEADER]);
+        if let Some(d) = &self.descriptors[0] {
+            b[COMPACT_HEADER..COMPACT_HEADER + COMPACT_DESCRIPTOR]
+                .copy_from_slice(&d.encode_compact());
+        }
+        if let Some(d) = &self.descriptors[1] {
+            b[COMPACT_HEADER + COMPACT_DESCRIPTOR..COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR]
+                .copy_from_slice(&d.encode_compact());
+        }
+        if let Some(d) = &self.descriptors[2] {
+            b[COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR..DIRECTORY_AT]
+                .copy_from_slice(&d.encode_compact());
+        }
+        b[DIRECTORY_AT..SIGNED_SIZE].copy_from_slice(&self.directory.encode_compact());
+        b[SIGNED_SIZE..].copy_from_slice(&self.signature);
+        b
+    }
+
+    pub fn encode(&self) -> [u8; ROOT_SIZE] {
+        let count = usize::from(self.descriptors[0].is_some())
+            + usize::from(self.descriptors[1].is_some())
+            + usize::from(self.descriptors[2].is_some());
+        let compact = count == MAX_BOOTSTRAP;
         let header = RootWire {
             magic: ROOT_MAGIC,
-            version: U16::new(Self::version(self.descriptors.iter().flatten().count())),
+            version: U16::new(Self::version(count)),
             header_len: U16::new(if self.descriptors[2].is_some() {
-                48
+                COMPACT_HEADER as u16
             } else {
                 64
             }),
@@ -511,36 +569,58 @@ impl Root {
             fw_version: U32::new(self.fw_version),
             reserved: [0; 16],
         };
-        if header.version.get() == THREE_STAGES {
-            b[..COMPACT_HEADER].copy_from_slice(&header.as_bytes()[..COMPACT_HEADER]);
-            for (dst, stage) in b[COMPACT_HEADER..DIRECTORY_AT]
-                .as_chunks_mut::<COMPACT_DESCRIPTOR>()
-                .0
-                .iter_mut()
-                .zip(&self.descriptors)
-            {
-                if let Some(stage) = stage {
-                    dst.copy_from_slice(&stage.encode_compact());
-                }
-            }
-            b[DIRECTORY_AT..SIGNED_SIZE].copy_from_slice(&self.directory.encode_compact());
+        if compact {
+            self.encode_v3(&header)
         } else {
-            b[..64].copy_from_slice(header.as_bytes());
-            for (dst, stage) in b[64..384]
-                .as_chunks_mut::<160>()
-                .0
-                .iter_mut()
-                .zip(&self.descriptors)
-            {
-                if let Some(stage) = stage {
-                    dst.copy_from_slice(&stage.encode());
-                }
-            }
-            b[384..SIGNED_SIZE].copy_from_slice(&self.directory.encode());
+            self.encode_v2(&header)
         }
-        b[SIGNED_SIZE..].copy_from_slice(&self.signature);
-        b
     }
+
+    fn parse_v2(
+        wire: &RootWire,
+        b: &[u8],
+    ) -> Result<([Option<BootstrapDescriptor>; MAX_BOOTSTRAP], DirectoryRef), RootError> {
+        if wire.header_len.get() != 64 || wire.reserved != [0; 16] {
+            return Err(RootError::InvalidFormat);
+        }
+        let mut descriptors = [None; MAX_BOOTSTRAP];
+        let s0 = &b[64..224];
+        if s0 != [0; 160] {
+            descriptors[0] = Some(BootstrapDescriptor::parse(s0)?);
+        }
+        let s1 = &b[224..384];
+        if s1 != [0; 160] {
+            descriptors[1] = Some(BootstrapDescriptor::parse(s1)?);
+        }
+        if descriptors[0].is_none() && descriptors[1].is_some() {
+            return Err(RootError::InvalidFormat);
+        }
+        let directory = DirectoryRef::parse(&b[384..SIGNED_SIZE])?;
+        Ok((descriptors, directory))
+    }
+
+    fn parse_v3(
+        wire: &RootWire,
+        b: &[u8],
+    ) -> Result<([Option<BootstrapDescriptor>; MAX_BOOTSTRAP], DirectoryRef), RootError> {
+        if wire.header_len.get() != COMPACT_HEADER as u16 {
+            return Err(RootError::InvalidFormat);
+        }
+        let descriptors = [
+            Some(BootstrapDescriptor::parse_compact(
+                &b[COMPACT_HEADER..COMPACT_HEADER + COMPACT_DESCRIPTOR],
+            )?),
+            Some(BootstrapDescriptor::parse_compact(
+                &b[COMPACT_HEADER + COMPACT_DESCRIPTOR..COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR],
+            )?),
+            Some(BootstrapDescriptor::parse_compact(
+                &b[COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR..DIRECTORY_AT],
+            )?),
+        ];
+        let directory = DirectoryRef::parse_compact(&b[DIRECTORY_AT..SIGNED_SIZE])?;
+        Ok((descriptors, directory))
+    }
+
     pub fn parse(b: &[u8]) -> Result<Self, RootError> {
         if b.len() != ROOT_SIZE {
             return Err(RootError::InvalidFormat);
@@ -549,35 +629,10 @@ impl Root {
         if wire.magic != ROOT_MAGIC || wire.root_size.get() != ROOT_SIZE as u32 {
             return Err(RootError::InvalidFormat);
         }
-        let mut descriptors = [None; MAX_BOOTSTRAP];
-        let directory = match wire.version.get() {
-            ROOT_VERSION => {
-                if wire.header_len.get() != 64 || wire.reserved != [0; 16] {
-                    return Err(RootError::InvalidFormat);
-                }
-                for (i, bytes) in b[64..384].as_chunks::<160>().0.iter().enumerate() {
-                    if *bytes != [0; 160] {
-                        descriptors[i] = Some(BootstrapDescriptor::parse(bytes)?);
-                    }
-                }
-                if descriptors[0].is_none() && descriptors[1].is_some() {
-                    return Err(RootError::InvalidFormat);
-                }
-                DirectoryRef::parse(&b[384..SIGNED_SIZE])?
-            }
-            THREE_STAGES => {
-                if wire.header_len.get() != COMPACT_HEADER as u16 {
-                    return Err(RootError::InvalidFormat);
-                }
-                for (stage, src) in descriptors.iter_mut().zip(
-                    b[COMPACT_HEADER..DIRECTORY_AT]
-                        .as_chunks::<COMPACT_DESCRIPTOR>()
-                        .0,
-                ) {
-                    *stage = Some(BootstrapDescriptor::parse_compact(src)?);
-                }
-                DirectoryRef::parse_compact(&b[DIRECTORY_AT..SIGNED_SIZE])?
-            }
+        let version = u16::from_le_bytes([b[8], b[9]]);
+        let (descriptors, directory) = match version {
+            ROOT_VERSION => Self::parse_v2(wire, b)?,
+            THREE_STAGES => Self::parse_v3(wire, b)?,
             _ => return Err(RootError::UnsupportedVersion),
         };
         Ok(Self {
@@ -781,9 +836,9 @@ mod proofs {
         assert!(DirectoryRef::parse(&bytes[..len]).is_err());
     }
 
-    fn check_root_parse_round_trip(bytes: [u8; ROOT_SIZE]) {
+    fn check_root_parse_round_trip(bytes: [u8; ROOT_SIZE]) -> Option<Root> {
         let Ok(root) = Root::parse(&bytes) else {
-            return;
+            return None;
         };
         assert!(bytes[..8] == ROOT_MAGIC);
         assert!(
@@ -798,36 +853,73 @@ mod proofs {
         for (i, d) in root.descriptors.iter().enumerate() {
             match d {
                 Some(d) => assert!(d.validate(u64::MAX).is_ok()),
-                None if i < 2 => assert!(bytes[64 + i * 160..224 + i * 160] == [0; 160]),
+                None if i < 2 => {
+                    let j: usize = kani::any_where(|&j| j < 160);
+                    assert!(bytes[64 + i * 160 + j] == 0);
+                }
                 None => assert!(root.descriptors[2].is_none()),
             }
         }
         assert!(root.directory.validate(u64::MAX, u64::MAX).is_ok());
-        assert!(root.encode() == bytes);
+        // Quantifying over an arbitrary byte index proves exact equality across
+        // all 544 bytes without unwinding a 544-step `memcmp` loop in CBMC.
+        let encoded = root.encode();
+        let idx: usize = kani::any_where(|&idx| idx < ROOT_SIZE);
+        assert!(encoded[idx] == bytes[idx]);
+        Some(root)
+    }
+
+    /// Unreachable-branch stubs: each version-partitioned proof stubs the
+    /// inactive wire-version parser/encoder with `unreachable!()` so CBMC
+    /// proves that branch is dead under the version assumption without
+    /// symbolically executing both wire formats into one SAT graph.
+    fn unreachable_parse(
+        _: &RootWire,
+        _: &[u8],
+    ) -> Result<([Option<BootstrapDescriptor>; MAX_BOOTSTRAP], DirectoryRef), RootError> {
+        unreachable!("inactive root wire version must be unreachable")
+    }
+
+    fn unreachable_encode(_: &Root, _: &RootWire) -> [u8; ROOT_SIZE] {
+        unreachable!("inactive root wire version must be unreachable")
     }
 
     #[kani::proof]
+    #[kani::stub(Root::parse_v3, unreachable_parse)]
+    #[kani::stub(Root::encode_v3, unreachable_encode)]
     fn verify_root_parse_enforces_layout_and_round_trips() {
-        let bytes: [u8; ROOT_SIZE] = kani::any();
-        kani::assume(u16::from_le_bytes([bytes[8], bytes[9]]) != THREE_STAGES);
-        if let Ok(root) = Root::parse(&bytes) {
+        let mut bytes: [u8; ROOT_SIZE] = kani::any();
+        bytes[8] = ROOT_VERSION as u8;
+        bytes[9] = (ROOT_VERSION >> 8) as u8;
+        if let Some(root) = check_root_parse_round_trip(bytes) {
             kani::cover!(
                 root.descriptors[1].is_some() && root.descriptors[2].is_none(),
                 "root with two descriptors"
             );
             kani::cover!(root.descriptors[0].is_none(), "root without descriptors");
         }
-        check_root_parse_round_trip(bytes);
     }
 
     #[kani::proof]
+    #[kani::stub(Root::parse_v2, unreachable_parse)]
+    #[kani::stub(Root::encode_v2, unreachable_encode)]
     fn verify_root_parse_v3_enforces_layout_and_round_trips() {
-        let bytes: [u8; ROOT_SIZE] = kani::any();
-        kani::assume(u16::from_le_bytes([bytes[8], bytes[9]]) == THREE_STAGES);
-        if let Ok(root) = Root::parse(&bytes) {
+        let mut bytes: [u8; ROOT_SIZE] = kani::any();
+        bytes[8] = THREE_STAGES as u8;
+        bytes[9] = (THREE_STAGES >> 8) as u8;
+        if let Some(root) = check_root_parse_round_trip(bytes) {
             kani::cover!(root.descriptors[2].is_some(), "root with three descriptors");
         }
-        check_root_parse_round_trip(bytes);
+    }
+
+    #[kani::proof]
+    #[kani::stub(Root::parse_v2, unreachable_parse)]
+    #[kani::stub(Root::parse_v3, unreachable_parse)]
+    fn verify_root_parse_rejects_unsupported_version() {
+        let bytes: [u8; ROOT_SIZE] = kani::any();
+        let version = u16::from_le_bytes([bytes[8], bytes[9]]);
+        kani::assume(version != ROOT_VERSION && version != THREE_STAGES);
+        assert!(Root::parse(&bytes).is_err());
     }
 
     #[kani::proof]
@@ -892,7 +984,103 @@ mod proofs {
         }
     }
 
-    fn check_authenticate_root_enforces_policy(bytes: [u8; ROOT_SIZE]) {
+    fn any_role() -> BootstrapRole {
+        match kani::any::<u8>() {
+            0 => BootstrapRole::Postcar,
+            1 => BootstrapRole::Mainstage,
+            _ => BootstrapRole::First,
+        }
+    }
+
+    fn any_compression() -> Compression {
+        match kani::any::<u8>() {
+            0 => Compression::None,
+            1 => Compression::Lz4,
+            2 => Compression::Lzma,
+            _ => Compression::Misa77,
+        }
+    }
+
+    fn any_descriptor() -> Option<BootstrapDescriptor> {
+        if !kani::any::<bool>() {
+            return None;
+        }
+        Some(BootstrapDescriptor {
+            role: any_role(),
+            compression: any_compression(),
+            offset: kani::any(),
+            stored_size: kani::any(),
+            loaded_size: kani::any(),
+            load_addr: kani::any(),
+            entry_offset: kani::any(),
+            scratch_size: kani::any(),
+            stored_digest: kani::any(),
+            loaded_digest: kani::any(),
+        })
+    }
+
+    fn any_root_error() -> RootError {
+        match kani::any::<u8>() {
+            0 => RootError::InvalidFormat,
+            1 => RootError::UnsupportedVersion,
+            2 => RootError::UnsupportedAlgorithm,
+            3 => RootError::OutOfBounds,
+            4 => RootError::DigestMismatch,
+            5 => RootError::PolicyRejected,
+            _ => RootError::SignatureInvalid,
+        }
+    }
+
+    static mut PARSE_CALLS: usize = 0;
+    static mut PARSE_ARG: Option<(*const u8, usize)> = None;
+    static mut PARSED_RESULT: Option<Result<Root, RootError>> = None;
+
+    /// Sound over-approximation of `Root::parse` (which is verified separately
+    /// for all wire versions by `verify_root_parse_*`): returns either any
+    /// `RootError` or an unconstrained `Root` carrying the input slice's
+    /// trailing signature bytes (guaranteed by `Root::parse`'s round-trip proof).
+    fn parse_root_stub(b: &[u8]) -> Result<Root, RootError> {
+        let res = if b.len() == ROOT_SIZE && kani::any::<bool>() {
+            Ok(Root {
+                security_version: kani::any(),
+                fw_version: kani::any(),
+                image_family: kani::any(),
+                key_id: kani::any(),
+                descriptors: [any_descriptor(), any_descriptor(), any_descriptor()],
+                directory: DirectoryRef {
+                    offset: kani::any(),
+                    size: kani::any(),
+                    digest: kani::any(),
+                },
+                signature: b[SIGNED_SIZE..].try_into().unwrap(),
+            })
+        } else {
+            Err(any_root_error())
+        };
+        // SAFETY: Kani harnesses are single-threaded.
+        unsafe {
+            PARSE_CALLS += 1;
+            PARSE_ARG = Some((b.as_ptr(), b.len()));
+            PARSED_RESULT = Some(res);
+        }
+        res
+    }
+
+    /// `authenticate_root` succeeds exactly when the root parses, satisfies
+    /// family, version, directory and descriptor policy, names exactly one
+    /// protected key, and that key's signature check over the exact signed
+    /// bytes succeeds. Policy failures never reach the cryptography.
+    ///
+    /// Stubs the separately-proven `Root::parse` with a sound over-approximation
+    /// (any `Root` with `bytes[SIGNED_SIZE..]` as signature, or any `RootError`),
+    /// proving policy enforcement across v2, v3, and arbitrary descriptors in
+    /// one bounded proof.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    #[kani::stub(Root::parse, parse_root_stub)]
+    #[kani::stub(fstart_crypto::verify::verify_signature, verify_signature_stub)]
+    fn verify_authenticate_root_enforces_policy() {
+        let bytes: [u8; ROOT_SIZE] = kani::any();
         let keys: [VerificationKey; TRUST_MAX_KEYS] = core::array::from_fn(|_| any_key());
         let key_count: usize = kani::any_where(|&n| n <= TRUST_MAX_KEYS);
         let policy = RootPolicy {
@@ -902,10 +1090,15 @@ mod proofs {
             max_directory_size: kani::any(),
             keys: &keys[..key_count],
         };
-        let parsed = Root::parse(&bytes);
         let result = authenticate_root(&policy, &bytes);
         // SAFETY: Kani harnesses are single-threaded.
-        let (calls, call) = unsafe { (CALLS, CALL) };
+        let (parse_calls, parse_arg, parsed, calls, call) =
+            unsafe { (PARSE_CALLS, PARSE_ARG, PARSED_RESULT, CALLS, CALL) };
+        assert!(parse_calls == 1);
+        let (parse_ptr, parse_len) = parse_arg.unwrap();
+        assert!(core::ptr::eq(parse_ptr, bytes.as_ptr()));
+        assert_eq!(parse_len, ROOT_SIZE);
+        let parsed = parsed.unwrap();
         assert!(calls <= 1);
 
         // Independent policy model over the (separately proven) parser.
@@ -957,6 +1150,10 @@ mod proofs {
                     auth.root().descriptors[0].is_some() && key_count == TRUST_MAX_KEYS,
                     "authenticated root with descriptor and full key table"
                 );
+                kani::cover!(
+                    auth.root().descriptors[2].is_some(),
+                    "authenticated root with three descriptors"
+                );
                 assert!(Ok(*auth.root()) == parsed);
                 let dir = auth.directory();
                 assert!(dir.size != 0 && dir.size <= policy.max_directory_size);
@@ -973,31 +1170,5 @@ mod proofs {
                 assert_eq!(result.unwrap_err(), RootError::SignatureInvalid);
             }
         }
-    }
-
-    /// `authenticate_root` succeeds exactly when the root parses, satisfies
-    /// family, version, directory and descriptor policy, names exactly one
-    /// protected key, and that key's signature check over the exact signed
-    /// bytes succeeds. Policy failures never reach the cryptography.
-    ///
-    /// Partitioned on wire version (`!= THREE_STAGES` vs `== THREE_STAGES`) so
-    /// CBMC solves v2/invalid and v3 compact layouts in parallel instead of
-    /// merging both descriptor encodings into one SAT graph.
-    #[kani::proof]
-    #[kani::unwind(6)]
-    #[kani::stub(fstart_crypto::verify::verify_signature, verify_signature_stub)]
-    fn verify_authenticate_root_enforces_policy() {
-        let bytes: [u8; ROOT_SIZE] = kani::any();
-        kani::assume(u16::from_le_bytes([bytes[8], bytes[9]]) != THREE_STAGES);
-        check_authenticate_root_enforces_policy(bytes);
-    }
-
-    #[kani::proof]
-    #[kani::unwind(6)]
-    #[kani::stub(fstart_crypto::verify::verify_signature, verify_signature_stub)]
-    fn verify_authenticate_root_v3_enforces_policy() {
-        let bytes: [u8; ROOT_SIZE] = kani::any();
-        kani::assume(u16::from_le_bytes([bytes[8], bytes[9]]) == THREE_STAGES);
-        check_authenticate_root_enforces_policy(bytes);
     }
 }
