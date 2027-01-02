@@ -2,7 +2,7 @@
 //
 //   node tools/image-web/dev-server.mjs SITE_DIR DIST_DIR [PORT]
 //
-// SITE_DIR is target/image-web (ci/build-distribution.sh), DIST_DIR holds
+// SITE_DIR is target/image-web (fstart-release build-distribution), DIST_DIR holds
 // catalog.json and the bundles (or "-" to serve the UI in local `.bundle.zip`
 // mode without a local catalog). The server stands in for both GitHub's
 // release API (one release named "local") and the release proxy; proxy

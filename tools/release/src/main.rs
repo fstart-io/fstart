@@ -1,5 +1,6 @@
 //! Trusted CI-side tooling. Downloaded artifacts are data, never executables.
 mod archive;
+mod distribution;
 mod nightly;
 mod sdk;
 
@@ -23,12 +24,23 @@ enum Action {
         #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
         repo: String,
     },
+    /// Build, verify, and package all redistributable outputs into
+    /// `target/distribution` and `target/image-web`.
+    BuildDistribution {
+        /// Directory of sharded `fbuild bundle` outputs to merge instead of
+        /// building every board serially.
+        #[arg(long, env = "FSTART_BUNDLE_SHARDS")]
+        shards: Option<String>,
+        /// AArch64 TF-A `bl31.bin` used for banked parity tests.
+        #[arg(long, env = "QEMU_BL31", default_value = "result/aarch64/bl31.bin")]
+        bl31: PathBuf,
+    },
     /// Verify a built distribution and upload it as a draft nightly release,
     /// printing its tag (or nothing if the revision already has a nightly).
     Stage {
         #[arg(long, env = "GITHUB_REPOSITORY", default_value = "fstart-io/fstart")]
         repo: String,
-        /// `ci/build-distribution.sh`'s output (target/distribution).
+        /// `fstart-release build-distribution`'s output (`target/distribution`).
         #[arg(long)]
         distribution: PathBuf,
         /// The commit the distribution was built from.
@@ -102,6 +114,10 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Action::BuildDistribution { shards, bl31 } => distribution::build(distribution::Options {
+            shards: shards.filter(|s| !s.is_empty()).map(PathBuf::from),
+            bl31,
+        }),
         Action::Stage {
             repo,
             distribution,

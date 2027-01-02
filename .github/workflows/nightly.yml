@@ -131,7 +131,7 @@ jobs:
         env:
           QEMU_BL31: boot-assets/aarch64/bl31.bin
           FSTART_BUNDLE_SHARDS: ${{ runner.temp }}/distribution-shards
-        run: bash ci/build-distribution.sh
+        run: cargo run --locked --release -p fstart-release -- build-distribution
       # actions/upload-artifact v7.0.2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
