@@ -71,6 +71,7 @@ impl<B: Ac01Board> HostPlan<B> for Plan<B> {
             descriptor: &descriptor,
         })?;
         let plan = ResolvedPlan {
+            slots: None,
             payload,
             platform: Platform::Aarch64,
             units: vec![

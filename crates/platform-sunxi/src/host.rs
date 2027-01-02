@@ -329,6 +329,7 @@ pub fn resolve<H>(
         main_features.push("payload-uefi");
     }
     let plan = BuildPlan {
+        slots: None,
         options: Default::default(),
         payload: payload.clone(),
         units: vec![

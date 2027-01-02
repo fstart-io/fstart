@@ -108,6 +108,7 @@ pub(super) fn images(
                 bios_directory: half.bios_directory.into(),
                 reset_size: layout.image.size as u32,
                 reset_destination: layout.image.base,
+                slot_workspace: layout.workspace().size,
                 apob_destination,
                 // Entry 0x6B is only for a PSP verstage.
                 shared_memory: None,

@@ -228,8 +228,12 @@ pub enum TargetSlot {
 pub enum SlotDamage {
     /// Corrupt a byte inside the slot's signed `Root` at offset 0.
     CorruptRoot,
-    /// Corrupt a byte inside the slot's `stage` entry while leaving `Root` intact.
+    /// Damage the main stage without changing its signed descriptor.
     CorruptStage,
+    /// Damage only postcar in a three-stage image.
+    CorruptPostcar,
+    /// Damage only the signed directory, preserving stages and marks.
+    CorruptDirectory,
     /// Corrupt a byte of the slot's payload file, which only the stage checks.
     CorruptPayload,
     /// Take the image builder's mark away: a slot that has not booted yet.

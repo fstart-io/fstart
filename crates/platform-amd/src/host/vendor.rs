@@ -73,6 +73,7 @@ impl Image {
             bios_directory: self.bios_directory,
             reset_size: layout.image.size as u32,
             reset_destination: layout.image.base,
+            slot_workspace: layout.workspace().size,
             apob_destination: self.apob_destination,
             shared_memory: None,
             psp: PspOptions {

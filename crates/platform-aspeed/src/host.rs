@@ -196,6 +196,7 @@ pub fn resolve(facts: BoardFacts, selection: BuildSelection) -> Result<BuildPlan
     ]
     .concat();
     let plan = BuildPlan {
+        slots: None,
         options: Default::default(),
         payload,
         units: vec![

@@ -140,25 +140,21 @@ fn q35_slot_tests() -> Vec<BootTest> {
                 .reject(SLOT_A_CONFIRMED),
         ));
 
-        tests.push(with_mode(
-            BootTest::new(&format!("ro-ab-slot-b-stage-corrupt{suffix}"), "halt")
-                .option("layout", "ro-a-b")
-                .damage(TargetSlot::A, SlotDamage::CorruptStage)
-                .expect(REGION_SLOT_B)
-                .expect(READY)
-                .reject(REGION_SLOT_A)
-                .reject(REGION_RO_RECOVERY),
-        ));
-
-        tests.push(with_mode(
-            BootTest::new(&format!("ro-ab-slot-b-root-corrupt{suffix}"), "halt")
-                .option("layout", "ro-a-b")
-                .damage(TargetSlot::A, SlotDamage::CorruptRoot)
-                .expect(REGION_SLOT_B)
-                .expect(READY)
-                .reject(REGION_SLOT_A)
-                .reject(REGION_RO_RECOVERY),
-        ));
+        for (name, damage) in [
+            ("stage", SlotDamage::CorruptStage),
+            ("root", SlotDamage::CorruptRoot),
+            ("directory", SlotDamage::CorruptDirectory),
+        ] {
+            tests.push(with_mode(
+                BootTest::new(&format!("ro-ab-slot-b-{name}-corrupt{suffix}"), "halt")
+                    .option("layout", "ro-a-b")
+                    .damage(TargetSlot::A, damage)
+                    .expect(REGION_SLOT_B)
+                    .expect(READY)
+                    .reject(REGION_SLOT_A)
+                    .reject(REGION_RO_RECOVERY),
+            ));
+        }
 
         tests.push(with_mode(
             BootTest::new(&format!("ro-ab-ro-recovery{suffix}"), "halt")

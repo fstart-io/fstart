@@ -65,6 +65,12 @@ impl Layout {
         Region::new(self.page_tables, (self.pdpts + 1) * 0x1000)
     }
 
+    /// Before the first allocation RO can decode a stage and keep its
+    /// compressed input between the end of BSS and the top of the heap.
+    pub const fn workspace(&self) -> Region {
+        Region::new(self.data.end(), self.heap.end() - self.data.end())
+    }
+
     pub const fn below_image(&self) -> Region {
         Region::new(self.early.base, self.image.base - self.early.base)
     }
@@ -84,7 +90,8 @@ impl Layout {
     pub const fn check(self) -> Self {
         let tables = self.pages();
         assert!(tables.base.is_multiple_of(0x1000) && self.pdpts >= 1);
-        assert!(self.early.contains(&tables) && tables.end() <= self.data.base);
+        // The handoff and copy trampoline occupy two pages after the PDPTs.
+        assert!(self.early.contains(&tables) && tables.end() + 0x2000 <= self.data.base);
         assert!(self.data.end() <= self.heap.base && self.heap.end() <= self.stack.base);
         assert!(self.stack.end() <= self.image.base && self.early.contains(&self.image));
         assert!(self.early.contains(&self.data) && self.early.contains(&self.stack));
@@ -96,6 +103,9 @@ impl Layout {
         }
         if let Some(ffs) = self.ffs {
             assert!(self.flash.contains(&ffs));
+            // RO/A gives a slot more space than RO/A/B. Even the largest
+            // stored input must fit beside the uncompressed reset image.
+            assert!(self.workspace().size >= self.image.size + ffs.size / 2);
         }
         self
     }

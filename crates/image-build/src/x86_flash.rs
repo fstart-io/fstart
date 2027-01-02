@@ -19,8 +19,9 @@ use zerocopy::IntoBytes;
 use zerocopy::byteorder::{U32, U64};
 
 /// User-selected flash slot layout for split prolog+body x86_64 images.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SlotLayoutKind {
+    #[default]
     Plain,
     RoA,
     RoAB,
@@ -124,6 +125,44 @@ impl SlotLayoutKind {
     }
 }
 
+/// The decoded flash and the part available to the recovery filesystem and
+/// its writable copies. These are CPU addresses, not offsets in the chip.
+/// Recorded in the bundle so choosing a layout never needs another link.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlotPlan {
+    pub flash: Span,
+    pub area: Span,
+    pub alignment: u64,
+    pub boot: SlotBoot,
+}
+
+/// What RO needs in addition to the plain filesystem to start a slot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SlotBoot {
+    /// Reset code and alias tables. The firmware mapping ends at `end`,
+    /// above the filesystem if it also covers fixed-address files.
+    Prolog { prolog: Span, end: u64 },
+    /// Copies of the executables normally supplied by the boot ROM.
+    External(Vec<crate::build_plan::FfsStage>),
+}
+
+impl SlotPlan {
+    pub fn split(&self, kind: SlotLayoutKind) -> Result<ComputedFlashLayout, String> {
+        if !self.flash.contains(self.area.base, self.area.size) {
+            return Err("firmware window outside decoded flash".into());
+        }
+        let prefix = u32::try_from(self.area.base - self.flash.base)
+            .map_err(|_| "flash prefix exceeds u32")?;
+        compute_slot_layout_aligned(
+            self.flash.size,
+            self.flash.end()? - self.area.end()?,
+            prefix,
+            kind,
+            self.alignment,
+        )
+    }
+}
+
 /// Computed slot and RO FFS geometry for one flash size and layout kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComputedFlashLayout {
@@ -162,8 +201,26 @@ pub fn compute_slot_layout(
     reserved_prefix: u32,
     kind: SlotLayoutKind,
 ) -> Result<ComputedFlashLayout, String> {
-    let sector = SECTOR_SIZE as u64;
-    if flash_size == 0
+    compute_slot_layout_aligned(
+        flash_size,
+        prolog_size,
+        reserved_prefix,
+        kind,
+        SECTOR_SIZE as u64,
+    )
+}
+
+/// The erase and protection granularity can exceed the slot's first sector.
+pub fn compute_slot_layout_aligned(
+    flash_size: u64,
+    prolog_size: u64,
+    reserved_prefix: u32,
+    kind: SlotLayoutKind,
+    sector: u64,
+) -> Result<ComputedFlashLayout, String> {
+    if !sector.is_power_of_two()
+        || sector < SECTOR_SIZE as u64
+        || flash_size == 0
         || flash_size > (1u64 << 32)
         || !flash_size.is_multiple_of(sector)
         || prolog_size == 0
@@ -1053,9 +1110,8 @@ fn overlay_elf_segments_range(
 
 /// Apply one boot-test slot corruption to a copy of a slot-layout flash image.
 ///
-/// Locates the slot from `layout` and, for [`crate::boot_test::SlotDamage::CorruptStage`],
-/// parses the slot's signed `Root` at offset 0 so only bytes inside the `Mainstage`
-/// entry are flipped while `Root` itself remains intact.
+/// Locate stage and directory bytes from the signed root, leaving the root
+/// and confirmation mark intact for those tests.
 pub fn apply_slot_damage(
     flash: &mut [u8],
     layout: X86SlotLayout,
@@ -1096,21 +1152,32 @@ pub fn apply_slot_damage(
             // Flip a byte inside the signed Root body (offset 64).
             flash[base + 64] ^= 0xff;
         }
-        SlotDamage::CorruptStage => {
-            let root = Root::parse(&flash[base..base + ROOT_SIZE])
+        SlotDamage::CorruptStage | SlotDamage::CorruptPostcar | SlotDamage::CorruptDirectory => {
+            let bytes = &mut flash[base..end];
+            let root = Root::parse(bytes.get(..ROOT_SIZE).ok_or("truncated slot root")?)
                 .map_err(|e| format!("slot {} Root parse failed: {e:?}", slot.name()))?;
-            let desc = root
-                .descriptors
-                .iter()
-                .flatten()
-                .find(|d| d.role == BootstrapRole::Mainstage)
-                .ok_or_else(|| format!("slot {} Root missing Mainstage descriptor", slot.name()))?;
-            let flip = base
-                .checked_add(desc.offset as usize)
-                .and_then(|off| off.checked_add((desc.stored_size as usize) / 2))
-                .filter(|&off| off < end)
-                .ok_or_else(|| format!("slot {} stage offset out of bounds", slot.name()))?;
-            flash[flip] ^= 0xff;
+            let (offset, size) = if damage == SlotDamage::CorruptDirectory {
+                (root.directory.offset, root.directory.size)
+            } else {
+                let role = if damage == SlotDamage::CorruptPostcar {
+                    BootstrapRole::Postcar
+                } else {
+                    BootstrapRole::Mainstage
+                };
+                let desc = root
+                    .descriptors
+                    .iter()
+                    .flatten()
+                    .find(|d| d.role == role)
+                    .ok_or_else(|| format!("slot {} has no {role:?}", slot.name()))?;
+                (desc.offset, desc.stored_size)
+            };
+            let byte = offset
+                .checked_add(size / 2)
+                .and_then(|at| usize::try_from(at).ok())
+                .and_then(|at| bytes.get_mut(at))
+                .ok_or_else(|| format!("slot {} {damage:?} out of bounds", slot.name()))?;
+            *byte ^= 0xff;
         }
         SlotDamage::CorruptPayload => {
             let ffs = &flash[base..end];
