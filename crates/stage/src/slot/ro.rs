@@ -9,7 +9,7 @@ use fstart_driver_tpm::tpm20::{self, StartupType};
 use fstart_ffs::mark;
 pub use fstart_ffs::root::BootstrapDescriptor;
 use fstart_ffs::root::{AuthenticatedRoot, RootPolicy};
-pub use fstart_ffs::root::{BootstrapRole, StageContract, StageStart};
+pub use fstart_ffs::root::{BootstrapRole, SlotContract, StageContract, StageStart};
 use fstart_ffs::slot_state::{SlotExtent, SlotLayout};
 use fstart_options::cmos::Ram;
 
@@ -42,13 +42,22 @@ pub enum RoBelowFloorPolicy {
     Halt,
 }
 
+/// A resume is not a new boot attempt. Its store must still match the
+/// confirmed image before the platform returns to the sleeping OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Start {
+    Reset,
+    Resume,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct RoPolicy {
+    pub start: Start,
     /// Flash bytes the slot layout must fit in (RO excluded).
     pub flash_capacity: u32,
     pub tpm: TpmFloorPolicy,
     pub rollback_nv_index: u32,
-    pub stage: StageContract,
+    pub stage: SlotContract,
     /// [`RoBelowFloorPolicy::Halt`] also keeps the TPM's minimum from rising
     /// above RO's version: without a slot, nothing could start any more.
     pub ro_below_floor: RoBelowFloorPolicy,
@@ -201,17 +210,29 @@ pub fn verify_stage_digest<M: BootMedia + ?Sized>(
     media: &SliceBootMedia<'_, M>,
     descriptor: &BootstrapDescriptor,
 ) -> Result<(), LoadError> {
-    let end = descriptor
-        .offset
-        .checked_add(descriptor.stored_size)
-        .ok_or(LoadError::Bounds)?;
+    verify_range(
+        media,
+        descriptor.offset,
+        descriptor.stored_size,
+        &descriptor.stored_digest,
+    )
+}
+
+fn verify_range<M: BootMedia + ?Sized>(
+    media: &SliceBootMedia<'_, M>,
+    offset: u64,
+    size: u64,
+    expected: &[u8; 32],
+) -> Result<(), LoadError> {
+    let end = offset.checked_add(size).ok_or(LoadError::Bounds)?;
     if end > media.size() as u64 {
         return Err(LoadError::Bounds);
     }
     let mut hasher = Sha256Hasher::new();
-    let mut buf = [0u8; 4096];
-    let mut pos = usize::try_from(descriptor.offset).map_err(|_| LoadError::Bounds)?;
-    let mut remaining = usize::try_from(descriptor.stored_size).map_err(|_| LoadError::Bounds)?;
+    // Keep room for the rest of the loader on a cache-as-RAM stack.
+    let mut buf = [0u8; 512];
+    let mut pos = usize::try_from(offset).map_err(|_| LoadError::Bounds)?;
+    let mut remaining = usize::try_from(size).map_err(|_| LoadError::Bounds)?;
     while remaining > 0 {
         let chunk = remaining.min(buf.len());
         if media
@@ -225,7 +246,7 @@ pub fn verify_stage_digest<M: BootMedia + ?Sized>(
         pos += chunk;
         remaining -= chunk;
     }
-    if hasher.finalize() != descriptor.stored_digest {
+    if &hasher.finalize() != expected {
         return Err(LoadError::StoredDigest);
     }
     Ok(())
@@ -256,6 +277,29 @@ impl Found {
     fn version(&self) -> u64 {
         self.root.root().security_version
     }
+
+    /// A mark says this copy worked once. If a later stage has since been
+    /// damaged we must reject the whole chain before jumping: a confirmed
+    /// slot spends no tries, so failing in postcar would otherwise loop.
+    fn verify_successors<M: BootMedia + ?Sized>(
+        &self,
+        media: &SliceBootMedia<'_, M>,
+    ) -> Result<(), LoadError> {
+        let directory = self.root.directory();
+        verify_range(media, directory.offset, directory.size, &directory.digest)?;
+        if self.stage.role == BootstrapRole::First {
+            for stage in self
+                .root
+                .descriptors()
+                .iter()
+                .flatten()
+                .filter(|d| d.role != BootstrapRole::First)
+            {
+                verify_stage_digest(media, stage)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Read a slot's root, versions and mark, for the choice and for the TPM floor.
@@ -264,7 +308,7 @@ fn read_slot<M: BootMedia + ?Sized>(
     media: &M,
     extent: SlotExtent,
     trust: &TrustBlock,
-    contract: &StageContract,
+    contract: &SlotContract,
 ) -> Option<Found> {
     let slot = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)?;
     let policy = RootPolicy {
@@ -275,7 +319,8 @@ fn read_slot<M: BootMedia + ?Sized>(
         keys: trust.valid_keys(),
     };
     let (root, root_digest) = read_boot_root_with_digest(&slot, 0, &policy).ok()?;
-    let stage = contract.stage(root.root())?;
+    // Each stage's verified loader checks the digest before executing it.
+    let stage = contract.admit(root.root(), |_| true)?;
     let mut marks = [0; mark::MARKS_SIZE];
     let read = slot.read_at(mark::MARKS_OFFSET, &mut marks).ok()?;
     Some(Found {
@@ -291,13 +336,14 @@ fn read_slot<M: BootMedia + ?Sized>(
 
 fn load_slot<M: BootMedia + ?Sized, E>(
     media: &M,
-    extent: SlotExtent,
-    descriptor: &BootstrapDescriptor,
+    found: &Found,
     stage: &StageContract,
     load: &mut LoadStage<'_, M, E>,
 ) -> Result<E, LoadError> {
+    let extent = found.extent;
     let slice = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)
         .ok_or(LoadError::Bounds)?;
+    found.verify_successors(&slice)?;
     let writable = [MemoryWindow {
         start: stage.load_addr,
         size: stage.capacity,
@@ -307,7 +353,7 @@ fn load_slot<M: BootMedia + ?Sized, E>(
         reserved: &[],
         entry_alignment: 1,
     };
-    load(&slice, descriptor, &policy)
+    load(&slice, &found.stage, &policy)
 }
 
 /// The lowest security version of the slots, if every one of them is valid,
@@ -331,7 +377,9 @@ fn confirmed_version<M: BootMedia + ?Sized>(
     }
     for slot in slots[..count].iter().flatten() {
         let (at, size) = (slot.extent.offset as usize, slot.extent.size as usize);
-        verify_stage_digest(&SliceBootMedia::new(media, at, size)?, &slot.stage).ok()?;
+        let slice = SliceBootMedia::new(media, at, size)?;
+        slot.verify_successors(&slice).ok()?;
+        verify_stage_digest(&slice, &slot.stage).ok()?;
     }
     Some(lowest)
 }
@@ -353,8 +401,12 @@ fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
     media: &M,
     tpm: Option<&mut T>,
 ) -> Result<Option<u64>, Halt> {
+    let startup = match policy.start {
+        Start::Reset => StartupType::Clear,
+        Start::Resume => StartupType::State,
+    };
     let started = match tpm {
-        Some(tpm) => match tpm20::startup(tpm, StartupType::Clear) {
+        Some(tpm) => match tpm20::startup(tpm, startup) {
             Ok(()) | Err(fstart_driver_tpm::Error::Code(tpm20::rc::INITIALIZE)) => Some(tpm),
             // A TPM 1.2.
             Err(fstart_driver_tpm::Error::Code(tpm20::rc::BAD_TAG)) => None,
@@ -389,7 +441,8 @@ fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
         RoBelowFloorPolicy::Boot => u64::MAX,
         RoBelowFloorPolicy::Halt => ro_security_version,
     };
-    if floor < limit
+    if policy.start == Start::Reset
+        && floor < limit
         && let Some(version) = confirmed_version(media, layout, slots, floor + 1)
     {
         floor = match tpm20::advance_rollback_floor(tpm, index, version.min(limit)) {
@@ -487,14 +540,17 @@ where
             fw_version: found.root.root().fw_version,
             security_version: found.version(),
             mark: found.mark,
-            tries: tries::left(cmos, slot, &found.root_digest),
+            tries: match policy.start {
+                Start::Reset => tries::left(cmos, slot, &found.root_digest),
+                Start::Resume => 0,
+            },
         })
     });
     let started = choice::start(
         &mut slots,
         |slot| {
             let found = found[slot.index()].as_ref()?;
-            load_slot(media, found.extent, &found.stage, &policy.stage, load)
+            load_slot(media, found, policy.stage.entry(), load)
                 .inspect_err(|error| {
                     fstart_log::error!("{}: slot {}: {:?}", label, slot.name(), *error);
                 })
@@ -520,11 +576,13 @@ where
         fstart_log::warn!("{}: starting RO (A: {}; B: {})", label, a, b);
         // The policy may halt instead.
         let ro = boot_ro(label, reason, floor, ro_security_version, policy)?;
-        tries::restore(cmos);
+        if policy.start == Start::Reset {
+            tries::restore(cmos);
+        }
         return Ok(RoBoot::Ro(ro));
     };
     let trial_active = found.mark.is_none();
-    if !trial_active {
+    if !trial_active && policy.start == Start::Reset {
         tries::restore(cmos);
     }
     let why = if trial_active {

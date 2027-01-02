@@ -494,18 +494,23 @@ impl Board {
             trust,
             ro_security_version: 1,
             policy: RoPolicy {
+                start: super::Start::Reset,
                 flash_capacity: FLASH_SIZE as u32,
                 tpm: TpmFloorPolicy::IfPresent,
                 rollback_nv_index: NV_INDEX,
-                stage: StageContract {
+                stage: SlotContract::Single(StageContract {
                     role: BootstrapRole::Mainstage,
                     load_addr: WINDOW.start,
-                    capacity: WINDOW.size,
+                    capacity: fstart_ffs::root::Root::parse(&v1[..ROOT_SIZE])
+                        .unwrap()
+                        .descriptors[0]
+                        .unwrap()
+                        .loaded_size,
                     start: StageStart::Loaded {
                         compression: fstart_core::Compression::None,
                         workspace: WINDOW.size,
                     },
-                },
+                }),
                 ro_below_floor: RoBelowFloorPolicy::default(),
             },
         }
@@ -921,6 +926,24 @@ fn a_slot_of_another_family_does_not_start() {
 }
 
 #[test]
+fn waking_does_not_start_a_pending_update_or_spend_a_try() {
+    let key = ro_key();
+    let mut board = Board::factory(&key, &slot_image(&key, V1).0);
+    board.cmos = Bank::counting();
+    let (release, digest) = slot_image(&key, GOALS[0]);
+    board.slot(Slot::B).copy_from_slice(&release);
+    board.policy.start = super::Start::Resume;
+    assert_eq!(expect_rw(board.ro().unwrap()).slot, RwSlot::A);
+    assert_eq!(
+        tries::left(&board.cmos, RwSlot::B, &digest),
+        DEFAULT_TRIAL_ATTEMPTS
+    );
+    board.reboot();
+    board.policy.start = super::Start::Reset;
+    assert_eq!(expect_rw(board.ro().unwrap()).slot, RwSlot::B);
+}
+
+#[test]
 fn cmos_that_does_not_count_tries_nothing() {
     let key = ro_key();
     let (v1, v2) = (slot_image(&key, V1).0, slot_image(&key, GOALS[0]).0);
@@ -1175,6 +1198,24 @@ fn a_tpm_in_lockout_still_starts_ro() {
     board.tpm.attributes &= !nv_attr::NO_DA;
     board.reboot();
     assert!(board.ro().is_err());
+}
+
+#[test]
+fn a_damaged_directory_cannot_pin_a_confirmed_slot() {
+    let key = ro_key();
+    let mut board = Board::factory(&key, &slot_image(&key, V1).0);
+    for slot in [Slot::A, Slot::B] {
+        let bytes = board.slot(slot);
+        let root = fstart_ffs::root::Root::parse(&bytes[..ROOT_SIZE]).unwrap();
+        bytes[root.directory.offset as usize] ^= 1;
+        board.reboot();
+        let boot = board.ro().unwrap();
+        if slot == Slot::A {
+            assert_eq!(expect_rw(boot).slot, RwSlot::B);
+        } else {
+            expect_ro(boot);
+        }
+    }
 }
 
 #[test]

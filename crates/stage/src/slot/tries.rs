@@ -8,7 +8,8 @@
 
 use super::RwSlot;
 use fstart_ffs::slot_state::{DEFAULT_TRIAL_ATTEMPTS, crc32c};
-use fstart_options::cmos::{Ram, SLOT_TRIES};
+pub use fstart_options::cmos::Ram;
+use fstart_options::cmos::SLOT_TRIES;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 #[derive(Clone, Copy, PartialEq, Eq, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
