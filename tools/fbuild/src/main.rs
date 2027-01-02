@@ -190,10 +190,14 @@ enum Command {
     /// Build boards in release and run their library tests, one after the
     /// other. A failing board never stops the ones after it.
     BuildBoards {
+        /// Require full layout assembly with vendor inputs under DIR/<board-id>.
+        #[arg(long, value_name = "DIR")]
+        layout_blobs: Option<std::path::PathBuf>,
         /// Write each board's stage sizes to DIR/stage-sizes-BOARD.jsonl.
         #[arg(long, value_name = "DIR")]
         size_dir: Option<std::path::PathBuf>,
-        #[arg(required = true)]
+        /// With --layout-blobs, omit the list to check all x86-64 boards and variants.
+        #[arg(required_unless_present = "layout_blobs")]
         boards: Vec<String>,
     },
     /// Generate and validate baseline ACPI tables with ACPICA; every board and
@@ -625,7 +629,11 @@ fn main() {
             filters,
         } => fbuild::fuzz::run(seconds, list, &filters),
         Command::Verify { tier, list } => fbuild::verify::run(tier, list),
-        Command::BuildBoards { size_dir, boards } => verification::build_boards(&boards, size_dir),
+        Command::BuildBoards {
+            size_dir,
+            boards,
+            layout_blobs,
+        } => verification::build_boards(&boards, size_dir, layout_blobs),
         Command::CheckAcpi { boards } => fbuild::acpi_check::check(&boards),
         Command::BootTest {
             boards,
