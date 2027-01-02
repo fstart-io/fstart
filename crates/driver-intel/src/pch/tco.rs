@@ -92,7 +92,7 @@ pub(crate) unsafe fn configure_cold(
     if !matches!(power.mode(), MemoryBootMode::Cold | MemoryBootMode::S3) {
         return Err(Error::Retained);
     }
-    // SAFETY: the caller's contract.
+    // SAFETY: the caller owns the SMBus function and the TCO window.
     unsafe { configure(device, pcr, intrusion_smi) }
 }
 
@@ -105,8 +105,10 @@ pub(crate) unsafe fn configure(
     pcr: &Pcr,
     intrusion_smi: bool,
 ) -> Result<(), Error> {
+    // The reset stage may already have locked the decode. Verify the base
+    // and DMI route before reusing it; never attempt a second TCOCTL write.
     // SAFETY: the caller's contract.
-    unsafe { configure_on(device, pcr, Port::Dmi, intrusion_smi) }
+    unsafe { adopt_locked_or_configure_on(device, pcr, Port::Dmi, intrusion_smi) }
 }
 
 /// Reuse an already-locked [`BASE`] decode (as seen out of reset on RPL-S) or
@@ -114,7 +116,6 @@ pub(crate) unsafe fn configure(
 ///
 /// # Safety
 /// Own the PCH's SMBus PCI function, DMI PCR and the TCO I/O window.
-#[cfg(target_arch = "x86_64")]
 pub(crate) unsafe fn adopt_locked_or_configure_on(
     device: &EcamDevice,
     pcr: &Pcr,
