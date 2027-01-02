@@ -308,13 +308,14 @@ impl MmcVariant for D1 {
 
     unsafe fn set_mod_clk(target_hz: u32) {
         assert!(target_hz > 0, "MMC clock target_hz must be non-zero");
-        let (src, src_hz) = if target_hz <= 24_000_000 {
+        let (src, src_hz) = if target_hz <= 12_000_000 {
             (D1_MMC_CLK::CLK_SRC::Osc24M, 24_000_000u32)
         } else {
             (D1_MMC_CLK::CLK_SRC::PllPeriph0, 600_000_000u32)
         };
 
-        let mut div = src_hz.div_ceil(target_hz);
+        // The D1 halves the clock once more after the dividers in the register.
+        let mut div = (src_hz / 2).div_ceil(target_hz);
         let mut n = 0u32;
         while div > 16 {
             n += 1;
@@ -713,7 +714,10 @@ impl<V: MmcVariant> SunxiMmc<V> {
             .is_ok();
         fstart_log::debug!("mmc: CMD8 sd_v2={}", sd_v2 as u8);
 
-        let mut tries = 1000u32;
+        // A card may take a second to power up, and some take longer. The two
+        // commands and their responses are 192 clocks at 400 kHz at most, so
+        // this is two seconds at least.
+        let mut tries = 4200u32;
         let mut ocr;
         loop {
             self.send_cmd(CMD55, 0, RespType::R1, false)?;
@@ -726,7 +730,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
                 fstart_log::error!("mmc: ACMD41 timeout");
                 return Err(ServiceError::Timeout);
             }
-            udelay(1);
         }
 
         self.sdhc.set(ocr & (1 << 30) != 0);
