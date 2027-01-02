@@ -34,8 +34,7 @@ int main(void)
         goto off;
     }
     if (!access(MARKER, F_OK)) {
-        // Leave the trial boot. RO must now see a stable journal, or
-        // finish the TPM floor advance after synchronizing both slots.
+        // Leave the trial boot. RO must now see a confirmed slot.
         if (access(CONFIRMED, F_OK)) {
             if (put(CONFIRMED, 1))
                 goto off;

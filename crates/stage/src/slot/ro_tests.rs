@@ -12,7 +12,7 @@ use fstart_driver_tpm::{Error as TpmError, Transport};
 use fstart_ffs::mark;
 use fstart_ffs::root::{BootstrapDescriptor, ROOT_SIZE};
 use fstart_ffs::slot_state::{
-    DEFAULT_TRIAL_ATTEMPTS, ERASED_BYTE, SECTOR_SIZE, Slot, SlotExtent, SlotLayout, TrialConfirm,
+    DEFAULT_TRIAL_ATTEMPTS, ERASED_BYTE, SECTOR_SIZE, Slot, SlotExtent, SlotLayout, UpdateContext,
     erase_sector_verified,
 };
 use fstart_options::cmos::SLOT_TRIES;
@@ -572,7 +572,7 @@ impl Board {
     /// Install `image` the way the capsule backend does.
     fn install(
         &mut self,
-        ctx: &TrialConfirm,
+        ctx: &UpdateContext,
         image: &[u8],
         digest: &[u8; 32],
     ) -> Result<(), ServiceError> {
@@ -709,7 +709,7 @@ fn lifecycle(fixtures: &LifecycleFixtures, fault: Option<Fault>) -> (usize, usiz
         broken_starts = 0;
         let ctx = boot
             .handoff(LAYOUT)
-            .trial_confirm(boot.slot.as_slot().other_rw().unwrap());
+            .update_context(boot.slot.as_slot().other_rw().unwrap());
         let ctx = ctx.unwrap();
         if ctx.mark(&mut board.flash).is_err() {
             assert!(board.flash.dead, "{fault:?}");
@@ -1196,14 +1196,14 @@ fn ro_a_goes_from_a_failed_trial_to_a_raised_floor() {
         board.reboot();
         let ro = expect_ro(board.ro().unwrap());
         assert_eq!(ro.reason, NOTHING_STARTS);
-        let ctx = ro.handoff(RO_A_LAYOUT).trial_confirm(Slot::A).unwrap();
+        let ctx = ro.handoff(RO_A_LAYOUT).update_context(Slot::A).unwrap();
         board.install(&ctx, &image, &digest).unwrap();
         for _ in 0..DEFAULT_TRIAL_ATTEMPTS {
             let boot = board.boots_rw();
             assert!(boot.trial_active);
             assert_eq!(boot.effective_floor, 1);
             if works {
-                let ctx = boot.handoff(RO_A_LAYOUT).trial_confirm(Slot::B).unwrap();
+                let ctx = boot.handoff(RO_A_LAYOUT).update_context(Slot::B).unwrap();
                 ctx.mark(&mut board.flash).unwrap();
                 break;
             }

@@ -58,7 +58,6 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
         "root::proofs::verify_directory_ref_parse_validate_encode_round_trip",
         "directory::proofs::verify_from_utf8_ascii_matches_core",
         "lz4::proofs::verify_read_length_extension_meets_spec",
-        "slot_state::proofs::verify_record_transitions_preserve_invariants",
     ],
 };
 
@@ -427,7 +426,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 51);
+        assert_eq!(total, 50);
     }
 
     #[test]

@@ -9,7 +9,7 @@ use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
 use fstart_ffs::root::{
     ROOT_SIZE, Root, RootPolicy, StageContract, authenticate_root, verify_digest,
 };
-use fstart_ffs::slot_state::{self, SECTOR_SIZE, Slot, TrialConfirm};
+use fstart_ffs::slot_state::{self, SECTOR_SIZE, Slot, UpdateContext};
 use fstart_log::Level;
 
 struct Verified {
@@ -45,7 +45,7 @@ pub struct SlotUpdate<F, L, R> {
     flash: F,
     lock: L,
     renew: R,
-    boot: Option<TrialConfirm>,
+    boot: Option<UpdateContext>,
     stage: StageContract,
     trust: TrustBlock,
     info: Option<FirmwareInfo>,
@@ -66,7 +66,7 @@ where
     pub fn new(
         flash: F,
         capacity: u32,
-        boot: Option<TrialConfirm>,
+        boot: Option<UpdateContext>,
         trust: TrustBlock,
         stage: StageContract,
         lock: L,
@@ -104,7 +104,7 @@ where
     }
 
     fn open(
-        boot: &TrialConfirm,
+        boot: &UpdateContext,
         capacity: u32,
         trust: &TrustBlock,
     ) -> Result<(FirmwareInfo, Window), StorageError> {
@@ -583,14 +583,14 @@ mod tests {
     }
 
     /// Release 5 runs from slot A, and B has it too.
-    fn release_5() -> (Vec<u8>, TrialConfirm) {
+    fn release_5() -> (Vec<u8>, UpdateContext) {
         let running = slot(&key(1), 5, STAGE.load_addr);
         let digest = fstart_crypto::hash_sha256(&running[..ROOT_SIZE]);
         let mut data = vec![ERASED_BYTE; CAPACITY as usize];
         for extent in [SLOT_A, SLOT_B] {
             data[extent.offset as usize..][..SLOT_SIZE as usize].copy_from_slice(&running);
         }
-        let boot = TrialConfirm {
+        let boot = UpdateContext {
             layout: SlotLayout::RoAB {
                 state_sector_0: 0,
                 state_sector_1: SECTOR_SIZE as u32,
@@ -604,7 +604,6 @@ mod tests {
             running_root_digest: digest,
             effective_floor: 0,
             trial_active: false,
-            journal_rebuild: None,
         };
         (data, boot)
     }
@@ -615,7 +614,7 @@ mod tests {
     /// CrabEFI applies `capsule` on the flash `chip` makes of [`release_5`],
     /// and locks.
     fn apply_as<F: FlashRegion>(
-        boot: impl FnOnce(TrialConfirm) -> TrialConfirm,
+        boot: impl FnOnce(UpdateContext) -> UpdateContext,
         capsule: &[u8],
         chip: impl FnOnce(Vec<u8>) -> F,
         lock: fn(&mut F),
@@ -700,7 +699,7 @@ mod tests {
             (Slot::Recovery, false, false, None),
         ] {
             let case = (running_slot, trial_active, stuck);
-            let boot = TrialConfirm {
+            let boot = UpdateContext {
                 running_slot,
                 trial_active,
                 ..boot
@@ -765,7 +764,7 @@ mod tests {
     #[test]
     fn nothing_is_installed_during_a_trial() {
         let update = capsule(&slot(&key(1), 6, STAGE.load_addr), &key(1));
-        let trial = |boot| TrialConfirm {
+        let trial = |boot| UpdateContext {
             trial_active: true,
             ..boot
         };
@@ -783,7 +782,7 @@ mod tests {
         let image = slot(&key(1), 6, STAGE.load_addr);
         let update = capsule(&image, &key(1));
         for (running_slot, installs) in [(Slot::A, false), (Slot::Recovery, true)] {
-            let secure = |boot| TrialConfirm {
+            let secure = |boot| UpdateContext {
                 running_slot,
                 running_sec_version: 1,
                 ..boot
@@ -808,7 +807,7 @@ mod tests {
         let image = slot(&key(1), 6, STAGE.load_addr);
         let update = capsule(&image, &key(1));
         for (target, extent) in [(Slot::A, SLOT_A), (Slot::B, SLOT_B)] {
-            let recovery = |boot| TrialConfirm {
+            let recovery = |boot| UpdateContext {
                 running_slot: Slot::Recovery,
                 target,
                 ..boot

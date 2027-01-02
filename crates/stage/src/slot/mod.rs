@@ -4,7 +4,7 @@
 #[cfg(feature = "ffs-signature")]
 use fstart_core::services::FlashRegion;
 use fstart_ffs::root::AuthenticatedRoot;
-pub use fstart_ffs::slot_state::{SECTOR_SIZE, Slot, SlotExtent, SlotLayout, TrialConfirm};
+pub use fstart_ffs::slot_state::{SECTOR_SIZE, Slot, SlotExtent, SlotLayout, UpdateContext};
 use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
@@ -227,8 +227,8 @@ impl ActiveSlotHandoff {
 
     /// What the running firmware needs to mark its slot and to install an
     /// update into `target`.
-    fn trial_confirm(&self, target: Slot) -> Option<TrialConfirm> {
-        Some(TrialConfirm {
+    fn update_context(&self, target: Slot) -> Option<UpdateContext> {
+        Some(UpdateContext {
             layout: self.layout()?,
             running_slot: self.slot()?,
             target,
@@ -237,7 +237,6 @@ impl ActiveSlotHandoff {
             running_root_digest: self.root_digest,
             effective_floor: self.effective_floor.get(),
             trial_active: self.trial_active != 0,
-            journal_rebuild: None,
         })
     }
 
@@ -354,13 +353,15 @@ impl BootRegion {
 
     /// For marking the running slot and installing an update. From RO only if
     /// no slot may start.
-    pub fn update_context(&self) -> Option<TrialConfirm> {
+    pub fn update_context(&self) -> Option<UpdateContext> {
         match &self.mode {
-            BootMode::RwSlot { handoff, slot } => handoff.trial_confirm(slot.as_slot().other_rw()?),
+            BootMode::RwSlot { handoff, slot } => {
+                handoff.update_context(slot.as_slot().other_rw()?)
+            }
             BootMode::RoRecovery {
                 handoff,
                 reason: RecoveryReason::NoValidRwSlot { replace },
-            } => handoff.trial_confirm(replace.as_slot()),
+            } => handoff.update_context(replace.as_slot()),
             BootMode::Plain | BootMode::RoRecovery { .. } => None,
         }
     }

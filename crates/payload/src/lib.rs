@@ -669,7 +669,7 @@ where
     /// [`without_capsules`](crabefi::capsule::SlotUpdate::without_capsules).
     pub fn updater(
         self,
-        context: Option<fstart_stage::slot::TrialConfirm>,
+        context: Option<fstart_stage::slot::UpdateContext>,
     ) -> crabefi::capsule::SlotUpdate<
         F,
         L,
