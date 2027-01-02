@@ -10,7 +10,7 @@ use fstart_driver_amd::{
     fch::{FchHw, spi},
 };
 use fstart_stage::slot::ro::{BootstrapRole, StageContract, StageStart};
-use fstart_stage::slot::{BootRegion, SlotExtent, SlotLayout, x86};
+use fstart_stage::slot::{BootRegion, SlotExtent, SlotLayout, mapped, x86};
 
 #[repr(transparent)]
 struct AnchorSite(core::cell::UnsafeCell<FlashAnchor>);
@@ -127,7 +127,7 @@ impl Boot {
             },
         };
         let input = x86::Loaded {
-            rollback: x86::Rollback::Disabled,
+            rollback: mapped::Rollback::Disabled,
             ro_ffs: ro.into(),
             flash_base: area.base,
             layout: slots,
@@ -145,7 +145,7 @@ impl Boot {
         // The mapped window remains readable throughout the boot.
         let region = unsafe { x86::loaded(label, input, &fstart_driver_rtc::Cmos) }?;
         // SAFETY: the active FFS is in the same permanent flash mapping.
-        let root = unsafe { x86::checked_root(&region) }?;
+        let root = unsafe { mapped::checked_root(&region) }?;
         let extent = spi::Extent {
             offset,
             size: capacity,

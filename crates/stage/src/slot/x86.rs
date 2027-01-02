@@ -1,130 +1,13 @@
-// SPDX-License-Identifier: MIT OR Apache-2.0
-//! Entry shared by x86 bodies running from a reset prolog or loaded by a PSP.
-//! Only the transfer differs. In particular a returned handoff never selects
-//! again, and the flash command engine is not involved in choosing a slot.
-
+//! Replace a PSP-loaded image with a verified copy using the x86 trampoline.
+use super::mapped::{Rollback, Source, resolve};
+use super::ro::{self, SlotContract, StageContract};
+use super::tries::Storage;
+use super::{ActiveSlotHandoff, BootRegion, SlotLayout};
+use crate::boot::{self, Codec};
 use core::num::NonZeroU64;
 use fstart_core::description::Range;
 use fstart_core::ffs::ROOT_SIZE;
 use fstart_core::services::MemoryMapped;
-use fstart_options::cmos::Ram;
-
-use super::ro::{self, LoadStage, RoBoot, RoPolicy, SlotContract, StageContract, TpmFloorPolicy};
-use super::{ActiveSlotHandoff, BootRegion, SlotLayout};
-use crate::boot::{self, Codec};
-
-/// The platform supplies an early transport only if it owns the TPM decode
-/// before selecting firmware. A required TPM must be present at this point.
-pub enum Rollback<'a> {
-    Disabled,
-    IfPresent(Option<&'a mut dyn fstart_driver_tpm::Transport>),
-    Required(&'a mut dyn fstart_driver_tpm::Transport),
-}
-
-pub(super) struct Source<'a> {
-    pub rollback: Rollback<'a>,
-    pub start: ro::Start,
-    pub ro_ffs: Range,
-    pub flash_base: u64,
-    pub layout: SlotLayout,
-    pub capacity: u32,
-    pub handoff: u64,
-    pub received: Option<NonZeroU64>,
-}
-
-/// # Safety
-/// The BSP owns the mapped flash window and reserved handoff page for this
-/// boot. `enter` leaves the page intact. A nonzero entry pointer can only
-/// come from the trusted predecessor, not retained RAM after a reset.
-pub(super) unsafe fn resolve<E>(
-    label: &str,
-    source: Source<'_>,
-    stage: SlotContract,
-    cmos: &impl Ram,
-    load: &mut LoadStage<'_, MemoryMapped, E>,
-    enter: impl FnOnce(E, u64) -> Result<core::convert::Infallible, &'static str>,
-) -> Result<BootRegion, &'static str> {
-    let Source {
-        rollback,
-        start,
-        ro_ffs,
-        flash_base,
-        layout,
-        capacity,
-        handoff,
-        received,
-    } = source;
-    if let Some(address) = received {
-        if address.get() != handoff {
-            return Err("slot handoff address");
-        }
-        // SAFETY: exactly the page the predecessor reserved and wrote.
-        let record = unsafe { ActiveSlotHandoff::read_from_addr(handoff) }.ok_or("slot handoff")?;
-        let region = BootRegion::from_rw_handoff(record, layout, flash_base, capacity)
-            .ok_or("slot bounds")?;
-        // SAFETY: checked against the independent flash window above.
-        unsafe { checked_root(&region) }?;
-        return Ok(region);
-    }
-    let trust = crate::anchor::trust().ok_or("RO trust block")?;
-    let (tpm, transport) = match rollback {
-        Rollback::Disabled => (TpmFloorPolicy::Disabled, None),
-        Rollback::IfPresent(device) => (TpmFloorPolicy::IfPresent, device),
-        Rollback::Required(device) => (TpmFloorPolicy::Required, Some(device)),
-    };
-    let policy = RoPolicy {
-        start,
-        flash_capacity: capacity,
-        stage,
-        tpm,
-        rollback_nv_index: fstart_driver_tpm::tpm20::ROLLBACK_NV_INDEX,
-        ro_below_floor: Default::default(),
-    };
-    // SAFETY: the source names this boot's mapped flash, not a writable SPI service.
-    let media = unsafe { MemoryMapped::from_raw_addr(flash_base, capacity as usize) };
-    let outcome = ro::run(
-        label,
-        layout,
-        &trust,
-        trust.minimum_security_version.get(),
-        &policy,
-        cmos,
-        &media,
-        transport,
-        load,
-    )
-    .map_err(|halt| halt.reason())?;
-    match outcome {
-        RoBoot::Ro(ro) => Ok(BootRegion::recovery(ro_ffs, ro.handoff(layout), ro.reason)),
-        RoBoot::Rw(rw) => {
-            // SAFETY: the page does not overlap the selected body or live stack.
-            unsafe { rw.handoff(layout).write_to_addr(handoff) };
-            let base = flash_base + u64::from(rw.extent.offset);
-            fstart_log::flush();
-            match enter(rw.stage, base)? {}
-        }
-    }
-}
-
-/// The signed root to measure and mount, bound to the decision RO made.
-///
-/// # Safety
-/// The active FFS must still be mapped and readable at its physical address.
-pub unsafe fn checked_root(region: &BootRegion) -> Result<Option<[u8; ROOT_SIZE]>, &'static str> {
-    if region.rw_slot().is_none() {
-        return Ok(None);
-    }
-    let handoff = region.handoff().ok_or("slot handoff")?;
-    let mut root = [0; ROOT_SIZE];
-    // SAFETY: the caller retains this mapping for the read.
-    let media = unsafe { MemoryMapped::from_raw_addr(region.ffs.base, region.ffs.size as usize) };
-    boot::read_exact(&media, 0, &mut root).map_err(|_| "slot root outside flash")?;
-    if fstart_crypto::digest::hash_sha256(&root) != handoff.root_digest {
-        return Err("slot root changed");
-    }
-    Ok(Some(root))
-}
-
 /// Read the retained flash description instead of the slot's unpatched one.
 ///
 /// # Safety
@@ -175,7 +58,7 @@ pub struct Loaded<'a> {
 pub unsafe fn loaded(
     label: &str,
     config: Loaded<'_>,
-    cmos: &impl Ram,
+    storage: &impl Storage,
 ) -> Result<BootRegion, &'static str> {
     use boot::{Measurement, MemoryWindow};
     use fstart_core::ffs::LocatorBlock;
@@ -252,7 +135,7 @@ pub unsafe fn loaded(
             label,
             source,
             SlotContract::Single(config.stage),
-            cmos,
+            storage,
             load,
             enter,
         )

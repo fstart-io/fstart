@@ -15,8 +15,13 @@ pub fn run(_: Args) -> Result<(), Box<dyn std::error::Error>> {
     Err("direct slot update requires Linux".into())
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn recover() -> Result<(), Box<dyn std::error::Error>> {
+    Err("a recovery request requires Linux".into())
+}
+
 #[cfg(target_os = "linux")]
-pub use linux::run;
+pub use linux::{recover, run};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -28,7 +33,7 @@ mod linux {
     use fstart_ffs::root::ROOT_SIZE;
     use fstart_ffs::slot_state::{MARKS_OFFSET, MARKS_SIZE, SECTOR_SIZE, Slot, SlotExtent};
     use fstart_ffs::update_table::UpdateTable;
-    use fstart_options::cmos::{Ram, SLOT_TRIES};
+    use fstart_options::cmos::SLOT_TRIES;
     use fstart_stage::slot::{RwSlot, tries};
     use rflasher_chips::ChipDatabase;
     use rflasher_core::flash::{
@@ -47,9 +52,40 @@ mod linux {
     const TABLE: &str = "/sys/firmware/acpi/tables/FSTU";
     const CMOS: &str = "/sys/bus/nvmem/devices/cmos_nvram0/nvmem";
 
-    pub fn run(args: Args) -> Result<()> {
+    /// The policy of the firmware that runs, never one from a file.
+    fn booted_policy() -> Result<UpdateTable> {
         let bytes = fs::read(TABLE).map_err(|e| format!("cannot read this boot's {TABLE}: {e}"))?;
-        let table = UpdateTable::parse(&bytes).ok_or("invalid firmware update table")?;
+        Ok(UpdateTable::parse(&bytes).ok_or("invalid firmware update table")?)
+    }
+
+    /// The tries and the recovery request, for one writer at a time.
+    fn open_cmos() -> Result<File> {
+        let cmos = File::options()
+            .read(true)
+            .write(true)
+            .open(CMOS)
+            .map_err(|e| format!("cannot open {CMOS} for the slot record: {e}"))?;
+        cmos.try_lock()
+            .map_err(|e| format!("cannot acquire exclusive update lock: {e}"))?;
+        Ok(cmos)
+    }
+
+    pub fn recover() -> Result<()> {
+        let boot = booted_policy()?.boot;
+        if boot.running_slot == Slot::Recovery {
+            return Err("RO recovery is running already: install the update now".into());
+        }
+        let cmos = open_cmos()?;
+        Attempts::read(&cmos)?.request_recovery(&cmos)?;
+        println!(
+            "The next reset starts RO recovery once. Running slot {} until then.",
+            boot.running_slot.name()
+        );
+        Ok(())
+    }
+
+    pub fn run(args: Args) -> Result<()> {
+        let table = booted_policy()?;
         let boot = &table.boot;
         let target = boot
             .destination()
@@ -74,13 +110,7 @@ mod linux {
             return Ok(());
         }
 
-        let cmos = File::options()
-            .read(true)
-            .write(true)
-            .open(CMOS)
-            .map_err(|e| format!("cannot open {CMOS} to renew slot tries: {e}"))?;
-        cmos.try_lock()
-            .map_err(|e| format!("cannot acquire exclusive update lock: {e}"))?;
+        let cmos = open_cmos()?;
         let tries = Attempts::read(&cmos)?;
         let chipset = detect_chipset()?.ok_or("no internal flash programmer")?;
         let programmer = match &chipset {
@@ -283,12 +313,11 @@ mod linux {
     // Linux rtc-cmos exposes bank 0 starting just after the 14 clock bytes.
     // Stage only the tries record so a failed read cannot become a CMOS write.
     const TRIES_OFFSET: u64 = SLOT_TRIES as u64 - 14;
-    const TRIES_SIZE: usize = 0x80 - SLOT_TRIES as usize;
-    struct Attempts(RefCell<[u8; TRIES_SIZE]>);
+    struct Attempts(RefCell<[u8; tries::RECORD_SIZE]>);
 
     impl Attempts {
         fn read(file: &File) -> Result<Self> {
-            let mut record = [0; TRIES_SIZE];
+            let mut record = [0; tries::RECORD_SIZE];
             file.read_exact_at(&mut record, TRIES_OFFSET)?;
             Ok(Self(RefCell::new(record)))
         }
@@ -298,21 +327,66 @@ mod linux {
             if !tries::renew(&self, slot, digest) {
                 return Err("cannot prepare slot tries".into());
             }
+            self.commit(file)
+        }
+
+        fn request_recovery(self, file: &File) -> Result<()> {
+            if !tries::request_recovery(&self) {
+                return Err("no valid slot record in CMOS: reset once, then ask again".into());
+            }
+            self.commit(file)
+        }
+
+        fn commit(self, file: &File) -> Result<()> {
             let record = self.0.into_inner();
             file.write_all_at(&record, TRIES_OFFSET)?;
             if Self::read(file)?.0.into_inner() != record {
-                return Err("slot tries did not read back".into());
+                return Err("the slot record did not read back".into());
             }
             Ok(())
         }
     }
 
-    impl Ram for Attempts {
-        fn read(&self, index: u8) -> u8 {
-            self.0.borrow()[usize::from(index - SLOT_TRIES)]
+    impl tries::Storage for Attempts {
+        fn load_record(&self) -> [u8; tries::RECORD_SIZE] {
+            *self.0.borrow()
         }
-        fn write(&self, index: u8, value: u8) {
-            self.0.borrow_mut()[usize::from(index - SLOT_TRIES)] = value;
+        fn store_record(&self, record: &[u8; tries::RECORD_SIZE]) {
+            *self.0.borrow_mut() = *record;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The file stands in for the RTC's nvmem device.
+        #[test]
+        fn a_recovery_request_needs_a_record_and_keeps_the_tries() {
+            let file = tempfile::tempfile().unwrap();
+            file.set_len(0x80 - 14).unwrap();
+            let read = || Attempts::read(&file).unwrap();
+            let lost = read().0.into_inner();
+            assert!(read().request_recovery(&file).is_err());
+            assert_eq!(read().0.into_inner(), lost);
+
+            // What RO leaves after a confirmed boot and one try of an update.
+            let ro = read();
+            tries::restore(&ro);
+            let digest = fstart_crypto::hash_sha256(b"update");
+            assert!(tries::take(&ro, RwSlot::B, &digest));
+            ro.commit(&file).unwrap();
+            let left = tries::left(&read(), RwSlot::B, &digest);
+            let before = read().0.into_inner();
+            read().request_recovery(&file).unwrap();
+            let after = read().0.into_inner();
+            // One byte, so a power cut leaves one or the other.
+            assert_eq!(
+                before.iter().zip(after).filter(|(a, b)| **a != *b).count(),
+                1
+            );
+            assert_eq!(tries::left(&read(), RwSlot::B, &digest), left);
+            assert!(tries::take_recovery(&read(), true));
         }
     }
 }

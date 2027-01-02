@@ -2,17 +2,17 @@
 //! Entry from an x86 reset prolog. The first stage can run at a virtual
 //! alias of its flash pages, or at a fixed address in RAM.
 
+use super::tries::Storage;
 use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use fstart_arch::x86::boot::prolog::{self, PrologConfig};
 use fstart_core::description::Range;
-use fstart_options::cmos::Ram;
 
 use super::ro::{
     BootstrapDescriptor, BootstrapRole, SlotContract, StageContract, StageStart,
     verify_stored_stage,
 };
-use super::{BootRegion, SlotLayout, x86};
+use super::{BootRegion, SlotLayout, mapped};
 
 const _: () =
     assert!(size_of::<super::ActiveSlotHandoff>() as u64 <= fstart_core::prolog::CAR_HANDOFF_SIZE);
@@ -42,9 +42,9 @@ pub fn body(prolog: &PrologConfig, role: BootstrapRole, capacity: u64) -> StageC
 pub unsafe fn resolve(
     label: &str,
     start: super::ro::Start,
-    rollback: x86::Rollback<'_>,
+    rollback: mapped::Rollback<'_>,
     stages: impl FnOnce(&PrologConfig) -> Option<SlotContract>,
-    cmos: &impl Ram,
+    storage: &impl Storage,
 ) -> Result<BootRegion, &'static str> {
     let config = prolog::read().ok_or("prolog configuration")?;
     let ro_ffs = Range::new(config.region_base.get(), config.region_size.get());
@@ -57,7 +57,7 @@ pub unsafe fn resolve(
         };
     };
     let handoff = config.handoff_addr();
-    let source = x86::Source {
+    let source = mapped::Source {
         rollback,
         start,
         ro_ffs,
@@ -84,11 +84,11 @@ pub unsafe fn resolve(
     };
     // SAFETY: mapped flash, live prolog tables and the reserved page as above.
     unsafe {
-        x86::resolve(
+        mapped::resolve(
             label,
             source,
             contract,
-            cmos,
+            storage,
             &mut verify_stored_stage,
             enter,
         )
