@@ -46,6 +46,21 @@ pub unsafe fn resolve(
     stages: impl FnOnce(&PrologConfig) -> Option<SlotContract>,
     storage: &impl Storage,
 ) -> Result<BootRegion, &'static str> {
+    // SAFETY: caller's contract.
+    unsafe { resolve_with::<super::ro::NoExtraAssets>(label, start, rollback, stages, storage) }
+}
+
+/// Like [`resolve`], also checking platform-supplied in-place slot assets `A`.
+///
+/// # Safety
+/// Same as [`resolve`].
+pub unsafe fn resolve_with<A: super::ro::SlotAssetCheck>(
+    label: &str,
+    start: super::ro::Start,
+    rollback: mapped::Rollback<'_>,
+    stages: impl FnOnce(&PrologConfig) -> Option<SlotContract>,
+    storage: &impl Storage,
+) -> Result<BootRegion, &'static str> {
     let config = prolog::read().ok_or("prolog configuration")?;
     let ro_ffs = Range::new(config.region_base.get(), config.region_size.get());
     let received = NonZeroU64::new(ENTRY_HANDOFF.load(Ordering::Relaxed) as u64);
@@ -84,7 +99,7 @@ pub unsafe fn resolve(
     };
     // SAFETY: mapped flash, live prolog tables and the reserved page as above.
     unsafe {
-        mapped::resolve(
+        mapped::resolve_with::<A, _>(
             label,
             source,
             contract,

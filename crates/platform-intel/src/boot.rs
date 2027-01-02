@@ -10,6 +10,21 @@ use fstart_core::services::ServiceError;
 use fstart_ffs::root::{BootstrapDescriptor, BootstrapRole};
 use fstart_stage::boot::MemoryWindow;
 
+/// Verify slot-local Intel FSP components (`fsp-m`, `fsp-s`) during RO slot
+/// admission on FSP platforms so a confirmed slot with damaged FSP falls back.
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+pub(crate) struct IntelFspAssets;
+
+#[cfg(all(target_arch = "x86_64", target_os = "none"))]
+impl fstart_stage::slot::ro::SlotAssetCheck for IntelFspAssets {
+    fn check<M: fstart_core::services::BootMedia + ?Sized>(
+        media: &fstart_stage::root::SliceBootMedia<'_, M>,
+        directory: fstart_ffs::root::DirectoryRef,
+    ) -> Result<(), fstart_stage::boot::LoadError> {
+        fstart_stage::slot::ro::verify_in_place_assets(media, directory, &["fsp-m", "fsp-s"])
+    }
+}
+
 /// Authenticate the active bootblock FFS `Root` from its mapped flash window.
 ///
 /// # Safety

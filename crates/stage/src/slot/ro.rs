@@ -261,18 +261,42 @@ fn verify_range<M: BootMedia + ?Sized>(
     Ok(())
 }
 
-/// Verify any slot-local in-place Intel FSP components (`fsp-m`, `fsp-s`)
-/// referenced by the already-authenticated slot directory so a confirmed slot
-/// with damaged FSP falls back to its peer or RO recovery instead of halting.
-fn verify_fsp_assets<M: BootMedia + ?Sized>(
+/// Platform-supplied verification of extra in-place assets in an authenticated
+/// slot directory (for example Intel `fsp-m`/`fsp-s`). Non-FSP boards use
+/// [`NoExtraAssets`], keeping `DirectoryView` out of small bootblocks.
+pub trait SlotAssetCheck {
+    fn check<M: BootMedia + ?Sized>(
+        media: &SliceBootMedia<'_, M>,
+        directory: fstart_ffs::root::DirectoryRef,
+    ) -> Result<(), LoadError>;
+}
+
+/// No extra in-place assets beyond the bootstrap stages (zero code size).
+pub struct NoExtraAssets;
+
+impl SlotAssetCheck for NoExtraAssets {
+    #[inline(always)]
+    fn check<M: BootMedia + ?Sized>(
+        _: &SliceBootMedia<'_, M>,
+        _: fstart_ffs::root::DirectoryRef,
+    ) -> Result<(), LoadError> {
+        Ok(())
+    }
+}
+
+/// Verify any listed in-place data files referenced by an already-authenticated
+/// slot directory so a confirmed slot with damaged assets falls back to its
+/// peer or RO recovery instead of halting.
+pub fn verify_in_place_assets<M: BootMedia + ?Sized>(
     media: &SliceBootMedia<'_, M>,
     directory: fstart_ffs::root::DirectoryRef,
+    names: &[&str],
 ) -> Result<(), LoadError> {
     let dir_off = usize::try_from(directory.offset).map_err(|_| LoadError::Bounds)?;
     let dir_size = usize::try_from(directory.size).map_err(|_| LoadError::Bounds)?;
     let dir_bytes = media.map(dir_off, dir_size).ok_or(LoadError::Bounds)?;
     let view = fstart_ffs::DirectoryView::parse(dir_bytes).map_err(|_| LoadError::StoredDigest)?;
-    for name in ["fsp-m", "fsp-s"] {
+    for &name in names {
         let (offset, size, digest) = match view.in_place_data_file(name) {
             Ok(found) => found,
             Err(fstart_ffs::ReaderError::FileNotFound) => continue,
@@ -313,7 +337,7 @@ impl Found {
     /// component has since been damaged we must reject the whole chain before
     /// jumping: a confirmed slot spends no tries, so failing in bootblock or
     /// postcar would otherwise loop.
-    fn verify_successors<M: BootMedia + ?Sized>(
+    fn verify_successors<A: SlotAssetCheck, M: BootMedia + ?Sized>(
         &self,
         media: &SliceBootMedia<'_, M>,
     ) -> Result<(), LoadError> {
@@ -329,16 +353,16 @@ impl Found {
             {
                 verify_stage_digest(media, stage)?;
             }
-            verify_fsp_assets(media, *directory)?;
+            A::check(media, *directory)?;
         }
         Ok(())
     }
 
     /// Hash every stage where it is, without loading one.
-    fn verify<M: BootMedia + ?Sized>(&self, media: &M) -> Result<(), LoadError> {
+    fn verify<A: SlotAssetCheck, M: BootMedia + ?Sized>(&self, media: &M) -> Result<(), LoadError> {
         let (at, size) = (self.extent.offset as usize, self.extent.size as usize);
         let slice = SliceBootMedia::new(media, at, size).ok_or(LoadError::Bounds)?;
-        self.verify_successors(&slice)?;
+        self.verify_successors::<A, M>(&slice)?;
         verify_stage_digest(&slice, &self.stage)
     }
 }
@@ -375,7 +399,7 @@ fn read_slot<M: BootMedia + ?Sized>(
     })
 }
 
-fn load_slot<M: BootMedia + ?Sized, E>(
+fn load_slot<A: SlotAssetCheck, M: BootMedia + ?Sized, E>(
     media: &M,
     found: &Found,
     stage: &StageContract,
@@ -384,7 +408,7 @@ fn load_slot<M: BootMedia + ?Sized, E>(
     let extent = found.extent;
     let slice = SliceBootMedia::new(media, extent.offset as usize, extent.size as usize)
         .ok_or(LoadError::Bounds)?;
-    found.verify_successors(&slice)?;
+    found.verify_successors::<A, M>(&slice)?;
     let writable = [MemoryWindow {
         start: stage.load_addr,
         size: stage.capacity,
@@ -399,7 +423,7 @@ fn load_slot<M: BootMedia + ?Sized, E>(
 
 /// The lowest security version of the slots, if every one of them is valid,
 /// marked as booted well, and at least at `minimum`.
-fn confirmed_version<M: BootMedia + ?Sized>(
+fn confirmed_version<A: SlotAssetCheck, M: BootMedia + ?Sized>(
     media: &M,
     layout: SlotLayout,
     slots: &[Option<Found>; 2],
@@ -417,7 +441,7 @@ fn confirmed_version<M: BootMedia + ?Sized>(
         return None;
     }
     for slot in slots[..count].iter().flatten() {
-        slot.verify(media).ok()?;
+        slot.verify::<A, M>(media).ok()?;
     }
     Some(lowest)
 }
@@ -429,7 +453,7 @@ fn confirmed_version<M: BootMedia + ?Sized>(
 /// No slot is refused by a raise, as each has at least that version. `None`
 /// without a TPM. The caller releases the TPM.
 #[expect(clippy::too_many_arguments, reason = "RO's slots and policy")]
-fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
+fn init_tpm<A: SlotAssetCheck, M: BootMedia + ?Sized, T: Transport + ?Sized>(
     label: &str,
     policy: &RoPolicy,
     trust: &TrustBlock,
@@ -481,7 +505,7 @@ fn init_tpm<M: BootMedia + ?Sized, T: Transport + ?Sized>(
     };
     if policy.start == Start::Reset
         && floor < limit
-        && let Some(version) = confirmed_version(media, layout, slots, floor + 1)
+        && let Some(version) = confirmed_version::<A, M>(media, layout, slots, floor + 1)
     {
         floor = match tpm20::advance_rollback_floor(tpm, index, version.min(limit)) {
             Ok(floor) => floor,
@@ -527,10 +551,44 @@ pub fn run<M, T, E>(
     policy: &RoPolicy,
     storage: &(impl tries::Storage + ?Sized),
     media: &M,
+    tpm: Option<&mut T>,
+    load: &mut LoadStage<'_, M, E>,
+) -> Result<RoBoot<E>, Halt>
+where
+    M: BootMedia + ?Sized,
+    T: Transport + ?Sized,
+{
+    run_with_assets::<NoExtraAssets, M, T, E>(
+        label,
+        layout,
+        trust,
+        ro_security_version,
+        policy,
+        storage,
+        media,
+        tpm,
+        load,
+    )
+}
+
+/// Like [`run`], also verifying platform-supplied in-place slot assets `A`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the RO stage's devices and policy"
+)]
+pub fn run_with_assets<A, M, T, E>(
+    label: &str,
+    layout: SlotLayout,
+    trust: &TrustBlock,
+    ro_security_version: u64,
+    policy: &RoPolicy,
+    storage: &(impl tries::Storage + ?Sized),
+    media: &M,
     mut tpm: Option<&mut T>,
     load: &mut LoadStage<'_, M, E>,
 ) -> Result<RoBoot<E>, Halt>
 where
+    A: SlotAssetCheck,
     M: BootMedia + ?Sized,
     T: Transport + ?Sized,
 {
@@ -548,7 +606,7 @@ where
         fstart_log::info!("{}: TPM rollback floor disabled by board policy", label);
     } else {
         let ro = ro_security_version;
-        let tpm_floor = init_tpm(
+        let tpm_floor = init_tpm::<A, M, T>(
             label,
             policy,
             trust,
@@ -600,7 +658,7 @@ where
         for (slot, found) in slots.iter_mut().zip(&found) {
             if found
                 .as_ref()
-                .is_some_and(|found| found.verify(media).is_err())
+                .is_some_and(|found| found.verify::<A, M>(media).is_err())
             {
                 *slot = None;
             }
@@ -611,7 +669,7 @@ where
             &mut slots,
             |slot| {
                 let found = found[slot.index()].as_ref()?;
-                load_slot(media, found, policy.stage.entry(), load)
+                load_slot::<A, M, E>(media, found, policy.stage.entry(), load)
                     .inspect_err(|error| {
                         fstart_log::error!("{}: slot {}: {:?}", label, slot.name(), *error);
                     })

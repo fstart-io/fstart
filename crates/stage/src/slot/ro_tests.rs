@@ -536,10 +536,17 @@ impl Board {
     }
 
     fn ro(&mut self) -> Result<RoBoot<()>, Halt> {
-        self.ro_with_tpm(true)
+        self.ro_with_assets::<NoExtraAssets>(true)
     }
 
     fn ro_with_tpm(&mut self, tpm_attached: bool) -> Result<RoBoot<()>, Halt> {
+        self.ro_with_assets::<NoExtraAssets>(tpm_attached)
+    }
+
+    fn ro_with_assets<A: SlotAssetCheck>(
+        &mut self,
+        tpm_attached: bool,
+    ) -> Result<RoBoot<()>, Halt> {
         let mut media = Media(self.flash.data.clone());
         for (slot, fails) in [Slot::A, Slot::B].into_iter().zip(self.load_fails) {
             media.0[LAYOUT.extent(slot).unwrap().offset as usize + SECTOR_SIZE] ^= u8::from(fails);
@@ -557,7 +564,7 @@ impl Board {
             }
             Ok(())
         };
-        let boot = run(
+        let boot = run_with_assets::<A, _, _, _>(
             "power-cut ro",
             self.layout,
             &self.trust,
@@ -1067,8 +1074,12 @@ impl Board {
 
     /// Boot into a slot.
     fn boots_rw(&mut self) -> RwBoot<()> {
+        self.boots_rw_with_assets::<NoExtraAssets>()
+    }
+
+    fn boots_rw_with_assets<A: SlotAssetCheck>(&mut self) -> RwBoot<()> {
         self.reboot();
-        let boot = expect_rw(self.ro().expect("boot"));
+        let boot = expect_rw(self.ro_with_assets::<A>(true).expect("boot"));
         assert!(self.tpm.is_sealed());
         boot
     }
@@ -1673,16 +1684,26 @@ fn damaged_slot_local_fsp_falls_back_from_confirmed_slot_to_peer() {
         },
     ]);
 
+    struct FspAssets;
+    impl SlotAssetCheck for FspAssets {
+        fn check<M: BootMedia + ?Sized>(
+            media: &SliceBootMedia<'_, M>,
+            directory: fstart_ffs::root::DirectoryRef,
+        ) -> Result<(), LoadError> {
+            verify_in_place_assets(media, directory, &["fsp-m", "fsp-s"])
+        }
+    }
+
     for corrupt_off in [fsp_m_off as usize, fsp_s_off as usize] {
         let mut board = Board::factory(&key, &slot_img);
         board.policy.stage = chain_contract;
         // Confirm both slots so Slot A is the preferred confirmed slot.
-        assert_eq!(board.boots_rw().slot, RwSlot::A);
+        assert_eq!(board.boots_rw_with_assets::<FspAssets>().slot, RwSlot::A);
         // Flip one byte inside Slot A's FSP-M or FSP-S without touching Root,
         // stages, or directory.
         board.slot(Slot::A)[corrupt_off] ^= 0xff;
         board.reboot();
-        let booted = board.boots_rw();
+        let booted = board.boots_rw_with_assets::<FspAssets>();
         assert_eq!(
             booted.slot,
             RwSlot::B,

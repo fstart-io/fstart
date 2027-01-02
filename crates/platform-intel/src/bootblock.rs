@@ -235,14 +235,26 @@ impl<B: IntelBoard> Bootblock<B, Early> {
             }
             // SAFETY: the boot CPU entered through this prolog, on its ROM
             // page tables. The linker keeps the handoff page outside our CAR.
-            machine.region = unsafe {
-                fstart_stage::slot::prolog::resolve(
-                    B::Platform::NAME,
-                    start,
-                    fstart_stage::slot::mapped::Rollback::Disabled,
-                    |config| crate::boot::stages::<B>(machine.geometry, config),
-                    &fstart_driver_rtc::Cmos,
-                )
+            machine.region = if const { B::Platform::FSP.is_some() } {
+                unsafe {
+                    fstart_stage::slot::prolog::resolve_with::<crate::boot::IntelFspAssets>(
+                        B::Platform::NAME,
+                        start,
+                        fstart_stage::slot::mapped::Rollback::Disabled,
+                        |config| crate::boot::stages::<B>(machine.geometry, config),
+                        &fstart_driver_rtc::Cmos,
+                    )
+                }
+            } else {
+                unsafe {
+                    fstart_stage::slot::prolog::resolve(
+                        B::Platform::NAME,
+                        start,
+                        fstart_stage::slot::mapped::Rollback::Disabled,
+                        |config| crate::boot::stages::<B>(machine.geometry, config),
+                        &fstart_driver_rtc::Cmos,
+                    )
+                }
             }
             .unwrap_or_else(|what| machine.fail(what));
             fstart_log::info!(
