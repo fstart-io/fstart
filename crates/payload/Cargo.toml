@@ -41,5 +41,8 @@ fstart-tcg = { workspace = true, optional = true }
 heapless = { workspace = true, optional = true }
 ufmt = { workspace = true }
 
+[target.'cfg(all(target_arch = "x86_64", target_os = "none"))'.dependencies]
+fstart-stage = { workspace = true, features = ["ffs-signature"] }
+
 [lints]
 workspace = true

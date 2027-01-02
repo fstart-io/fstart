@@ -697,6 +697,9 @@ mod stage {
     #[cfg(feature = "payload-coreboot")]
     static mut COREBOOT_WINDOW: CorebootWindow = CorebootWindow([0; COREBOOT_WINDOW_SIZE]);
 
+    #[cfg(target_arch = "x86_64")]
+    impl fstart_payload::slots::EmulatedFlash for crate::pflash::Pflash {}
+
     impl QemuQ35Mainstage {
         fn hand_off(&self) -> ! {
             use fstart_payload::{AcpiTables, Description, Handoff, PciRootInfo, Placement, Range};
@@ -743,32 +746,51 @@ mod stage {
                 ..Placement::default()
             };
             let handoff = Handoff::new(description, placement);
-            #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
+            #[cfg(target_arch = "x86_64")]
             if self.region.handoff().is_some() {
-                let (store, slots) = slot_flash();
-                let mut updater = slots.updater(self.region.update_context());
-                let mut handoff = handoff;
-                handoff.attach_uefi_options(Some(store), Some(crate::DEFERRED), None);
-                handoff.uefi.capsule_backend = Some(&mut updater);
-                fstart_payload::boot(handoff)
-            }
-            fstart_payload::boot_and_confirm(handoff, || self.confirm_slot())
-        }
-
-        fn confirm_slot(&self) {
-            #[cfg(all(target_arch = "x86_64", not(feature = "payload-uefi")))]
-            if self.region.rw_slot().is_some()
-                && let Some(prolog) = fstart_arch::x86::boot::prolog::read()
-                && let Some(size) = prolog.ro_flash_offset()
-            {
+                let Some(config) = fstart_arch::x86::boot::prolog::read() else {
+                    fstart_arch::halt()
+                };
+                let (Some(stage), Some(capacity)) =
+                    (slot_contract(&config), config.ro_flash_offset())
+                else {
+                    fstart_arch::halt()
+                };
+                let base = config.flash_base.get() as usize;
                 fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
-                // SAFETY: a slot runs from RAM or its alias in the
-                // identity-mapped CFI chip, uncached now, and nothing else
-                // runs or writes it. The commands run from `.ramcode`.
-                let mut flash =
-                    unsafe { crate::pflash::Pflash::new(prolog.flash_base.get() as usize, size) };
-                self.region.confirm(&mut flash);
+                #[cfg(feature = "payload-uefi")]
+                let handoff = {
+                    use crate::QEMU_Q35_VARSTORE_SIZE as SIZE;
+                    // SAFETY: the variable store precedes slot A. The CFI services
+                    // run serially and their commands execute in RAM.
+                    let store = unsafe { crate::pflash::Pflash::new(base, SIZE) };
+                    let store = fstart_payload::crabefi::settings::FlashStorage::new(
+                        store,
+                        SIZE,
+                        crate::pflash::PFLASH_SECTOR_SIZE,
+                        true,
+                    );
+                    let mut handoff = handoff;
+                    handoff.attach_uefi_options(Some(store), Some(crate::DEFERRED), None);
+                    handoff
+                };
+                let writer = fstart_payload::slots::Writer {
+                    // SAFETY: the CFI chip is uncached and the window excludes RO.
+                    flash: unsafe { crate::pflash::Pflash::new(base, capacity) },
+                    lock: |flash: &mut crate::pflash::Pflash| {
+                        flash.close();
+                        Ok(())
+                    },
+                };
+                writer.boot_emulated(
+                    handoff,
+                    &self.region,
+                    capacity,
+                    stage,
+                    fstart_driver_rtc::Cmos,
+                )
             }
+            fstart_payload::boot(handoff)
         }
     }
 
@@ -787,59 +809,19 @@ mod stage {
         heap_base.checked_sub(prolog.body_entry.get())
     }
 
-    #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
-    type PflashLock =
-        fn(&mut crate::pflash::Pflash) -> Result<(), fstart_core::services::ServiceError>;
-
-    #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
-    fn slot_flash() -> (
-        fstart_payload::crabefi::settings::FlashStorage<crate::pflash::Pflash>,
-        fstart_payload::SlotFlash<crate::pflash::Pflash, PflashLock, fstart_driver_rtc::Cmos>,
-    ) {
-        use crate::QEMU_Q35_VARSTORE_SIZE as VARSTORE_SIZE;
-        use crate::pflash::{PFLASH_SECTOR_SIZE, Pflash};
-
-        let Some((base, capacity, stage)) =
-            fstart_arch::x86::boot::prolog::read().and_then(|prolog| {
-                Some((
-                    prolog.flash_base.get() as usize,
-                    prolog.ro_flash_offset()?,
-                    fstart_stage::slot::prolog::stage_contract(&prolog, stage_capacity(&prolog)?),
-                ))
-            })
-        else {
-            fstart_arch::x86::boot::halt();
+    #[cfg(target_arch = "x86_64")]
+    fn slot_contract(
+        config: &fstart_arch::x86::boot::prolog::PrologConfig,
+    ) -> Option<fstart_stage::slot::ro::SlotContract> {
+        use fstart_stage::slot::{
+            prolog::body,
+            ro::{BootstrapRole, SlotContract},
         };
-        fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
-        // SAFETY: slot boots use the identity-mapped CFI chip, uncached now,
-        // and RO is done with it. CrabEFI uses the store and the writer one
-        // at a time, and the store ends where slot A starts.
-        let (store, flash) = unsafe {
-            (
-                Pflash::new(base, VARSTORE_SIZE),
-                Pflash::new(base, capacity),
-            )
-        };
-        (
-            fstart_payload::crabefi::settings::FlashStorage::new(
-                store,
-                VARSTORE_SIZE,
-                PFLASH_SECTOR_SIZE,
-                true,
-            ),
-            fstart_payload::SlotFlash {
-                flash,
-                capacity,
-                stage,
-                cmos: fstart_driver_rtc::Cmos,
-                // The emulated chip has no write protection to set. This only
-                // takes the writer away from the firmware.
-                lock: |flash| {
-                    flash.close();
-                    Ok(())
-                },
-            },
-        )
+        Some(SlotContract::Single(body(
+            config,
+            BootstrapRole::Mainstage,
+            stage_capacity(config)?,
+        )))
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -847,7 +829,7 @@ mod stage {
         _: &QemuQ35Config,
         early_console: &mut Ns16550,
     ) -> fstart_stage::slot::BootRegion {
-        use fstart_stage::slot::prolog::{ResolveError, resolve};
+        use fstart_stage::slot::prolog::resolve;
 
         let mut early_console = Some(early_console);
         let mut init_early_log = || {
@@ -860,13 +842,6 @@ mod stage {
                 unsafe { fstart_log::init(console) };
             }
         };
-        let open = |base: u64, size| {
-            init_early_log();
-            // SAFETY: writable pflash below RO (`flash_base..region_base`) is
-            // identity-mapped uncached MMIO (ROM WP caching is only enabled later
-            // in `mount_boot_media`).
-            Ok(unsafe { crate::pflash::Pflash::new(base as usize, size) }.reader())
-        };
         // SAFETY: `run_q35` calls this once on the BSP, on the prolog's tables,
         // in a body whose `entry!` kept the handoff. DRAM works from reset on,
         // and the capacity ends where the body's heap starts. A slot reserves
@@ -875,24 +850,18 @@ mod stage {
         let region = unsafe {
             resolve(
                 "qemu-q35 ro",
-                stage_capacity,
+                fstart_stage::slot::ro::Start::Reset,
+                fstart_stage::slot::x86::Rollback::Disabled,
+                |config| {
+                    init_early_log();
+                    slot_contract(config)
+                },
                 &fstart_driver_rtc::Cmos,
-                open,
             )
         };
         region.unwrap_or_else(|error| {
             init_early_log();
-            match error {
-                ResolveError::Invalid(what) => {
-                    fstart_log::error!("qemu-q35 ro: invalid {}", what);
-                }
-                ResolveError::Flash(error) => {
-                    fstart_log::error!("qemu-q35 ro: flash: {:?}", error);
-                }
-                ResolveError::Halt(halt) => {
-                    fstart_log::error!("qemu-q35 ro: halted ({})", halt.reason());
-                }
-            }
+            fstart_log::error!("qemu-q35 ro: {}", error);
             fstart_arch::x86::boot::halt()
         })
     }

@@ -269,6 +269,11 @@ fn launch_with_adapters(
         .as_deref()
         .and_then(|b| b.firmware_info())
         .copied();
+    // A volatile OsIndications request cannot survive the reset. In that case
+    // CrabEFI can consume a newer signed release from a writable ESP instead.
+    if platform.firmware_info.is_some() && launch.services.deferred_buffer.is_none() {
+        platform.capsule_file_trigger = crabefi::CapsuleFileTrigger::FilePresent;
+    }
     platform.capsule_backend = capsule_backend
         .as_mut()
         .map(|b| &mut **b as &mut dyn CapsuleBackend);

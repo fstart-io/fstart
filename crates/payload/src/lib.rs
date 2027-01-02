@@ -636,66 +636,180 @@ pub fn boot_and_confirm(handoff: Handoff<'_>, confirm: impl FnOnce()) -> ! {
     }
 }
 
-/// What a platform supplies to update its slots. Selection, authentication
-/// and trials are the same everywhere.
-#[cfg(feature = "crabefi")]
-pub struct SlotFlash<F, L, C> {
-    /// The flash from offset 0, as RO's slot layout counts.
-    pub flash: F,
-    /// Where the protected RO image starts.
-    pub capacity: u32,
-    /// The contract RO selected this boot with.
-    pub stage: fstart_stage::slot::ro::StageContract,
-    /// Where RO counts the tries of a slot.
-    pub cmos: C,
-    /// End firmware writes before external code runs. An error stops the boot.
-    pub lock: L,
-}
+/// Slot writes on the way to an x86 payload.
+#[cfg(all(target_arch = "x86_64", any(feature = "crabefi", target_os = "none")))]
+pub mod slots {
+    use super::{Handoff, boot};
+    use fstart_core::services::{FlashRegion, ServiceError};
+    use fstart_stage::slot::{BootRegion, UpdateTable, ro::SlotContract, tries};
 
-#[cfg(feature = "crabefi")]
-impl<F, L, C> SlotFlash<F, L, C>
-where
-    C: fstart_options::cmos::Ram,
-    F: fstart_core::services::FlashRegion,
-    L: FnMut(&mut F) -> Result<(), fstart_core::services::ServiceError>,
-{
-    /// The running slot's update writer, for
-    /// [`UefiServices::capsule_backend`](crabefi::UefiServices::capsule_backend).
-    /// Set it on every boot of a slot layout, also without a `context`
-    /// ([`update_context`](fstart_stage::slot::BootRegion::update_context)):
-    /// nothing else locks the flash. Halts without a valid policy or layout.
-    ///
-    /// A platform without capsule updates adds
-    /// [`without_capsules`](crabefi::capsule::SlotUpdate::without_capsules).
-    pub fn updater(
-        self,
-        context: Option<fstart_stage::slot::UpdateContext>,
-    ) -> crabefi::capsule::SlotUpdate<
-        F,
-        L,
-        impl FnMut(fstart_stage::slot::Slot, &[u8; 32]) -> bool + use<F, L, C>,
-    > {
-        use fstart_stage::slot::{RwSlot, tries};
-        let cmos = self.cmos;
-        let update = fstart_stage::anchor::trust().and_then(|trust| {
-            crabefi::capsule::SlotUpdate::new(
-                self.flash,
-                self.capacity,
-                context,
-                trust,
-                self.stage,
-                self.lock,
-                move |slot, root_digest: &[u8; 32]| {
-                    RwSlot::from_slot(slot)
-                        .is_some_and(|slot| tries::renew(&cmos, slot, root_digest))
-                },
-            )
-            .ok()
-        });
-        update.unwrap_or_else(|| {
-            fstart_log::error!("slot update: invalid policy or layout");
-            fstart_arch::halt()
-        })
+    pub struct Writer<F> {
+        /// The flash from offset zero, as RO's slot layout counts.
+        pub flash: F,
+        /// Retire this writer before external code runs.
+        pub lock: fn(&mut F) -> Result<(), ServiceError>,
+    }
+
+    pub struct Geometry {
+        pub chip_size: u32,
+        pub origin: u32,
+        pub capacity: u32,
+        pub contract: SlotContract,
+    }
+
+    /// ACPI borrows the same open device that the payload consumes.
+    pub struct Authority<F>(Access<F>);
+
+    // Keep the writer and its proof together: even a mutable borrow of an
+    // Authority must not let a caller substitute another flash device.
+    enum Access<F> {
+        Unavailable(ServiceError),
+        ConfirmOnly(Writer<F>, ServiceError),
+        Protected(Writer<F>, Geometry),
+    }
+
+    impl<F: FlashRegion + 'static> Authority<F> {
+        pub fn unavailable(reason: ServiceError) -> Self {
+            Self(Access::Unavailable(reason))
+        }
+
+        pub fn confirm_only(writer: Writer<F>, reason: ServiceError) -> Self {
+            Self(Access::ConfirmOnly(writer, reason))
+        }
+
+        /// # Safety
+        /// The platform must have verified the hardware RO lock and opened
+        /// this writer on the disjoint slot reservation described by `geometry`.
+        pub unsafe fn protected(writer: Writer<F>, geometry: Geometry) -> Self {
+            Self(Access::Protected(writer, geometry))
+        }
+
+        pub fn update_table(&self, region: &BootRegion) -> Option<UpdateTable> {
+            let Access::Protected(_, g) = &self.0 else {
+                return None;
+            };
+            region.update_table(g.contract, g.chip_size, g.origin, g.capacity)
+        }
+
+        pub fn boot(
+            self,
+            handoff: Handoff<'_>,
+            region: &BootRegion,
+            cmos: impl tries::Ram + 'static,
+        ) -> ! {
+            if region.handoff().is_some() {
+                fstart_log::info!("boot: region={}", region.label());
+            }
+            match self.0 {
+                Access::Unavailable(reason) => {
+                    if region.handoff().is_some() {
+                        fstart_log::warn!("slot writer unavailable: {:?}", reason);
+                    }
+                    boot(handoff)
+                }
+                Access::ConfirmOnly(writer, reason) => {
+                    fstart_log::info!("slot confirmation only: RO protection {:?}", reason);
+                    writer.confirm(handoff, region)
+                }
+                Access::Protected(writer, g) => {
+                    writer.with_capsules(handoff, region, g.capacity, g.contract, cmos)
+                }
+            }
+        }
+    }
+
+    /// Emulators can exercise capsule delivery without claiming a hardware
+    /// lock. An emulated writer has no physical geometry to publish over ACPI.
+    pub trait EmulatedFlash: FlashRegion {}
+
+    impl<F: FlashRegion + 'static> Writer<F> {
+        pub fn boot_emulated(
+            self,
+            handoff: Handoff<'_>,
+            region: &BootRegion,
+            capacity: u32,
+            contract: SlotContract,
+            cmos: impl tries::Ram + 'static,
+        ) -> !
+        where
+            F: EmulatedFlash,
+        {
+            fstart_log::info!("boot: region={}", region.label());
+            fstart_log::info!("emulated flash: no hardware RO protection");
+            self.with_capsules(handoff, region, capacity, contract, cmos)
+        }
+
+        fn with_capsules(
+            self,
+            handoff: Handoff<'_>,
+            region: &BootRegion,
+            capacity: u32,
+            contract: SlotContract,
+            cmos: impl tries::Ram + 'static,
+        ) -> ! {
+            #[cfg(feature = "crabefi")]
+            {
+                use super::crabefi::capsule::SlotUpdate;
+                use fstart_stage::slot::RwSlot;
+                let update = fstart_stage::anchor::trust().and_then(|trust| {
+                    SlotUpdate::new(
+                        self.flash,
+                        capacity,
+                        region.update_context(),
+                        trust,
+                        contract,
+                        self.lock,
+                        move |slot, digest: &[u8; 32]| {
+                            RwSlot::from_slot(slot)
+                                .is_some_and(|slot| tries::renew(&cmos, slot, digest))
+                        },
+                    )
+                    .ok()
+                });
+                let Some(update) = update else {
+                    fstart_log::error!("slot update: invalid policy or layout");
+                    fstart_arch::halt()
+                };
+                boot_uefi(handoff, update)
+            }
+            #[cfg(not(feature = "crabefi"))]
+            {
+                let _ = (capacity, contract, cmos);
+                self.confirm(handoff, region)
+            }
+        }
+
+        /// Full CrabEFI confirms after storage is ready. Other payloads
+        /// confirm after the last verified load, before entry.
+        fn confirm(self, handoff: Handoff<'_>, region: &BootRegion) -> ! {
+            #[cfg(feature = "crabefi")]
+            {
+                use super::crabefi::capsule::SlotConfirmation;
+                boot_uefi(
+                    handoff,
+                    SlotConfirmation::new(self.flash, region.update_context(), self.lock),
+                )
+            }
+            #[cfg(not(feature = "crabefi"))]
+            super::boot_and_confirm(handoff, || {
+                let mut flash = self.flash;
+                region.confirm(&mut flash);
+                if (self.lock)(&mut flash).is_err() {
+                    fstart_log::error!("could not finish firmware writes");
+                    fstart_arch::halt()
+                }
+            })
+        }
+    }
+
+    #[cfg(feature = "crabefi")]
+    fn boot_uefi(
+        mut handoff: Handoff<'_>,
+        backend: impl super::crabefi::CapsuleBackend + 'static,
+    ) -> ! {
+        use heap::boxed::Box;
+        handoff.uefi.capsule_backend = Some(Box::leak(Box::new(backend)));
+        boot(handoff)
     }
 }
 
