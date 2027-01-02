@@ -3,7 +3,7 @@ use fstart_image_build::bundle::{Bundle, Supplied};
 use fstart_image_build::image_steps::{ImageMode, Release};
 use fstart_image_build::options::Settings;
 use fstart_image_build::secure_boot::{Keys, SecureBoot};
-use fstart_image_build::x86_flash::SlotLayoutKind;
+use fstart_image_build::slots::SlotLayoutKind;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 

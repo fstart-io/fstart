@@ -185,7 +185,7 @@ pub struct AmdAssembly {
     /// An RO/A or RO/A/B flash: `ffs` is RO's window, and each slot below it
     /// starts with a copy of the FFS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slots: Option<crate::x86_flash::X86SlotLayout>,
+    pub slots: Option<SlotLayout>,
     /// The EFI settings store in a native image, outside the PSP partition and FFS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvram: Option<FlashRegion>,
@@ -308,7 +308,7 @@ pub(super) fn place_slots(image: &mut [u8], slots: &SlotLayout, ffs: &[u8]) -> R
         .into_iter()
         .filter_map(|s| slots.extent(s))
     {
-        crate::x86_flash::place_slot(image, extent, ffs)?;
+        crate::slots::place_slot(image, extent, ffs)?;
     }
     Ok(())
 }
@@ -451,7 +451,7 @@ impl AmdAssembly {
             return Err("FFS window outside AMD flash".into());
         }
         let mut area = self.ffs.as_ref().map(|w| w.offset..w.offset + w.size);
-        if let Some(slots) = self.slots.map(|s| s.to_slot_layout()) {
+        if let Some(slots) = self.slots {
             let area = area.as_mut().ok_or("AMD slots need an RO FFS")?;
             check_slots(&slots, area.clone())?;
             area.start = slots.start();
@@ -740,7 +740,7 @@ impl AmdAssembly {
             (None, None) => reset.to_vec(),
             _ => return Err("the FFS doesn't match the image's".into()),
         };
-        let slots = self.slots.map(|slots| slots.to_slot_layout());
+        let slots = self.slots;
         if let (Some(slots), Some(window), Some(ffs)) = (&slots, &self.ffs, ffs) {
             let slot = slots.extent(Slot::A).ok_or("no slot A")?;
             if ffs.len() > slot.size as usize {

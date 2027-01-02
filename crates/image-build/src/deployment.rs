@@ -5,7 +5,8 @@ use crate::build_plan::{BootstrapRole, BuildPlan, ImageOperation, UnitOutput};
 use crate::bundle::sha256;
 use crate::image_steps::{ImageError, ImageMode, Release};
 use crate::plan::Span;
-use crate::x86_flash::{X86FlashKind, X86SlotLayout};
+use crate::slots::SlotLayout;
+use crate::x86_flash::X86FlashKind;
 use fstart_core::ffs::{Compression, EntryContent, VerificationKey};
 use fstart_ffs::FfsReader;
 use fstart_ffs::builder::FinalizedExternalFile;
@@ -67,7 +68,7 @@ pub(crate) struct Contract {
     flash_size: u64,
     copies: usize,
     ro: Span,
-    slots: X86SlotLayout,
+    slots: SlotLayout,
     entries: Entries,
     /// Reset mapping, prolog RAM, reserved flash and silicon-fixed files.
     platform_sha256: String,
@@ -92,7 +93,7 @@ struct Signed {
 
 /// Read placement for inspection and emulator tests only. Unlike admission,
 /// this does not authenticate the deployment or authorize a flash write.
-pub fn inspect(bytes: &[u8]) -> Result<(String, u64, usize, X86SlotLayout, u64), String> {
+pub fn inspect(bytes: &[u8]) -> Result<(String, u64, usize, SlotLayout, u64), String> {
     let signed: Signed = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let contract = signed.deployment.contract;
     Ok((
@@ -116,7 +117,7 @@ impl Contract {
         key: &VerificationKey,
         fixed: &[FinalizedExternalFile],
     ) -> Result<Self, String> {
-        let slots = X86SlotLayout::from_slot_layout(plan.slot_layout().ok_or("no slot layout")?);
+        let slots = plan.slot_layout().ok_or("no slot layout")?;
         let ffs = plan.ffs_assembly()?;
         let (flash_size, copies, ro, body, platform) =
             match &plan.images.last().ok_or("no flash step")?.operation {
@@ -126,6 +127,7 @@ impl Contract {
                         ffs_offset,
                         config,
                         intel,
+                        ..
                     } = &op.kind
                     else {
                         return Err("slots require a split prolog and body".into());
@@ -153,6 +155,18 @@ impl Contract {
                         ro,
                         Some((op.stage_unit.as_str(), config.body_entry)),
                         platform,
+                    )
+                }
+                ImageOperation::XipFlash(op) => {
+                    let [entry] = ffs.stages.as_slice() else {
+                        return Err("expected one relocating stage".into());
+                    };
+                    (
+                        op.flash.size,
+                        1,
+                        op.firmware,
+                        Some((op.stage_unit.as_str(), entry.load_addr)),
+                        json(&(op.flash, op.firmware, &op.stage_unit))?,
                     )
                 }
                 ImageOperation::AmdEfs(halves) => {
@@ -196,7 +210,6 @@ impl Contract {
             return Err("RO window is outside the flash".into());
         }
         slots
-            .to_slot_layout()
             .validate(u32::try_from(ro.base).map_err(|_| "RO offset exceeds u32")?)
             .map_err(|e| format!("invalid deployment geometry: {e:?}"))?;
         Ok(Self {
@@ -287,11 +300,7 @@ impl Contract {
     }
 
     pub(crate) fn slot_size(&self) -> usize {
-        self.slots
-            .to_slot_layout()
-            .extent(Slot::A)
-            .expect("every layout has A")
-            .size as usize
+        self.slots.extent(Slot::A).expect("every layout has A").size as usize
     }
 
     /// Check the final signed descriptors, not just the input plan.
@@ -420,7 +429,7 @@ impl Contract {
                 // A damaged or erased slot is recoverable. Only a signed
                 // release for this machine can set a version floor.
                 for slot in [Slot::A, Slot::B] {
-                    let Some(extent) = self.slots.to_slot_layout().extent(slot) else {
+                    let Some(extent) = self.slots.extent(slot) else {
                         continue;
                     };
                     let policy = RootPolicy {

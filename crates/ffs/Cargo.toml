@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-std = ["directory", "alloc", "sha2-digest", "fstart-core/std", "fstart-crypto/all", "dep:lz4_flex", "dep:lzma-rust2", "dep:misa77"]
+std = ["directory", "alloc", "dep:serde", "sha2-digest", "fstart-core/std", "fstart-crypto/all", "dep:lz4_flex", "dep:lzma-rust2", "dep:misa77"]
 # Mainstage's expressive directory is excluded from bounded bootstrap readers.
 directory = ["dep:heapless"]
 alloc = ["fstart-core/alloc"]
@@ -16,6 +16,7 @@ sha2-digest = ["fstart-crypto/sha2-digest"]
 sha3-digest = ["fstart-crypto/sha3-digest"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
 fstart-core = { workspace = true }
 fstart-crypto = { workspace = true }
 heapless = { workspace = true, optional = true }

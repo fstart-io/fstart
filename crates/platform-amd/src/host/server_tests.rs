@@ -347,10 +347,10 @@ fn descriptor_decodes_with_the_layout_regions() {
 #[test]
 fn a_slot_layout_splits_the_ffs_window() {
     let mut selection = packed_selection("slots", &["rome"]);
-    selection.layout = fstart_image_build::x86_flash::SlotLayoutKind::RoAB;
+    selection.layout = fstart_image_build::slots::SlotLayoutKind::RoAB;
     let plan = resolve::<RomeMilanBoard>(&selection).unwrap();
     let half = &sp3(&plan)[0];
-    let slots = half.slots.unwrap().to_slot_layout();
+    let slots = half.slots.unwrap();
     let ro = half.ffs.as_ref().unwrap();
     slots.validate(ro.offset).unwrap();
     assert!(slots.is_ab() && ro.offset + ro.size == 0xcc_0000);

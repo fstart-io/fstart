@@ -83,12 +83,26 @@ pub struct ImageContext<'a> {
 
 impl ImageContext<'_> {
     fn check_release(&self, plan: &BuildPlan) -> Result<(), String> {
-        if self.mode.release().is_some() {
+        if let Some(release) = self.mode.release() {
             if self.signing_key.is_none() {
                 return Err("a versioned update requires a persistent signing key".into());
             }
             if plan.slot_layout().is_none() {
                 return Err("a versioned update requires an RO/A or RO/A/B layout".into());
+            }
+            let support = plan.slot_support();
+            let consumer = match self.mode {
+                ImageMode::Factory(_) => Some(plan.payload.as_str()),
+                ImageMode::Update { .. } if support.can_update() => None,
+                ImageMode::Update { .. } => {
+                    return Err(
+                        "factory slots only: this boot path cannot try and confirm an update"
+                            .into(),
+                    );
+                }
+            };
+            if release.capsule && !support.offers_capsule(consumer) {
+                return Err("no capsule installer for this platform or factory payload".into());
             }
         }
         Ok(())
@@ -114,6 +128,8 @@ pub struct ImageOutputs {
     pub artifacts: BTreeMap<String, PathBuf>,
     /// The last step's artefact: the image `assemble` reports.
     pub image: PathBuf,
+    /// Signed filesystem length and usable bytes per copy, after donor selection.
+    pub ffs_usage: Option<(u64, u64)>,
     pub notes: Vec<String>,
 }
 
@@ -198,7 +214,7 @@ impl std::fmt::Display for ImageError {
                 available,
             } => write!(
                 f,
-                "FFS needs {required} bytes, only {available} bytes available per slot"
+                "FFS needs {required} bytes, only {available} bytes available per copy"
             ),
             Self::Failed(message) => f.write_str(message),
         }
@@ -243,6 +259,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
     let mut outputs = ImageOutputs {
         artifacts: BTreeMap::new(),
         image: ctx.output_dir.to_path_buf(),
+        ffs_usage: None,
         notes: Vec::new(),
     };
     if let ImageMode::Update { .. } = ctx.mode {
@@ -279,6 +296,27 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
             ImageOperation::Ffs(image) => {
                 let ffs_out = pack_ffs(plan, ctx, image)?.write_factory(ctx)?;
                 let path = ffs_out.path.clone();
+                let capacity = plan.images.iter().find_map(|step| match &step.operation {
+                    ImageOperation::X86Flash(op) => op.prolog_body().map(|cfg| cfg.region_size),
+                    ImageOperation::AmdEfs(halves) => halves
+                        .iter()
+                        .filter_map(|half| half.ffs.as_ref().map(|window| u64::from(window.size)))
+                        .min(),
+                    ImageOperation::XipFlash(op) => Some(op.firmware.size),
+                    _ => None,
+                });
+                if let Some(available) = capacity {
+                    let required = ffs_out.ffs_size;
+                    if required > available {
+                        return Err(ImageError::SlotCapacity {
+                            required: usize::try_from(required)
+                                .map_err(|_| "FFS length exceeds address space")?,
+                            available: usize::try_from(available)
+                                .map_err(|_| "FFS capacity exceeds address space")?,
+                        });
+                    }
+                    outputs.ffs_usage = Some((required, available));
+                }
                 let has_flash_summary = plan.images.iter().any(|step| match &step.operation {
                     ImageOperation::XipFlash(_) => true,
                     ImageOperation::X86Flash(flash) => flash.intel_layout().is_some(),

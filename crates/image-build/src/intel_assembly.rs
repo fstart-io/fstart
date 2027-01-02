@@ -36,15 +36,14 @@ pub(crate) fn compose(
                 .map(|area| FlashArea::new(area.kind.as_str(), area.offset, area.size)),
         );
     }
-    let first = config.slot_layout.map_or(*ffs_offset, |layout| {
-        u64::from(layout.to_slot_layout().start())
-    });
+    let first = config
+        .slot_layout
+        .map_or(*ffs_offset, |layout| u64::from(layout.start()));
     if first < bios.base - chip.base {
         return Err("Intel slot overlaps a non-BIOS flash region".into());
     }
     if let Some(layout) = config.slot_layout {
         use fstart_ffs::slot_state::Slot;
-        let layout = layout.to_slot_layout();
         for slot in [Slot::A, Slot::B] {
             if let Some(extent) = layout.extent(slot) {
                 areas.push(FlashArea::new(slot.name(), extent.offset, extent.size));

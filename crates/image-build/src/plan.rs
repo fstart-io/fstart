@@ -73,7 +73,7 @@ pub struct BuildSelection {
     pub payload: Option<String>,
     /// A property of the assembled image, never a compiler feature or board variant.
     #[serde(default)]
-    pub layout: crate::x86_flash::SlotLayoutKind,
+    pub layout: crate::slots::SlotLayoutKind,
     /// A selected platform must bind every request, unchanged, to compiler units.
     #[serde(default)]
     pub compiler_files: Vec<CompilerFileSelection>,
@@ -202,7 +202,7 @@ impl X86LinuxOptions {
 impl BuildSelection {
     /// Keep the original `--option layout=...` spelling at the input boundary.
     pub fn normalize_layout(&mut self) -> Result<(), PlanError> {
-        use crate::x86_flash::SlotLayoutKind;
+        use crate::slots::SlotLayoutKind;
         if let Some(value) = self.options.remove("layout") {
             let requested = SlotLayoutKind::from_option(Some(&value))?;
             if self.layout != SlotLayoutKind::Plain && self.layout != requested {

@@ -589,6 +589,7 @@ dependencies = [
  "lz4_flex",
  "lzma-rust2",
  "misa77",
+ "serde",
  "zerocopy",
 ]
 

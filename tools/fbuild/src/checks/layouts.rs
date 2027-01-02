@@ -23,7 +23,8 @@ use fstart_image_build::{
     files::{BLOBS_DIR, HostFiles},
     image_steps::{self, ImageContext, ImageError},
     plan::{BuildSelection, PlanError, options::BLOBS},
-    x86_flash::{SlotLayoutKind, X86FlashKind, X86SlotLayout},
+    slots::SlotLayoutKind,
+    x86_flash::X86FlashKind,
 };
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -43,14 +44,14 @@ fn check_flash(plan: &BuildPlan, layout: SlotLayoutKind) -> Result<usize, String
     match plan.images.last().map(|step| &step.operation) {
         Some(ImageOperation::X86Flash(flash)) if flash.ffs == ffs => {
             let config = flash.prolog_body().ok_or("missing x86_64 reset prolog")?;
-            if config.slot_layout.map_or(Plain, X86SlotLayout::kind) != layout {
+            if config.slot_layout.map_or(Plain, SlotLayoutKind::from) != layout {
                 return Err(format!("final flash is not {}", layout.name()));
             }
             Ok(1)
         }
         Some(ImageOperation::AmdEfs(halves)) if !halves.is_empty() => {
             for (index, half) in halves.iter().enumerate() {
-                let actual = half.slots.map_or(Plain, X86SlotLayout::kind);
+                let actual = half.slots.map_or(Plain, SlotLayoutKind::from);
                 if actual != layout || half.ffs.as_ref().is_none_or(|window| window.step != ffs) {
                     return Err(format!(
                         "half {index}: expected {} flash with FFS, got {} with {:?}",
@@ -391,13 +392,8 @@ fn check_image(plan: &BuildPlan, flash: &[u8], ffs: &[u8]) -> Result<(), String>
                             )
                         })?;
                 let ro = half.ffs.as_ref().ok_or("missing RO window")?;
-                check_copies(
-                    image,
-                    ffs,
-                    ro.offset as usize,
-                    half.slots.map(X86SlotLayout::to_slot_layout),
-                )
-                .map_err(|e| format!("half {index}: {e}"))?;
+                check_copies(image, ffs, ro.offset as usize, half.slots)
+                    .map_err(|e| format!("half {index}: {e}"))?;
                 rest = next;
             }
             if !rest.is_empty() {

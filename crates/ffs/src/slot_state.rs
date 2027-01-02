@@ -66,6 +66,7 @@ pub enum LayoutError {
 
 /// RO-owned flash geometry for slot selection and updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct SlotExtent {
     pub offset: u32,
     pub size: u32,
@@ -100,6 +101,7 @@ impl SlotExtent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum SlotLayout {
     /// Single RW slot (`RW_A`) with RO recovery fallback.
     RoA { slot_a: SlotExtent },

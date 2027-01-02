@@ -515,7 +515,7 @@ impl X86PrologBody {
     pub fn flash_config(
         &self,
         region_size: u64,
-        slot_layout: Option<crate::x86_flash::X86SlotLayout>,
+        slot_layout: Option<crate::slots::SlotLayout>,
     ) -> Result<crate::x86_flash::X86PrologBodyFlash, String> {
         self.validate()?;
         Ok(crate::x86_flash::X86PrologBodyFlash {

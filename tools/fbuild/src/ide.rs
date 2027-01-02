@@ -100,7 +100,7 @@ pub fn generate_image(
         &json!({
             "board": board.board, "target": target, "payload": payload, "stage": role,
             "manifest": selection.manifest, "lock": root.join("Cargo.lock"),
-            "resolved_build": selection.directory.join("resolved-build.json"),
+            "resolved_build": selection.resolved_build,
         }),
     )?;
     Ok(workspace)

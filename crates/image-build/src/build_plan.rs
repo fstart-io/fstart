@@ -1,7 +1,7 @@
 //! Concrete host execution contract. Platforms choose policy before emitting it.
 //! This is transport, not a board-authored workflow or hardware lifecycle DSL.
 use crate::plan::{PlanError, Span};
-use crate::x86_flash::{SlotLayoutKind, SlotPlan};
+use crate::slots::{SlotBoot, SlotLayoutKind, SlotPlan, SlotSupport};
 use fstart_core::PayloadKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -114,7 +114,7 @@ impl BuildPlan {
     /// a plain plan carries the space and reset bindings for a new placement.
     pub fn place(mut self, kind: SlotLayoutKind) -> Result<Self, PlanError> {
         use crate::run::{RunArtifact, RunMedia};
-        use crate::x86_flash::{SlotBoot, X86FlashKind};
+        use crate::x86_flash::X86FlashKind;
         if kind != SlotLayoutKind::Plain
             && let Some(slots) = self.slots.take()
         {
@@ -148,6 +148,19 @@ impl BuildPlan {
                     config.slot_layout = split.slot_layout;
                     end - base
                 }
+                (ImageOperation::XipFlash(op), SlotBoot::Banked) => {
+                    if op.flash != slots.flash || op.firmware != slots.area || slots.flash.base != 0
+                    {
+                        return Err("banked reset bindings disagree with flash".into());
+                    }
+                    op.slots = split.slot_layout;
+                    op.firmware = Span {
+                        base,
+                        size: split.region_size,
+                    };
+                    ffs.bootstrap = vec![(op.stage_unit.clone(), BootstrapRole::Mainstage)];
+                    split.region_size
+                }
                 (ImageOperation::AmdEfs(halves), SlotBoot::External(stages)) => {
                     let offset =
                         u32::try_from(split.ro_offset).map_err(|_| "RO offset exceeds u32")?;
@@ -170,9 +183,8 @@ impl BuildPlan {
             };
             ffs.build.firmware_image =
                 fstart_core::FirmwareImagePolicy::memory_mapped(base, capacity);
-            for input in &mut self.inputs {
-                input.capacity = input.capacity.min(split.region_size);
-            }
+            // Input limits describe the decompressed load windows. Only the
+            // packed, signed FFS has to fit in each flash copy.
             // Slot marks must survive a reset. Attach the placed image as writable flash.
             for medium in self.run.iter_mut().flat_map(|run| &mut run.media) {
                 if let RunMedia::Bios { artifact } = medium
@@ -192,11 +204,30 @@ impl BuildPlan {
         Ok(self)
     }
 
+    /// Static capability for the assembler. Only a verified lock and an open
+    /// writer at boot can grant actual installation authority.
+    pub fn slot_support(&self) -> SlotSupport {
+        use crate::x86_flash::X86FlashKind;
+        if self.slots.is_none() && self.slot_layout().is_none() {
+            return SlotSupport::Unavailable;
+        }
+        match self.images.last().map(|s| &s.operation) {
+            Some(ImageOperation::XipFlash(_)) => SlotSupport::FactoryOnly,
+            Some(ImageOperation::AmdEfs(_)) => SlotSupport::ConfirmOnly,
+            Some(ImageOperation::X86Flash(op)) => match &op.kind {
+                X86FlashKind::PrologBody { support, .. } => *support,
+                _ => SlotSupport::Unavailable,
+            },
+            _ => SlotSupport::Unavailable,
+        }
+    }
+
     /// Slot geometry used for both capsule assembly and boot verification.
     pub fn slot_layout(&self) -> Option<fstart_ffs::slot_state::SlotLayout> {
         self.images.iter().find_map(|step| match &step.operation {
-            ImageOperation::X86Flash(op) => Some(op.prolog_body()?.slot_layout?.to_slot_layout()),
-            ImageOperation::AmdEfs(halves) => Some(halves.first()?.slots?.to_slot_layout()),
+            ImageOperation::X86Flash(op) => op.prolog_body()?.slot_layout,
+            ImageOperation::AmdEfs(halves) => halves.first()?.slots,
+            ImageOperation::XipFlash(op) => op.slots,
             _ => None,
         })
     }
@@ -204,14 +235,12 @@ impl BuildPlan {
     /// Reject a layout request that an image producer ignored. In particular,
     /// a bare FFS build without the vendor files is not a slotted flash.
     pub fn check_layout(&self, requested: SlotLayoutKind) -> Result<(), PlanError> {
-        let actual = match self.slot_layout() {
-            None => SlotLayoutKind::Plain,
-            Some(layout) if layout.is_ab() => SlotLayoutKind::RoAB,
-            Some(_) => SlotLayoutKind::RoA,
-        };
+        let actual = self
+            .slot_layout()
+            .map_or(SlotLayoutKind::Plain, SlotLayoutKind::from);
         if actual != requested {
             return Err(PlanError::unsupported_option(format!(
-                "requested {}, but the plan produces {}. A slot layout requires a complete x86-64 flash image, including any required vendor files",
+                "requested {}, but the plan produces {}. A slot layout requires a supported reset path and a complete flash image, including any required vendor files",
                 requested.name(),
                 actual.name()
             )));

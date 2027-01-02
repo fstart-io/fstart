@@ -13,8 +13,9 @@ use fstart_image_build::{
     linker::{X86BodyShape, X86PrologBody},
     plan::{BuildSelection, PlanError, Span, X86LinuxOptions},
     run::{RunArtifact, RunDisk, RunMedia, RunRecipe},
+    slots::{SlotBoot, SlotPlan},
     smm_image::ImageOptions,
-    x86_flash::{SlotBoot, SlotPlan, X86FlashAssembly, X86FlashKind},
+    x86_flash::{X86FlashAssembly, X86FlashKind},
     x86_payload::X86Payload,
 };
 extern crate std;
@@ -197,6 +198,7 @@ fn link_prolog_body(entry_mode: EntryMode) -> Result<Linked, PlanError> {
             ffs: ImageStep::FFS.into(),
             stage_unit: "stage".into(),
             kind: X86FlashKind::PrologBody {
+                support: fstart_image_build::slots::SlotSupport::Emulated,
                 intel: None,
                 size: FLASH.size,
                 ffs_offset: FFS_BASE - FLASH.base,

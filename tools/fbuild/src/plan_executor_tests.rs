@@ -128,6 +128,28 @@ fn arbitrary_named_units_share_selections_and_content_bound_artifacts() {
             .directory,
         second.directory
     );
+    // Placement cannot invalidate linked artifacts or change a producer
+    // path. The IDE must still see the exact plan that was requested.
+    for kind in [
+        fstart_image_build::slots::SlotLayoutKind::RoA,
+        fstart_image_build::slots::SlotLayoutKind::RoAB,
+    ] {
+        let placed = Resolved {
+            plan: resolved.plan.clone().place(kind).unwrap(),
+            blobs: None,
+        };
+        let selected = placed
+            .prepare(&scratch.0, &board, launch, &artifacts, true)
+            .unwrap();
+        assert_eq!(selected.directory, second.directory);
+        assert_eq!(selected.args, second.args);
+        assert_eq!(selected.environment(), second.environment());
+        assert_ne!(selected.resolved_build, second.resolved_build);
+        assert_eq!(
+            fs::read_to_string(selected.resolved_build).unwrap(),
+            placed.json().unwrap()
+        );
+    }
     let mut changed = resolved.clone();
     changed.plan.units[1].features.push("new-input".into());
     assert_ne!(

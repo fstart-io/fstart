@@ -2172,6 +2172,7 @@ dependencies = [
  "lzma-rust2",
  "misa77",
  "p384",
+ "serde",
  "zerocopy",
 ]
 
