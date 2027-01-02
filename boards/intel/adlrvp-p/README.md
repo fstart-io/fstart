@@ -9,8 +9,9 @@ coreboot (no physical check possible).
 ## Blobs
 
 The FSP is `RaptorLakeFspBinPkg/Client/RaptorLakeP/Fsp.fd` from the pinned
-`3rdparty/fsp` submodule (`$RPLFSP$`, rev `0x0c01c850`,
-FSP-M `0xffe5_f000`, FSP-S `0xffe0_0000`; FSP-T at `0xfff1_f000` is unused).
+`3rdparty/fsp` submodule (`$RPLFSP$`, rev `0x0c01c850`). FSP-M and FSP-S are
+placed inside each slot's FFS and rebased in place at assembly time; FSP-T is
+unused.
 
 Microcode blobs (`06-9a-03`, `06-9a-04`, `06-ba-02`) are read from
 `3rdparty/intel-microcode/intel-ucode/`.

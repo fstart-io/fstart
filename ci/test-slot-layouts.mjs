@@ -91,7 +91,12 @@ export function testSlotLayouts({ assembler, build, key, temporary, native, arch
     }
     if (!updateCapsule) rejectUpdate(layout, deployment, true, /no capsule installer/);
     const update = release(layout, '2', deployment);
-    assert.equal(update.web.get(raw).length, available, `${label}: padded slot size`);
+    const rawLen = update.web.get(raw).length;
+    const dualRmapLen = available * 2 + 'SLOT_A\nSLOT_B\n'.length + 4;
+    assert(
+      rawLen === available || (layout === 'ro-a-b' && rawLen === dualRmapLen),
+      `${label}: unexpected update size ${rawLen} (slot ${available})`
+    );
     assert.deepEqual([...update.web.keys()].sort(), ['assembly-report.json', raw, ...(capsule ? [cap] : [])].sort(), label);
     if (support === 'emulated' && layout === 'ro-a-b') {
       // Omitting --capsule must neither publish a capsule nor leave one

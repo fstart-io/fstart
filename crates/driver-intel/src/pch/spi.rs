@@ -392,6 +392,7 @@ pub(crate) unsafe fn protect(
     action: ProtectionAction,
     bios: Range<u32>,
     ro: Range<u32>,
+    disable_write_status: bool,
 ) -> Result<(), ServiceError> {
     use ServiceError::HardwareError;
     require(device).map_err(|_| HardwareError)?;
@@ -423,10 +424,10 @@ pub(crate) unsafe fn protect(
     )?;
     if locked {
         verify_menu(registers).map_err(|_| HardwareError)?;
-        verify_locks(registers, false).map_err(|_| HardwareError)?;
+        verify_locks(registers, disable_write_status).map_err(|_| HardwareError)?;
     } else {
         // SAFETY: controller ownership extends through the locking sequence.
-        unsafe { lock_configuration(SPI_BASE, false) }.map_err(|_| HardwareError)?;
+        unsafe { lock_configuration(SPI_BASE, disable_write_status) }.map_err(|_| HardwareError)?;
     }
     media::require_idle_descriptor(registers.sequencing.get()).map_err(|_| HardwareError)?;
     range.verify()

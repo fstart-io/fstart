@@ -10,6 +10,39 @@ use fstart_core::services::ServiceError;
 use fstart_ffs::root::{BootstrapDescriptor, BootstrapRole};
 use fstart_stage::boot::MemoryWindow;
 
+/// Authenticate the active bootblock FFS `Root` from its mapped flash window.
+///
+/// # Safety
+/// `ffs` must describe a valid, immutable flash window mapped below 4 GiB.
+pub(crate) unsafe fn authenticate_bootblock_root(
+    ffs: fstart_core::description::Range,
+) -> Result<
+    (
+        fstart_core::services::boot_media::MemoryMapped,
+        [u8; fstart_core::ffs::locator::LOCATOR_SIZE],
+        fstart_ffs::root::AuthenticatedRoot,
+    ),
+    ServiceError,
+> {
+    let size = usize::try_from(ffs.size).map_err(|_| ServiceError::InvalidParam)?;
+    // SAFETY: caller guarantees `ffs` is a mapped flash window below 4 GiB.
+    let media =
+        unsafe { fstart_core::services::boot_media::MemoryMapped::from_raw_addr(ffs.base, size) };
+    let locator = unsafe {
+        fstart_core::ffs::locator::LocatorRef::read_volatile(fstart_stage::locator_bytes())
+    }
+    .ok_or(ServiceError::InvalidParam)?
+    .value();
+    if locator.image_offset != 0 || !locator.media().validate(ffs.size) {
+        return Err(ServiceError::InvalidParam);
+    }
+    let mut locator_bytes = [0; fstart_core::ffs::locator::LOCATOR_SIZE];
+    locator.write_to(&mut locator_bytes);
+    let root = fstart_stage::root::authenticate_boot_root(&locator_bytes, &media)
+        .map_err(|_| ServiceError::HardwareError)?;
+    Ok((media, locator_bytes, root))
+}
+
 /// The same windows and codecs govern admission at reset and at update time.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub(crate) fn stages<B: crate::IntelBoard>(

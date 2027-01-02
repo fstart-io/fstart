@@ -41,6 +41,14 @@ impl<M: BootMedia + ?Sized> BootMedia for SliceBootMedia<'_, M> {
         self.size
     }
 
+    fn map(&self, offset: usize, len: usize) -> Option<&[u8]> {
+        let end = offset.checked_add(len)?;
+        if end > self.size {
+            return None;
+        }
+        self.inner.map(self.base.checked_add(offset)?, len)
+    }
+
     fn overlaps_range(&self, start: u64, size: u64) -> bool {
         self.inner.overlaps_range(start, size)
     }

@@ -223,6 +223,12 @@ pub trait IntelSouthbridgeDriver: Sized {
 
     fn config(&self) -> &'static Self::Config;
 
+    /// Whether the board locks SPI status-register writes (`WRSDIS`) when
+    /// `FLOCKDN` latches in bootblock.
+    fn disable_spi_write_status(&self) -> bool {
+        false
+    }
+
     /// Reset from a stage without a driver when an S3 resume cannot go on, so
     /// that the next boot is a cold one: first clear what would survive CF9.
     fn reset_failed_resume() -> !;

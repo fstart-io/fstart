@@ -204,6 +204,11 @@ impl BootMedia for Media {
     fn size(&self) -> usize {
         self.0.len()
     }
+
+    fn map(&self, offset: usize, len: usize) -> Option<&[u8]> {
+        let end = offset.checked_add(len)?;
+        self.0.get(offset..end)
+    }
 }
 
 /// What goes wrong at the N-th TPM command.
@@ -1562,4 +1567,126 @@ fn ro_below_floor_boots_by_default_and_halts_under_halt_policy() {
     board.policy.ro_below_floor = RoBelowFloorPolicy::Boot;
     expect_ro(board.ro().unwrap());
     assert_eq!(board.cmos.count(), Bank::counting().count());
+}
+
+/// A confirmed Intel multi-stage (`Chain`) slot whose slot-local `fsp-m` or
+/// `fsp-s` is damaged must be rejected by RO so the machine falls back to its
+/// healthy peer instead of entering the slot and halting forever.
+#[test]
+fn damaged_slot_local_fsp_falls_back_from_confirmed_slot_to_peer() {
+    use fstart_core::ffs::{Compression, FileType, SegmentFlags, SegmentKind, Signature};
+    use fstart_ffs::builder::{
+        BootRootConfig, FfsImageConfig, InputFile, InputRegion, InputSegment, build_image_with_root,
+    };
+    use p384::ecdsa::signature::Signer;
+
+    let key = ro_key();
+    let fsp_m = [0x4du8; 64];
+    let fsp_s = [0x53u8; 64];
+    let stage = |name: &str, load_addr: u64, fill: u8| InputFile {
+        name: name.into(),
+        file_type: FileType::StageCode,
+        segments: vec![InputSegment {
+            name: ".flat".into(),
+            kind: SegmentKind::Code,
+            data: vec![fill; 64],
+            mem_size: None,
+            load_addr,
+            compression: Compression::None,
+            flags: SegmentFlags::CODE,
+        }],
+    };
+    let fsp = |name: &str, bytes: &[u8]| InputFile {
+        name: name.into(),
+        file_type: FileType::Data,
+        segments: vec![InputSegment {
+            name: ".fsp".into(),
+            kind: SegmentKind::Code,
+            data: bytes.to_vec(),
+            mem_size: None,
+            load_addr: 0,
+            compression: Compression::None,
+            flags: SegmentFlags::CODE,
+        }],
+    };
+    let config = FfsImageConfig {
+        keys: vec![verification_key(0, &key)],
+        regions: vec![InputRegion::container(
+            "ro",
+            vec![
+                stage("bootblock", WINDOW.start, 0x11),
+                stage("postcar", WINDOW.start + 0x100, 0x22),
+                stage("ramstage", WINDOW.start + 0x200, 0x33),
+                fsp("fsp-m", &fsp_m),
+                fsp("fsp-s", &fsp_s),
+            ],
+        )],
+    };
+    let root = BootRootConfig {
+        image_family: FAMILY,
+        security_version: 1,
+        fw_version: 1,
+        bootstrap: vec![
+            ("bootblock".into(), BootstrapRole::First),
+            ("postcar".into(), BootstrapRole::Postcar),
+            ("ramstage".into(), BootstrapRole::Mainstage),
+        ],
+        root_at_start: true,
+    };
+    let sign = |bytes: &[u8]| -> Result<Signature, std::string::String> {
+        let sig: p384::ecdsa::Signature = key.sign(bytes);
+        Ok(Signature::ecdsa_p384(0, sig.to_bytes().into()))
+    };
+    let mut slot_img = build_image_with_root(&config, &root, &sign).unwrap().image;
+    let parsed_root = fstart_ffs::root::Root::parse(&slot_img[..ROOT_SIZE]).unwrap();
+    let dir_off = parsed_root.directory.offset as usize;
+    let dir_len = parsed_root.directory.size as usize;
+    let view = fstart_ffs::DirectoryView::parse(&slot_img[dir_off..dir_off + dir_len]).unwrap();
+    let (fsp_m_off, _, _) = view.in_place_data_file("fsp-m").unwrap();
+    let (fsp_s_off, _, _) = view.in_place_data_file("fsp-s").unwrap();
+    slot_img.resize(SLOT_SIZE as usize, ERASED_BYTE);
+
+    let chain_contract = SlotContract::Chain([
+        StageContract {
+            role: BootstrapRole::First,
+            load_addr: WINDOW.start,
+            capacity: WINDOW.size,
+            start: StageStart::Stored,
+        },
+        StageContract {
+            role: BootstrapRole::Postcar,
+            load_addr: WINDOW.start + 0x100,
+            capacity: WINDOW.size,
+            start: StageStart::Loaded {
+                compression: Compression::None,
+                workspace: WINDOW.size,
+            },
+        },
+        StageContract {
+            role: BootstrapRole::Mainstage,
+            load_addr: WINDOW.start + 0x200,
+            capacity: WINDOW.size,
+            start: StageStart::Loaded {
+                compression: Compression::None,
+                workspace: WINDOW.size,
+            },
+        },
+    ]);
+
+    for corrupt_off in [fsp_m_off as usize, fsp_s_off as usize] {
+        let mut board = Board::factory(&key, &slot_img);
+        board.policy.stage = chain_contract;
+        // Confirm both slots so Slot A is the preferred confirmed slot.
+        assert_eq!(board.boots_rw().slot, RwSlot::A);
+        // Flip one byte inside Slot A's FSP-M or FSP-S without touching Root,
+        // stages, or directory.
+        board.slot(Slot::A)[corrupt_off] ^= 0xff;
+        board.reboot();
+        let booted = board.boots_rw();
+        assert_eq!(
+            booted.slot,
+            RwSlot::B,
+            "RO must reject confirmed Slot A with damaged FSP at offset {corrupt_off:#x} and boot Slot B"
+        );
+    }
 }

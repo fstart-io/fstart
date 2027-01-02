@@ -261,6 +261,28 @@ fn verify_range<M: BootMedia + ?Sized>(
     Ok(())
 }
 
+/// Verify any slot-local in-place Intel FSP components (`fsp-m`, `fsp-s`)
+/// referenced by the already-authenticated slot directory so a confirmed slot
+/// with damaged FSP falls back to its peer or RO recovery instead of halting.
+fn verify_fsp_assets<M: BootMedia + ?Sized>(
+    media: &SliceBootMedia<'_, M>,
+    directory: fstart_ffs::root::DirectoryRef,
+) -> Result<(), LoadError> {
+    let dir_off = usize::try_from(directory.offset).map_err(|_| LoadError::Bounds)?;
+    let dir_size = usize::try_from(directory.size).map_err(|_| LoadError::Bounds)?;
+    let dir_bytes = media.map(dir_off, dir_size).ok_or(LoadError::Bounds)?;
+    let view = fstart_ffs::DirectoryView::parse(dir_bytes).map_err(|_| LoadError::StoredDigest)?;
+    for name in ["fsp-m", "fsp-s"] {
+        let (offset, size, digest) = match view.in_place_data_file(name) {
+            Ok(found) => found,
+            Err(fstart_ffs::ReaderError::FileNotFound) => continue,
+            Err(_) => return Err(LoadError::StoredDigest),
+        };
+        verify_range(media, offset, u64::from(size), &digest)?;
+    }
+    Ok(())
+}
+
 /// [`LoadStage`] for [`StageStart::Stored`]: check the stage where it is and
 /// leave it to the platform to map or copy it.
 pub fn verify_stored_stage<M: BootMedia + ?Sized>(
@@ -287,9 +309,10 @@ impl Found {
         self.root.root().security_version
     }
 
-    /// A mark says this copy worked once. If a later stage has since been
-    /// damaged we must reject the whole chain before jumping: a confirmed
-    /// slot spends no tries, so failing in postcar would otherwise loop.
+    /// A mark says this copy worked once. If a later stage or slot-local FSP
+    /// component has since been damaged we must reject the whole chain before
+    /// jumping: a confirmed slot spends no tries, so failing in bootblock or
+    /// postcar would otherwise loop.
     fn verify_successors<M: BootMedia + ?Sized>(
         &self,
         media: &SliceBootMedia<'_, M>,
@@ -306,6 +329,7 @@ impl Found {
             {
                 verify_stage_digest(media, stage)?;
             }
+            verify_fsp_assets(media, *directory)?;
         }
         Ok(())
     }
@@ -609,13 +633,17 @@ where
         fstart_log::warn!("{}: starting RO (A: {}; B: {})", label, a, b);
         let ro = boot_ro(label, decision, floor, ro_security_version, policy)?;
         if policy.start == Start::Reset {
-            tries::restore(storage);
+            if recovery {
+                tries::restore(storage);
+            } else {
+                tries::settle(storage);
+            }
         }
         return Ok(RoBoot::Ro(ro));
     };
     let trial_active = found.mark.is_none();
     if !trial_active && policy.start == Start::Reset {
-        tries::restore(storage);
+        tries::settle(storage);
     }
     let why = if trial_active {
         "to try it"

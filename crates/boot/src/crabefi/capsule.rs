@@ -5,7 +5,9 @@ use core::cell::Cell;
 use crabefi::{CapsuleBackend, FirmwareInfo, FirmwareSlots, FmapRegion, StorageError};
 use fstart_core::ffs::{Signature, trust::TrustBlock};
 use fstart_core::services::{FlashRegion, ServiceError};
-use fstart_ffs::capsule::{P384_CERT_TYPE, RW_SLOT, firmware_class};
+use fstart_ffs::capsule::{
+    P384_CERT_TYPE, RW_SLOT, SLOT_A, SLOT_B, firmware_class, select_rmap_target,
+};
 use fstart_ffs::install::{Install, Verified};
 use fstart_ffs::root::SlotContract;
 use fstart_ffs::slot_state::{Slot, UpdateContext};
@@ -15,10 +17,18 @@ use fstart_log::Level;
 enum Window {
     Ready {
         region: FmapRegion,
-        verified: Cell<Option<Install>>,
+        /// FMAP regions exposed to CrabEFI's RMAP validator: `RW_SLOT` at the
+        /// target slot, plus `SLOT_A` (and `SLOT_B` on `RoAB`) at their own
+        /// extents so a dual-target FSP capsule selects only the inactive slot.
+        fmap: [FmapRegion; 3],
+        fmap_len: usize,
+        verified: Cell<Option<(&'static str, Install)>>,
     },
     /// Installed, and not yet compared with the image.
-    Written { region: FmapRegion },
+    Written {
+        region: FmapRegion,
+        name: &'static str,
+    },
     /// No update: the running slot is not confirmed, and its peer may be the
     /// only one that is. Or there is no other slot, or an install was attempted.
     Closed,
@@ -95,6 +105,8 @@ pub struct SlotUpdate<F, L, R> {
     trust: TrustBlock,
     info: Option<FirmwareInfo>,
     capacity: u32,
+    /// Physical CPU base of the flash window for verifying slot-local FSP bases.
+    flash_base: Option<u64>,
     window: Window,
 }
 
@@ -104,12 +116,19 @@ where
     L: FnMut(&mut F) -> Result<(), ServiceError>,
     R: FnMut(Slot, &[u8; 32]) -> bool,
 {
-    /// `capacity` ends before RO. `lock` retires the writer even when RO
-    /// allows no update (`boot` is `None`). `renew` gives the image with
-    /// this root all its tries in this slot, and returns whether it has them.
+    /// `capacity` ends before RO. `flash_base` is the CPU physical address of
+    /// offset 0 in this flash region (for validating slot-local FSP bases).
+    /// `lock` retires the writer even when RO allows no update (`boot` is
+    /// `None`). `renew` gives the image with this root all its tries in this
+    /// slot, and returns whether it has them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct authority or flash geometry input"
+    )]
     pub fn new(
         flash: F,
         capacity: u32,
+        flash_base: Option<u64>,
         boot: Option<UpdateContext>,
         trust: TrustBlock,
         contract: SlotContract,
@@ -131,6 +150,7 @@ where
             contract,
             window,
             capacity,
+            flash_base,
         })
     }
 
@@ -153,10 +173,30 @@ where
                 .size,
         };
         let window = match boot.destination() {
-            Some(extent) => Window::Ready {
-                region: region(RW_SLOT, extent.offset, extent.size),
-                verified: Cell::new(None),
-            },
+            Some(extent) => {
+                let target_region = region(RW_SLOT, extent.offset, extent.size);
+                let slot_a = boot
+                    .layout
+                    .extent(Slot::A)
+                    .ok_or(StorageError::InvalidArgument)?;
+                let mut fmap = [
+                    target_region.clone(),
+                    region(SLOT_A, slot_a.offset, slot_a.size),
+                    region(SLOT_B, 0, 0),
+                ];
+                let fmap_len = if let Some(slot_b) = boot.layout.extent(Slot::B) {
+                    fmap[2] = region(SLOT_B, slot_b.offset, slot_b.size);
+                    3
+                } else {
+                    2
+                };
+                Window::Ready {
+                    region: target_region,
+                    fmap,
+                    fmap_len,
+                    verified: Cell::new(None),
+                }
+            }
             _ => Window::Closed,
         };
         Ok((info, window))
@@ -189,8 +229,11 @@ where
         count: u64,
         signed: &[u8],
     ) -> bool {
-        use crabefi::efi::capsule::{fmp, rmap};
-        let Window::Ready { verified, .. } = &self.window else {
+        use crabefi::efi::capsule::fmp;
+        let Window::Ready {
+            region, verified, ..
+        } = &self.window
+        else {
             return false;
         };
         verified.set(None);
@@ -203,13 +246,35 @@ where
         let Ok((header, body)) = fmp::parse_fmp_payload_header(signed) else {
             return false;
         };
-        let image = rmap::strip_rmap_manifest(body);
         let Some(boot) = &self.confirmation.boot else {
             return false;
         };
-        let Ok(release) =
-            Verified::authenticate(boot, self.capacity, &self.trust, &self.contract, image)
+        let Some((expected_name, image)) =
+            select_rmap_target(body, boot.target, region.size as usize)
         else {
+            return false;
+        };
+        let slot_base = self
+            .flash_base
+            .and_then(|base| base.checked_add(u64::from(region.offset)));
+        let Ok(release) = Verified::authenticate_with(
+            boot,
+            self.capacity,
+            &self.trust,
+            &self.contract,
+            image,
+            |name, offset, bytes| {
+                let kind = fstart_fsp::Kind::from_file_name(name)
+                    .ok_or(fstart_ffs::root::RootError::PolicyRejected)?;
+                let expected = slot_base
+                    .and_then(|base| base.checked_add(offset))
+                    .and_then(|addr| u32::try_from(addr).ok())
+                    .ok_or(fstart_ffs::root::RootError::PolicyRejected)?;
+                fstart_fsp::Component::verify_in_place(bytes, kind, expected)
+                    .map(|_| ())
+                    .map_err(|_| fstart_ffs::root::RootError::PolicyRejected)
+            },
+        ) else {
             return false;
         };
         if release.fw_version() != header.firmware_version
@@ -237,13 +302,13 @@ where
         }
         // A signed downgrade authenticates, but grants no write. CrabEFI
         // reports the version failure against FirmwareInfo's minimum.
-        verified.set(release.authorize());
+        verified.set(release.authorize().map(|install| (expected_name, install)));
         true
     }
 
     fn fmap_regions(&mut self) -> &[FmapRegion] {
         match &self.window {
-            Window::Ready { region, .. } => core::slice::from_ref(region),
+            Window::Ready { fmap, fmap_len, .. } => &fmap[..*fmap_len],
             _ => &[],
         }
     }
@@ -255,7 +320,14 @@ where
             return None;
         };
         let boot = self.confirmation.boot.as_ref()?;
-        let running = match boot.layout.extent(boot.running_slot) {
+        // Report the non-target slot as `running` so CrabEFI's
+        // `apply_to_inactive_slot` skips its RMAP slice during a dual-target
+        // update, including when repairing Slot A from RO recovery on RO/A/B.
+        let other_slot = match boot.running_slot {
+            Slot::A | Slot::B => boot.running_slot,
+            Slot::Recovery => boot.target.other_rw().unwrap_or(Slot::Recovery),
+        };
+        let running = match boot.layout.extent(other_slot) {
             Some(extent) => region("RUNNING", extent.offset, extent.size),
             None => region("RO", self.capacity, 0),
         };
@@ -271,13 +343,20 @@ where
         offset: u32,
         data: &[u8],
     ) -> Result<(), StorageError> {
-        let Window::Ready { region, verified } = &self.window else {
+        let Window::Ready {
+            region, verified, ..
+        } = &self.window
+        else {
             return Err(StorageError::WriteProtected);
         };
-        if name != RW_SLOT || offset != 0 || data.len() != region.size as usize {
+        if offset != 0 || data.len() != region.size as usize {
             return Err(StorageError::InvalidArgument);
         }
-        let install = verified.take().ok_or(StorageError::AccessDenied)?;
+        let (expected_name, install) = verified.take().ok_or(StorageError::AccessDenied)?;
+        if name != expected_name {
+            self.window = Window::Closed;
+            return Err(StorageError::InvalidArgument);
+        }
         let region = region.clone();
         self.window = Window::Closed;
         install
@@ -286,7 +365,10 @@ where
                 ServiceError::InvalidParam => StorageError::AccessDenied,
                 _ => StorageError::IoError,
             })?;
-        self.window = Window::Written { region };
+        self.window = Window::Written {
+            region,
+            name: expected_name,
+        };
         Ok(())
     }
 
@@ -296,13 +378,17 @@ where
         offset: u32,
         buffer: &mut [u8],
     ) -> Result<(), StorageError> {
-        let Window::Written { region, .. } = &self.window else {
+        let Window::Written {
+            region,
+            name: expected_name,
+        } = &self.window
+        else {
             return Err(StorageError::NotSupported);
         };
         let end = u32::try_from(buffer.len())
             .ok()
             .and_then(|len| offset.checked_add(len));
-        if name != RW_SLOT || end.is_none_or(|end| end > region.size) {
+        if name != *expected_name || end.is_none_or(|end| end > region.size) {
             return Err(StorageError::InvalidArgument);
         }
         self.confirmation
@@ -460,10 +546,20 @@ mod tests {
     }
 
     fn slot(key: &SigningKey, fw_version: u32, load_addr: u64) -> Vec<u8> {
-        slot_of(FAMILY, key, fw_version, load_addr)
+        slot_with_fill(FAMILY, key, fw_version, load_addr, fw_version as u8)
     }
 
     fn slot_of(family: [u8; 16], key: &SigningKey, fw_version: u32, load_addr: u64) -> Vec<u8> {
+        slot_with_fill(family, key, fw_version, load_addr, fw_version as u8)
+    }
+
+    fn slot_with_fill(
+        family: [u8; 16],
+        key: &SigningKey,
+        fw_version: u32,
+        load_addr: u64,
+        fill: u8,
+    ) -> Vec<u8> {
         let point = key.verifying_key().to_sec1_point(false);
         let config = FfsImageConfig {
             keys: vec![VerificationKey::ecdsa_p384(
@@ -478,7 +574,7 @@ mod tests {
                     segments: vec![InputSegment {
                         name: ".flat".into(),
                         kind: SegmentKind::Code,
-                        data: vec![fw_version as u8; STAGE.capacity as usize],
+                        data: vec![fill; STAGE.capacity as usize],
                         mem_size: None,
                         load_addr,
                         compression: Compression::None,
@@ -567,8 +663,17 @@ mod tests {
             *counts
         };
         let boot = Some(boot(running));
-        let mut update =
-            SlotUpdate::new(chip(data), CAPACITY, boot, trust, CONTRACT, lock, renew).unwrap();
+        let mut update = SlotUpdate::new(
+            chip(data),
+            CAPACITY,
+            None,
+            boot,
+            trust,
+            CONTRACT,
+            lock,
+            renew,
+        )
+        .unwrap();
         let status = apply_capsule(capsule, &mut update).status;
         update.lock_firmware().unwrap();
         (status, update.confirmation.flash)
@@ -999,6 +1104,251 @@ mod tests {
     }
 
     #[test]
+    fn dual_target_capsule_selects_only_the_inactive_slot_for_a_b_and_recovery() {
+        let slot_a_new = slot_with_fill(FAMILY, &key(1), 6, STAGE.load_addr, 0xaa);
+        let slot_b_new = slot_with_fill(FAMILY, &key(1), 6, STAGE.load_addr, 0xbb);
+        assert_ne!(slot_a_new, slot_b_new);
+        let dual = fstart_image_build::capsule::sign_targets(
+            &[(super::SLOT_A, &slot_a_new), (super::SLOT_B, &slot_b_new)],
+            &key(1),
+        )
+        .unwrap();
+
+        // Running Slot A -> writes Slot B with slot_b_new, leaves Slot A untouched (plus confirm mark).
+        let mut tries = (Vec::new(), true);
+        let (status, flash) = apply_as(|boot| boot, &dual, chip(None), |_| (), &mut tries);
+        assert_eq!(status, CapsuleResultStatus::Success);
+        assert_eq!(&flash.data[SLOT_B.offset as usize..], slot_b_new);
+        assert_eq!(
+            tries.0,
+            [(
+                Slot::B,
+                fstart_crypto::hash_sha256(&slot_b_new[..ROOT_SIZE])
+            )]
+        );
+
+        // Running Slot B -> writes Slot A with slot_a_new, leaves Slot B untouched (plus confirm mark).
+        let mut tries = (Vec::new(), true);
+        let (status, flash) = apply_as(
+            |boot| UpdateContext {
+                running_slot: Slot::B,
+                target: Slot::A,
+                ..boot
+            },
+            &dual,
+            chip(None),
+            |_| (),
+            &mut tries,
+        );
+        assert_eq!(status, CapsuleResultStatus::Success);
+        assert_eq!(
+            &flash.data[SLOT_A.offset as usize..][..SLOT_SIZE as usize],
+            slot_a_new
+        );
+        assert_eq!(
+            tries.0,
+            [(
+                Slot::A,
+                fstart_crypto::hash_sha256(&slot_a_new[..ROOT_SIZE])
+            )]
+        );
+
+        // Running RO Recovery on RO/A/B -> repairs Slot A with slot_a_new, skips Slot B.
+        let mut tries = (Vec::new(), true);
+        let (status, flash) = apply_as(
+            |boot| UpdateContext {
+                running_slot: Slot::Recovery,
+                target: Slot::A,
+                running_fw_version: 0,
+                ..boot
+            },
+            &dual,
+            chip(None),
+            |_| (),
+            &mut tries,
+        );
+        assert_eq!(status, CapsuleResultStatus::Success);
+        assert_eq!(
+            &flash.data[SLOT_A.offset as usize..][..SLOT_SIZE as usize],
+            slot_a_new
+        );
+        assert_eq!(
+            &flash.data[SLOT_B.offset as usize..],
+            slot(&key(1), 5, STAGE.load_addr)
+        );
+        assert_eq!(
+            tries.0,
+            [(
+                Slot::A,
+                fstart_crypto::hash_sha256(&slot_a_new[..ROOT_SIZE])
+            )]
+        );
+
+        // Single-target SLOT_A capsule is rejected when targeting Slot B.
+        let only_a =
+            fstart_image_build::capsule::sign_targets(&[(super::SLOT_A, &slot_a_new)], &key(1))
+                .unwrap();
+        let (status, _) = apply(&only_a, None);
+        assert_eq!(status, CapsuleResultStatus::ErrorAuthFailed);
+    }
+
+    #[test]
+    fn capsule_rejects_fsp_rebased_for_wrong_slot_and_accepts_target_slot() {
+        let fsp_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../3rdparty/fsp/ApolloLakeFspBinPkg/FspBin/Fsp.fd");
+        let fd = std::fs::read(&fsp_path)
+            .unwrap_or_else(|e| panic!("missing FSP fixture {}: {e}", fsp_path.display()));
+        let orig_fsp_s = fstart_fsp::components(&fd)
+            .find(|(_, c)| c.kind() == fstart_fsp::Kind::Silicon)
+            .expect("ApolloLake FSP-S")
+            .1
+            .bytes()
+            .to_vec();
+
+        const BIG_SLOT_SIZE: u32 = 0x4_0000;
+        const BIG_A: SlotExtent = SlotExtent {
+            offset: 0x0,
+            size: BIG_SLOT_SIZE,
+        };
+        const BIG_B: SlotExtent = SlotExtent {
+            offset: BIG_SLOT_SIZE,
+            size: BIG_SLOT_SIZE,
+        };
+        const BIG_CAPACITY: u32 = BIG_SLOT_SIZE * 2;
+        const FLASH_BASE: u64 = 0xff00_0000;
+
+        let build_fsp_slot = |fsp_base: u32| -> Vec<u8> {
+            let mut fsp_s = orig_fsp_s.clone();
+            fstart_fsp::rebase_in_place(&mut fsp_s, fsp_base).unwrap();
+            let k = key(1);
+            let point = k.verifying_key().to_sec1_point(false);
+            let config = FfsImageConfig {
+                keys: vec![VerificationKey::ecdsa_p384(
+                    0,
+                    point.as_bytes()[1..].try_into().unwrap(),
+                )],
+                regions: vec![InputRegion::container(
+                    "rw",
+                    vec![
+                        InputFile {
+                            name: "mainstage".into(),
+                            file_type: FileType::StageCode,
+                            segments: vec![InputSegment {
+                                name: ".flat".into(),
+                                kind: SegmentKind::Code,
+                                data: vec![6u8; STAGE.capacity as usize],
+                                mem_size: None,
+                                load_addr: STAGE.load_addr,
+                                compression: Compression::None,
+                                flags: SegmentFlags::CODE,
+                            }],
+                        },
+                        InputFile {
+                            name: "fsp-s".into(),
+                            file_type: FileType::Data,
+                            segments: vec![InputSegment {
+                                name: ".fsp".into(),
+                                kind: SegmentKind::Code,
+                                data: fsp_s,
+                                mem_size: None,
+                                load_addr: 0,
+                                compression: Compression::None,
+                                flags: SegmentFlags::CODE,
+                            }],
+                        },
+                    ],
+                )],
+            };
+            let root = BootRootConfig {
+                image_family: FAMILY,
+                security_version: 0,
+                fw_version: 6,
+                bootstrap: vec![("mainstage".into(), BootstrapRole::Mainstage)],
+                root_at_start: true,
+            };
+            let sign = |bytes: &[u8]| -> Result<Signature, String> {
+                let signature: p384::ecdsa::Signature = k.sign(bytes);
+                Ok(Signature::ecdsa_p384(0, signature.to_bytes().into()))
+            };
+            let mut image = fstart_ffs::builder::build_image_with_root_and_fixups(
+                &config,
+                &root,
+                &[fstart_ffs::builder::FileAlignment {
+                    file: "fsp-s".into(),
+                    alignment: 4096,
+                }],
+                |_| Ok(vec![]),
+                &sign,
+            )
+            .unwrap()
+            .image;
+            image.resize(BIG_SLOT_SIZE as usize, ERASED_BYTE);
+            image
+        };
+
+        // Measure the 4 KiB-aligned offset of `fsp-s` inside the slot.
+        let probe = build_fsp_slot(0xff00_0000);
+        let probe_root = fstart_ffs::root::Root::parse(&probe[..ROOT_SIZE]).unwrap();
+        let dir_off = probe_root.directory.offset as usize;
+        let dir_len = probe_root.directory.size as usize;
+        let view = fstart_ffs::DirectoryView::parse(&probe[dir_off..dir_off + dir_len]).unwrap();
+        let (fsp_off, _, _) = view.in_place_data_file("fsp-s").unwrap();
+
+        let slot_a_fsp_base =
+            u32::try_from(FLASH_BASE + u64::from(BIG_A.offset) + fsp_off).unwrap();
+        let slot_b_fsp_base =
+            u32::try_from(FLASH_BASE + u64::from(BIG_B.offset) + fsp_off).unwrap();
+        let img_for_a = build_fsp_slot(slot_a_fsp_base);
+        let img_for_b = build_fsp_slot(slot_b_fsp_base);
+
+        let big_boot = UpdateContext {
+            layout: SlotLayout::RoAB {
+                slot_a: BIG_A,
+                slot_b: BIG_B,
+            },
+            running_slot: Slot::A,
+            target: Slot::B,
+            running_fw_version: 5,
+            running_sec_version: 0,
+            running_root_digest: [0; 32],
+            effective_floor: 0,
+            trial_active: false,
+        };
+
+        let run_one = |cap: &[u8]| {
+            let data = vec![ERASED_BYTE; BIG_CAPACITY as usize];
+            let mut update = SlotUpdate::new(
+                Nor {
+                    data,
+                    stuck: None,
+                    locked: false,
+                },
+                BIG_CAPACITY,
+                Some(FLASH_BASE),
+                Some(big_boot),
+                trust(),
+                CONTRACT,
+                |_| Ok(()),
+                |_, _| true,
+            )
+            .unwrap();
+            apply_capsule(cap, &mut update).status
+        };
+
+        // Signed RW_SLOT capsule containing Slot-A-rebased FSP-S must be rejected for Slot B.
+        let wrong_rw = capsule(&img_for_a, &key(1));
+        assert_eq!(run_one(&wrong_rw), CapsuleResultStatus::ErrorAuthFailed);
+
+        // Dual-target SLOT_A + SLOT_B capsule with exact per-slot FSP-S bases succeeds.
+        let good_dual = fstart_image_build::capsule::sign_targets(
+            &[(super::SLOT_A, &img_for_a), (super::SLOT_B, &img_for_b)],
+            &key(1),
+        )
+        .unwrap();
+        assert_eq!(run_one(&good_dual), CapsuleResultStatus::Success);
+    }
+
+    #[test]
     fn a_boot_without_updates_still_locks_the_flash() {
         let flash = Nor {
             data: vec![0; CAPACITY as usize],
@@ -1009,8 +1359,17 @@ mod tests {
             flash.locked = true;
             Ok(())
         };
-        let mut update =
-            SlotUpdate::new(flash, CAPACITY, None, trust(), CONTRACT, lock, no_update).unwrap();
+        let mut update = SlotUpdate::new(
+            flash,
+            CAPACITY,
+            None,
+            None,
+            trust(),
+            CONTRACT,
+            lock,
+            no_update,
+        )
+        .unwrap();
         let image = slot(&key(1), 6, STAGE.load_addr);
         let status = apply_capsule(&capsule(&image, &key(1)), &mut update).status;
         assert_eq!(status, CapsuleResultStatus::ErrorUnsupported);

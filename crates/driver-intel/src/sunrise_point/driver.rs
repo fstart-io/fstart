@@ -625,6 +625,10 @@ impl IntelSouthbridgeDriver for IntelSunrisePoint {
         self.config
     }
 
+    fn disable_spi_write_status(&self) -> bool {
+        self.config.disable_spi_write_status
+    }
+
     /// Clear DISB and global-reset override on PMC (00:1f.2), then trigger a
     /// full cold reset so a failed S3 resume recovers cleanly into a cold boot.
     fn reset_failed_resume() -> ! {

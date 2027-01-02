@@ -82,6 +82,8 @@ pub struct Fsp<P: FspPlatform> {
     pub(crate) config: &'static P::Config,
     pub(crate) processor: P::Processor,
     pub(crate) pch: P::Pch,
+    /// Active slot FFS window set before memory training in bootblock.
+    ffs: Option<fstart_core::description::Range>,
     /// How far FSP-S is.
     silicon: Progress,
 }
@@ -94,26 +96,21 @@ impl<P: FspPlatform> Fsp<P> {
             config,
             processor,
             pch: P::Pch::new_from_config(config.southbridge())?,
+            ffs: None,
             silicon: Progress::Off,
         })
     }
 
-    /// Initialize the silicon with FSP-S.
+    /// Initialize the silicon with the slot-local, rebased FSP-S verified
+    /// against the mounted slot FFS.
     ///
     /// # Safety
     /// Only once in the ramstage, on the BSP, before the PCI scan. No other
     /// processor may run code that needs what the FSP changes.
     pub(crate) unsafe fn init_silicon(&mut self) -> Result<Silicon, Stop> {
-        use sha2::{Digest, Sha256};
-        let base = const { P::FSP.expect("the platform describes its FSP").fixed_base };
-        // SAFETY: the PCH maps the fixed RO components through the reset page.
-        let fsp_s = unsafe { component(base, Kind::Silicon) }?;
-        let digest = fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
+        let bytes = fstart_stage::ffs_asset_in_place(Kind::Silicon.file_name())
             .ok_or(ServiceError::NotInitialized)?;
-        if Sha256::digest(fsp_s.bytes()).as_slice() != digest {
-            fstart_log::error!("FSP-S does not match the signed image");
-            return Err(ServiceError::HardwareError.into());
-        }
+        let fsp_s = parse_in_place(bytes, Kind::Silicon)?;
         // SAFETY: the caller's contract; flash stays mapped.
         let initialized = unsafe { self.processor.init_silicon(fsp_s) };
         self.check("FSP-S", initialized)
@@ -176,8 +173,9 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
     fn prepare_memory(
         &mut self,
         _boot_path: BootPath,
-        _windows: BootstrapWindows,
+        windows: BootstrapWindows,
     ) -> Result<(), Stop> {
+        self.ffs = Some(windows.ffs);
         Ok(())
     }
 
@@ -187,9 +185,9 @@ impl<P: FspPlatform> BootblockChipset for Fsp<P> {
         _cached: Option<&[u8]>,
         _capture: &mut [u8],
     ) -> Result<Option<usize>, Stop> {
-        let base = const { P::FSP.expect("the platform describes its FSP").memory_base };
-        // SAFETY: the PCH decodes the last 16 MiB below 4 GiB to the flash.
-        let fsp_m = unsafe { component(base, Kind::Memory) }?;
+        let ffs = self.ffs.ok_or(ServiceError::NotInitialized)?;
+        // SAFETY: `ffs` is the selected flash window mapped below 4 GiB.
+        let fsp_m = unsafe { verify_slot_memory_component(ffs) }?;
         // SAFETY: the caller's contract.
         let trained = unsafe { P::train_memory(self, fsp_m) };
         self.check("FSP-M", trained)?;
@@ -285,24 +283,66 @@ impl<P: FspPlatform> RamstageChipset for Fsp<P> {
     }
 }
 
-/// A fixed-address component in RO. FSP-M runs before the manifest is
-/// available. The ramstage verifies FSP-S against the selected FFS.
+/// Authenticate the active slot's FFS `Root` and `DirectoryView`, verify
+/// `"fsp-m"`'s SHA-256 digest in place, and confirm it was rebased to its live
+/// flash address.
 ///
 /// # Safety
-/// `base` must be in flash that is mapped up to the end of 4 GiB, and stays so.
-unsafe fn component(base: u32, kind: Kind) -> Result<Component<'static>, ServiceError> {
-    // SAFETY: the caller's flash.
-    let flash = unsafe {
-        core::slice::from_raw_parts(
-            core::ptr::with_exposed_provenance::<u8>(base as usize),
-            base.wrapping_neg() as usize,
-        )
-    };
-    Component::parse(flash)
-        .ok()
-        .filter(|component| component.kind() == kind && component.base() == base)
-        .ok_or_else(|| {
-            fstart_log::error!("no {} at {:#x}", kind.file_name(), base);
-            ServiceError::NotSupported
-        })
+/// `ffs` must describe a mapped, immutable flash window below 4 GiB that stays
+/// mapped for `'static`.
+unsafe fn verify_slot_memory_component(
+    ffs: fstart_core::description::Range,
+) -> Result<Component<'static>, ServiceError> {
+    use fstart_core::services::BootMedia;
+    use sha2::{Digest, Sha256};
+
+    // SAFETY: caller guarantees `ffs` is a mapped flash window below 4 GiB.
+    let (media, _, root) = unsafe { crate::boot::authenticate_bootblock_root(ffs) }?;
+    let dir_ref = root.directory();
+    let dir_off = usize::try_from(dir_ref.offset).map_err(|_| ServiceError::InvalidParam)?;
+    let dir_len = usize::try_from(dir_ref.size).map_err(|_| ServiceError::InvalidParam)?;
+    let dir_bytes = media
+        .map(dir_off, dir_len)
+        .ok_or(ServiceError::InvalidParam)?;
+    dir_ref
+        .verify_bytes(dir_bytes)
+        .map_err(|_| ServiceError::HardwareError)?;
+    let directory =
+        fstart_ffs::DirectoryView::parse(dir_bytes).map_err(|_| ServiceError::HardwareError)?;
+    let (offset, stored_size, stored_digest) = directory
+        .in_place_data_file(Kind::Memory.file_name())
+        .map_err(|_| ServiceError::NotSupported)?;
+    let end = offset
+        .checked_add(u64::from(stored_size))
+        .ok_or(ServiceError::InvalidParam)?;
+    if end > ffs.size {
+        return Err(ServiceError::InvalidParam);
+    }
+    let addr = ffs
+        .base
+        .checked_add(offset)
+        .and_then(|a| usize::try_from(a).ok())
+        .filter(|&a| a != 0)
+        .ok_or(ServiceError::InvalidParam)?;
+    let size = usize::try_from(stored_size).map_err(|_| ServiceError::InvalidParam)?;
+    // SAFETY: caller guarantees `ffs` is a mapped, immutable flash window for
+    // `'static`, and `offset..end` lies within `ffs`.
+    let bytes: &'static [u8] =
+        unsafe { core::slice::from_raw_parts(core::ptr::with_exposed_provenance(addr), size) };
+    if Sha256::digest(bytes).as_slice() != stored_digest {
+        fstart_log::error!("FSP-M does not match the signed image");
+        return Err(ServiceError::HardwareError);
+    }
+    parse_in_place(bytes, Kind::Memory)
+}
+
+/// Parse an authenticated in-place FSP component and verify its `ImageBase`
+/// matches its live physical flash address.
+fn parse_in_place(bytes: &'static [u8], kind: Kind) -> Result<Component<'static>, ServiceError> {
+    let addr = bytes.as_ptr().addr();
+    let expected = u32::try_from(addr).map_err(|_| ServiceError::NotSupported)?;
+    Component::verify_in_place(bytes, kind, expected).map_err(|_| {
+        fstart_log::error!("{} invalid or not rebased to {:#x}", kind.file_name(), addr);
+        ServiceError::NotSupported
+    })
 }

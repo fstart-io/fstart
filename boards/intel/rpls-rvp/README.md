@@ -14,8 +14,9 @@ and `_PRT` routing are deferred.
 ## Blobs
 
 The FSP is `RaptorLakeFspBinPkg/Client/RaptorLakeS/Fsp.fd` from the pinned
-`3rdparty/fsp` submodule (`$RPLFSP$`, rev `0x0c00c850`,
-FSP-M `0xffe5_f000`, FSP-S `0xffe0_0000`; FSP-T at `0xfff1_f000` is unused).
+`3rdparty/fsp` submodule (`$RPLFSP$`, rev `0x0c00c850`). FSP-M and FSP-S are
+placed inside each slot's FFS and rebased in place at assembly time; FSP-T is
+unused.
 
 Microcode blobs (`06-97-02`, `06-b7-01`) are read from
 `3rdparty/intel-microcode/intel-ucode/`.

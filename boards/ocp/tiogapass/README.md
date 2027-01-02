@@ -13,13 +13,15 @@ cargo fbuild assemble --board ocp-tiogapass --blobs DIR
 ```
 
 `DIR` holds the FSP as `skylake-sp-fsp.fd`: FSP-T, FSP-M and FSP-S in one
-file, with FSP-T linked to `0xffef0000` and FSP-M to `0xffc00000`. fstart does
-not ship it. The FIT needs the CPU microcode (`3rdparty/intel-microcode/`).
+file, with FSP-T linked to `0xffef0000`. FSP-M and FSP-S are placed inside each
+slot's FFS and rebased in place at assembly time. fstart does not ship it. The
+FIT needs the CPU microcode (`3rdparty/intel-microcode/`).
 
-FSP-T and FSP-M run before the bootblock can verify anything, so they are part
-of the boot root like the bootblock itself: the manifest lists their digests,
-but no boot checks them. FSP-S runs in place too, after the ramstage has
-checked it.
+FSP-T runs before cache-as-RAM and before the bootblock can verify anything, so
+it stays fixed in immutable RO beside the reset prolog. The bootblock verifies
+FSP-M in place from the selected slot's authenticated FFS before calling
+`FspMemoryInit`, and the ramstage verifies FSP-S in place from the mounted slot
+FFS before calling `FspSiliconInit`.
 
 The output is the whole 32 MiB flash; write only its upper half, the BIOS
 region, over the board's own descriptor and ME.

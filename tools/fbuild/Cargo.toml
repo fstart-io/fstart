@@ -24,6 +24,7 @@ zerocopy = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 embassy-futures = "0.1.2"
+fstart-fsp = { workspace = true }
 fstart-options = { workspace = true }
 fstart-stage = { workspace = true, features = ["bootstrap"] }
 rflasher-chips = { workspace = true, features = ["static-chips"] }
