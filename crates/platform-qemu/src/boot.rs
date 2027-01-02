@@ -132,19 +132,10 @@ pub(crate) fn from_dtb(
     )
 }
 
-/// Validate fixed build reservations against actual DTB RAM before installing
-/// the existing authenticated-load policy. sbsa-ref retains the legacy wrapper.
+/// The device tree at `dtb_addr`, bounded by its own header. Whether that is
+/// RAM is for its memory nodes to say.
 #[cfg(any(target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64"))]
-pub(crate) fn from_dtb_with_layout(
-    dtb_addr: u64,
-    fdt_destination: Option<u64>,
-    ram_base: u64,
-    firmware_base: u64,
-    firmware_size: u64,
-    layout: Option<fstart_core::layout::Layout<'_>>,
-) -> Result<(), ServiceError> {
-    use crate::dtb_memory::memory_visibility;
-    use fstart_fdt::FdtView;
+pub(crate) fn dtb_window(dtb_addr: u64, ram_base: u64) -> Result<MemoryWindow, ServiceError> {
     if dtb_addr < ram_base || dtb_addr & 3 != 0 || usize::try_from(dtb_addr).is_err() {
         return Err(ServiceError::InvalidParam);
     }
@@ -159,8 +150,29 @@ pub(crate) fn from_dtb_with_layout(
     {
         return Err(ServiceError::InvalidParam);
     }
+    Ok(MemoryWindow {
+        start: dtb_addr,
+        size: size as u64,
+    })
+}
+
+/// Validate fixed build reservations against actual DTB RAM before installing
+/// the existing authenticated-load policy. sbsa-ref retains the legacy wrapper.
+#[cfg(any(target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64"))]
+pub(crate) fn from_dtb_with_layout(
+    dtb_addr: u64,
+    fdt_destination: Option<u64>,
+    ram_base: u64,
+    firmware_base: u64,
+    firmware_size: u64,
+    layout: Option<fstart_core::layout::Layout<'_>>,
+) -> Result<(), ServiceError> {
+    use crate::dtb_memory::memory_visibility;
+    use fstart_fdt::FdtView;
+    let source = dtb_window(dtb_addr, ram_base)?;
     // SAFETY: bounded QEMU-provided boot blob; immutable throughout setup.
-    let bytes = unsafe { core::slice::from_raw_parts(dtb_addr as *const u8, size) };
+    let bytes =
+        unsafe { core::slice::from_raw_parts(source.start as *const u8, source.size as usize) };
     let fdt = FdtView::new(bytes).map_err(|_| ServiceError::InvalidParam)?;
     let mut writable = Windows::new();
     // QEMU virt's BL31 destination is secure RAM (secram@e000000), not
@@ -208,15 +220,12 @@ pub(crate) fn from_dtb_with_layout(
         reserved: &[],
         entry_alignment: 4,
     };
-    if !detected.permits(dtb_addr, size as u64) {
+    if !detected.permits(source.start, source.size) {
         return Err(ServiceError::InvalidParam);
     }
     let mut reserved = Windows::new();
     reserved
-        .push(MemoryWindow {
-            start: dtb_addr,
-            size: size as u64,
-        })
+        .push(source)
         .map_err(|_| ServiceError::InvalidParam)?;
     for region in fdt.memory_reservations() {
         reserved
@@ -248,10 +257,6 @@ pub(crate) fn from_dtb_with_layout(
             }
         }
     }
-    let source = MemoryWindow {
-        start: dtb_addr,
-        size: size as u64,
-    };
     let running =
         fstart_stage::boot::running_stage_windows().map_err(|_| ServiceError::InvalidParam)?;
     let source_reserved = [

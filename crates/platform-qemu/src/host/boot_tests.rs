@@ -350,6 +350,33 @@ pub(super) fn boot_tests(machine: VirtMachine) -> Vec<BootTest> {
         ],
         VirtMachine::Aarch64 => vec![
             halt().expect(PCI_ROOT_READY),
+            BootTest::new("ro-ab-slot-a", "halt")
+                .option("layout", "ro-a-b")
+                .expect(REGION_SLOT_A)
+                .expect(READY),
+            BootTest::new("ro-ab-slot-b", "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::A, SlotDamage::CorruptStage)
+                .expect(REGION_SLOT_B)
+                .expect(READY)
+                .reject(REGION_SLOT_A),
+            BootTest::new("ro-ab-ro-recovery", "halt")
+                .option("layout", "ro-a-b")
+                .damage(TargetSlot::A, SlotDamage::CorruptDirectory)
+                .damage(TargetSlot::B, SlotDamage::CorruptRoot)
+                .expect(REGION_RO_RECOVERY)
+                .expect(READY),
+            BootTest::new("ro-a-ro-recovery", "halt")
+                .option("layout", "ro-a")
+                .damage(TargetSlot::A, SlotDamage::CorruptRoot)
+                .expect(REGION_RO_RECOVERY)
+                .expect(READY),
+            BootTest::new("ro-a-linux", "linux")
+                .option("layout", "ro-a")
+                .input(FfsAssembly::KERNEL, Asset::Aarch64Linux)
+                .input(FfsAssembly::FIRMWARE, Asset::Bl31)
+                .expect(REGION_SLOT_A)
+                .expect(GUEST_BOOTED),
             linux(Asset::Aarch64Linux).input(FfsAssembly::FIRMWARE, Asset::Bl31),
             uefi().input(FfsAssembly::FIRMWARE, Asset::Bl31),
         ],
