@@ -84,12 +84,12 @@ aspeed-hal = { git = "https://github.com/kyanitecomputer/aspeed-rs", rev = "dae4
 
 # CrabEFI's EFI types and X.509 parsing, for host tools, and what it shares
 # with crabios; the same revision as crabefi-core in crates/boot.
-crabefi-drivers = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691" }
-crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691" }
-crabefi-hw = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691" }
-crabefi-memmap = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691" }
-crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691" }
-crabefi-ui = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "2aa4cf6b7088216c85867d9b6b3d566910fa5691" }
+crabefi-drivers = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "8dee75a1469f9b65ca7e5aff00dfed233110c83f" }
+crabefi-efi-types = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "8dee75a1469f9b65ca7e5aff00dfed233110c83f" }
+crabefi-hw = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "8dee75a1469f9b65ca7e5aff00dfed233110c83f" }
+crabefi-memmap = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "8dee75a1469f9b65ca7e5aff00dfed233110c83f" }
+crabefi-pkcs7 = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "8dee75a1469f9b65ca7e5aff00dfed233110c83f" }
+crabefi-ui = { git = "https://github.com/ArthurHeymans/CrabEFI.git", rev = "8dee75a1469f9b65ca7e5aff00dfed233110c83f" }
 
 # Compression
 lz4_flex = { version = "0.14", default-features = false }
