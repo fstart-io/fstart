@@ -37,9 +37,9 @@ mod mmu;
 #[cfg(feature = "stage")]
 mod stage;
 #[cfg(all(feature = "stage", any(target_arch = "arm", target_arch = "aarch64")))]
-pub use stage::{BootMedia, DramStage};
+pub use stage::BootMedia;
 #[cfg(feature = "stage")]
-pub use stage::{bootblock, main_stage};
+pub use stage::{DramStage, bootblock, main_stage};
 
 pub mod a20;
 pub mod d1;

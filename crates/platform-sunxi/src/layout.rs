@@ -24,6 +24,11 @@ pub const EGON_MMC_HIGH_OFFSET: u64 = 0x0002_0000;
 /// Dedicated DRAM workspace reserved for loading and patching the FDT in place.
 pub const FDT_WORKSPACE_SIZE: u64 = 64 * 1024;
 
+/// RAM OpenSBI keeps on the D1: the first 2 MiB of DRAM, the alignment its
+/// RV64 `fw_dynamic` needs.
+pub const OPENSBI_ADDR: u64 = DRAM_BASE;
+pub const OPENSBI_SIZE: u64 = 0x20_0000;
+
 /// Fixed address map for one sunxi SoC generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
@@ -81,5 +86,6 @@ const _: () = {
     assert!(HANDOFF_ADDR >= DRAM_BASE);
     assert!(HANDOFF_ADDR + HANDOFF_MAX_SIZE as u64 <= MAINSTAGE_LOAD_ADDR);
     assert!(MAINSTAGE_LOAD_ADDR < DRAM_END);
+    assert!(OPENSBI_ADDR + OPENSBI_SIZE <= HANDOFF_ADDR);
     assert!(A20.sram_size > 0 && H3.sram_size > 0 && H5.sram_size > 0 && D1.sram_size > 0);
 };

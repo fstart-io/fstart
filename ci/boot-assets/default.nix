@@ -7,10 +7,11 @@
 #
 # The tree, as the boards' boot tests name it:
 #
-#   riscv64/Image, riscv64/fw_dynamic.bin
+#   riscv64/Image, riscv64/fw_dynamic.bin, riscv64/sun20i-d1-lichee-rv-dock.dtb
 #   aarch64/Image, aarch64/bl31.bin, aarch64/sbsa-secure.pflash,
 #     aarch64/bl31-sun50i-a64.bin, aarch64/sun50i-h5-orangepi-pc2.dtb
-#   armv7/zImage, armv7/sun8i-h2-plus-orangepi-r1.dtb
+#   armv7/zImage, armv7/sun8i-h2-plus-orangepi-r1.dtb,
+#     armv7/sun7i-a20-bananapi.dtb
 #   x86_64/uefi.img (GRUB on an ESP), x86_64/bios.iso (GRUB El Torito),
 #   x86_64/bios.img (the same hybrid image, booted from its MBR)
 #   seabios/bios.bin.elf, seabios/vgabios.bin, seabios/sercon-port
@@ -115,8 +116,14 @@ let
     arch = "riscv";
     fragment = ./kernel-riscv64.config;
     initramfs = markerInitramfs cross.riscv64;
-    makeTargets = [ "Image" ];
-    files.Image = "arch/riscv/boot/Image";
+    makeTargets = [
+      "Image"
+      "allwinner/sun20i-d1-lichee-rv-dock.dtb"
+    ];
+    files = {
+      Image = "arch/riscv/boot/Image";
+      "sun20i-d1-lichee-rv-dock.dtb" = "arch/riscv/boot/dts/allwinner/sun20i-d1-lichee-rv-dock.dtb";
+    };
   };
 
   aarch64 = tinyKernel {
@@ -144,10 +151,12 @@ let
     makeTargets = [
       "zImage"
       "allwinner/sun8i-h2-plus-orangepi-r1.dtb"
+      "allwinner/sun7i-a20-bananapi.dtb"
     ];
     files = {
       zImage = "arch/arm/boot/zImage";
       "sun8i-h2-plus-orangepi-r1.dtb" = "arch/arm/boot/dts/allwinner/sun8i-h2-plus-orangepi-r1.dtb";
+      "sun7i-a20-bananapi.dtb" = "arch/arm/boot/dts/allwinner/sun7i-a20-bananapi.dtb";
     };
   };
 
@@ -353,7 +362,7 @@ in
 
   boot-assets = pkgs.runCommand "fstart-boot-assets" { } ''
     mkdir -p $out/{riscv64,aarch64,armv7,x86_64}
-    ln -s ${riscv64}/Image $out/riscv64/Image
+    ln -s ${riscv64}/* $out/riscv64/
     ln -s ${opensbi}/share/opensbi/lp64/generic/firmware/fw_dynamic.bin $out/riscv64/
     ln -s ${aarch64}/* $out/aarch64/
     ln -s ${bl31Qemu}/bl31.bin $out/aarch64/bl31.bin
