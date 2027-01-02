@@ -226,9 +226,7 @@ impl IntelX4x {
             (BootPath::Normal, None) => Start::Train,
             (BootPath::WarmReset, None) => {
                 fstart_log::info!("x4x: memory needs a power cycle to train");
-                hb.reset_control.set(hb.reset_control.get() & !(1 << 2));
-                hb.reset_control.set(hb.reset_control.get() | 1 << 2);
-                fstart_arch::x86::boot::full_reset();
+                power_cycle(hb);
             }
             (BootPath::S3Resume, None) => {
                 fstart_log::error!("x4x: no training to resume the memory with");
@@ -246,7 +244,7 @@ impl IntelX4x {
                     return Err(error);
                 }
                 // The next boot finds this one unfinished, and trains.
-                fstart_arch::x86::boot::full_reset();
+                power_cycle(hb);
             }
         }
         lpc.and8(GEN_PMCON_2, !IN_PROGRESS);
@@ -254,6 +252,14 @@ impl IntelX4x {
         self.memory_info = Some(info);
         Ok(training)
     }
+}
+
+/// Reset, and lose what the memory controller and the memory hold.
+fn power_cycle(hb: &HostBridge) -> ! {
+    // Undocumented: the chip wants this bit to rise before the reset.
+    hb.reset_control.set(hb.reset_control.get() & !(1 << 2));
+    hb.reset_control.set(hb.reset_control.get() | 1 << 2);
+    fstart_arch::x86::boot::full_reset()
 }
 
 impl crate::IntelNorthbridgeDriver for IntelX4x {
@@ -397,7 +403,9 @@ impl IntelX4x {
 
     pub fn resume_graphics(&mut self, opregion: Option<u32>) {
         self.igd_init();
-        self.igd_restore_opregion(opregion);
+        if self.igd_bars.is_some() {
+            crate::igd::restore_opregion(&self.igd(), opregion);
+        }
     }
 
     pub fn bootstrap_ram_end(&self) -> Result<u64, ServiceError> {

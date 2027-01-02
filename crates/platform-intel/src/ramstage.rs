@@ -1083,7 +1083,7 @@ fn open_variable_storage<B: IntelBoard>(
         fstart_driver_intel::southbridge::spi::CacheSpi,
     >,
 > {
-    use fstart_driver_intel::southbridge::spi::{CacheSpi, FlashExtent};
+    use fstart_driver_intel::southbridge::spi::CacheSpi;
     let size = B::FACTS.varstore_size();
     if !fstart_stage::ffs::mounted()
         .is_some_and(|ffs| ffs.has_raw_region("varstore", relative_offset, size, 0xff))
@@ -1091,15 +1091,7 @@ fn open_variable_storage<B: IntelBoard>(
         fstart_log::warn!("varstore: directory reservation mismatch, variables are volatile");
         return None;
     }
-    let bios_offset = match B::FACTS.flash {
-        fstart_core::FlashLayout::IntelIfd(layout) => layout.bios_region()?.offset,
-        fstart_core::FlashLayout::X86Legacy(_) => 0,
-    };
-    let extent = FlashExtent {
-        offset: bios_offset.checked_add(relative_offset)?,
-        size,
-        chip_size: B::FACTS.flash_size,
-    };
+    let extent = B::FACTS.flash_extent(relative_offset, size);
     // SAFETY: ramstage executes from RAM and `varstore` was verified against
     // the authenticated directory reservation above.
     let flash = match unsafe { crate::mutable_flash::<B>(extent) } {

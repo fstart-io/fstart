@@ -146,8 +146,23 @@ pub struct FlashExtent {
     pub offset: u32,
     pub size: u32,
     pub chip_size: u32,
+    /// Whether the flash has an Intel descriptor, whose BIOS region then
+    /// bounds the extent.
+    pub descriptor: bool,
 }
 impl FlashExtent {
+    /// The extent is in the chip and consists of whole blocks of `block` bytes.
+    pub fn check(self, block: u32) -> Result<(), ServiceError> {
+        self.address(0, self.size as usize)?;
+        if self.chip_size > 0x100_0000
+            || !self.offset.is_multiple_of(block)
+            || !self.size.is_multiple_of(block)
+        {
+            return Err(ServiceError::InvalidParam);
+        }
+        Ok(())
+    }
+
     pub fn address(self, relative: u32, len: usize) -> Result<u32, ServiceError> {
         let len = u32::try_from(len).map_err(|_| ServiceError::InvalidParam)?;
         let end = relative
@@ -214,7 +229,7 @@ impl CacheSpi {
     /// # Safety
     /// As [`Self::new`].
     unsafe fn behind_lpc(extent: FlashExtent) -> Result<Self, ServiceError> {
-        Self::check_extent(&extent)?;
+        extent.check(Self::ERASE_SIZE)?;
         // SAFETY: new's caller guarantees live ECAM and ICH register mappings.
         let lpc = unsafe { lpc::flash_config() };
         let entry = rflasher_internal::find_chipset(
@@ -225,8 +240,9 @@ impl CacheSpi {
         .ok_or(ServiceError::NotSupported)?;
         let host = match entry.chipset {
             IchChipset::Ich7 | IchChipset::Ich8 => FirmwareHost::Rcba { spi_offset: 0x3020 },
-            // The 5, 6, 7 and 8 Series PCHs keep ICH9's SPI block and offset.
+            // ICH10 and the 5 to 8 Series PCHs keep ICH9's SPI block and offset.
             IchChipset::Ich9
+            | IchChipset::Ich10
             | IchChipset::Series5IbexPeak
             | IchChipset::Series6CougarPoint
             | IchChipset::Series7PantherPoint
@@ -254,13 +270,36 @@ impl CacheSpi {
         let mut controller =
             IchSpiController::new_with_host(host, &chipset, SpiMode::SoftwareSequencing)
                 .map_err(|_| ServiceError::HardwareError)?;
-        if let Some((base, limit)) = controller.get_bios_region() {
-            if extent.offset < base || extent.offset + extent.size - 1 > limit {
-                return Err(ServiceError::InvalidParam);
+        // On ICH8+ and Bay Trail, HSFS.FDV reports whether hardware latched a
+        // Flash Descriptor, even if FREG1 is invalid. Only ICH7 predates the
+        // descriptor architecture.
+        let descriptor_present = match (entry.chipset, host) {
+            (IchChipset::Ich7, _) => false,
+            (_, FirmwareHost::Rcba { spi_offset }) => {
+                let rcba = lpc.rcba.read(ROOT_COMPLEX_BASE::BASE) << 14;
+                // SAFETY: new's caller guarantees RCBA is mapped device memory.
+                let spi = unsafe {
+                    &*((rcba as usize + spi_offset as usize)
+                        as *const crate::southbridge::spibar::SpiRegs)
+                };
+                spi.descriptor_valid()
             }
-        } else if entry.chipset != IchChipset::Ich7 {
-            // Never infer an IFD-relative writable extent from a missing descriptor.
-            return Err(ServiceError::HardwareError);
+            (_, FirmwareHost::SilvermontSbase) => {
+                let base = silvermont_sbase.ok_or(ServiceError::HardwareError)?;
+                // SAFETY: new's caller guarantees SBASE is mapped device memory.
+                let spi = unsafe { &*(base as *const crate::baytrail::lpc::SpiRegs) };
+                spi.hsfsts.is_set(crate::baytrail::lpc::HSFSTS::FDV)
+            }
+            (_, FirmwareHost::Pci(_)) => return Err(ServiceError::NotSupported),
+        };
+        match (extent.descriptor, controller.get_bios_region()) {
+            (true, Some((base, limit))) => {
+                if extent.offset < base || extent.offset + extent.size - 1 > limit {
+                    return Err(ServiceError::InvalidParam);
+                }
+            }
+            (false, None) if !descriptor_present => {}
+            _ => return Err(ServiceError::HardwareError),
         }
         let mut id = [0u8; 3];
         let identified = controller
@@ -311,7 +350,7 @@ impl CacheSpi {
     /// # Safety
     /// As [`Self::new`].
     unsafe fn pci_function(extent: FlashExtent) -> Result<Self, ServiceError> {
-        Self::check_extent(&extent)?;
+        extent.check(0x1_0000)?;
         // SAFETY: the caller guarantees live ECAM.
         let lpc = unsafe { lpc::flash_config() };
         let entry = rflasher_internal::find_chipset(
@@ -364,17 +403,6 @@ impl CacheSpi {
             writable: Some(Protection::None),
             silvermont_sbase: None,
         })
-    }
-
-    fn check_extent(extent: &FlashExtent) -> Result<(), ServiceError> {
-        extent.address(0, extent.size as usize)?;
-        if extent.chip_size > 0x1000000
-            || !extent.offset.is_multiple_of(0x10000)
-            || !extent.size.is_multiple_of(0x10000)
-        {
-            return Err(ServiceError::InvalidParam);
-        }
-        Ok(())
     }
 
     /// Software-sequenced sector erase granularity (`SE_20`, 4 KiB).
@@ -600,7 +628,7 @@ impl Protection {
     }
 }
 
-// W25Q16/32/64/128, W25X16/32/64, MX25L16/32/64/128, AT25DF321(A) and
+// W25Q16/32/64/128, W25X16/32/64, MX25L8/16/32/64/128, AT25DF321(A) and
 // SST25VF064C use 256-byte page programming and 4-KiB/64-KiB erases.
 // Other SST25 parts program with AAI or single bytes and are excluded.
 fn supported_geometry(id: [u8; 3], chip_size: u32) -> Option<Protection> {
@@ -609,7 +637,7 @@ fn supported_geometry(id: [u8; 3], chip_size: u32) -> Option<Protection> {
         [0xef, 0x40, capacity] => {
             (0x15..=0x18).contains(&capacity) && chip_size == 1u32 << capacity
         }
-        [0xc2, 0x20, capacity @ 0x15..=0x18] => {
+        [0xc2, 0x20, capacity @ 0x14..=0x18] => {
             return (chip_size == 1u32 << capacity).then_some(Protection::MacronixStatus);
         }
         [0x1f, 0x47, 0x00 | 0x01] => chip_size == 0x400000,
@@ -637,7 +665,7 @@ mod tests {
         use super::{Protection, supported_geometry};
         let none = Some(Protection::None);
         assert_eq!(supported_geometry([0xef, 0x40, 0x18], 0x1000000), none);
-        for (capacity, size) in [(0x16, 0x400000), (0x17, 0x800000)] {
+        for (capacity, size) in [(0x14, 0x100000), (0x16, 0x400000), (0x17, 0x800000)] {
             assert_eq!(
                 supported_geometry([0xc2, 0x20, capacity], size),
                 Some(Protection::MacronixStatus)
@@ -670,6 +698,7 @@ mod tests {
             offset: 0x280000,
             size: 0x20000,
             chip_size: 0x400000,
+            descriptor: true,
         };
         assert_eq!(extent.address(0x1ffff, 1).unwrap(), 0x29ffff);
         assert!(extent.address(0x20000, 1).is_err());

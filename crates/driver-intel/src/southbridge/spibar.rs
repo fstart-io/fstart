@@ -101,6 +101,12 @@ impl SpiRegs {
         self.hsfs.is_set(HSFS::FLOCKDN)
     }
 
+    /// Whether hardware latched a valid Flash Descriptor (`HSFS.FDV`).
+    #[must_use]
+    pub fn descriptor_valid(&self) -> bool {
+        self.hsfs.is_set(HSFS::FDV)
+    }
+
     /// coreboot `spi_finalize_ops`: program the software-sequencing opcode
     /// menu the OS may use once the controller is locked.
     pub fn finalize_ops(&self, config: &SwseqConfig) {

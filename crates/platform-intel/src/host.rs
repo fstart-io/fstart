@@ -749,6 +749,32 @@ mod tests {
     }
 
     #[test]
+    fn the_flash_driver_takes_the_mutable_regions() {
+        use fstart_driver_intel::southbridge::spi::CacheSpi;
+        let small = BoardFacts::new(
+            fstart_core::FlashLayout::X86Legacy(fstart_core::X86LegacyFlashLayout {
+                size: 0x10_0000,
+            }),
+            0x10_0000,
+        );
+        for facts in [small, FACTS] {
+            let facts = facts.with_memory_cache().with_variable_storage();
+            let varstore = facts.varstore_offset().unwrap();
+            for (offset, size) in [
+                (0, facts.memory_cache_size()),
+                (varstore, facts.varstore_size()),
+                (
+                    facts.mutable_prefix(false),
+                    crate::facts::FLASH_CONSOLE_SIZE,
+                ),
+            ] {
+                let extent = facts.flash_extent(offset, size);
+                assert_eq!(extent.check(CacheSpi::ERASE_SIZE), Ok(()));
+            }
+        }
+    }
+
+    #[test]
     fn board_binding_drives_host_identity_and_population() {
         struct Board;
         static CONFIG: crate::i945::I945Ich7Platform = crate::i945::I945Ich7Config::new()

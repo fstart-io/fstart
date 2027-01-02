@@ -35,6 +35,8 @@ pub const RCBA: u16 = 0xf0;
 register_bitfields![u16,
     /// SPI `HSFSTS` (SBASE + 0x04, 16 bits): hardware sequencing status.
     pub HSFSTS [
+        /// Flash descriptor valid (`FDV`).
+        FDV OFFSET(14) NUMBITS(1) [],
         /// Flash configuration lock-down.
         FLOCKDN OFFSET(15) NUMBITS(1) []
     ]
