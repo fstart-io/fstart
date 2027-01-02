@@ -68,6 +68,9 @@ const OUTPUTS = [
     const [, size, unit] = n.match(/-(\d+)([mk])\.pflash$/);
     return `Complete flash image (${size} ${unit === "m" ? "MiB" : "KiB"}). Write it to the board's flash chip.`;
   } },
+  { test: n => n.endsWith(".update.bin"), primary: true, text: "Signed, unmarked image of one writable slot. Use a slot updater, never write it over the whole flash." },
+  { test: n => n.endsWith(".cap"), text: "The same slot image in a signed CrabEFI capsule. Use when the installed firmware supports capsule updates." },
+  { test: n => n.endsWith(".deployment.json"), text: "Keep this signed record of the factory layout and key. Use it or a ROM backup to build later updates." },
   { test: n => /\.(bin|fd|img)$/.test(n), primary: true, text: "Complete flash image." },
   { test: n => n.endsWith(".ffs"), primary: true, text: (_name, all) => all.some(o => /\.(rom|pflash|bin|fd|img)$/.test(o.name) && !o.name.endsWith(".bank.rom"))
     ? "fstart firmware filesystem only, for tools that place it in flash themselves."
@@ -92,6 +95,7 @@ const state = {
   own: null, // {bytes, name, size}: vendor BIOS file the user picked
   inputs: {},
   intelFlash: null,
+  packing: defaultPacking(),
   settings: Object.create(null), // option key -> value the image's settings store starts with
   secureBoot: { enforce: false, own: false, files: {} }, // Secure Boot the store starts with; files: PK, KEK, db, dbx
   key: null,
@@ -642,6 +646,7 @@ function clearBuild(next) {
     fetched: same && next.donor_source?.sha256 === state.fetched?.source.sha256 ? state.fetched : null,
     own: same && next.donor_required ? state.own : null,
     intelFlash: null, // Don't carry machine-specific flash data across build selections.
+    packing: defaultPacking(),
     // The same board offers the same options, and the same Secure Boot.
     settings: same ? state.settings : Object.create(null),
     secureBoot: same ? state.secureBoot : { enforce: false, own: false, files: {} },
@@ -886,13 +891,15 @@ function needs(build) {
   const rows = [];
   if (build.donor_required) rows.push(donorRow(build));
   const layout = ifdLayout(state.manifest.plan);
-  if (layout) rows.push(intelFlashRow(layout));
+  if (layout && !updating()) rows.push(intelFlashRow(layout));
   for (const input of state.manifest.inputs) rows.push(inputRow(input));
+  if (updating()) rows.push(deploymentRow());
   rows.push(keyRow());
-  return [h("section", { class: "needs", "aria-labelledby": "needs-title" },
-    h("h2", { id: "needs-title" }, "Your files"),
-    build.donor_required || requiredInputs().length ? null : h("p", { class: "muted" }, "Nothing is required. You can add your signing key."),
-    rows), build.settings ? settingsBlock() : null, secureBootOffered() ? secureBootBlock() : null];
+  return [state.manifest.layouts.length > 1 ? layoutBlock() : null,
+    h("section", { class: "needs", "aria-labelledby": "needs-title" },
+      h("h2", { id: "needs-title" }, "Your files"),
+      build.donor_required || requiredInputs().length || slotted() ? null : h("p", { class: "muted" }, "Nothing is required. You can add your signing key."),
+      rows), !updating() && build.settings ? settingsBlock() : null, !updating() && secureBootOffered() ? secureBootBlock() : null];
 }
 
 // --- Settings ------------------------------------------------------------------
@@ -1461,23 +1468,81 @@ function inputRow(input) {
   });
 }
 
+function defaultPacking() {
+  return { layout: "plain", target: "factory", firmware: "1", security: "0", capsule: true, deployed: null };
+}
+
+const slotted = () => state.packing.layout !== "plain";
+const updating = () => slotted() && state.packing.target === "update";
+
+function layoutBlock() {
+  const pack = state.packing;
+  const choice = (id, label, help, choices, current = pack[id]) => choiceRow({
+    id, label, help, choices, current,
+    onPick: (value, focus) => {
+      pack[id] = id === "capsule" ? value === "yes" : value;
+      filesChanged(null, focus);
+    },
+  });
+  const version = (id, label, help) => h("li", { class: "setting" },
+    h("div", { class: "setting-text" }, h("label", { class: "setting-label", for: id }, label),
+      h("p", { class: "muted", id: `${id}-help` }, help)),
+    h("div", { class: "setting-control" }, h("input", {
+      id, class: "number", inputMode: "numeric", value: pack[id], disabled: state.busy,
+      "aria-describedby": `${id}-help`, oninput: event => {
+        pack[id] = event.target.value.trim();
+        if (state.outputs && !state.outputs.outdated) filesChanged(null, id);
+        else updateAssemble();
+      },
+    })));
+  const labels = { plain: "Plain", "ro-a": "RO/A", "ro-a-b": "RO/A/B" };
+  return h("section", { class: "needs settings", "aria-labelledby": "layout-title" },
+    h("h2", { id: "layout-title" }, "Flash layout"),
+    h("div", { class: "need settings-card" }, h("ul", { class: "settings-list" },
+      choice("layout", "Layout", "Plain has no update slots. RO/A repairs one slot from recovery only. RO/A/B updates the inactive slot and keeps the previous release.",
+        state.manifest.layouts.map(layout => [layout, labels[layout]])),
+      slotted() ? [
+        choice("target", "Build", "Factory creates a full image and a deployment record. Update checks the installed layout and leaves RO and settings alone.",
+          [["factory", "Factory"], ["update", "Update"]]),
+        version("firmware", "Firmware version", "A positive release number. Increase it for every update."),
+        version("security", "Security version", "Rollback floor. Raise it only when older releases must stop booting."),
+        choice("capsule", "CrabEFI capsule", "A raw slot image is always included. Add a capsule for delivery through CrabEFI.",
+          [["no", "No"], ["yes", "Yes"]], pack.capsule ? "yes" : "no"),
+      ] : null)));
+}
+
+function deploymentRow() {
+  const pack = state.packing;
+  return row({
+    title: "Installed firmware",
+    help: "Use a raw backup of the installed ROM or its signed .deployment.json. Choose the same layout and signing key used at the factory.",
+    status: pack.deployed ? { ok: true, text: pack.deployed.name } : { text: "Required" },
+    body: filePicker({
+      id: "deployed", label: "Choose a ROM or deployment file", slot: "the installed firmware", accept: ".json,.rom,.pflash,.bin,.img", current: pack.deployed,
+      onFile: (file, data) => { pack.deployed = { name: file.name, size: file.size, bytes: data }; filesChanged(`${file.name} added`); },
+      onClear: focus => { pack.deployed = null; filesChanged("Installed firmware removed", focus); },
+    }),
+  });
+}
+
 function keyRow() {
   return row({
-    title: "Signing key (optional)",
-    help: h("span", {}, `${keyKind().why} Use your PKCS#8 key (`, h("code", {}, keyKind().openssl), "), or create one here."),
-    status: state.key ? { ok: true, text: `Your key ${state.key.name}` } : { kind: "neutral", text: "Throwaway key" },
+    title: slotted() ? "Signing key" : "Signing key (optional)",
+    help: updating() ? "Choose the same P-384 PKCS#8 key that signed the installed firmware. A new key won't match."
+      : h("span", {}, `${keyKind().why} Use your PKCS#8 key (`, h("code", {}, keyKind().openssl), "), or create one here."),
+    status: state.key ? { ok: true, text: `Your key ${state.key.name}` } : slotted() ? { text: "Required" } : { kind: "neutral", text: "Throwaway key" },
     body: h("div", { class: "key-body" },
       filePicker({
         id: "key", label: "Choose a key", slot: "the signing key", accept: ".pem,.der,.key", current: state.key,
         anyBuild: true,
         onFile: (file, data) => { state.key = { name: file.name, size: file.size, bytes: data }; filesChanged(`Signing with ${file.name}`); },
-        onClear: fallback => { state.key = null; filesChanged("Signing with a throwaway key", fallback); },
+        onClear: fallback => { state.key = null; filesChanged("Signing key removed", fallback); },
       }),
       state.key?.created
         ? h("p", { class: "key-created" }, icon("alert"), h("span", {},
           "This key was created in this tab and exists only in the file you saved. Keep it safe: you need it to sign updates for this board. ",
           saveLink(state.key.name, state.key.bytes, "Save it again", true)))
-        : state.key ? null : h("button", { type: "button", class: "quiet", id: "key-create", onclick: createKey }, "Create a new key")),
+        : state.key || updating() ? null : h("button", { type: "button", class: "quiet", id: "key-create", onclick: createKey }, "Create a new key")),
   });
 }
 
@@ -1512,7 +1577,13 @@ function missing() {
   const list = [];
   if (state.build.donor_required && !state.own && !state.fetched) list.push("the vendor BIOS");
   for (const input of requiredInputs()) if (!state.inputs[input.name]) list.push(inputLabel(input.name).noun);
-  if (secureBootOffered() && state.secureBoot.own && !state.secureBoot.files.pk) list.push("the Platform Key");
+  if (!updating() && secureBootOffered() && state.secureBoot.own && !state.secureBoot.files.pk) list.push("the Platform Key");
+  if (slotted()) {
+    if (!state.key) list.push("a signing key");
+    if (!state.packing.firmware) list.push("a firmware version");
+    if (!state.packing.security) list.push("a security version");
+    if (updating() && !state.packing.deployed) list.push("the installed firmware");
+  }
   return list;
 }
 
@@ -1530,7 +1601,7 @@ function updateAssemble() {
   if (!button) return;
   const blocked = missing();
   const fetching = state.vendor.status === "fetching" && !state.own;
-  const unchecked = state.intelFlash && !state.intelFlash.regions;
+  const unchecked = !updating() && state.intelFlash && !state.intelFlash.regions;
   button.disabled = state.busy || fetching || unchecked || blocked.length > 0;
   button.closest("section")?.setAttribute("aria-busy", state.busy ? "true" : "false");
   $("assemble-status").textContent = state.busy ? "Assembling…"
@@ -1546,7 +1617,7 @@ async function assemble() {
   // Everything the outputs will claim comes from this snapshot.
   const snapshot = {
     signer: state.key?.name ?? null,
-    intelSource: state.intelFlash?.name ?? null,
+    intelSource: updating() ? null : state.intelFlash?.name ?? null,
     donor: state.own ? `your file ${state.own.name}` : state.fetched ? `${state.fetched.source.name} from ${state.fetched.source.vendor}` : null,
     note: !state.own && state.fetched?.source.note ? state.fetched.source.note : null,
   };
@@ -1559,7 +1630,14 @@ async function assemble() {
   $("assemble")?.focus();
   const stale = () => generation !== state.gen || inputGeneration !== state.inputGen;
   try {
-    const result = await call("assemble", { token: state.token, donor: donor?.slice(), intelFlash: state.intelFlash?.bytes, inputs, settings: { ...state.settings }, secureBoot: secureBootRequest(), key: state.key?.bytes.slice() });
+    const { layout, firmware, security, capsule, deployed } = state.packing;
+    const result = await call("assemble", {
+      token: state.token, donor: donor?.slice(), inputs, key: state.key?.bytes.slice(),
+      intelFlash: updating() ? null : state.intelFlash?.bytes,
+      settings: updating() ? {} : { ...state.settings }, secureBoot: updating() ? null : secureBootRequest(),
+      layout: state.manifest.layouts.includes(layout) ? layout : null,
+      release: slotted() ? { firmware, security, capsule, deployed: updating() ? deployed.bytes : null } : null,
+    });
     if (stale()) return;
     const files = [];
     for (const [name, data] of result) {
@@ -1596,7 +1674,8 @@ async function assemble() {
 
 // As in the native assembler, take the descriptor from the plan's X86Flash step.
 function ifdLayout(plan) {
-  const flash = plan?.images.find(step => step.operation.X86Flash?.kind?.Intel)?.operation.X86Flash.kind.Intel;
+  const kind = plan?.images.find(step => step.operation.X86Flash)?.operation.X86Flash.kind;
+  const flash = kind?.Intel ?? kind?.PrologBody?.intel;
   if (flash?.IntelDescriptor) return flash.IntelDescriptor;
   const regions = flash?.IntelIfd;
   return regions ? { regions, capacity: Math.max(...regions.map(([, offset, size]) => offset + size)) } : null;
@@ -1616,6 +1695,7 @@ function biosRegion(files) {
 
 // The assembler's errors are precise but terse; say what they mean.
 function explain(message) {
+  if (/deployment|installed RO|update must/i.test(message)) return "The update does not match the installed firmware.";
   if (state.build.donor_required && /vendor|PSP|EFS|donor|directory|microcode|ZIP/i.test(message)) {
     const file = state.own ? `Your file ${state.own.name}` : "The vendor BIOS";
     return `${file} doesn't match this board's firmware layout. Check that it is a BIOS image for this board.`;

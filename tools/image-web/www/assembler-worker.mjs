@@ -16,6 +16,7 @@ const operations = {
     let manifest;
     try {
       manifest = JSON.parse(assembler.manifest());
+      manifest.layouts = assembler.layouts();
     } catch (error) {
       assembler.free();
       throw error;
@@ -38,11 +39,13 @@ const operations = {
   async inspectIntelFlash({ token, bytes }) {
     return { result: opened(token).inspectIntelFlash(bytes) };
   },
-  async assemble({ token, donor, intelFlash, inputs, settings = {}, secureBoot = null, key }) {
+  async assemble({ token, donor, intelFlash, inputs, settings = {}, secureBoot = null, key, layout, release }) {
     const bundle = opened(token);
     // Each request names everything the image takes: a setting set back to
     // the board's value or a removed file must not linger from the last.
     bundle.clear();
+    if (layout) bundle.setLayout(layout);
+    if (release) bundle.setRelease(release.firmware, release.security, release.capsule, release.deployed ?? undefined);
     if (donor) bundle.setDonor(donor);
     if (intelFlash) bundle.setIntelFlash(intelFlash);
     for (const [name, bytes] of Object.entries(inputs)) bundle.setInput(name, bytes);
