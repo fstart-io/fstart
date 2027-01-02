@@ -95,7 +95,8 @@ impl SunxiA20CcuRegs {
     /// Return PLL6 frequency in Hz.
     pub fn pll6_freq(&self) -> u32 {
         use tock_registers::interfaces::Readable;
-        let n = self.pll6_cfg.read(PLL6_CFG::N) + 1;
+        // Unlike on later chips, N is the multiplier itself.
+        let n = self.pll6_cfg.read(PLL6_CFG::N);
         let k = self.pll6_cfg.read(PLL6_CFG::K) + 1;
         24_000_000 * n * k / 2
     }
