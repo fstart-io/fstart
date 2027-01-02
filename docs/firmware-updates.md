@@ -2,12 +2,17 @@
 
 ## Choosing the layout
 
-Each x86-64 build links one set of stages. At assembly, choose `--layout plain`
+Each board and payload links one set of stages. At assembly, choose `--layout plain`
 (the default), `ro-a` or `ro-a-b`. The original `--option layout=...` spelling
 still works. RO contains a complete recovery copy, so `ro-a` needs two copies
 and `ro-a-b` needs three. A request that does not fit fails. The builder never
 silently removes a slot or changes the payload. Hardware variants are separate
-products, not layout choices. The 32-bit boot path remains plain.
+products, not layout choices. All x86-64 targets and QEMU Arm virt on AArch64
+support placement. The 32-bit boot path remains plain.
+
+The Web assembler's **Check factory fit** uses the actual signed filesystem
+and supplied vendor and payload files. It reports bytes per copy. A missing
+input is not a size result, and a fit is not permission to write flash.
 
 RO alone chooses which copy runs. It reads through the flash mapping. When
 DRAM is unavailable, the processor runs the first stage in place through a
@@ -17,6 +22,17 @@ space and replace itself from a separate trampoline. Both paths give the
 selected copy the same handoff. Later stages load from that copy's filesystem.
 On dual-generation AMD images each bootable half has the same layout. The
 PSP's selection of a flash half is independent of RO's selection of A or B.
+
+On QEMU AArch64 the first bank contains the reset image and a placement
+record. The second bank holds all FFS copies. RO jumps to the signed stage
+in flash, which relocates itself over RO in RAM and mounts its own FFS.
+The entry address distinguishes reset from slot entry. With no persistent
+trial storage this machine boots only factory-marked slots or recovery.
+
+Lewisburg and the Alder Lake and Raptor Lake PCHs also use factory copies
+only: their SPI drivers cannot yet confirm an unmarked release. On these
+paths both assemblers emit the signed factory image and deployment record
+but no unmarked update or capsule. They reject `--deployed`.
 
 ## Factory images and later releases
 
@@ -29,12 +45,14 @@ For example, on `qemu-q35`:
 cargo fbuild assemble -r -b qemu-q35 --payload uefi --layout ro-a-b \
   --signing-key key.pem --fw-version 1
 cargo fbuild assemble -r -b qemu-q35 --payload uefi --layout ro-a-b \
-  --signing-key key.pem --fw-version 2 --deployed /path/to/qemu-q35.deployment.json
+  --signing-key key.pem --fw-version 2 --capsule --deployed /path/to/qemu-q35.deployment.json
 ```
 
 The first build writes a factory ROM and `.deployment.json`. With `--deployed`,
-the second build emits a signed `.update.bin` and, unless `--capsule=false`, a
-`.cap` containing those same bytes. It does not emit a replacement ROM.
+the second build emits a signed `.update.bin`. `--capsule` adds a `.cap`
+containing those same bytes. It does not emit a replacement ROM. Use an
+empty `--out` directory for each `compose-bundle` run so a previous capsule
+cannot be mistaken for part of the new release.
 
 - **Direct Linux install:** on a protected machine that publishes the `FSTU`
   ACPI table, `fbuild update IMAGE.update.bin` checks the image against the
@@ -49,12 +67,33 @@ the second build emits a signed `.update.bin` and, unless `--capsule=false`, a
   a different erase size, the installer tries software sequencing. It must
   identify a single flash part covering the entire chip address space and
   support 4 KiB erases with the locked opcode menu.
-- **Capsule:** full CrabEFI (`uefi` or `uefi-ui`) can install updates when the
-  firmware supplies an installer. Boot the first ROM. Put the new `.cap` under
-  `\EFI\UpdateCapsule\` on the ESP, set bit 2 (`0x4`, file capsule delivery)
-  in `OsIndications` and reboot. With no deferred variable buffer the request
-  would not survive reset. There CrabEFI looks for a newer signed file on a
-  writable ESP without waiting for `OsIndications`.
+- **Capsule:** the firmware that reads the ESP must run full CrabEFI (`uefi`
+  or `uefi-ui`) with an installer. The replacement payload need not run
+  CrabEFI. When building an update in the browser, select capsule delivery
+  only if the installed firmware supports it. Put the `.cap` under
+  `\EFI\UpdateCapsule\` on the ESP and set bit 2 (`0x4`, file capsule delivery)
+  in `OsIndications`. If EFI variables use a deferred RAM buffer, use a warm
+  EFI reset. On MinnowMax, Linux `reboot=warm,efi` preserved the request;
+  `reboot=efi` lost it on cold reset. Without a deferred buffer CrabEFI looks
+  for a newer signed file on a writable ESP without waiting for `OsIndications`.
+
+### Entering recovery once
+
+On Linux with a protected installer and a valid trial record, `fbuild recover`
+requests RO for the next reset. It does not reboot or modify flash. Resume
+does not consume the request. RO consumes it before entering recovery. If
+the record cannot be read back, normal selection continues. Intel firmware
+can explicitly continue a boot through up to two chipset setup resets. These
+resets do not spend another try or consume a second request. An unexpected
+reset starts a new boot.
+
+With RO/A, request recovery before rebooting to deliver a capsule or to run
+`fbuild update IMAGE.update.bin --apply` from Linux booted by RO. The only
+writable copy is then inactive. Without an install the following reset
+returns to normal selection. With RO/A/B, requested recovery preserves the
+last intact confirmed slot and targets its peer. It retains the confirmed
+release's firmware and security version limits. Recovery is not a way to
+reset a failed trial's budget.
 
 Raise `--security-version` (default `0`) only when older releases must not run
 again. With a TPM rollback floor, RO refuses them once every slot has booted
@@ -81,8 +120,10 @@ actual RO, slots and marks in each bootable image. A missing input is not a
 capacity limit. A linked filesystem without a flash image is not a boot test.
 
 `femu-test --slots` takes the factory `.deployment.json` files next to their
-images. It corrupts A and then B in disposable copies of the flash, and checks
-which region reaches the payload. These are emulated boots, not evidence that
+images. It saves the emulated RTC, requests recovery without damaging the
+running slot, then checks that the next reset returns to A. It also damages
+individual stages, directories and roots in disposable copies of the flash
+and checks which region reaches the payload. These are emulated boots, not evidence that
 a physical chip enforces the requested protection.
 
 ## Flash layout and RO/RW ABI contract
@@ -132,7 +173,8 @@ marks and tries of both, for example:
 starting slot A, confirmed (A: fw=6 sec=0, confirmed (3); B: fw=7 sec=0, not confirmed, tries left: 0)
 ```
 
-- **RO never writes flash.** It counts the tries in CMOS `0x78..0x7f`: three for
+- **Selection never writes flash.** The eight-byte trial record uses CMOS
+  `0x78..0x7f` on x86. RO allows three tries for
   each image in each slot. It loads and verifies the stage first and takes the
   try just before it enters the slot. A slot that does not load loses no try, and
   RO chooses again. So if the confirmed slot fails to load once, an older slot
@@ -154,9 +196,8 @@ starting slot A, confirmed (A: fw=6 sec=0, confirmed (3); B: fw=7 sec=0, not con
   the only one that is. So firmware that can't mark its slot takes no updates.
   A running slot also refuses an image with a lower security version than its
   own, which RO would never start.
-- **RO/A**: a slot cannot replace itself. Updates go in from RO, which starts only
-  when no slot does. In `ro-a-b` RO replaces a slot that can't start, or else the
-  older.
+- **RO/A**: a slot cannot replace itself. Updates go in from RO, either after
+  a [one-shot request](#entering-recovery-once) or when A cannot start.
 
 ### Which images fit together
 
@@ -181,7 +222,11 @@ using older layouts need a full flash image once, not a slot update.
   which verifies the P-384 signature with the same `TrustBlock` key that
   authenticates the slot `Root`. `MonotonicCount`, payload version, and `Root`
   release version must agree.
-- **Flash protection:** the direct-update policy protects RO and leaves A and
+- **Flash protection:** the driver verifies disjoint immutable and writable
+  ranges in chip offsets. Only a writer carrying that hardware proof may
+  install updates. A confirmation-only writer cannot grant installation.
+  The current Linux ACPI table describes a protected suffix; a different
+  split must not advertise this table. The direct-update policy leaves A and
   B writable. On supported Intel controllers the protected range and its lock
   must read back correctly. Closing the firmware writer does not lock the slots
   against Linux. An OS with flash access can erase both slots, change their

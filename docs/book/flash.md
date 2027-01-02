@@ -19,6 +19,8 @@ Both fbuild and the Web UI can produce a writable slot image or package it in a 
 - **Direct in-band update.** On Linux, `fbuild update` checks the slot image against the running firmware's ACPI update table. With `--apply` it writes the inactive slot through the machine's flash controller.
 - **UEFI Capsule-on-Disk.** The OS places a signed update package on the EFI System Partition and requests an update. On reboot, CrabEFI checks the capsule and installs it. The OS never needs write access to the firmware regions.
 
+With **RO/A** there is no inactive slot while A runs. On a protected machine, run `fbuild recover` in Linux to request RO once. Reboot to deliver the capsule, or start Linux from RO and install the raw update there. A normal reset after recovery tries the new A. If you did not install anything, it returns to the old A.
+
 ## When do we lock the flash?
 
 On supported Intel controllers, RO programs a protected range and locks the controller configuration before entering a slot. The running firmware checks the protection again before offering field updates. It closes its own writer before handing control to external code. **A and B remain writable from Linux.** The variable store has a separate policy.
@@ -33,7 +35,7 @@ Suppose we’re running A. CrabEFI writes B and reads it back. Its signed boot r
 
 ![RO records each attempt before trying B. Confirmation selects B; exhausting the attempts sends the machine back to A.](trial.svg)
 
-RO never writes flash. It counts the attempts in battery-backed CMOS, three for each new image. If B hangs on every attempt, RO falls back to A. If the count is lost, RO starts A, which has already proved that it works. With RO/A, it boots the recovery image instead.
+Slot selection never writes flash. On x86, RO counts the attempts in battery-backed CMOS, three for each new image. If B hangs on every attempt, RO falls back to A. If the count is lost, RO starts A, which has already proved that it works. With RO/A, it boots the recovery image instead.
 
 Once the trial reaches CrabEFI’s confirmation point, the running firmware writes a small **mark** into B’s first sector. RO starts the slot that was marked last. Until then, rollback protection must still allow the working version in A.
 
