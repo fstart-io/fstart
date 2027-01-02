@@ -4,7 +4,7 @@
 
 use fstart_core::indexed::Indexed;
 use fstart_core::memory::{FlashLayout, IntelIfdFlashLayout, IntelIfdRegion};
-use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, MmioRegister};
+use fstart_core::mmio::{MmioReadOnly, MmioReadWrite, MmioRegister, MmioWindow};
 use fstart_core::services::{FirmwareImage, FirmwareWindow, ServiceError};
 use fstart_pci::ecam;
 use fstart_pci::{PCI_COMMAND_BITS, PCI_EXPRESS_CAPABILITIES, PciType0Config, PciType1Config};
@@ -709,6 +709,42 @@ pub(crate) const VC1_PAT: [u8; 64] = [
     0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
+
+/// Accept the virtual channels an Intel 4 Series northbridge offers on DMI,
+/// between its two halves of the link setup. ICH7 and ICH10 have these
+/// registers at the same place in the root complex.
+///
+/// # Safety
+/// `rcba` must be the enabled root complex window of the southbridge.
+pub(crate) unsafe fn accept_dmi_channels(rcba: usize) -> Result<(), ServiceError> {
+    const V0CTL: u32 = 0x14;
+    const V1CAP: u32 = 0x1c;
+    const V1CTL: u32 = 0x20;
+    const V1STS: u32 = 0x26;
+    const LCTL: u32 = 0x1a8;
+    const DMC: u32 = 0x2010;
+    // SAFETY: forwarded from the caller. The window is 16 KiB.
+    let rcba = unsafe { MmioWindow::new(rcba, 0x4000) };
+    // Channel 1 has ID 1 and takes traffic class 7.
+    rcba.clrsetbits32(V1CTL, 7 << 24, 1 << 24);
+    rcba.clrsetbits8(V1CTL, 0xfe, 1 << 7);
+    rcba.clrbits8(V0CTL, 0xfe);
+    rcba.clrsetbits32(V1CTL, 7 << 17, 4 << 17);
+    for (offset, phases) in (0x30..).step_by(4).zip(VC1_PAT.as_chunks().0) {
+        rcba.write32(offset, u32::from_le_bytes(*phases));
+    }
+    rcba.setbits32(V1CTL, 1 << 16);
+    rcba.setbits32(V1CTL, 1 << 31);
+    if !fstart_arch::wait_us(10_000, || rcba.read8(V1STS) & 0b11 == 0) {
+        fstart_log::error!("ich: DMI virtual channel 1 does not come up");
+        return Err(ServiceError::Timeout);
+    }
+    // Power management of the link stays off.
+    rcba.clrbits16(LCTL, 0b11);
+    rcba.clrsetbits32(DMC, 3 << 10, 1 << 10);
+    rcba.clrsetbits32(V1CAP, 0x7f << 16, 0x12 << 16);
+    Ok(())
+}
 
 /// Enable I/O space and bus mastering on each present, enabled UHCI controller.
 pub(crate) fn enable_uhci_controllers(controllers: &[(u8, u8)], enabled: &[bool]) {

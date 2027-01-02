@@ -6,6 +6,7 @@ mod ramtest;
 mod regs;
 mod reset;
 
+use crate::gmch::uma;
 use core::num::NonZeroU16;
 use fstart_core::mmio::MmioReadOnly;
 use fstart_core::services::memory_detect::{
@@ -242,32 +243,14 @@ impl IntelGm45 {
         u64::from(self.hostbridge().touud.get()) << 20
     }
 
-    pub(crate) const fn gms_of_mb(mb: u16) -> Option<u16> {
-        let mut gms = 1;
-        while gms < GMS_UMA_MIB.len() {
-            if GMS_UMA_MIB[gms] == mb {
-                return Some(gms as u16);
-            }
-            gms += 1;
-        }
-        None
-    }
-
     // coreboot gm45/memmap.c: graphics stolen and GTT follow TOLUD, then TSEG.
     fn reserved_memory(gcc: u16, esmramc: u8) -> Option<u32> {
         let mut reserved = crate::gmch::tseg_size_bytes(esmramc)?;
         let ggc = tock_registers::LocalRegisterCopy::<u16, Ggc::Register>::new(gcc);
         if !ggc.is_set(Ggc::IVD) {
             let gms = usize::from(ggc.read(Ggc::GMS));
-            let uma = u32::from(*GMS_UMA_MIB.get(gms)?) << 20;
-            let gtt = match ggc.read(Ggc::GGMS) {
-                0 => 0,
-                1 => 1 << 20,
-                3 | 9 => 2 << 20,
-                10 => 3 << 20,
-                11 => 4 << 20,
-                _ => return None,
-            };
+            let uma = u32::from(*uma::MIB.get(gms)?) << 20;
+            let gtt = uma::gtt_mib(ggc.read(Ggc::GGMS))? << 20;
             reserved = reserved.checked_add(uma)?.checked_add(gtt)?;
         }
         Some(reserved)
@@ -333,22 +316,6 @@ impl IntelGm45 {
     }
 }
 
-/// Stolen memory of each GMS value, in MiB (GM45 GGC bits 7:4).
-const GMS_UMA_MIB: [u16; 14] = [0, 1, 4, 8, 16, 32, 48, 64, 128, 256, 96, 160, 224, 352];
-
-/// The stolen-memory sizes the GMS field encodes, in MiB.
-const UMA_SIZES: &[fstart_options::Choice] = &[
-    fstart_options::Choice::new(32, "32 MiB"),
-    fstart_options::Choice::new(48, "48 MiB"),
-    fstart_options::Choice::new(64, "64 MiB"),
-    fstart_options::Choice::new(96, "96 MiB"),
-    fstart_options::Choice::new(128, "128 MiB"),
-    fstart_options::Choice::new(160, "160 MiB"),
-    fstart_options::Choice::new(224, "224 MiB"),
-    fstart_options::Choice::new(256, "256 MiB"),
-    fstart_options::Choice::new(352, "352 MiB"),
-];
-
 impl crate::IntelNorthbridgeDriver for IntelGm45 {
     type Config = IntelGm45Config;
     const ACPI_PCI_ROOT_NAME: &'static str = "PCI0";
@@ -389,7 +356,7 @@ impl crate::IntelNorthbridgeDriver for IntelGm45 {
 
     type Options = crate::igd::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] =
-        &[crate::igd::options::uma(UMA_SIZES)];
+        &[crate::igd::options::uma(uma::SIZES)];
 
     fn board_options(config: &Self::Config) -> Self::Options {
         crate::igd::options::Options::new(
