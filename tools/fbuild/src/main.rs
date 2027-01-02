@@ -6,6 +6,7 @@ use fbuild::{
 use fstart_image_build::plan::BuildSelection;
 use std::process;
 
+mod update;
 mod verification;
 
 #[derive(Parser)]
@@ -36,6 +37,8 @@ enum WebAction {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check or install a signed update on the running machine.
+    Update(update::Args),
     /// List every board fbuild can build, sorted by board id.
     Boards {
         /// Print one JSON array of board objects instead of one id per line.
@@ -520,6 +523,7 @@ fn main() {
     let cli = Cli::parse();
 
     let result: Result<(), String> = match cli.command {
+        Command::Update(args) => update::run(args).map_err(|error| error.to_string()),
         Command::Boards { json } => boards(json),
         Command::Bundle {
             board,
