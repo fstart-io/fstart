@@ -35,6 +35,7 @@ Rome-only image. Use `cargo fbuild blobs` to extract once for `--blobs`.
 | FFS | `[0x600000, 0xcc0000)` in each half | `[0x600000, 0xcc0000)` |
 
 Each CPU sees only its own half through ROM2 and keeps its own settings, so an
-update must write both halves. For single-generation images,
-`--option layout=ro-a-b` splits the FFS window into RO/A/B slots; see
-[docs/firmware-updates.md](../../../docs/firmware-updates.md#amd-sp3-boards).
+full reflash of a dual-generation image must cover both halves. `--layout ro-a-b`
+splits the FFS window in each populated half into RO, A and B. The firmware
+can confirm a boot, but does not offer field updates without hardware RO
+protection. See [firmware updates](../../../docs/firmware-updates.md).

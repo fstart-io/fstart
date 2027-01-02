@@ -14,12 +14,14 @@ pub struct Distribution<'a> {
 
 impl<'a> Distribution<'a> {
     pub fn open(options: &'a Options, tmp: &'a Path) -> Result<Self> {
-        run(Command::new("tar")
-            .arg("-C")
-            .arg(tmp)
-            .arg("-xzf")
-            .arg(options.distribution.join("host-tools-linux-x86_64.tar.gz"))
-            .arg("fbuild"))?;
+        if let Some(directory) = &options.distribution {
+            run(Command::new("tar")
+                .arg("-C")
+                .arg(tmp)
+                .arg("-xzf")
+                .arg(directory.join("host-tools-linux-x86_64.tar.gz"))
+                .arg("fbuild"))?;
+        }
         Ok(Self { options, tmp })
     }
 }
@@ -56,6 +58,8 @@ impl Case<'_> {
             .dist
             .options
             .distribution
+            .as_ref()
+            .ok_or("bundle assembly requires --distribution")?
             .join(format!("{board}-{payload}.bundle.zip"));
         let bytes =
             fs::read(&bundle_path).map_err(|e| format!("{}: {e}", bundle_path.display()))?;
