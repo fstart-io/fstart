@@ -22,9 +22,10 @@ SATA on the MCIO connectors, which the vendor's Setup offers, is not supported.
 
 ## Flash
 
-The image is 16 MiB, for the lower half of the 32 MiB flash. Leave the upper
-half as it is or erase it. With the image in both halves fstart cannot tell
-which one it booted, and saves neither settings nor the memory training.
+The image is 16 MiB, for the lower half of the 32 MiB flash. The upper half can
+keep what the vendor BIOS has there. Erase it if it may hold an fstart image, of
+any build: fstart then cannot tell which half it booted, and saves neither
+settings nor the memory training.
 
 With the host off, from the BMC:
 
