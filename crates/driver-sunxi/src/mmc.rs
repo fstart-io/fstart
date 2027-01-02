@@ -713,7 +713,10 @@ impl<V: MmcVariant> SunxiMmc<V> {
             .is_ok();
         fstart_log::debug!("mmc: CMD8 sd_v2={}", sd_v2 as u8);
 
-        let mut tries = 1000u32;
+        // A card may take a second to power up, and some take longer. The two
+        // commands and their responses are 192 clocks at 400 kHz at most, so
+        // this is two seconds at least.
+        let mut tries = 4200u32;
         let mut ocr;
         loop {
             self.send_cmd(CMD55, 0, RespType::R1, false)?;
@@ -726,7 +729,6 @@ impl<V: MmcVariant> SunxiMmc<V> {
                 fstart_log::error!("mmc: ACMD41 timeout");
                 return Err(ServiceError::Timeout);
             }
-            udelay(1);
         }
 
         self.sdhc.set(ocr & (1 << 30) != 0);
