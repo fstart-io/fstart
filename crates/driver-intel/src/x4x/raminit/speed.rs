@@ -1,6 +1,7 @@
 //! The memory speeds, and the controller settings that go with each.
 
 use super::super::regs::FsbClock;
+use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Dram {
@@ -218,7 +219,8 @@ impl OperatingPoint {
 }
 
 /// The buffer a DLL output passes near either end of its taps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromBytes, IntoBytes, Immutable)]
+#[repr(u8)]
 pub(super) enum Deskew {
     Off,
     Early,
@@ -236,7 +238,8 @@ impl Deskew {
 }
 
 /// Transmit delay of a signal group.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromBytes, IntoBytes, Immutable)]
+#[repr(C)]
 pub(super) struct Delay {
     /// Phase interpolator, 0-6: the finest step.
     pub pi: u8,
@@ -249,11 +252,26 @@ pub(super) struct Delay {
 }
 
 /// Read DQS delay of a lane.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, TryFromBytes, IntoBytes, Immutable)]
+#[repr(C)]
 pub(super) struct ReadDelay {
     pub tap: u8,
     /// 0-7.
     pub pi: u8,
+}
+
+impl Delay {
+    /// Whether every field fits the hardware register width.
+    pub(super) const fn is_valid(&self) -> bool {
+        self.pi < 8 && self.tap < 16 && self.quarter < 4
+    }
+}
+
+impl ReadDelay {
+    /// Whether every field fits the hardware register width.
+    pub(super) const fn is_valid(&self) -> bool {
+        self.tap < 16 && self.pi < 8
+    }
 }
 
 /// Index of a control signal group in [`Delays::control`].

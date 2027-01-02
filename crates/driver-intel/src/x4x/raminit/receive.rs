@@ -2,10 +2,12 @@
 
 use super::super::regs::{Channel, LaneSample, RECEIVE_COARSE, ReceiveCoarse, ReceiveFine};
 use super::controller::Controller;
+use super::dll::ChannelDelays;
 use super::jedec::{rank_address, read_memory};
 use fstart_core::mmio::{BarReg, MmioWindow};
 use fstart_core::services::ServiceError;
 use tock_registers::interfaces::{ReadWriteable, Readable};
+use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 const TAPS: u16 = 15;
 const MEDIUMS: u16 = 4;
@@ -47,6 +49,79 @@ impl Position {
     }
 }
 
+/// The receive enable delays of a channel.
+#[derive(Debug, Clone, Copy, Default, TryFromBytes, IntoBytes, Immutable)]
+#[repr(C)]
+pub(super) struct ReceiveEnable {
+    /// Whole clocks of all lanes.
+    common: u8,
+    lanes: [LaneEnable; 8],
+}
+
+#[derive(Debug, Clone, Copy, Default, TryFromBytes, IntoBytes, Immutable)]
+#[repr(C)]
+struct LaneEnable {
+    /// Whole clocks on top of the common ones, 0-3.
+    clocks: u8,
+    /// Quarter clocks, 0-3.
+    quarters: u8,
+    tap: u8,
+    pi: u8,
+}
+
+fn set_quarters(ch: MmioWindow, lane: usize, quarters: u8) {
+    let shift = lane * 2;
+    ch.clrsetbits16(0x58c, 3 << shift, u16::from(quarters) << shift);
+}
+
+fn set_fine(ch: MmioWindow, lane: usize, tap: u8, pi: u8) {
+    let fine: BarReg<u8, ReceiveFine::Register> = BarReg::new(0x560 + lane as u32 * 4);
+    ch.reg(fine)
+        .modify(ReceiveFine::TAP.val(tap) + ReceiveFine::PI.val(pi));
+}
+
+impl LaneEnable {
+    const fn is_valid(&self) -> bool {
+        self.clocks < 4 && self.quarters < 4 && self.tap < 16 && self.pi < 8
+    }
+}
+
+impl ReceiveEnable {
+    /// Whether every field fits the hardware register width.
+    pub(super) fn is_valid(&self) -> bool {
+        self.common < 16 && self.lanes.iter().all(LaneEnable::is_valid)
+    }
+
+    fn new(lanes: [(Position, u8); 8]) -> Result<Self, ServiceError> {
+        let clocks = lanes.map(|(position, _)| position.coarse() as u8);
+        let common = clocks.into_iter().min().unwrap_or(0);
+        // The lanes share the coarse delay, plus up to three clocks each.
+        if clocks.iter().any(|clocks| clocks - common > 3) {
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(Self {
+            common,
+            lanes: lanes.map(|(position, pi)| LaneEnable {
+                clocks: position.coarse() as u8 - common,
+                quarters: position.medium() as u8,
+                tap: position.tap() as u8,
+                pi,
+            }),
+        })
+    }
+
+    fn program(&self, ch: MmioWindow) {
+        for (lane, enable) in self.lanes.iter().enumerate() {
+            let shift = lane * 2;
+            ch.clrsetbits16(0x5fa, 3 << shift, u16::from(enable.clocks) << shift);
+            set_quarters(ch, lane, enable.quarters);
+            set_fine(ch, lane, enable.tap, enable.pi);
+        }
+        ch.reg(RECEIVE_COARSE)
+            .modify(ReceiveCoarse::COARSE.val(self.common.into()));
+    }
+}
+
 /// One lane under calibration.
 struct Lane<'a> {
     controller: &'a Controller<'a>,
@@ -65,11 +140,8 @@ impl Lane<'_> {
         let ch = self.channel;
         ch.reg(RECEIVE_COARSE)
             .modify(ReceiveCoarse::COARSE.val(position.coarse().into()));
-        let shift = self.lane * 2;
-        ch.clrsetbits16(0x58c, 3 << shift, position.medium() << shift);
-        let fine: BarReg<u8, ReceiveFine::Register> = BarReg::new(0x560 + self.lane as u32 * 4);
-        ch.reg(fine)
-            .modify(ReceiveFine::TAP.val(position.tap() as u8) + ReceiveFine::PI.val(self.pi));
+        set_quarters(ch, self.lane, position.medium() as u8);
+        set_fine(ch, self.lane, position.tap() as u8, self.pi);
     }
 
     fn later(&mut self, taps: u16) -> Result<(), ServiceError> {
@@ -141,18 +213,30 @@ impl Lane<'_> {
 }
 
 impl Controller<'_> {
-    pub(super) fn calibrate_receive_enable(&self) -> Result<(), ServiceError> {
+    pub(super) fn calibrate_receive_enable(
+        &self,
+        delays: &mut [ChannelDelays; 2],
+    ) -> Result<(), ServiceError> {
         let mch = self.mch;
         mch.clrbits8(0x5d8, 3 << 2);
         mch.clrbits8(0x9d8, 3 << 2);
         mch.clrbits8(0x5dc, 1 << 7);
         for (channel, ch) in self.channels() {
-            self.calibrate_channel(channel, ch).inspect_err(|_| {
-                fstart_log::error!(
-                    "x4x: receive enable calibration of channel {} failed",
-                    channel as u32
-                );
-            })?;
+            delays[channel.index()].receive =
+                self.calibrate_channel(channel, ch).inspect_err(|_| {
+                    fstart_log::error!(
+                        "x4x: receive enable calibration of channel {} failed",
+                        channel as u32
+                    );
+                })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn program_receive_enable(&self, delays: &[ChannelDelays; 2]) {
+        let mch = self.mch;
+        for (channel, ch) in self.channels() {
+            delays[channel.index()].receive.program(ch);
         }
         for channel in Channel::ALL {
             let ch = channel.window(mch);
@@ -164,13 +248,16 @@ impl Controller<'_> {
         mch.setbits8(0x5dc, 1 << 7);
         mch.clrbits8(0x5dc, 1 << 7);
         mch.setbits8(0x5dc, 1 << 7);
-        Ok(())
     }
 
-    fn calibrate_channel(&self, channel: Channel, ch: MmioWindow) -> Result<(), ServiceError> {
+    fn calibrate_channel(
+        &self,
+        channel: Channel,
+        ch: MmioWindow,
+    ) -> Result<ReceiveEnable, ServiceError> {
         let rank = (self.setup.topology.ranks(channel).next()).ok_or(ServiceError::NoDevice)?;
-        let mut positions = [Position(0); 8];
-        for (lane, position) in positions.iter_mut().enumerate() {
+        let mut lanes = [(Position(0), 0); 8];
+        for (lane, found) in lanes.iter_mut().enumerate() {
             // Lanes further away answer later.
             let start = (self.setup.point.cas() as u16 + 1) * COARSE + lane as u16 / 2 * MEDIUM;
             let mut calibration = Lane {
@@ -182,32 +269,20 @@ impl Controller<'_> {
                 pi: 0,
             };
             calibration.calibrate()?;
-            *position = calibration.position;
+            *found = (calibration.position, calibration.pi);
         }
-        // The lanes share the coarse delay, plus up to three clocks each.
-        let common = positions
-            .map(Position::coarse)
-            .into_iter()
-            .min()
-            .unwrap_or(0);
-        for (lane, position) in positions.into_iter().enumerate() {
-            let offset = position.coarse() - common;
-            if offset > 3 {
-                return Err(ServiceError::HardwareError);
-            }
-            ch.clrsetbits16(0x5fa, 3 << (lane * 2), offset << (lane * 2));
+        let receive = ReceiveEnable::new(lanes)?;
+        for (lane, enable) in receive.lanes.iter().enumerate() {
             fstart_log::debug!(
                 "x4x: ch{} lane {} receive enable {}+{} medium {} tap {}",
                 channel as u32,
                 lane as u32,
-                common,
-                offset,
-                position.medium(),
-                position.tap()
+                receive.common,
+                enable.clocks,
+                enable.quarters,
+                enable.tap
             );
         }
-        ch.reg(RECEIVE_COARSE)
-            .modify(ReceiveCoarse::COARSE.val(common.into()));
-        Ok(())
+        Ok(receive)
     }
 }

@@ -2,7 +2,6 @@ mod igd;
 mod pm;
 mod post_dram;
 mod raminit;
-mod ramtest;
 mod regs;
 mod reset;
 
@@ -127,7 +126,7 @@ pub struct IntelGm45 {
     options: crate::igd::options::Options,
     graphics: Gm45GraphicsPolicy,
     low_dram_end: Option<u64>,
-    bootstrap_windows: Option<[(u32, u32); 2]>,
+    bootstrap_windows: Option<crate::generic::ramtest::Windows>,
     dram: DramState,
     igd_bars: Option<crate::igd::IgdBars>,
     panel_pwm_hz: Option<NonZeroU16>,
@@ -309,7 +308,7 @@ impl IntelGm45 {
 
     fn probe_low_memory(&self) -> Result<(), ServiceError> {
         let (usable, _, _) = self.memory_map()?;
-        ramtest::sample(
+        crate::generic::ramtest::sample(
             usable,
             self.bootstrap_windows.ok_or(ServiceError::NotInitialized)?,
         )
@@ -527,15 +526,7 @@ impl IntelGm45 {
         mainstage: core::ops::Range<u64>,
     ) -> Result<(), ServiceError> {
         self.bootstrap_windows = None;
-        let windows = [postcar, mainstage].map(|window| -> Result<_, ServiceError> {
-            Ok((
-                u32::try_from(window.start).map_err(|_| ServiceError::HardwareError)?,
-                u32::try_from(window.end).map_err(|_| ServiceError::HardwareError)?,
-            ))
-        });
-        let windows = [windows[0]?, windows[1]?];
-        ramtest::validate_windows(windows)?;
-        self.bootstrap_windows = Some(windows);
+        self.bootstrap_windows = Some(crate::generic::ramtest::windows([postcar, mainstage])?);
         Ok(())
     }
 

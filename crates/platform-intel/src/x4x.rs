@@ -109,7 +109,12 @@ mod stage {
     impl<C: LegacyCpu> IntelStages for X4xIch10<C> {
         type Chipset = X4xChipset<C>;
         const CACHE_BIOS_WINDOW: bool = false;
-        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = None;
+
+        const TRAINING_BUFFERS: Option<crate::memory_cache::TakeTrainingBuffers> = Some(|| {
+            static WORKSPACE: crate::memory_cache::TrainingWorkspace<384> =
+                crate::memory_cache::TrainingWorkspace::new();
+            WORKSPACE.take()
+        });
     }
 
     pub struct X4xChipset<C> {
@@ -134,7 +139,7 @@ mod stage {
         type Config = X4xPlatform<IntelIch10Config>;
         type Northbridge = IntelX4x;
         type Southbridge = IntelIch10;
-        const S3_RESUME: bool = false;
+        const S3_RESUME: bool = true;
 
         fn chips(&self) -> (&IntelX4x, &IntelIch10) {
             (&self.mch, &self.ich)
@@ -145,7 +150,7 @@ mod stage {
         }
 
         fn training_identity(&self) -> Option<TrainingIdentity> {
-            None
+            self.mch.training_identity().map(TrainingIdentity::new)
         }
 
         fn reset(&self) -> ! {
@@ -172,11 +177,11 @@ mod stage {
 
         fn prepare_memory(
             &mut self,
-            boot_path: BootPath,
-            _windows: BootstrapWindows,
+            _boot_path: BootPath,
+            windows: BootstrapWindows,
         ) -> Result<(), ServiceError> {
-            self.mch.set_boot_path(boot_path);
-            Ok(())
+            self.mch
+                .set_bootstrap_windows(windows.postcar, windows.ramstage)
         }
 
         unsafe fn train_memory(
@@ -199,8 +204,8 @@ mod stage {
             self.mch.bootstrap_ram_end()
         }
 
-        fn publish_memory(&self, _store: &mut Store) -> Result<(), ServiceError> {
-            Ok(())
+        fn publish_memory(&self, store: &mut Store) -> Result<(), ServiceError> {
+            crate::memory_info::publish(store, self.mch.memory_info().as_ref())
         }
     }
 
@@ -281,7 +286,10 @@ mod stage {
                     self.mch.init_display(memory);
                     Ok(self.mch.framebuffer_info())
                 }
-                Graphics::Resume(_) => Ok(None),
+                Graphics::Resume(opregion) => {
+                    self.mch.resume_graphics(opregion);
+                    Ok(None)
+                }
             }
         }
 

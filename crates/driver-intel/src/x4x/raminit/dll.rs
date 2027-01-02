@@ -2,16 +2,30 @@
 
 use super::super::regs::{Channel, FsbClock};
 use super::controller::Controller;
+use super::receive::ReceiveEnable;
 use super::speed::{ControlGroup, Delay, Deskew, Dram, MemoryClock, ReadDelay, Speed};
 use fstart_core::mmio::MmioWindow;
 use fstart_core::services::ServiceError;
+use zerocopy::{Immutable, IntoBytes, TryFromBytes};
 
 /// The delays of a channel, as training refines them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, TryFromBytes, IntoBytes, Immutable)]
+#[repr(C)]
 pub(super) struct ChannelDelays {
     pub dqs: [Delay; 8],
     pub dq: [Delay; 8],
     pub read: [ReadDelay; 8],
+    pub receive: ReceiveEnable,
+}
+
+impl ChannelDelays {
+    /// Whether every cached delay fits its hardware register fields.
+    pub(super) fn is_valid(&self) -> bool {
+        self.dqs.iter().all(Delay::is_valid)
+            && self.dq.iter().all(Delay::is_valid)
+            && self.read.iter().all(ReadDelay::is_valid)
+            && self.receive.is_valid()
+    }
 }
 
 impl Delay {
@@ -171,6 +185,7 @@ impl Controller<'_> {
             dqs: delays.dqs,
             dq: delays.dq,
             read: [delays.read; 8],
+            receive: ReceiveEnable::default(),
         }; 2]
     }
 

@@ -1,12 +1,27 @@
+//! A sparse test of memory below 4 GiB, before the first stage is loaded there.
+
 use fstart_core::services::ServiceError;
 
 const MIB: u32 = 1 << 20;
 const WORD: u32 = core::mem::size_of::<u32>() as u32;
 const PROBES: usize = 6;
 
-type Windows = [(u32, u32); 2];
+/// Where the next stages are loaded: base and end addresses.
+pub(crate) type Windows = [(u32, u32); 2];
 
-pub(super) fn validate_windows(windows: Windows) -> Result<(), ServiceError> {
+/// The windows, if they are apart, aligned, and between 1 MiB and 4 GiB.
+pub(crate) fn windows(regions: [core::ops::Range<u64>; 2]) -> Result<Windows, ServiceError> {
+    let address = |address: u64| u32::try_from(address).map_err(|_| ServiceError::HardwareError);
+    let [a, b] = regions;
+    let windows = [
+        (address(a.start)?, address(a.end)?),
+        (address(b.start)?, address(b.end)?),
+    ];
+    validate_windows(windows)?;
+    Ok(windows)
+}
+
+fn validate_windows(windows: Windows) -> Result<(), ServiceError> {
     if windows.iter().any(|&(base, end)| {
         base < MIB || !base.is_multiple_of(WORD) || !end.is_multiple_of(WORD) || end <= base
     }) || !(windows[0].1 <= windows[1].0 || windows[1].1 <= windows[0].0)
@@ -111,7 +126,7 @@ fn probe_all<M: ProbeMemory>(memory: &mut M, addresses: [u32; PROBES]) -> Result
     }
     if let Err((addr, expected, actual)) = result {
         fstart_log::error!(
-            "gm45 ramtest: {:#x} wrote {:#x}, read {:#x}",
+            "ramtest: {:#x} wrote {:#x}, read {:#x}",
             addr,
             expected,
             actual
@@ -131,10 +146,12 @@ fn pattern(addr: u32, phase: usize) -> u32 {
     }
 }
 
-pub(super) fn sample(usable_top: u32, windows: Windows) -> Result<(), ServiceError> {
+/// Probe the ends of the loading windows and of usable memory. The caller owns
+/// all of it, and has mapped it uncached. What was there is put back.
+pub(crate) fn sample(usable_top: u32, windows: Windows) -> Result<(), ServiceError> {
     let addresses = probe_addresses(usable_top, windows)?;
     probe_all(&mut PhysicalMemory, addresses)?;
-    fstart_log::info!("gm45 ramtest: sparse low DRAM probes passed");
+    fstart_log::info!("ramtest: sparse low DRAM probes passed");
     Ok(())
 }
 
@@ -145,7 +162,7 @@ mod tests {
     const WINDOWS: Windows = [(16 * MIB, 16 * MIB + 128 * 1024), (64 * MIB, 80 * MIB)];
 
     #[test]
-    fn gm45_probe_addresses_follow_linked_windows() {
+    fn probe_addresses_follow_linked_windows() {
         assert_eq!(
             probe_addresses(128 * MIB, WINDOWS),
             Ok([
@@ -183,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn gm45_probe_ranges_fail_closed() {
+    fn probe_ranges_fail_closed() {
         assert!(probe_addresses(79 * MIB, WINDOWS).is_err());
         assert!(probe_addresses(80 * MIB - 1, WINDOWS).is_err());
         assert!(probe_addresses(u32::MAX, WINDOWS).is_err());
@@ -222,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn gm45_probes_detect_alias_and_restore_originals() {
+    fn probes_detect_alias_and_restore_originals() {
         let addresses = [1, 2, 3, 4, 5, 6];
         let original = [10, 20, 30, 40, 50, 60];
         let mut normal = FakeMemory {

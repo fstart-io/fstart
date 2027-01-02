@@ -55,6 +55,18 @@ impl IntelX4x {
         crate::igd::clear_gtt_table(gtt_mmio.subwindow(GTT_OFFSET, GTT_SIZE));
     }
 
+    pub(super) fn igd_restore_opregion(&self, opregion: Option<u32>) {
+        if self.igd_bars.is_none() {
+            return;
+        }
+        match opregion {
+            Some(address) => {
+                crate::igd::register_opregion(&self.igd(), crate::igd::OpRegionSci::Swsci, address);
+            }
+            None => fstart_log::error!("x4x: no OpRegion to restore on resume"),
+        }
+    }
+
     pub(super) fn igd_publish_and_modeset(&mut self, opregion: crate::igd::OpRegionMemory<'_>) {
         let (Some(bars), Some(config)) = (self.igd_bars, self.config.igd.as_ref()) else {
             return;
