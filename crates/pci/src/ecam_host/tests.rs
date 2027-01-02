@@ -1850,6 +1850,69 @@ fn assigned_bar_inspection_includes_io_without_changing_memory_consumers() {
     assert_eq!(pci.assigned_memory_windows().count(), 1);
 }
 
+/// An NVMe drive with a bad link, as on a Tyan S8047, away for any run of the
+/// accesses enumeration makes to it.
+/// Sizing its BAR while it came back once made that 4 GiB, and fstart halted.
+#[test]
+fn a_device_that_comes_and_goes_is_enumerated_whole_or_not_at_all() {
+    let drive = PciAddress::new(0, 0, 1, 0);
+    let bar = |index: u16| PCI_BAR0 + index * 4;
+    const COMMAND: u16 = PCI_CMD_MEMORY | PCI_CMD_BUS_MASTER;
+    // Enumerate with the drive away `during`, and count the accesses.
+    let enumerate = |during| {
+        let (mut pci, mut space) = test_pci_with_buses(1);
+        space.fill(u32::MAX);
+        pci.roots[0].mmio64 = ResourcePool::new(0x10_0000_0000, 0x10_0000_0000).unwrap();
+        let device = pci.device(drive).unwrap();
+        for reg in (0..0x1000).step_by(4) {
+            device.write32(reg, 0);
+        }
+        device.write32(PCI_VENDOR_ID, 0x002b_1e0f);
+        device.write32(0x08, 0x0108_0200);
+        device.write16(PCI_COMMAND, COMMAND);
+        // The register, its writable and its read-only bits, and what earlier
+        // firmware left there: 64 KiB, 4 KiB and 8 GiB.
+        for (index, writable, fixed, left) in [
+            (0, !0xffff, 0x4, 0),
+            (1, u32::MAX, 0, 0),
+            (2, !0xfff, 0, 0x8000_0000),
+            (3, 0, 0, 0),
+            (4, 0, 0xc, 0),
+            (5, !1, 0, 0),
+        ] {
+            let model = (drive, bar(index), writable, fixed);
+            assert!(pci.bar_models.push(model).is_ok());
+            pci.write32(drive, bar(index), left);
+        }
+        pci.absent = Some(Absent {
+            function: drive,
+            during,
+            accesses: 0.into(),
+        });
+        let result = pci.enumerate_and_allocate(None);
+        let found = pci
+            .devices
+            .iter()
+            .find(|device| device.addr == drive)
+            .map(|device| (device.original_command, device.bars.map(|bar| bar.size)));
+        (result, found, pci.absent.unwrap().accesses.get())
+    };
+    let whole = Some((COMMAND, [0x1_0000, 0, 0x1000, 0, 0x2_0000_0000, 0]));
+    let (result, found, accesses) = enumerate(0..0);
+    assert_eq!((result, found), (Ok(()), whole));
+
+    for start in 0..accesses {
+        for end in start + 1..=accesses {
+            let (result, found, _) = enumerate(start..end);
+            assert_eq!(result, Ok(()), "away {start}..{end}");
+            assert!(
+                [None, whole].contains(&found),
+                "away {start}..{end}: {found:x?}"
+            );
+        }
+    }
+}
+
 /// An NVMe drive with a bad link went away after allocation on a Tyan S8047.
 #[test]
 fn a_device_that_stopped_answering_has_no_assigned_bars() {
@@ -2518,6 +2581,9 @@ fn a_function_that_answers_crs_gets_a_second_and_is_never_probed_meanwhile() {
     ram.fill(u32::MAX);
     let address = PciAddress::new(0, 0, 1, 0);
     let function = pci.device(address).unwrap();
+    for reg in (0..0x40).step_by(4) {
+        function.write32(reg, 0);
+    }
     function.write32(PCI_VENDOR_ID, 0xffff_0001);
     function.write8(PCI_HEADER_TYPE, 0);
     function.write32(crate::PCI_CLASS_REVISION, 0x0200_0000);

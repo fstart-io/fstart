@@ -404,6 +404,7 @@ fn ehci_debug_capability_requires_explicit_live_bar_ownership() {
         let slot = PciAddress::new(0, 0, 0x1a, 0);
         let ehci = PciAddress::new(0, 0, 0x1a, 7);
         pci.write32(slot, PCI_VENDOR_ID, 0x1234_8086);
+        pci.write16(slot, PCI_COMMAND, 0);
         pci.write32(slot, 8, 0x0600_0000); // no generic BARs on the sentinel function
         pci.device(slot)
             .unwrap()
@@ -762,6 +763,7 @@ fn multifunction_enumeration_and_bus_255_do_not_wrap() {
     for function in [0, 1, 7] {
         let addr = PciAddress::new(0, 0, 1, function);
         pci.write32(addr, PCI_VENDOR_ID, 0x1234_8086);
+        pci.write16(addr, PCI_COMMAND, 0);
         pci.write32(addr, 8, 0x0600_0000);
         pci.device(addr).unwrap().write8(
             PCI_HEADER_TYPE,
@@ -802,6 +804,7 @@ fn cardbus_header_preserves_its_window_registers_and_limits_reserved_buses() {
     memory.fill(u32::MAX);
     let addr = PciAddress::new(0, 0, 1, 0);
     pci.write32(addr, PCI_VENDOR_ID, 0x1234_8086);
+    pci.write16(addr, PCI_COMMAND, 0);
     pci.write32(addr, 8, 0x0607_0000);
     pci.device(addr)
         .unwrap()
