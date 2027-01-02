@@ -266,13 +266,12 @@ impl Default for EntryTables {
     }
 }
 
-/// Copy the live entry tables (ROM tables or ones the reset path built) into
-/// `tables` and return the new CR3, for a stage that must stop page walks
-/// into the flash it is about to program. `None`, with CR3 untouched, when
-/// the live tables have another shape.
+/// Copy only the low identity map, dropping the bootblock's XIP alias. A
+/// stage in DRAM must stop all page walks into flash before programming it.
 ///
 /// # Safety
-/// `tables` is identity mapped and stays reserved while CR3 points at it.
+/// The caller runs below 4 GiB and uses only that identity map. `tables` is
+/// identity mapped and stays reserved while CR3 points at it.
 pub unsafe fn copy_entry_tables(tables: &mut EntryTables) -> Option<u64> {
     const PRESENT: u64 = 1;
     const LEAF: u64 = 1 << 7;
@@ -291,14 +290,12 @@ pub unsafe fn copy_entry_tables(tables: &mut EntryTables) -> Option<u64> {
     };
     let [pml4, pdpt, directories @ ..] = &mut tables.0;
     let root = copy(pml4, cr3);
-    // Only PML4[0] maps, and only the low 4 GiB below it.
+    // All reset mappings lie below PML4[0].
     if pml4[0] & PRESENT == 0 || pml4[1..].iter().any(|entry| entry & PRESENT != 0) {
         return None;
     }
     pml4[0] = copy(pdpt, pml4[0]);
-    if pdpt[4..].iter().any(|entry| entry & PRESENT != 0) {
-        return None;
-    }
+    pdpt[4..].fill(0);
     for (entry, directory) in pdpt[..4].iter_mut().zip(directories) {
         if *entry & PRESENT != 0 && *entry & LEAF == 0 {
             *entry = copy(directory, *entry);

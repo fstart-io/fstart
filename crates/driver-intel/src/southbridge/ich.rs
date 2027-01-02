@@ -236,15 +236,35 @@ fn spi_descriptor_word(regs: &IchSpiDescRegs, fdoc: u32) -> u32 {
     regs.fdod.get()
 }
 
+/// Number of populated SPI components, not their aggregate capacity.
+fn components(regs: &IchSpiDescRegs) -> u32 {
+    let flmap0 = LocalRegisterCopy::<u32, SPI_FLMAP0::Register>::new(spi_descriptor_word(regs, 4));
+    flmap0.read(SPI_FLMAP0::COMPONENTS) + 1
+}
+
+/// # Safety
+/// The BSP owns the mapped RCBA SPIBAR, including its descriptor selector.
+pub(crate) unsafe fn multiple_components(base: usize) -> Result<bool, ServiceError> {
+    // SAFETY: mapped descriptor registers, serialized by caller.
+    let regs = unsafe { &*(base as *const IchSpiDescRegs) };
+    if !regs.hsfs.is_set(SPI_HSFS::DESCRIPTOR_VALID) {
+        return Err(ServiceError::HardwareError);
+    }
+    match components(regs) {
+        1 => Ok(false),
+        2 => Ok(true),
+        _ => Err(ServiceError::HardwareError),
+    }
+}
+
 /// Decode total SPI flash component size from `FLMAP0` + `FLCOMP`.
 fn spi_flash_component_size(regs: &IchSpiDescRegs) -> u32 {
     // Match coreboot southbridge/intel/common/spi.c: observe descriptor
     // component section 0 (FDOC=0x1000) and decode density fields.
-    let flmap0 = LocalRegisterCopy::<u32, SPI_FLMAP0::Register>::new(spi_descriptor_word(regs, 4));
     let flcomp =
         LocalRegisterCopy::<u32, SPI_FLCOMP::Register>::new(spi_descriptor_word(regs, 0x1000));
     let mut size = 1u32 << (19 + flcomp.read(SPI_FLCOMP::DENSITY0));
-    if flmap0.read(SPI_FLMAP0::COMPONENTS) != 0 {
+    if components(regs) > 1 {
         size = size.saturating_add(1u32 << (19 + flcomp.read(SPI_FLCOMP::DENSITY1)));
     }
     size
@@ -620,20 +640,7 @@ pub(crate) fn init_i8259_sci_irq9() {
 /// Clears `SLP_TYP` when S3 wake is detected so a subsequent warm reset
 /// cold-boots instead of re-detecting resume.
 pub(crate) fn detect_s3_resume(pm: &pmio::PmIo) -> bool {
-    const SLP_TYP_S3: u32 = 5 << 10;
-
-    // Sleep type survives loss of DRAM power: require an actual wake.
-    if pm.read16(pmio::PM1_STS) & pmio::WAK_STS == 0 {
-        return false;
-    }
-    let pm1_cnt = pm.read32(pmio::PM1_CNT);
-    let slp_typ = pm1_cnt & pmio::SLP_TYP_MASK;
-    if slp_typ == SLP_TYP_S3 {
-        pm.write32(pmio::PM1_CNT, pm1_cnt & !pmio::SLP_TYP_MASK);
-        true
-    } else {
-        false
-    }
+    pm.take_s3_wake()
 }
 
 /// Enable the ICH8/ICH9 I801 SMBus controller after clearing its hidden

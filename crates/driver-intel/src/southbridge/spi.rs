@@ -467,17 +467,19 @@ impl CacheSpi {
         {
             return Err(ServiceError::NotSupported);
         }
-        // A single RDID cannot describe the 8 + 4 MiB layout. Only use the
-        // RCBA hardware sequencer for that case, with valid erase geometry.
+        // A single RDID cannot describe both parts of a split image, even
+        // if they have the same size. Consult the live descriptor.
         // Single parts need the normal JEDEC path: legacy VSCC can be unset,
         // and SST and Macronix parts can power up block-protected.
         let hardware = match (host, reservation) {
             (FirmwareHost::Pci(spi), _) => Some(spi),
             (FirmwareHost::Rcba { .. }, Reservation::Slots(_))
-                if !extent.chip_size.is_power_of_two()
-                    && chipset.chipset_type().supports_hwseq() =>
+                if chipset.chipset_type().supports_hwseq() =>
             {
-                Some(lpc::device())
+                let base = rflasher_internal::ichspi::get_spibar_address_with_host(&host, &chipset)
+                    .map_err(|_| ServiceError::HardwareError)?;
+                // SAFETY: the live RCBA window was verified before opening slots.
+                unsafe { super::ich::multiple_components(base as usize) }?.then(lpc::device)
             }
             _ => None,
         };
