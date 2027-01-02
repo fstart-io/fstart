@@ -1,0 +1,49 @@
+allwinner: take the BL33 entry point from BL2
+
+The sun50i BL31 starts a fixed address without arguments and looks for a
+device tree behind U-Boot. fstart passes the entry point and the device
+tree of Linux in bl_params_t, as BL2 does on other platforms.
+
+diff --git a/plat/allwinner/common/sunxi_bl31_setup.c b/plat/allwinner/common/sunxi_bl31_setup.c
+index 263083bb1..979810b77 100644
+--- a/plat/allwinner/common/sunxi_bl31_setup.c
++++ b/plat/allwinner/common/sunxi_bl31_setup.c
+@@ -101,6 +101,38 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
+ 	bl33_image_ep_info.spsr = SPSR_64(MODE_EL2, MODE_SP_ELX,
+ 					  DISABLE_ALL_EXCEPTIONS);
+ 	SET_SECURITY_STATE(bl33_image_ep_info.h.attr, NON_SECURE);
++
++	/*
++	 * If the previous stage (e.g. fstart) passed a valid bl_params_t
++	 * in arg0, parse it to obtain the BL33 entry point and arguments
++	 * (including the DTB address in args.arg0 for Linux).
++	 *
++	 * This extends the sun50i platform to support firmware loaders
++	 * other than U-Boot SPL, which pass BL33 info via the standard
++	 * TF-A bl_params mechanism rather than relying on the U-Boot
++	 * DTB-appended-to-binary heuristic.
++	 */
++	if (arg0 != 0U) {
++		bl_params_t *params = (bl_params_t *)arg0;
++
++		if (params->h.type == PARAM_BL_PARAMS &&
++		    params->h.version >= 2U &&
++		    params->head != NULL) {
++			bl_params_node_t *node = params->head;
++
++			while (node != NULL) {
++				if (node->image_id == BL33_IMAGE_ID &&
++				    node->ep_info != NULL) {
++					bl33_image_ep_info = *node->ep_info;
++					SET_SECURITY_STATE(
++						bl33_image_ep_info.h.attr,
++						NON_SECURE);
++					break;
++				}
++				node = node->next_params_info;
++			}
++		}
++	}
+ }
+ 
+ void bl31_plat_arch_setup(void)

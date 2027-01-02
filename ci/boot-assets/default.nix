@@ -353,8 +353,11 @@ let
       "build/qemu_sbsa/release/fip.bin"
     ];
   };
-  # Allwinner A64 and H5 share TF-A's sun50i_a64 platform (Orange Pi PC2).
-  bl31Allwinner = cross.aarch64-multiplatform.armTrustedFirmwareAllwinner;
+  # Allwinner A64 and H5 share TF-A's sun50i_a64 platform (Orange Pi PC2). As
+  # released, it drops the device tree that fstart passes for Linux.
+  bl31Allwinner = cross.aarch64-multiplatform.armTrustedFirmwareAllwinner.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./tf-a-allwinner-bl-params.patch ];
+  });
 in
 {
   inherit seabios;
