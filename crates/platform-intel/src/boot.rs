@@ -52,10 +52,9 @@ pub(crate) fn stages<B: crate::IntelBoard>(
 /// updates to the payload or the OS.
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
 pub(crate) struct Updates {
-    pub chip_size: u32,
-    pub capacity: u32,
+    pub bios_size: u64,
+    pub protection: fstart_core::services::ProtectionLayout,
     pub contract: fstart_ffs::root::SlotContract,
-    pub slots: core::ops::Range<u32>,
 }
 
 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
@@ -92,23 +91,14 @@ impl Updates {
             return Err(invalid);
         }
         Ok(Some(Self {
-            chip_size,
-            capacity,
+            bios_size: bios.size,
+            protection: fstart_core::services::ProtectionLayout::new(
+                chip_size,
+                capacity..chip_size,
+                a.offset..last.end().ok_or(invalid)?,
+            )?,
             contract: stages::<B>(geometry, config).ok_or(invalid)?,
-            slots: a.offset..last.end().ok_or(invalid)?,
         }))
-    }
-
-    pub fn bios(
-        &self,
-        geometry: IntelBootLayout<'static>,
-    ) -> Result<core::ops::Range<u32>, ServiceError> {
-        let size = u32::try_from(geometry.region(RegionKind::Firmware)?.size)
-            .map_err(|_| ServiceError::InvalidParam)?;
-        Ok(self
-            .chip_size
-            .checked_sub(size)
-            .ok_or(ServiceError::InvalidParam)?..self.chip_size)
     }
 }
 

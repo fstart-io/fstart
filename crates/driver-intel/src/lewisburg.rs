@@ -249,7 +249,7 @@ impl IntelSouthbridgeDriver for Lewisburg {
     type Options = ();
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
-    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::PciFunction;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::Unsupported;
     const KNOBS: &'static [fstart_options::Knob<()>] = &[];
     fn board_options(_config: &Config) {}
     fn options(&self) {}

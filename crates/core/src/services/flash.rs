@@ -10,6 +10,12 @@ use super::ServiceError;
 /// is relative to the region; the implementation rejects anything outside
 /// it and never unlocks unrelated parts of the flash.
 pub trait FlashRegion {
+    /// A physical lock established for this writer on this boot. A bounded
+    /// software view alone is never evidence of hardware protection.
+    fn verified_protection(&self) -> Option<&super::VerifiedProtection> {
+        None
+    }
+
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError>;
     /// Program erased bytes (NOR semantics: bits only go from 1 to 0).
     fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError>;

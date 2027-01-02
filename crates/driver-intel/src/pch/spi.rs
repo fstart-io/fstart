@@ -6,10 +6,10 @@ use super::{
     pmc::MemoryBootMode,
     power_state::PowerState,
 };
-use crate::southbridge::spibar::{FRAP, PR, ProtectedRange, ProtectionAction, SSFS};
+use crate::southbridge::spibar::{FRAP, PR, ProtectedRange, SSFS};
 use core::ops::Range;
 use fstart_core::mmio::{MmioReadOnly as RO, MmioReadWrite as RW, MmioRegister};
-use fstart_core::services::ServiceError;
+use fstart_core::services::{ProtectionAction, ServiceError};
 use fstart_pci::{EcamDevice, PCI_COMMAND_BITS};
 use tock_registers::{
     interfaces::{ReadWriteable, Readable, Writeable},
@@ -382,12 +382,12 @@ pub(crate) fn hide_from_os(device: &EcamDevice) -> Result<(), Error> {
     Ok(())
 }
 
-/// Install RO before the first handoff. Do not hide the PCI function or
+/// Install or verify the protected range. Do not hide the PCI function or
 /// latch BIOS interface policy here: those belong to finalization.
 ///
 /// # Safety
 /// The caller owns the live SPI function and the idle, mapped UC SPI BAR.
-pub(crate) unsafe fn protect_ro(
+pub(crate) unsafe fn protect(
     device: &EcamDevice,
     action: ProtectionAction,
     bios: Range<u32>,

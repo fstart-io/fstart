@@ -5,10 +5,12 @@
 //! to a caller-supplied, linked mutable extent. Construct/use it only from RAM;
 //! erasing the flash while executing XIP controller code is not safe.
 
-use super::spibar::ProtectionAction;
 use crate::southbridge::lpc::{self, BIOS_CONTROL, ROOT_COMPLEX_BASE};
 use core::ops::Range;
-use fstart_core::services::{FlashRegion, ServiceError, protection::FlashProtection};
+use fstart_core::services::{
+    FlashProtection, FlashRegion, ProtectionAction, ProtectionLayout, ServiceError,
+    VerifiedProtection,
+};
 use fstart_pci::ecam::EcamDevice;
 use rflasher_core::programmer::FlashAccess;
 use rflasher_core::spi::{SpiCommand, opcodes};
@@ -192,21 +194,25 @@ pub struct CacheSpi {
 /// Where a southbridge has its SPI controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpiHost {
+    /// No driver for this controller's command engine yet.
+    Unsupported,
+    /// ICH7 can mark a boot but lacks the descriptor-mode lock policy.
+    Ich7,
     /// Behind a base register of the LPC bridge: RCBA, or SBASE on Bay Trail.
     LpcBridge,
-    /// A PCI function of its own, 00:1f.5, from the 100 Series on.
+    /// The supported 100 Series PCI SPI function, 00:1f.5.
     PciFunction,
 }
 
 /// Cache users reserve whole 64 KiB blocks. The slot updater erases 4 KiB
 /// sectors, even on a descriptor spanning multiple physical components.
 #[derive(Clone, Copy)]
-enum Reservation {
+enum Reservation<'a> {
     Cache,
-    Slots(SlotAccess),
+    Slots(&'a SlotAccess),
 }
 
-impl Reservation {
+impl Reservation<'_> {
     fn alignment(self) -> u32 {
         match self {
             Self::Cache => 0x10000,
@@ -228,7 +234,7 @@ impl SpiHost {
         )
         .ok_or(ServiceError::NotSupported)?;
         let host = match (self, entry.chipset) {
-            (Self::LpcBridge, IchChipset::Ich7 | IchChipset::Ich8) => {
+            (Self::Ich7, IchChipset::Ich7) | (Self::LpcBridge, IchChipset::Ich8) => {
                 FirmwareHost::Rcba { spi_offset: 0x3020 }
             }
             (
@@ -259,41 +265,15 @@ impl SpiHost {
         ))
     }
 
-    /// Check the exact RO range and opcode menu without changing them. Keep
-    /// the result with the reservation until the BSP is ready to open SPI.
-    ///
-    /// # Safety
-    /// As for [`FlashProtection::protect_ro`]. `slots` is the linked slot
-    /// reservation in chip offsets, disjoint from other mutable regions.
-    pub unsafe fn verify_ro(
-        self,
-        bios: Range<u32>,
-        ro: Range<u32>,
-        slots: Range<u32>,
-    ) -> Result<SlotReservation, ServiceError> {
-        if slots.start < bios.start || slots.end > ro.start || slots.is_empty() {
-            return Err(ServiceError::InvalidParam);
-        }
-        let extent = FlashExtent {
-            offset: slots.start,
-            size: slots.end - slots.start,
-            chip_size: ro.end,
-        };
-        let start = ro.start;
-        // SAFETY: the caller owns the live controller.
-        let access = match unsafe { self.protection(ProtectionAction::Verify, bios, ro) } {
-            Ok(()) => SlotAccess::Protected { start },
-            Err(ServiceError::NotSupported) => SlotAccess::Mark,
-            Err(error) => return Err(error),
-        };
-        Ok(SlotReservation {
+    /// Bind protection to the BIOS aperture size from the linked image.
+    pub fn protection(self, bios_size: u64) -> IntelFlashProtection {
+        IntelFlashProtection {
             host: self,
-            extent,
-            access,
-        })
+            bios_size,
+        }
     }
 
-    unsafe fn protection(
+    unsafe fn protect_ranges(
         self,
         action: ProtectionAction,
         bios: Range<u32>,
@@ -308,7 +288,7 @@ impl SpiHost {
         }
         if let FirmwareHost::Pci(device) = host {
             // SAFETY: the caller owns the live Fast SPI BAR and PCI function.
-            return unsafe { crate::pch::spi::protect_ro(&device, action, bios, ro) };
+            return unsafe { crate::pch::spi::protect(&device, action, bios, ro) };
         }
         let base = rflasher_internal::ichspi::get_spibar_address_with_host(&host, &chipset)
             .map_err(|_| ServiceError::HardwareError)?;
@@ -331,21 +311,79 @@ impl SpiHost {
         }
         // SAFETY: the decoded ICH8+ SPIBAR contains the common register block.
         let spi = unsafe { &*(base as *const super::spibar::SpiRegs) };
-        spi.protect_ro(action, bios, ro, chipset.chipset_type())
+        spi.protect(action, bios, ro, chipset.chipset_type())
     }
 }
 
-impl FlashProtection for SpiHost {
-    unsafe fn protect_ro(&self, bios: Range<u32>, ro: Range<u32>) -> Result<(), ServiceError> {
-        // SAFETY: the caller owns the live controller and trusted layout.
-        unsafe { self.protection(ProtectionAction::Install, bios, ro) }
+/// The Intel controller paired with the expected top-aligned BIOS aperture.
+/// The live descriptor must match before the driver can verify protection.
+pub struct IntelFlashProtection {
+    host: SpiHost,
+    bios_size: u64,
+}
+
+impl IntelFlashProtection {
+    fn bios_range(&self, layout: &ProtectionLayout) -> Result<Range<u32>, ServiceError> {
+        let invalid = ServiceError::InvalidParam;
+        let size = u32::try_from(self.bios_size).map_err(|_| invalid)?;
+        let end = layout.chip_size();
+        let start = end.checked_sub(size).ok_or(invalid)?;
+        let immutable = layout.immutable();
+        let writable = layout.writable();
+        if immutable.start < start || immutable.end != end || writable.start < start {
+            return Err(invalid);
+        }
+        Ok(start..end)
+    }
+
+    /// Verify the hardware without installing protection. Keep the result with
+    /// the reservation until the BSP is ready to open SPI from RAM.
+    ///
+    /// # Safety
+    /// As for [`FlashProtection::protect`]. The writable extent is the linked
+    /// slot reservation, disjoint from any other firmware writer.
+    pub unsafe fn verify_slots(
+        &self,
+        layout: ProtectionLayout,
+    ) -> Result<SlotReservation, ServiceError> {
+        let slots = layout.writable();
+        let extent = FlashExtent {
+            offset: slots.start,
+            size: slots.end - slots.start,
+            chip_size: layout.chip_size(),
+        };
+        // SAFETY: the caller owns the live controller and supplied its layout.
+        let access = match unsafe { self.protect(ProtectionAction::Verify, layout) } {
+            Ok(verified) => SlotAccess::Locked(verified),
+            Err(ServiceError::NotSupported) => SlotAccess::Mark,
+            Err(error) => return Err(error),
+        };
+        Ok(SlotReservation {
+            host: self.host,
+            extent,
+            access,
+        })
     }
 }
 
-#[derive(Clone, Copy)]
+impl FlashProtection for IntelFlashProtection {
+    unsafe fn protect(
+        &self,
+        action: ProtectionAction,
+        layout: ProtectionLayout,
+    ) -> Result<VerifiedProtection, ServiceError> {
+        let bios = self.bios_range(&layout)?;
+        // SAFETY: the caller owns the live controller and supplied its layout.
+        unsafe { self.host.protect_ranges(action, bios, layout.immutable())? };
+        // SAFETY: both Intel sequencers check BIOS access and the erase
+        // boundary and read back the exact PR, lock, and opcode menu.
+        Ok(unsafe { VerifiedProtection::from_hardware(layout) })
+    }
+}
+
 enum SlotAccess {
     Mark,
-    Protected { start: u32 },
+    Locked(VerifiedProtection),
 }
 
 /// The verified reservation does not hold the controller open.
@@ -357,18 +395,19 @@ pub struct SlotReservation {
 
 impl SlotReservation {
     /// # Safety
-    /// The BSP runs in RAM with live ECAM and SPIBAR. Serialize controller
-    /// access with the other reservations. Without a verified RO range only
-    /// confirmation marks may be programmed.
+    /// The BSP runs in RAM with live ECAM and SPIBAR for the controller that
+    /// verified the reservation. No reset has intervened. Serialize access
+    /// with the other reservations. Without a verified RO range, program only
+    /// confirmation marks.
     pub unsafe fn open(self) -> Result<SlotWriter, ServiceError> {
         let Self {
             host,
             extent,
             access,
         } = self;
-        // SAFETY: the reservation came from verify_ro and the caller owns SPI.
-        let flash = unsafe { CacheSpi::open(host, extent, Reservation::Slots(access))? };
-        if (matches!(access, SlotAccess::Protected { .. }) && !flash.controller.is_locked())
+        // SAFETY: the reservation came from verify_slots and the caller owns SPI.
+        let flash = unsafe { CacheSpi::open(host, extent, Reservation::Slots(&access))? };
+        if (matches!(access, SlotAccess::Locked(_)) && !flash.controller.is_locked())
             || !flash.writable()
         {
             return Err(ServiceError::NotSupported);
@@ -390,14 +429,6 @@ pub struct SlotWriter {
 }
 
 impl SlotWriter {
-    /// The exact hardware-locked RO range, absent on confirmation-only SPI.
-    pub fn protected_ro(&self) -> Option<Range<u32>> {
-        match self.access {
-            SlotAccess::Mark => None,
-            SlotAccess::Protected { start } => Some(start..self.flash.extent.chip_size),
-        }
-    }
-
     /// Retire only this firmware writer. The hardware policy is independent:
     /// Linux must retain access to the writable slots.
     pub fn lock(&mut self) -> Result<(), ServiceError> {
@@ -413,6 +444,13 @@ impl SlotWriter {
 }
 
 impl FlashRegion for SlotWriter {
+    fn verified_protection(&self) -> Option<&VerifiedProtection> {
+        match &self.access {
+            SlotAccess::Mark => None,
+            SlotAccess::Locked(verified) => Some(verified),
+        }
+    }
+
     fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
         self.flash.read(self.relative(offset)?, bytes)
     }
@@ -447,7 +485,7 @@ impl CacheSpi {
     unsafe fn open(
         bus: SpiHost,
         extent: FlashExtent,
-        reservation: Reservation,
+        reservation: Reservation<'_>,
     ) -> Result<Self, ServiceError> {
         let alignment = reservation.alignment();
         extent.address(0, extent.size as usize)?;
@@ -569,7 +607,7 @@ impl CacheSpi {
         bios: EcamDevice,
         chipset: &DetectedChipset,
         extent: FlashExtent,
-        reservation: Reservation,
+        reservation: Reservation<'_>,
     ) -> Result<Self, ServiceError> {
         let controller =
             IchSpiController::new_with_host(host, chipset, SpiMode::HardwareSequencing)
@@ -901,6 +939,23 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn slot_protection_cannot_authorize_writes_outside_the_linked_bios_aperture() {
+        // MinnowBoard MAX maps the upper 4 MiB of an 8 MiB part as BIOS.
+        let protection = SpiHost::LpcBridge.protection(0x400000);
+        let layout =
+            |writable| ProtectionLayout::new(0x800000, 0x780000..0x800000, writable).unwrap();
+        assert_eq!(
+            protection.bios_range(&layout(0x400000..0x780000)),
+            Ok(0x400000..0x800000)
+        );
+        assert_eq!(
+            protection.bios_range(&layout(0x3ff000..0x780000)),
+            Err(ServiceError::InvalidParam)
+        );
+    }
+
     #[test]
     fn physical_bounds_reject_wrap_and_ro_escape() {
         let extent = FlashExtent {

@@ -2,6 +2,7 @@
 
 use core::ops::Range;
 use fstart_core::mmio::{MmioReadOnly, MmioReadWrite};
+use fstart_core::services::ProtectionAction;
 use fstart_core::services::ServiceError::{self, HardwareError, InvalidParam};
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
 use tock_registers::{register_bitfields, register_structs};
@@ -133,14 +134,6 @@ impl SwseqConfig {
     };
 }
 
-/// Only the trusted stage may program the controller. A later stage must
-/// observe the lock that the trusted stage left in place.
-#[derive(Clone, Copy)]
-pub(crate) enum ProtectionAction {
-    Install,
-    Verify,
-}
-
 /// The exact range that must read back after controller lockdown.
 pub(crate) struct ProtectedRange<'a> {
     register: &'a MmioReadWrite<u32, PR::Register>,
@@ -229,7 +222,7 @@ impl<'a> ProtectedRange<'a> {
 
 impl SpiRegs {
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    pub(super) fn protect_ro(
+    pub(super) fn protect(
         &self,
         action: ProtectionAction,
         bios: Range<u32>,

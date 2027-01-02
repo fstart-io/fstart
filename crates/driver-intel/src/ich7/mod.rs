@@ -607,7 +607,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch7 {
     type Config = IntelIch7Config;
     const ACPI_LPC_NAME: &'static str = "LPCB";
     const PIC: crate::southbridge::PicRoute = crate::southbridge::PicRoute::IoApic;
-    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::LpcBridge;
+    const SPI: crate::southbridge::spi::SpiHost = crate::southbridge::spi::SpiHost::Ich7;
     type Options = crate::southbridge::options::Options;
     const KNOBS: &'static [fstart_options::Knob<Self::Options>] = &[
         crate::southbridge::options::POWER_ON_AFTER_FAIL,
