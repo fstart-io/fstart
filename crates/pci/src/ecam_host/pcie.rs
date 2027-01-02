@@ -641,7 +641,7 @@ impl<'a, R: EcamReads> Fabric<'a, R> {
 /// Set `fields` in the word at `reg`. Returns whether that changed it. All
 /// ones is a device that does not answer, not something to write back: it may
 /// answer again.
-fn modify16<R: RegisterLongName>(
+pub(super) fn modify16<R: RegisterLongName>(
     dev: EcamDevice<impl EcamReads>,
     reg: u16,
     fields: FieldValue<u16, R>,

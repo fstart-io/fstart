@@ -9,17 +9,18 @@ use core::marker::PhantomData;
 
 use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;
-use tock_registers::interfaces::ReadWriteable;
+use pcie::modify16;
+use tock_registers::fields::FieldValue;
 
 use crate::ecam::PcieFlags;
 use crate::{
-    ConfigRegionAccess, EcamDevice, EcamReads, ExactReads, PCI_BAR0, PCI_CLASS_REVISION,
-    PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND, PCI_EXP_SLTCAP,
-    PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV, PCI_HEADER_TYPE,
-    PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_ENDPOINT, PCI_IO_BASE,
-    PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE,
-    PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow,
-    PciWindowKind, is_crs_vendor_device,
+    ConfigRegionAccess, EcamDevice, EcamReads, ExactReads, PCI_BAR0, PCI_BRIDGE_CONTROL,
+    PCI_CLASS_REVISION, PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND,
+    PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV,
+    PCI_HEADER_TYPE, PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_ENDPOINT,
+    PCI_IO_BASE, PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32,
+    PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot,
+    PciWindow, PciWindowKind, is_crs_vendor_device,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ufmt::derive::uDebug)]
@@ -3313,22 +3314,16 @@ impl PciEcam {
         }
         self.close_legacy_vga_except(&path);
         for &address in &path {
-            let device = self.device(address)?;
-            // SAFETY: an enumerated function; the type-0 and type-1 headers
-            // share the command register.
-            let header = unsafe { device.regs::<crate::PciType0Config>() };
-            header.command.modify(
+            modify16(
+                self.device(address)?,
+                PCI_COMMAND,
                 crate::PCI_COMMAND_BITS::IO_SPACE::SET + crate::PCI_COMMAND_BITS::MEMORY_SPACE::SET,
             );
         }
-        for (_, bridge) in self
-            .type1_bridges()
-            .filter(|(address, _)| path.contains(address))
-        {
-            bridge
-                .bridge_control
-                .modify(VGA_ENABLE::SET + DISCARD_TIMER_STATUS::CLEAR);
-        }
+        self.modify_bridge_controls(
+            |address| path.contains(&address),
+            VGA_ENABLE::SET + DISCARD_TIMER_STATUS::CLEAR,
+        );
         Some(root)
     }
 
@@ -3355,14 +3350,26 @@ impl PciEcam {
 
     fn close_legacy_vga_except(&self, path: &[PciAddress]) {
         use crate::PCI_BRIDGE_CONTROL_BITS::{DISCARD_TIMER_STATUS, VGA_ENABLE};
-        for (_, bridge) in self
-            .type1_bridges()
-            .filter(|(address, _)| !path.contains(address))
+        // Discard Timer Status is W1C: written as 0, it stays.
+        self.modify_bridge_controls(
+            |address| !path.contains(&address),
+            VGA_ENABLE::CLEAR + DISCARD_TIMER_STATUS::CLEAR,
+        );
+    }
+
+    /// Set `fields` in the Bridge Control of the bridges `which` names.
+    fn modify_bridge_controls(
+        &self,
+        which: impl Fn(PciAddress) -> bool,
+        fields: FieldValue<u16, crate::PCI_BRIDGE_CONTROL_BITS::Register>,
+    ) {
+        for bridge in self
+            .devices
+            .iter()
+            .filter(|device| device.header_type == PCI_HEADER_TYPE_BRIDGE && which(device.addr))
+            .filter_map(|device| self.device(device.addr))
         {
-            // Discard Timer Status is W1C: written as 0, it stays.
-            bridge
-                .bridge_control
-                .modify(VGA_ENABLE::CLEAR + DISCARD_TIMER_STATUS::CLEAR);
+            modify16(bridge, PCI_BRIDGE_CONTROL, fields);
         }
     }
 
