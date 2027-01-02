@@ -1,7 +1,9 @@
 //! WASM bindings over `Bundle` for the web UI (`www/`) and other browser callers.
 use fstart_image_build::bundle::{Bundle, Supplied};
+use fstart_image_build::image_steps::{ImageMode, Release};
 use fstart_image_build::options::Settings;
 use fstart_image_build::secure_boot::{Keys, SecureBoot};
+use fstart_image_build::x86_flash::SlotLayoutKind;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
@@ -17,6 +19,8 @@ pub struct ImageAssembler {
     inputs: BTreeMap<String, Vec<u8>>,
     donor: Option<Vec<u8>>,
     intel_flash: Option<Vec<u8>>,
+    layout: Option<SlotLayoutKind>,
+    mode: ImageMode,
     settings: BTreeMap<String, String>,
     secure_boot: Option<SecureBoot>,
 }
@@ -30,6 +34,8 @@ impl ImageAssembler {
             inputs: BTreeMap::new(),
             donor: None,
             intel_flash: None,
+            layout: None,
+            mode: ImageMode::Factory(None),
             settings: BTreeMap::new(),
             secure_boot: None,
         })
@@ -38,6 +44,53 @@ impl ImageAssembler {
     /// JSON manifest, including required inputs, stage binaries and hashes.
     pub fn manifest(&self) -> Result<String, JsValue> {
         serde_json::to_string(&self.bundle.manifest).map_err(error)
+    }
+
+    /// Layouts available for this bundle's binaries, before the final size check.
+    pub fn layouts(&self) -> Vec<String> {
+        self.bundle
+            .layouts()
+            .into_iter()
+            .map(|layout| layout.name().to_owned())
+            .collect()
+    }
+
+    #[wasm_bindgen(js_name = setLayout)]
+    pub fn set_layout(&mut self, layout: &str) -> Result<(), JsValue> {
+        self.layout = Some(
+            self.bundle
+                .layouts()
+                .into_iter()
+                .find(|kind| kind.name() == layout)
+                .ok_or_else(|| error(format!("unsupported layout {layout}")))?,
+        );
+        Ok(())
+    }
+
+    /// Parse decimal strings in Rust: a JS Number cannot represent every u64
+    /// rollback floor, and wasm integer arguments would wrap on overflow.
+    #[wasm_bindgen(js_name = setRelease)]
+    pub fn set_release(
+        &mut self,
+        firmware: &str,
+        security: &str,
+        capsule: bool,
+        deployed: Option<Vec<u8>>,
+    ) -> Result<(), JsValue> {
+        let release = Release {
+            firmware: firmware
+                .parse()
+                .map_err(|_| error("firmware version must be a positive 32-bit integer"))?,
+            security: security
+                .parse()
+                .map_err(|_| error("security version must be an unsigned 64-bit integer"))?,
+            capsule,
+        };
+        self.mode = match deployed {
+            Some(installed) => ImageMode::Update { installed, release },
+            None => ImageMode::Factory(Some(release)),
+        };
+        Ok(())
     }
 
     /// JSON of the options the build offers (`fbuild options`): their
@@ -112,6 +165,8 @@ impl ImageAssembler {
         self.inputs.clear();
         self.donor = None;
         self.intel_flash = None;
+        self.layout = None;
+        self.mode = ImageMode::Factory(None);
         self.settings.clear();
         self.secure_boot = None;
     }
@@ -161,7 +216,8 @@ impl ImageAssembler {
             intel_flash: self.intel_flash.as_deref(),
             inputs: self.inputs.clone(),
             signing_key: signing_key.as_deref(),
-            version: None,
+            layout: self.layout,
+            mode: &self.mode,
             settings: Settings {
                 options: self.settings.clone().into_iter().collect(),
                 secure_boot: self.secure_boot.clone(),

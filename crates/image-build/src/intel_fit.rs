@@ -140,20 +140,21 @@ impl Plan {
         let table = unique(files, NAME)?;
         let microcode = unique(files, MICROCODE)?;
         let initial = unique(files, initial)?;
+        // A split reset image keeps the pointer in the prolog, outside the
+        // FFS. Its table and microcode still belong to RO's signed directory.
+        let split = !initial.external && initial.load_addr == fstart_core::prolog::CAR_ALIAS;
         if table.external
             || microcode.external
             || table.file_type != FileType::Data
             || microcode.file_type != FileType::CpuMicrocode
-            || !initial.external
+            || !(initial.external || split)
             || initial.file_type != FileType::StageCode
             || (files.iter())
                 .filter(|f| f.external && f.file_type == FileType::StageCode)
                 .count()
-                != 1
+                != usize::from(!split)
         {
-            return Err(
-                "FIT requires inline RO table/microcode and one external reset image".into(),
-            );
+            return Err("FIT requires inline RO table/microcode and a single reset image".into());
         }
         for file in [table, microcode, initial] {
             if u64::from(file.offset)
@@ -172,8 +173,9 @@ impl Plan {
         let initial_address = image
             .translate(initial.offset.into())
             .ok_or("reset image outside mapping")?;
-        if initial.load_addr != initial_address
-            || initial_address + initial.data.len() as u64 != 0x1_0000_0000
+        if (!split
+            && (initial.load_addr != initial_address
+                || initial_address + initial.data.len() as u64 != 0x1_0000_0000))
             || table_address & 15 != 0
             || code_address & 15 != 0
         {
@@ -193,26 +195,27 @@ impl Plan {
             bytes.extend_from_slice(entry(code_address + record.offset as u64, 0, 1).as_bytes());
         }
         bytes[15] = 0u8.wrapping_sub(bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)));
-        let pointer_offset = POINTER
-            .checked_sub(initial_address)
-            .ok_or("FIT pointer outside reset image")? as usize;
-        if initial.data.get(pointer_offset..pointer_offset + 8) != Some(&[0xff; 8]) {
-            return Err("FIT pointer slot is not the reserved erased placeholder".into());
-        }
-        let patches = vec![
-            FilePatch {
-                file: NAME.into(),
-                offset: 0,
-                expected: table.data.clone(),
-                bytes: bytes.clone(),
-            },
-            FilePatch {
+        let mut patches = vec![FilePatch {
+            file: NAME.into(),
+            offset: 0,
+            expected: table.data.clone(),
+            bytes: bytes.clone(),
+        }];
+        if !split {
+            let pointer_offset = POINTER
+                .checked_sub(initial_address)
+                .ok_or("FIT pointer outside reset image")?
+                as usize;
+            if initial.data.get(pointer_offset..pointer_offset + 8) != Some(&[0xff; 8]) {
+                return Err("FIT pointer slot is not the reserved erased placeholder".into());
+            }
+            patches.push(FilePatch {
                 file: initial.file.clone(),
                 offset: pointer_offset,
                 expected: vec![0xff; 8],
                 bytes: table_address.to_le_bytes().to_vec(),
-            },
-        ];
+            });
+        }
         Ok((
             patches,
             Resolved {
@@ -238,6 +241,21 @@ pub struct Resolved {
     digest: [u8; 32],
 }
 impl Resolved {
+    /// The split prolog is linked separately from its signed body.
+    pub(crate) fn patch_prolog(&self, ro: &mut [u8]) -> Result<(), String> {
+        let offset = POINTER
+            .checked_sub(self.base)
+            .ok_or("FIT pointer below RO")? as usize;
+        let pointer = ro
+            .get_mut(offset..offset + 8)
+            .ok_or("FIT pointer outside RO")?;
+        if *pointer != [0xff; 8] {
+            return Err("missing erased FIT pointer in the reset prolog".into());
+        }
+        pointer.copy_from_slice(&(self.base + self.table_offset as u64).to_le_bytes());
+        self.verify(ro)
+    }
+
     /// Audit the actual emitted BIOS bytes, not the compiler ELF or draft.
     pub fn verify(&self, bios: &[u8]) -> Result<(), String> {
         if bios.len() as u64 != self.size {
@@ -334,8 +352,14 @@ pub fn inspect_ffs(bios: &[u8], base: u64) -> Result<Report, String> {
         }
         found.ok_or_else(|| format!("FIT source '{name}' missing from directory"))
     };
-    // The fixed pointer must be inside one signed, executable XIP reset file,
-    // not an unsigned gap. Verify that entire file, including its locators.
+    // The pointer is in the protected reset prolog, or in one signed,
+    // executable XIP reset file. Verify the signed bootblock in either case.
+    let prolog = fstart_core::prolog::PROLOG_CONFIG_ADDR
+        .checked_sub(base)
+        .and_then(|offset| bios.get(offset as usize..))
+        .and_then(|tail| tail.get(..fstart_core::prolog::PROLOG_CONFIG_SIZE))
+        .and_then(fstart_core::prolog::PrologConfig::parse)
+        .filter(|cfg| cfg.rom_tables.get() != 0 && cfg.region_base.get() == base);
     let pointer = POINTER.checked_sub(base).ok_or("FIT pointer below BIOS")?;
     let mut reset_owner = None;
     for region in &manifest.regions {
@@ -361,7 +385,20 @@ pub fn inspect_ffs(bios: &[u8], base: u64) -> Result<Report, String> {
                 .and_then(|v| v.checked_add(segment.offset))
                 .ok_or("FIT reset offset overflow")? as u64;
             let end = start + u64::from(segment.stored_size);
-            if start <= pointer && pointer + 8 <= end {
+            if let Some(config) = prolog {
+                if start != config.body_offset.get() {
+                    continue;
+                }
+                if reset_owner.is_some()
+                    || *file_type != FileType::StageCode
+                    || !segment.flags.execute
+                    || segment.load_addr != config.body_entry.get()
+                    || u64::from(segment.stored_size) != config.body_size.get()
+                {
+                    return Err("FIT prolog points to an invalid bootblock".into());
+                }
+                reset_owner = Some(file.name.as_str());
+            } else if start <= pointer && pointer + 8 <= end {
                 if reset_owner.is_some()
                     || *file_type != FileType::StageCode
                     || !segment.flags.execute

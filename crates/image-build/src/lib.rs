@@ -10,6 +10,7 @@ pub mod files;
 pub mod fsp;
 
 mod coreboot_payload;
+pub mod deployment;
 pub mod donor;
 pub mod elf;
 mod elf_flat;
@@ -17,6 +18,7 @@ mod elf_payload;
 pub mod image;
 pub mod image_steps;
 pub mod inspect;
+mod intel_assembly;
 pub mod intel_fit;
 pub mod intel_flash;
 pub mod intel_plan;

@@ -89,8 +89,8 @@ pub fn assemble(
                 release,
                 supplied: &supplied,
                 payload_files: &options.assemble.payload_files,
-                signing_key: options.assemble.signing_key.as_deref(),
-                version: options.assemble.version(),
+                signing_key: options.assemble.release.signing_key.as_deref(),
+                mode: options.assemble.release.mode()?,
                 settings: &settings,
             },
         )?
@@ -109,6 +109,7 @@ pub fn flash(
     base_address: Option<&str>,
 ) -> Result<(), String> {
     let workspace_root = crate::build_board::workspace_root()?;
+    let mode = options.assemble.release.factory()?;
     let resolved = load(manifest, None, &options.plan)?;
     let manifest = manifest.clone();
     let chip_name = chip.unwrap_or("auto");
@@ -161,8 +162,8 @@ pub fn flash(
                 release,
                 supplied: &supplied,
                 payload_files: &options.assemble.payload_files,
-                signing_key: options.assemble.signing_key.as_deref(),
-                version: options.assemble.version(),
+                signing_key: options.assemble.release.signing_key.as_deref(),
+                mode,
                 settings: &settings,
             },
         )?;
@@ -249,6 +250,7 @@ pub fn qemu_image(
     mut supplied: std::collections::BTreeMap<String, std::path::PathBuf>,
     options: &AssembleArgs,
 ) -> Result<QemuImage, String> {
+    let mode = options.release.factory()?;
     let workspace_root = crate::build_board::workspace_root()?;
     // The plan states how (and whether) this board runs under QEMU; there
     // is no per-architecture fallback launch to guess.
@@ -283,8 +285,8 @@ pub fn qemu_image(
                 release,
                 supplied: &supplied,
                 payload_files: &options.payload_files,
-                signing_key: options.signing_key.as_deref(),
-                version: options.version(),
+                signing_key: options.release.signing_key.as_deref(),
+                mode,
                 settings: &settings,
             },
         )?

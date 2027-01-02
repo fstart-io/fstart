@@ -71,6 +71,9 @@ impl CompilerFileSelection {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct BuildSelection {
     pub payload: Option<String>,
+    /// A property of the assembled image, never a compiler feature or board variant.
+    #[serde(default)]
+    pub layout: crate::x86_flash::SlotLayoutKind,
     /// A selected platform must bind every request, unchanged, to compiler units.
     #[serde(default)]
     pub compiler_files: Vec<CompilerFileSelection>,
@@ -197,6 +200,19 @@ impl X86LinuxOptions {
 }
 
 impl BuildSelection {
+    /// Keep the original `--option layout=...` spelling at the input boundary.
+    pub fn normalize_layout(&mut self) -> Result<(), PlanError> {
+        use crate::x86_flash::SlotLayoutKind;
+        if let Some(value) = self.options.remove("layout") {
+            let requested = SlotLayoutKind::from_option(Some(&value))?;
+            if self.layout != SlotLayoutKind::Plain && self.layout != requested {
+                return Err(PlanError::failed("conflicting layout requests"));
+            }
+            self.layout = requested;
+        }
+        Ok(())
+    }
+
     pub fn validate_compiler_files(&self) -> Result<(), String> {
         for (name, value) in &self.options {
             if name.is_empty()
@@ -270,7 +286,7 @@ pub type ResolvedPlan = crate::build_plan::BuildPlan;
 /// [`ResolvedPlan`] change shape incompatibly; the runner and the
 /// adapter are built from the same tree, so this catches stale cached
 /// runners rather than negotiating between releases.
-pub const PLAN_SCHEMA: u32 = 6;
+pub const PLAN_SCHEMA: u32 = 8;
 
 /// Why a platform's host adapter could not produce a plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,9 +460,13 @@ pub trait HostPlan<B> {
     fn emit(selection_json: &str) {
         std::println!(
             "{}",
-            emit_envelope(selection_json, |selection| {
+            emit_envelope(selection_json, |mut selection| {
+                selection.normalize_layout()?;
+                let requested = selection.layout;
                 let options = selection.options::<Self::Options>()?;
-                Self::resolve(selection, options)
+                let plan = Self::resolve(selection, options)?;
+                plan.check_layout(requested)?;
+                Ok(plan)
             })
         );
     }

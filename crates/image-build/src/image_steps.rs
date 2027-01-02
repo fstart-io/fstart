@@ -19,6 +19,41 @@ use std::{
 pub struct Release {
     pub firmware: core::num::NonZeroU32,
     pub security: u64,
+    /// Also wrap the signed slot for CrabEFI capsule delivery.
+    pub capsule: bool,
+}
+
+/// A factory image may also ship an update. A field update must name the
+/// installed ROM or its signed deployment manifest and a new release.
+#[derive(Debug)]
+pub enum ImageMode {
+    Factory(Option<Release>),
+    Update {
+        installed: Vec<u8>,
+        release: Release,
+    },
+}
+
+impl Default for &ImageMode {
+    fn default() -> Self {
+        &ImageMode::Factory(None)
+    }
+}
+
+impl ImageMode {
+    pub fn release(&self) -> Option<Release> {
+        match self {
+            Self::Factory(release) => *release,
+            Self::Update { release, .. } => Some(*release),
+        }
+    }
+
+    pub fn installed(&self) -> Option<&[u8]> {
+        match self {
+            Self::Factory(_) => None,
+            Self::Update { installed, .. } => Some(installed),
+        }
+    }
 }
 
 /// Everything an image step may consume besides the plan itself.
@@ -39,7 +74,7 @@ pub struct ImageContext<'a> {
     /// Named files for a coreboot payload (`--payload-file NAME=PATH`).
     pub payload_files: &'a [(String, String)],
     pub signing_key: Option<&'a Path>,
-    pub version: Option<Release>,
+    pub mode: &'a ImageMode,
     /// What the image's settings store starts with (`--setting KEY=VALUE`,
     /// Secure Boot), checked against the plan's options
     /// ([`crate::options::Options::seed`]).
@@ -47,6 +82,18 @@ pub struct ImageContext<'a> {
 }
 
 impl ImageContext<'_> {
+    fn check_release(&self, plan: &BuildPlan) -> Result<(), String> {
+        if self.mode.release().is_some() {
+            if self.signing_key.is_none() {
+                return Err("a versioned update requires a persistent signing key".into());
+            }
+            if plan.slot_layout().is_none() {
+                return Err("a versioned update requires an RO/A or RO/A/B layout".into());
+            }
+        }
+        Ok(())
+    }
+
     /// The external file bound to `name`, if any.
     pub(crate) fn input(&self, name: &str) -> Result<Option<String>, String> {
         self.inputs
@@ -68,6 +115,35 @@ pub struct ImageOutputs {
     /// The last step's artefact: the image `assemble` reports.
     pub image: PathBuf,
     pub notes: Vec<String>,
+}
+
+impl ImageOutputs {
+    fn publish(
+        &mut self,
+        ctx: &ImageContext<'_>,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<PathBuf, String> {
+        let path = ctx
+            .output_dir
+            .join(format!("{}.{extension}", ctx.board_name));
+        ctx.files.write(&path, bytes)?;
+        self.notes
+            .push(format!("signed {extension}: {}", path.display()));
+        self.artifacts.insert(extension.into(), path.clone());
+        Ok(path)
+    }
+
+    fn publish_update(
+        &mut self,
+        ctx: &ImageContext<'_>,
+        update: crate::assemble::SlotUpdate,
+    ) -> Result<PathBuf, String> {
+        if let Some(capsule) = update.capsule {
+            self.publish(ctx, "cap", &capsule)?;
+        }
+        self.publish(ctx, crate::deployment::UPDATE, &update.slot)
+    }
 }
 
 /// A declared file input, read with its size bound enforced: a blob, or
@@ -106,9 +182,52 @@ fn stage<'a>(stages: &'a [StageBinary], unit: &str) -> Result<&'a StageBinary, S
         .ok_or_else(|| format!("stage unit {unit} was not built"))
 }
 
-/// Run every image step of `plan` in order. A plan with no steps has no
-/// image contract and is an error here, not an empty success.
-pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, String> {
+/// Only a signed FFS that meets the deployment contract can establish a
+/// capacity limit. Missing inputs and invalid images are build failures.
+#[derive(Debug)]
+pub enum ImageError {
+    SlotCapacity { required: usize, available: usize },
+    Failed(String),
+}
+
+impl std::fmt::Display for ImageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SlotCapacity {
+                required,
+                available,
+            } => write!(
+                f,
+                "FFS needs {required} bytes, only {available} bytes available per slot"
+            ),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ImageError {}
+
+impl From<String> for ImageError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for ImageError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
+}
+
+impl From<ImageError> for String {
+    fn from(error: ImageError) -> Self {
+        error.to_string()
+    }
+}
+
+/// Run all factory steps in order, or only the signed FFS step for a field
+/// update. A plan without image steps has no image contract.
+pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs, ImageError> {
     plan.validate()?;
     // A flash of two halves packs the SoCs whose blobs are there.
     let mut plan = plan.clone();
@@ -119,39 +238,29 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
     if plan.images.is_empty() {
         return Err("plan has no image steps".into());
     }
-    let capsule = if let Some(version) = ctx.version {
-        if ctx.signing_key.is_none() {
-            return Err("a versioned update requires a persistent signing key".into());
-        }
-        // Only full CrabEFI confirms a trial. Any other release would run
-        // out of tries and fall back.
-        if !matches!(plan.payload.as_str(), "uefi" | "uefi-ui") {
-            return Err(format!(
-                "a versioned update requires the uefi or uefi-ui payload, not {}",
-                plan.payload
-            ));
-        }
-        let slot_size = plan
-            .slot_layout()
-            .and_then(|l| l.extent(fstart_ffs::slot_state::Slot::A))
-            .ok_or("a versioned update requires an RO/A or RO/A/B layout")?
-            .size;
-        Some((version, slot_size))
-    } else {
-        None
-    };
-    let mut seed = plan.options.seed(ctx.settings)?;
+    ctx.check_release(plan)?;
     ctx.files.create_dir_all(ctx.output_dir)?;
     let mut outputs = ImageOutputs {
         artifacts: BTreeMap::new(),
         image: ctx.output_dir.to_path_buf(),
         notes: Vec::new(),
     };
-    let mut ffs_outputs: BTreeMap<String, crate::assemble::FfsOutput> = BTreeMap::new();
-    let flash_layout = plan
-        .flash_layout()
-        .map(crate::plan::FlashTransport::decode)
-        .transpose()?;
+    if let ImageMode::Update { .. } = ctx.mode {
+        if !ctx.settings.is_empty() {
+            return Err("a slot update cannot initialize the installed settings store".into());
+        }
+        // Only pack the signed slot. No factory step may create an RO image
+        // or initialize a fresh settings store during an update.
+        let packed = pack_ffs(plan, ctx, plan.ffs_assembly()?)?;
+        let update = packed
+            .deployment
+            .and_then(|files| files.update)
+            .ok_or("the plan produced no slot update")?;
+        outputs.image = outputs.publish_update(ctx, update)?;
+        return Ok(outputs);
+    }
+    let mut seed = plan.options.seed(ctx.settings)?;
+    let mut ffs_output = None;
     for step in &plan.images {
         // validate() checked that a consumed step comes earlier.
         let consumed_name = step.operation.consumes();
@@ -164,41 +273,11 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                     .ok_or_else(|| format!("image step {name} produced no artefact"))
             })
             .transpose()?;
-        let consumed_ffs = consumed_name.and_then(|name| ffs_outputs.get(name));
+        // A validated plan has at most one FFS step and only consumes that step.
+        let consumed_ffs = consumed_name.and(ffs_output.as_ref());
         let artifact = match &step.operation {
             ImageOperation::Ffs(image) => {
-                let smm_bytes = match &image.smm {
-                    Some(smm) => {
-                        let path = ctx.smm_images.get(&smm.unit).ok_or_else(|| {
-                            format!("SMM unit '{}' produced no image artifact", smm.unit)
-                        })?;
-                        let bytes = ctx.files.read(path).map_err(|e| {
-                            format!("failed to read SMM image {}: {e}", path.display())
-                        })?;
-                        if let Some(check) = smm.amd_tseg_check {
-                            validate_amd_smm_tseg(&bytes, check.tseg_size, check.max_cpus)?;
-                        }
-                        Some(bytes)
-                    }
-                    None => None,
-                };
-                let root_at_start = plan.slot_layout().is_some()
-                    || plan.images.iter().any(|step| {
-                        matches!(
-                            &step.operation,
-                            ImageOperation::X86Flash(flash) if flash.prolog_body().is_some()
-                        )
-                    });
-                let ffs_out = crate::assemble::FfsStep {
-                    ctx,
-                    image,
-                    flash_layout: flash_layout.as_ref(),
-                    smm_image: smm_bytes.as_deref(),
-                    root_at_start,
-                    slots: plan.slot_layout().is_some(),
-                    capsule,
-                }
-                .assemble()?;
+                let ffs_out = pack_ffs(plan, ctx, image)?.write_factory(ctx)?;
                 let path = ffs_out.path.clone();
                 let has_flash_summary = plan.images.iter().any(|step| match &step.operation {
                     ImageOperation::XipFlash(_) => true,
@@ -208,7 +287,7 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
                 if !has_flash_summary {
                     print_summary(ctx, &path, &ffs_out, &crate::summary::Placement::bare())?;
                 }
-                ffs_outputs.insert(step.name.clone(), ffs_out);
+                ffs_output = Some(ffs_out);
                 path
             }
             ImageOperation::AmdEfs(halves) => amd_efs(
@@ -239,7 +318,58 @@ pub fn execute(plan: &BuildPlan, ctx: &ImageContext<'_>) -> Result<ImageOutputs,
         return Err("settings: no image step holds the settings store".into());
     }
     outputs.notes.extend(ctx.settings.notes());
+    // Publish release files only once every factory step has succeeded.
+    if let Some(files) = ffs_output.and_then(|ffs| ffs.deployment) {
+        outputs.publish(ctx, crate::deployment::FILE, &files.manifest)?;
+        if let Some(update) = files.update {
+            outputs.publish_update(ctx, update)?;
+        }
+    }
     Ok(outputs)
+}
+
+fn pack_ffs(
+    plan: &BuildPlan,
+    ctx: &ImageContext<'_>,
+    image: &crate::build_plan::FfsAssembly,
+) -> Result<crate::assemble::PackedFfs, ImageError> {
+    let smm_bytes = match &image.smm {
+        Some(smm) => {
+            let path = ctx
+                .smm_images
+                .get(&smm.unit)
+                .ok_or_else(|| format!("SMM unit '{}' produced no image artifact", smm.unit))?;
+            let bytes = ctx
+                .files
+                .read(path)
+                .map_err(|e| format!("failed to read SMM image {}: {e}", path.display()))?;
+            if let Some(check) = smm.amd_tseg_check {
+                validate_amd_smm_tseg(&bytes, check.tseg_size, check.max_cpus)?;
+            }
+            Some(bytes)
+        }
+        None => None,
+    };
+    let flash_layout = plan
+        .flash_layout()
+        .map(crate::plan::FlashTransport::decode)
+        .transpose()?;
+    let root_at_start = plan.slot_layout().is_some()
+        || plan.images.iter().any(|step| {
+            matches!(
+                &step.operation,
+                ImageOperation::X86Flash(flash) if flash.prolog_body().is_some()
+            )
+        });
+    crate::assemble::FfsStep {
+        ctx,
+        image,
+        flash_layout: flash_layout.as_ref(),
+        smm_image: smm_bytes.as_deref(),
+        root_at_start,
+        plan,
+    }
+    .assemble()
 }
 
 fn ffs_artifact(ffs: Option<&Path>, format: &str) -> Result<PathBuf, String> {
@@ -332,25 +462,36 @@ fn x86_flash(
     let stage_elf = ctx.files.read(&stage.path)?;
     if operation.intel_layout().is_some() {
         let ffs_out = ffs_output.ok_or("Intel flash step missing FFS output metadata")?;
-        let (initial, placed): (Vec<_>, Vec<_>) = ffs_out
-            .external_files
-            .iter()
-            .partition(|file| file.file == stage.name);
-        let [sealed] = initial.as_slice() else {
-            return Err(format!(
-                "Intel flash requires exactly one sealed external '{}' image (found {})",
-                stage.name,
-                initial.len()
-            ));
+        let (image, placement) = if operation.prolog_body().is_some() {
+            crate::intel_assembly::compose(
+                operation,
+                &ffs_bytes,
+                &stage_elf,
+                &stage.path,
+                ffs_out,
+                notes,
+            )?
+        } else {
+            let (initial, placed): (Vec<_>, Vec<_>) = ffs_out
+                .external_files
+                .iter()
+                .partition(|file| file.file == stage.name);
+            let [sealed] = initial.as_slice() else {
+                return Err(format!(
+                    "Intel flash requires exactly one sealed external '{}' image (found {})",
+                    stage.name,
+                    initial.len()
+                ));
+            };
+            operation.compose_intel(
+                &ffs_bytes,
+                &stage_elf,
+                &stage.path,
+                sealed,
+                &placed,
+                ffs_out.fit.as_ref(),
+            )?
         };
-        let (image, placement) = operation.compose_intel(
-            &ffs_bytes,
-            &stage_elf,
-            &stage.path,
-            sealed,
-            &placed,
-            ffs_out.fit.as_ref(),
-        )?;
         let mib = image.len() / (1024 * 1024);
         let out = ffs_path.with_file_name(format!("{}-{mib}m.pflash", ctx.board_name));
         ctx.files.write(&out, &image)?;
@@ -452,9 +593,6 @@ fn amd_efs(
     seed: Option<&crate::options::Seed>,
     notes: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
-    if halves.len() > 1 && halves.iter().any(|half| half.slots.is_some()) {
-        return Err("slots need a flash with one SoC's firmware: give a donor of one".into());
-    }
     let mut bytes = Vec::new();
     let mut receipts = Vec::new();
     for half in halves {

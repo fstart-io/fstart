@@ -355,7 +355,7 @@ impl Bundle {
                 inputs: &Default::default(),
                 payload_files: &[],
                 signing_key: None,
-                version: None,
+                mode: Default::default(),
                 settings: &Default::default(),
             },
         )?;
