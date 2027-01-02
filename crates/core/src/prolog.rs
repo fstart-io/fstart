@@ -29,10 +29,10 @@ pub const PROLOG_RAM_MIN_SIZE: u64 = HANDOFF_OFFSET + HANDOFF_SIZE;
 /// CAR, but outside the identity map of the low 4 GiB.
 pub const CAR_ALIAS: u64 = 5 << 30;
 pub const CAR_ALIAS_SIZE: u64 = 2 << 20;
-/// RO needs eight table pages, two for reset setup and the vector page. Only a
+/// RO needs eight table pages, one for reset setup and the vector page. Only a
 /// slotted image emits the two other roots, below RO's, and rounds the
 /// reservation up to a whole number of 64 KiB protection blocks.
-pub const CAR_RESET_SIZE: u64 = PROLOG_TABLES_SIZE + 3 * 4096;
+pub const CAR_RESET_SIZE: u64 = PROLOG_TABLES_SIZE + 2 * 4096;
 pub const CAR_PROLOG_SIZE: u64 =
     (CAR_RESET_SIZE + 2 * SLOT_ALIAS_TABLES_SIZE).next_multiple_of(65536);
 pub const CAR_SLOT_TABLES: u64 = (1 << 32) - CAR_PROLOG_SIZE;

@@ -75,6 +75,7 @@ zeroize = { version = "1", default-features = false }
 
 # Firmware SPI controllers; use the allocation-free host/controller interface.
 rflasher-core = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "a37c758fd373b4c23d631c20b78a64c1210205c3", default-features = false }
+rflasher-chips = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "a37c758fd373b4c23d631c20b78a64c1210205c3", default-features = false }
 rflasher-internal = { git = "https://github.com/ArthurHeymans/rflasher.git", rev = "a37c758fd373b4c23d631c20b78a64c1210205c3", default-features = false }
 
 # ASPEED register access, generated from kyanitecomputer/aspeed-data.

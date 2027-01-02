@@ -367,10 +367,14 @@ mod tests {
 
     impl FlashRegion for Nor {
         fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), ServiceError> {
+            // Some Intel SPI controllers reject reads spanning a 4 KiB page.
+            assert!(offset as usize % SECTOR_SIZE + bytes.len() <= SECTOR_SIZE);
             bytes.copy_from_slice(&self.data[offset as usize..][..bytes.len()]);
             Ok(())
         }
         fn program(&mut self, offset: u32, bytes: &[u8]) -> Result<(), ServiceError> {
+            // The programmer can read back the whole request internally too.
+            assert!(offset as usize % SECTOR_SIZE + bytes.len() <= SECTOR_SIZE);
             for (at, &byte) in (offset as usize..).zip(bytes) {
                 if self.stuck != Some(at) {
                     self.data[at] &= byte;

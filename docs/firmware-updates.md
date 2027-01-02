@@ -41,6 +41,14 @@ the second build emits a signed `.update.bin` and, unless `--capsule=false`, a
   running firmware. Only `--apply` opens a programmer and writes the inactive
   slot. The running slot must already be confirmed. Boot back through RO after
   installation. Do not copy a marked slot out of a factory image.
+
+  Linux needs access to the SPI controller and the RTC driver's
+  `/sys/bus/nvmem/devices/cmos_nvram0/nvmem` to renew the trial count.
+  The installer checks that every RO page is protected before erasing the
+  target. If the Intel hardware sequencer reports the right flash size but
+  a different erase size, the installer tries software sequencing. It must
+  identify a single flash part covering the entire chip address space and
+  support 4 KiB erases with the locked opcode menu.
 - **Capsule:** full CrabEFI (`uefi` or `uefi-ui`) can install updates when the
   firmware supplies an installer. Boot the first ROM. Put the new `.cap` under
   `\EFI\UpdateCapsule\` on the ESP, set bit 2 (`0x4`, file capsule delivery)

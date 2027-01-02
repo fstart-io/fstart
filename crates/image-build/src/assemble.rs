@@ -129,6 +129,18 @@ impl FfsStep<'_> {
             None
         };
         let split_intel = self.root_at_start && self.flash_layout.is_some();
+        if split_intel && fit_enabled {
+            // Keep the reset body first at its linked alias. Place the FIT
+            // and its microcode before variable-size successors and payloads:
+            // an oversized FFS must not push the FIT past the CPU mapping
+            // before the signed copy can be measured.
+            ro_files[1..].sort_by_key(|file| {
+                !matches!(
+                    file.name.as_str(),
+                    crate::intel_fit::MICROCODE | crate::intel_fit::NAME
+                )
+            });
+        }
         let mut image_config = FfsImageConfig {
             keys: vec![verification_key],
             regions: if split_intel {

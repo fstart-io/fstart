@@ -26,6 +26,7 @@ zerocopy = { workspace = true }
 embassy-futures = "0.1.2"
 fstart-options = { workspace = true }
 fstart-stage = { workspace = true, features = ["bootstrap"] }
+rflasher-chips = { workspace = true, features = ["static-chips"] }
 rflasher-core = { workspace = true, features = ["std"] }
 rflasher-internal = { workspace = true, features = ["std"] }
 
