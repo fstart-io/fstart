@@ -1,8 +1,10 @@
 //! Lichee RV Dock static board configuration.
 
+use fstart_core::FirmwareKind;
 use fstart_driver_sunxi::d1_dramc::D1DramcConfig;
 use fstart_platform_sunxi::d1::{D1, D1Hw};
-use fstart_platform_sunxi::{SunxiBoard, SunxiBoardSpec, SunxiConfig};
+use fstart_platform_sunxi::layout::OPENSBI_ADDR;
+use fstart_platform_sunxi::{SunxiBoard, SunxiBoardSpec, SunxiConfig, SunxiFirmware};
 
 impl SunxiBoard for crate::Board {
     type Soc = D1;
@@ -12,7 +14,11 @@ impl SunxiBoard for crate::Board {
         dtb: "sun20i-d1-lichee-rv-dock.dtb",
         dtb_addr: 0x47f0_0000,
         bootargs: "console=ttyS0,115200 earlycon=sbi loglevel=8 rootwait",
-        firmware: None,
+        firmware: Some(SunxiFirmware {
+            kind: FirmwareKind::RiscvDynamicFirmware,
+            file: "fw_dynamic.bin",
+            load_addr: OPENSBI_ADDR,
+        }),
         emulator: None,
         hw: D1Hw::new(D1DramcConfig {
             dram_clk: 792,

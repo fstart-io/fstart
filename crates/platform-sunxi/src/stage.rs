@@ -258,7 +258,6 @@ impl<M: BlockDevice, S: BlockDevice> BlockDevice for BootMedia<M, S> {
     }
 }
 
-#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub struct DramStage<M, S = M> {
     console: &'static Ns16550,
     #[cfg_attr(
@@ -280,10 +279,18 @@ pub struct DramStage<M, S = M> {
     media_base: u64,
     /// Optional SD/MMC device to expose to UEFI when the BROM booted from SPI NOR
     /// (or when `media` itself is MMC, set `media_is_uefi_disk = true`).
+    #[cfg_attr(
+        target_arch = "riscv64",
+        expect(dead_code, reason = "only the H5 has a UEFI payload")
+    )]
     extra_sd: Option<S>,
+    #[cfg_attr(
+        target_arch = "riscv64",
+        expect(dead_code, reason = "only the H5 has a UEFI payload")
+    )]
     media_is_uefi_disk: bool,
-    /// Optional SRAM window (e.g. SRAM A2 for BL31) permitted by the loader's
-    /// memory policy alongside DRAM.
+    /// Where the firmware that stays resident goes: BL31 in SRAM A2, or
+    /// OpenSBI at the bottom of DRAM.
     firmware_window: Option<fstart_stage::boot::MemoryWindow>,
     dram: Range,
     /// The EL3 identity map; the payload turns it off before BL31.
@@ -291,7 +298,6 @@ pub struct DramStage<M, S = M> {
     mmu: Option<crate::mmu::El3Mmu>,
 }
 
-#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 impl<M: BlockDevice + 'static, S: BlockDevice> DramStage<M, S> {
     pub(crate) fn new(
         soc: &str,
@@ -330,17 +336,19 @@ impl<M: BlockDevice + 'static, S: BlockDevice> DramStage<M, S> {
         self
     }
 
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
     pub(crate) fn media_is_uefi_disk(mut self, enabled: bool) -> Self {
         self.media_is_uefi_disk = enabled;
         self
     }
 
+    #[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
     pub(crate) fn with_extra_sd(mut self, sd: Option<S>) -> Self {
         self.extra_sd = sd;
         self
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
     pub(crate) fn with_firmware_window(mut self, base: u64, size: u64) -> Self {
         self.firmware_window = Some(fstart_stage::boot::MemoryWindow { start: base, size });
         self

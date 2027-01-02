@@ -63,7 +63,8 @@ impl SunxiConfig<D1> {
 mod stage {
     use super::*;
     use crate::egon::{BootDevice, boot_device_at};
-    use crate::stage::SunxiSocOps;
+    use crate::layout::{OPENSBI_ADDR, OPENSBI_SIZE};
+    use crate::stage::{DramStage, SunxiSocOps};
     use fstart_core::description::Range;
     use fstart_core::handoff::StageHandoff;
     use fstart_core::services::{MemoryInit, ServiceError};
@@ -99,22 +100,31 @@ mod stage {
             Ok((mmc0, layout.egon_mmc_offset))
         }
 
-        /// ponytail: halt-only — D1 Linux boot needs OpenSBI staging before the
-        /// S-mode kernel jump; add the block-backed launcher when a
-        /// hardware-validated board needs it.
+        /// OpenSBI takes over M-mode and enters the kernel in S-mode.
         fn launch_main_stage(
-            _spec: &'static SunxiBoardSpec<Self::Hw>,
-            _console: &'static Ns16550,
+            spec: &'static SunxiBoardSpec<Self::Hw>,
+            console: &'static Ns16550,
             handoff: StageHandoff,
         ) -> ! {
-            fstart_log::info!("d1 mainstage: entered");
-            fstart_log::info!(
-                "d1 mainstage: {} {}",
-                handoff.dram_size.get() >> 20,
-                crate::messages::MIB_DRAM
-            );
-            fstart_log::info!("d1 mainstage: ready for payload");
-            fstart_arch::halt()
+            let layout = Self::SOC.layout();
+            let Ok((media, media_base)) = Self::open_boot_media(&spec.hw) else {
+                fstart_stage::fail("d1 boot media")
+            };
+            DramStage::<D1Mmc>::new(
+                Self::NAME,
+                console,
+                media,
+                media_base,
+                &handoff,
+                layout.dram_base,
+            )
+            .with_firmware_window(OPENSBI_ADDR, OPENSBI_SIZE)
+            .boot(
+                layout.handoff_addr,
+                spec.kernel_load_addr,
+                spec.bootargs,
+                spec.dtb_addr,
+            )
         }
     }
 }

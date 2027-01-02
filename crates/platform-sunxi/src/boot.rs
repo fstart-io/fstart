@@ -65,7 +65,6 @@ pub(crate) fn load_mainstage(
 
 /// Publish inherited location only after the existing MMC initialization has
 /// established the physical device size. No keys or root policy are imported.
-#[cfg(any(target_arch = "arm", target_arch = "aarch64"))]
 pub(crate) fn install_mainstage_locator(
     block: &impl BlockDevice,
     media_base: u64,
@@ -115,8 +114,10 @@ pub(crate) fn install_mainstage_policy(
         start: dram_base,
         size: dram_size,
     };
-    let writable_two = [dram, firmware_window.unwrap_or(dram)];
-    let writable: &[MemoryWindow] = if firmware_window.is_some() {
+    // Firmware that lives in DRAM, as OpenSBI does, needs no window of its own.
+    let sram = firmware_window.filter(|&window| !dram.contains(window));
+    let writable_two = [dram, sram.unwrap_or(dram)];
+    let writable: &[MemoryWindow] = if sram.is_some() {
         &writable_two
     } else {
         &writable_two[..1]

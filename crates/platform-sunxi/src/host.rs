@@ -174,11 +174,6 @@ pub fn resolve<H>(
             "sunxi supports halt, direct Linux, and 64-bit UEFI payloads",
         ));
     }
-    if payload == "linux" && matches!(soc, SunxiSoc::D1) {
-        return Err(PlanError::unsupported_payload(
-            "D1 mainstage is halt-only; no D1 Linux launcher exists",
-        ));
-    }
     if payload == "uefi" && !matches!(soc, SunxiSoc::H5) {
         return Err(PlanError::unsupported_payload(
             "sunxi UEFI (CrabEFI) currently supports 64-bit H5 boards only",
@@ -458,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn halt_has_no_payload_or_inputs_and_d1_rejects_linux() {
+    fn halt_has_no_payload_or_inputs_and_uefi_needs_an_h5() {
         let plan = resolve(SunxiSoc::A20, &BANANAPI, select("halt")).unwrap();
         assert!(plan.ffs_assembly().unwrap().payload.is_none());
         assert!(plan.inputs.is_empty());
@@ -472,9 +467,6 @@ mod tests {
             halt.unit("bootblock").unwrap().target,
             "riscv64gc-unknown-none-elf"
         );
-        let d1_linux = resolve(SunxiSoc::D1, &dock, select("linux")).unwrap_err();
-        assert!(d1_linux.is_unsupported_payload());
-        assert!(d1_linux.message().contains("halt-only"));
         let uefi = resolve(SunxiSoc::A20, &BANANAPI, select("uefi")).unwrap_err();
         assert!(uefi.is_unsupported_payload());
         assert!(uefi.message().contains("UEFI"));
