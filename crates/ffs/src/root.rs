@@ -26,10 +26,7 @@ pub const DIRECTORY_REVISION: u32 = 2;
 
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
 #[repr(C)]
-struct BootstrapWire {
-    role: U16<LE>,
-    compression: u8,
-    reserved_3: [u8; 5],
+struct BootstrapBodyWire {
     offset: U64<LE>,
     stored_size: U64<LE>,
     loaded_size: U64<LE>,
@@ -38,6 +35,14 @@ struct BootstrapWire {
     scratch_size: U64<LE>,
     stored_digest: [u8; 32],
     loaded_digest: [u8; 32],
+}
+#[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
+#[repr(C)]
+struct BootstrapWire {
+    role: U16<LE>,
+    compression: u8,
+    reserved_3: [u8; 5],
+    body: BootstrapBodyWire,
     reserved_120: [u8; 40],
 }
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
@@ -46,14 +51,7 @@ struct CompactBootstrapWire {
     role: U16<LE>,
     compression: u8,
     reserved: u8,
-    offset: U64<LE>,
-    stored_size: U64<LE>,
-    loaded_size: U64<LE>,
-    load_addr: U64<LE>,
-    entry_offset: U64<LE>,
-    scratch_size: U64<LE>,
-    stored_digest: [u8; 32],
-    loaded_digest: [u8; 32],
+    body: BootstrapBodyWire,
 }
 #[derive(Clone, Copy, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned)]
 #[repr(C)]
@@ -183,33 +181,35 @@ impl BootstrapDescriptor {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "decodes the flat wire descriptor fields without an extra struct copy"
-    )]
+    fn body_wire(&self) -> BootstrapBodyWire {
+        BootstrapBodyWire {
+            offset: U64::new(self.offset),
+            stored_size: U64::new(self.stored_size),
+            loaded_size: U64::new(self.loaded_size),
+            load_addr: U64::new(self.load_addr),
+            entry_offset: U64::new(self.entry_offset),
+            scratch_size: U64::new(self.scratch_size),
+            stored_digest: self.stored_digest,
+            loaded_digest: self.loaded_digest,
+        }
+    }
+
     fn from_wire_fields(
         role: u16,
         compression: u8,
-        offset: u64,
-        stored_size: u64,
-        loaded_size: u64,
-        load_addr: u64,
-        entry_offset: u64,
-        scratch_size: u64,
-        stored_digest: [u8; 32],
-        loaded_digest: [u8; 32],
+        body: &BootstrapBodyWire,
     ) -> Result<Self, RootError> {
         let d = Self {
             role: Self::decode_role(role)?,
             compression: Self::decode_compression(compression)?,
-            offset,
-            stored_size,
-            loaded_size,
-            load_addr,
-            entry_offset,
-            scratch_size,
-            stored_digest,
-            loaded_digest,
+            offset: body.offset.get(),
+            stored_size: body.stored_size.get(),
+            loaded_size: body.loaded_size.get(),
+            load_addr: body.load_addr.get(),
+            entry_offset: body.entry_offset.get(),
+            scratch_size: body.scratch_size.get(),
+            stored_digest: body.stored_digest,
+            loaded_digest: body.loaded_digest,
         };
         d.validate(u64::MAX)?;
         Ok(d)
@@ -220,14 +220,7 @@ impl BootstrapDescriptor {
             role: U16::new(self.role as u16),
             compression: Self::encode_compression(self.compression),
             reserved_3: [0; 5],
-            offset: U64::new(self.offset),
-            stored_size: U64::new(self.stored_size),
-            loaded_size: U64::new(self.loaded_size),
-            load_addr: U64::new(self.load_addr),
-            entry_offset: U64::new(self.entry_offset),
-            scratch_size: U64::new(self.scratch_size),
-            stored_digest: self.stored_digest,
-            loaded_digest: self.loaded_digest,
+            body: self.body_wire(),
             reserved_120: [0; 40],
         };
         let mut b = [0; 160];
@@ -236,22 +229,11 @@ impl BootstrapDescriptor {
     }
 
     pub fn parse(b: &[u8]) -> Result<Self, RootError> {
-        let wire = BootstrapWire::read_from_bytes(b).map_err(|_| RootError::InvalidFormat)?;
+        let wire = BootstrapWire::ref_from_bytes(b).map_err(|_| RootError::InvalidFormat)?;
         if wire.reserved_3 != [0; 5] || wire.reserved_120 != [0; 40] {
             return Err(RootError::InvalidFormat);
         }
-        Self::from_wire_fields(
-            wire.role.get(),
-            wire.compression,
-            wire.offset.get(),
-            wire.stored_size.get(),
-            wire.loaded_size.get(),
-            wire.load_addr.get(),
-            wire.entry_offset.get(),
-            wire.scratch_size.get(),
-            wire.stored_digest,
-            wire.loaded_digest,
-        )
+        Self::from_wire_fields(wire.role.get(), wire.compression, &wire.body)
     }
 
     fn encode_compact(&self) -> [u8; COMPACT_DESCRIPTOR] {
@@ -259,14 +241,7 @@ impl BootstrapDescriptor {
             role: U16::new(self.role as u16),
             compression: Self::encode_compression(self.compression),
             reserved: 0,
-            offset: U64::new(self.offset),
-            stored_size: U64::new(self.stored_size),
-            loaded_size: U64::new(self.loaded_size),
-            load_addr: U64::new(self.load_addr),
-            entry_offset: U64::new(self.entry_offset),
-            scratch_size: U64::new(self.scratch_size),
-            stored_digest: self.stored_digest,
-            loaded_digest: self.loaded_digest,
+            body: self.body_wire(),
         };
         let mut b = [0; COMPACT_DESCRIPTOR];
         b.copy_from_slice(wire.as_bytes());
@@ -274,23 +249,11 @@ impl BootstrapDescriptor {
     }
 
     fn parse_compact(b: &[u8]) -> Result<Self, RootError> {
-        let wire =
-            CompactBootstrapWire::read_from_bytes(b).map_err(|_| RootError::InvalidFormat)?;
+        let wire = CompactBootstrapWire::ref_from_bytes(b).map_err(|_| RootError::InvalidFormat)?;
         if wire.reserved != 0 {
             return Err(RootError::InvalidFormat);
         }
-        Self::from_wire_fields(
-            wire.role.get(),
-            wire.compression,
-            wire.offset.get(),
-            wire.stored_size.get(),
-            wire.loaded_size.get(),
-            wire.load_addr.get(),
-            wire.entry_offset.get(),
-            wire.scratch_size.get(),
-            wire.stored_digest,
-            wire.loaded_digest,
-        )
+        Self::from_wire_fields(wire.role.get(), wire.compression, &wire.body)
     }
 }
 
@@ -518,11 +481,10 @@ impl Root {
     fn encode_v2(&self, header: &RootWire) -> [u8; ROOT_SIZE] {
         let mut b = [0; ROOT_SIZE];
         b[..64].copy_from_slice(header.as_bytes());
-        if let Some(d) = &self.descriptors[0] {
-            b[64..224].copy_from_slice(&d.encode());
-        }
-        if let Some(d) = &self.descriptors[1] {
-            b[224..384].copy_from_slice(&d.encode());
+        for (i, d) in self.descriptors[..2].iter().enumerate() {
+            if let Some(d) = d {
+                b[64 + i * 160..224 + i * 160].copy_from_slice(&d.encode());
+            }
         }
         b[384..SIGNED_SIZE].copy_from_slice(&self.directory.encode());
         b[SIGNED_SIZE..].copy_from_slice(&self.signature);
@@ -532,17 +494,11 @@ impl Root {
     fn encode_v3(&self, header: &RootWire) -> [u8; ROOT_SIZE] {
         let mut b = [0; ROOT_SIZE];
         b[..COMPACT_HEADER].copy_from_slice(&header.as_bytes()[..COMPACT_HEADER]);
-        if let Some(d) = &self.descriptors[0] {
-            b[COMPACT_HEADER..COMPACT_HEADER + COMPACT_DESCRIPTOR]
-                .copy_from_slice(&d.encode_compact());
-        }
-        if let Some(d) = &self.descriptors[1] {
-            b[COMPACT_HEADER + COMPACT_DESCRIPTOR..COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR]
-                .copy_from_slice(&d.encode_compact());
-        }
-        if let Some(d) = &self.descriptors[2] {
-            b[COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR..DIRECTORY_AT]
-                .copy_from_slice(&d.encode_compact());
+        for (i, d) in self.descriptors.iter().enumerate() {
+            if let Some(d) = d {
+                let start = COMPACT_HEADER + i * COMPACT_DESCRIPTOR;
+                b[start..start + COMPACT_DESCRIPTOR].copy_from_slice(&d.encode_compact());
+            }
         }
         b[DIRECTORY_AT..SIGNED_SIZE].copy_from_slice(&self.directory.encode_compact());
         b[SIGNED_SIZE..].copy_from_slice(&self.signature);
@@ -584,13 +540,11 @@ impl Root {
             return Err(RootError::InvalidFormat);
         }
         let mut descriptors = [None; MAX_BOOTSTRAP];
-        let s0 = &b[64..224];
-        if s0 != [0; 160] {
-            descriptors[0] = Some(BootstrapDescriptor::parse(s0)?);
-        }
-        let s1 = &b[224..384];
-        if s1 != [0; 160] {
-            descriptors[1] = Some(BootstrapDescriptor::parse(s1)?);
+        for (i, d) in descriptors[..2].iter_mut().enumerate() {
+            let slot = &b[64 + i * 160..224 + i * 160];
+            if slot != [0; 160] {
+                *d = Some(BootstrapDescriptor::parse(slot)?);
+            }
         }
         if descriptors[0].is_none() && descriptors[1].is_some() {
             return Err(RootError::InvalidFormat);
@@ -606,17 +560,13 @@ impl Root {
         if wire.header_len.get() != COMPACT_HEADER as u16 {
             return Err(RootError::InvalidFormat);
         }
-        let descriptors = [
-            Some(BootstrapDescriptor::parse_compact(
-                &b[COMPACT_HEADER..COMPACT_HEADER + COMPACT_DESCRIPTOR],
-            )?),
-            Some(BootstrapDescriptor::parse_compact(
-                &b[COMPACT_HEADER + COMPACT_DESCRIPTOR..COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR],
-            )?),
-            Some(BootstrapDescriptor::parse_compact(
-                &b[COMPACT_HEADER + 2 * COMPACT_DESCRIPTOR..DIRECTORY_AT],
-            )?),
-        ];
+        let mut descriptors = [None; MAX_BOOTSTRAP];
+        for (i, d) in descriptors.iter_mut().enumerate() {
+            let start = COMPACT_HEADER + i * COMPACT_DESCRIPTOR;
+            *d = Some(BootstrapDescriptor::parse_compact(
+                &b[start..start + COMPACT_DESCRIPTOR],
+            )?);
+        }
         let directory = DirectoryRef::parse_compact(&b[DIRECTORY_AT..SIGNED_SIZE])?;
         Ok((descriptors, directory))
     }
