@@ -195,6 +195,14 @@ pub fn enable_super_io(fch: &impl FchHw, port_2e: bool, port_4e: bool) {
 pub fn enable_port80(fch: &impl FchHw) {
     fch.lpc().at(IO_MEM_DECODE).modify(IoMemDecode::PORT80::SET);
 }
+/// Decode `FED4_0000h` to a TPM on the SPI bus instead of LPC.
+pub fn enable_spi_tpm(fch: &impl FchHw) {
+    let lpc = fch.lpc();
+    lpc.at(TPM_DECODE)
+        .modify(TpmDecode::TPM12::SET + TpmDecode::LEGACY::SET);
+    lpc.at(SPI_BASE_ADDRESS)
+        .modify(SpiBase::ROUTE_TPM_2_SPI::SET);
+}
 pub fn enable_io_decode(
     fch: &impl FchHw,
     field: tock_registers::fields::FieldValue<u32, IoPortDecode::Register>,

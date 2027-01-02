@@ -87,8 +87,8 @@ pub enum Usb {
 
 #[derive(Debug, Clone)]
 pub struct Mpio {
-    /// The firmware has the PSP vet the requests (Siena's vendor firmware
-    /// does; openSIL's Onyx configuration skips it).
+    /// The firmware has the PSP vet the requests. Tyan's S8040 and S8047
+    /// firmware and openSIL's Onyx configuration skip it.
     pub psp_vetting: bool,
     pub encoding: Encoding,
     pub required: heapless::Vec<links::Soldered, 32>,

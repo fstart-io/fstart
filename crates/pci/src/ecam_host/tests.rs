@@ -1850,6 +1850,30 @@ fn assigned_bar_inspection_includes_io_without_changing_memory_consumers() {
     assert_eq!(pci.assigned_memory_windows().count(), 1);
 }
 
+/// An NVMe drive with a bad link went away after allocation on a Tyan S8047.
+#[test]
+fn a_device_that_stopped_answering_has_no_assigned_bars() {
+    let (mut pci, mut config_space) = test_pci();
+    let gone = PciAddress::new(0, 0, 1, 0);
+    let bars = [
+        (0, BarType::Memory64, 0x1_0000),
+        (2, BarType::Memory32, 0x1000),
+        (3, BarType::Io, 0x80),
+    ];
+    assert!(pci.devices.push(endpoint(gone, &bars)).is_ok());
+    pci.allocate_resources().unwrap();
+    assert_eq!(pci.assigned_bars().count(), 3);
+
+    // It can go away between the reads of the halves of a 64-bit BAR.
+    let function = (1 << 15) / 4;
+    config_space[function + 0x14 / 4] = u32::MAX;
+    assert_eq!(pci.assigned_bars().count(), 2);
+    assert_eq!(pci.assigned_memory_bar(gone, 0x10), None);
+    config_space[function..function + 0x400].fill(u32::MAX);
+    assert_eq!(pci.assigned_bars().count(), 0);
+    assert_eq!(pci.assigned_memory_bar(gone, 0x18), None);
+}
+
 #[test]
 fn graphics_mmio_bar_reuses_gap_before_aligned_framebuffer() {
     let (mut pci, _config_space) = test_pci();

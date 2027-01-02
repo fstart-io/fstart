@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! The board's USB wiring and PHY policy. The vendor's PEI PCD database has
+//! the S8040's value for every token of it: no USB2 overrides, one USB3
+//! tuning for every port and Gen1 on the four bonded ones.
+use fstart_driver_amd::fch::songshan::usb::{Policy, Usb3Tuning};
+const PHY: Usb3Tuning = Usb3Tuning {
+    word_1242d8: 7,
+    bit_12c064: false,
+    nibble_12c064: 0,
+    word_13004c: 7,
+    bit_120088: true,
+    mid_120088: 5,
+    low_bit_120088: false,
+    low_120088: 5,
+};
+pub const POLICY: Policy = Policy {
+    enabled: [true, true],
+    over_current: [0xf0f0, 0xffff],
+    device_removable: 0,
+    ras: false,
+    over_current_low: true,
+    sparse: true,
+    debug_pipe_switch: false,
+    force_gen1: 0xf,
+    usb2: None,
+    usb3: Some([[PHY; 2]; 2]),
+};
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn the_vendor_policy_is_valid() {
+        assert!(fstart_driver_amd::fch::songshan::usb::ColdBoot::new(&POLICY).is_ok());
+    }
+}
