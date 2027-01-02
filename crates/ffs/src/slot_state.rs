@@ -14,7 +14,8 @@ pub const ERASED_BYTE: u8 = 0xff;
 /// What RO and a slot agree on: the handoff, where the slots are, and what the
 /// running firmware reads of RO's flash. Images with slots have it in their
 /// image family, so RO and the updater refuse one that does not fit.
-pub const HANDOFF_VERSION: u8 = 2;
+// V3 moves the handoff of PSP-loaded images and puts mapped slot tables in RO.
+pub const HANDOFF_VERSION: u8 = 3;
 /// How often RO starts an image that is not confirmed.
 pub const DEFAULT_TRIAL_ATTEMPTS: u8 = 3;
 
@@ -337,7 +338,7 @@ mod tests {
         let mut prolog = PrologConfig {
             magic: PROLOG_CONFIG_MAGIC,
             version: U32::new(PROLOG_CONFIG_VERSION),
-            reserved: U32::new(0),
+            rom_tables: U32::new(0),
             region_base: U64::new(0xffd0_0000),
             region_size: U64::new(0x002f_8000),
             body_offset: U64::new(0x1000),

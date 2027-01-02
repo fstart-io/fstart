@@ -335,6 +335,41 @@ pub enum X86BodyShape {
     },
 }
 
+/// Cache and reset dependencies shared by the protected-mode bootblock and
+/// the long-mode prolog.
+#[derive(Clone, Copy, Debug)]
+pub struct CarEntry {
+    pub car: crate::plan::Span,
+    pub setup: crate::intel_plan::CacheAsRam,
+    pub rom_cache: crate::plan::Span,
+    pub fit: bool,
+}
+
+impl CarEntry {
+    fn write_symbols(self, out: &mut String) {
+        use crate::intel_plan::CacheAsRam;
+        writeln!(
+            out,
+            " _car_base = {:#x}; _car_size = {:#x}; _ecar_stack = _stack_top;",
+            self.car.base, self.car.size
+        )
+        .unwrap();
+        match self.setup {
+            CacheAsRam::Native => out.push_str(" _car_entry = _car_setup;\n"),
+            CacheAsRam::Fsp { fsp_t, .. } => {
+                writeln!(out, " _car_entry = _car_fsp_t; _fsp_t_base = {fsp_t:#x};").unwrap()
+            }
+        }
+        writeln!(
+            out,
+            " _rom_mtrr_base = {:#x}; _rom_mtrr_mask = {:#x};",
+            self.rom_cache.base,
+            !(self.rom_cache.size - 1) & 0xffff_ffff
+        )
+        .unwrap();
+    }
+}
+
 /// Fixed geometry for one x86_64 split prolog+body ELF (two address ranges:
 /// RO-only `PROLOG` at the top of 4 GiB and the 64-bit body entered at
 /// `_start_body`).
@@ -345,6 +380,7 @@ pub struct X86PrologBody {
     /// body's execution window, then forwarded directly to `X86PrologBodyFlash`.
     pub prolog_ram: crate::plan::Span,
     pub shape: X86BodyShape,
+    pub car: Option<CarEntry>,
     /// Writable RAM/CAR reservation holding `.data`, `.bss`, optional heap,
     /// and stack (carved top-down). In `LoadAndJump`, `execution` may equal
     /// `writable` so body text/rodata/data sit at `writable.base` ahead of BSS.
@@ -374,14 +410,30 @@ impl X86PrologBody {
             return Err("x86 prolog must be page-aligned, at least 8 KiB, and end at 4 GiB".into());
         }
         let prolog_ram_end = self.prolog_ram.end()?;
+        let ram_min = if let Some(entry) = self.car {
+            if !entry
+                .car
+                .contains(self.prolog_ram.base, self.prolog_ram.size)
+                || !entry.car.contains(self.writable.base, self.writable.size)
+                || self.body_entry() != fstart_core::prolog::CAR_ALIAS
+            {
+                return Err(
+                    "a CAR body needs its RAM in cache and its code at the fixed alias".into(),
+                );
+            }
+            fstart_core::prolog::CAR_HANDOFF_SIZE
+        } else {
+            Self::PROLOG_RAM_MIN_SIZE
+        };
         if !self.prolog_ram.base.is_multiple_of(4096)
-            || !self.prolog_ram.size.is_multiple_of(4096)
-            || self.prolog_ram.size < Self::PROLOG_RAM_MIN_SIZE
+            || (self.car.is_none() && !self.prolog_ram.size.is_multiple_of(4096))
+            || (self.car.is_some() && self.prolog_ram.size != ram_min)
+            || self.prolog_ram.size < ram_min
             || prolog_ram_end > Self::TOP_4G
         {
-            return Err(
-                "x86 prolog RAM must be page-aligned, at least 52 KiB, and below 4 GiB".into(),
-            );
+            return Err(format!(
+                "x86 prolog RAM must be page-aligned, at least {ram_min:#x} bytes, and below 4 GiB"
+            ));
         }
         for range in [self.writable, self.stack] {
             let end = range.end()?;
@@ -549,11 +601,16 @@ impl X86PrologBody {
         .unwrap();
 
         // Discard legacy monolithic page-table setup and the inactive prolog shape.
-        let extra_discard = match self.shape {
-            X86BodyShape::XipAlias { .. } => {
-                " *(.text.asm._fstart_identity_tables) *(.prolog.text.load_jump)"
+        let extra_discard = match (self.shape, self.car) {
+            (_, Some(_)) => {
+                " *(.text.asm._fstart_identity_tables) *(.prolog.text.load_jump) *(.prolog.text.xip_alias)"
             }
-            X86BodyShape::LoadAndJump { .. } => " *(.prolog.text.xip_alias)",
+            (X86BodyShape::XipAlias { .. }, None) => {
+                " *(.text.asm._fstart_identity_tables) *(.prolog.text.load_jump) *(.prolog.text.rom_alias) *(.prolog.tables .prolog.slot_tables)"
+            }
+            (X86BodyShape::LoadAndJump { .. }, None) => {
+                " *(.prolog.text.xip_alias) *(.prolog.text.rom_alias) *(.prolog.tables .prolog.slot_tables)"
+            }
         };
         writeln!(
             out,
@@ -561,22 +618,47 @@ impl X86PrologBody {
         )
         .unwrap();
 
-        // RO prolog at the top of 4 GiB: top-align `.prolog.text` right below
-        // `.x86boot` so the prolog's flat footprint has no multi-page gap.
+        // A slot may call RO's 32-bit FSP thunk with paging off. Give the
+        // thunk a fixed address after the tables, independent of reset code
+        // growth. Without CAR, keep code right below the reset page.
         let boot_block_addr = prolog_end - 0x1000;
-        let prolog_cfg_addr = prolog_end - 0x200;
+        let prolog_cfg_addr = fstart_core::prolog::PROLOG_CONFIG_ADDR;
+        if self.car.is_some() {
+            use fstart_core::prolog::{
+                CAR_RESET_SIZE, CAR_SLOT_TABLES, PROLOG_TABLES_SIZE, SLOT_ALIAS_TABLES_SIZE,
+            };
+            // Separate PT_LOADs let the plain composer omit the slot roots
+            // without relinking, even on a 512 KiB flash.
+            writeln!(
+                out,
+                "    .prolog.slot_tables {0:#x} : AT({0:#x}) {{ KEEP(*(.prolog.slot_tables)) }} > PROLOG\n\
+                 \x20   ASSERT(SIZEOF(.prolog.slot_tables) == {1:#x}, \"wrong size of slot tables\")\n\
+                 \x20   .prolog.tables {2:#x} : AT({2:#x}) {{ KEEP(*(.prolog.tables)) }} > PROLOG\n\
+                 \x20   ASSERT(SIZEOF(.prolog.tables) == {3:#x}, \"wrong size of ROM tables\")\n\
+                 \x20   _prolog_text_base = ADDR(.prolog.tables) + SIZEOF(.prolog.tables);",
+                CAR_SLOT_TABLES,
+                2 * SLOT_ALIAS_TABLES_SIZE,
+                prolog_end - CAR_RESET_SIZE,
+                PROLOG_TABLES_SIZE
+            )
+            .unwrap();
+        } else {
+            out.push_str(
+                "    _prolog_text_base = (_prolog_top - SIZEOF(.prolog.text)) & ~0xfff;\n",
+            );
+        }
         let reset_addr = prolog_end - 16;
         writeln!(out, "    _prolog_top = {boot_block_addr:#x};").unwrap();
         out.push_str(
-            "    _prolog_text_base = (_prolog_top - SIZEOF(.prolog.text)) & ~0xfff;\n\
-             \x20   .prolog.text _prolog_text_base : {\n\
+            "    .prolog.text _prolog_text_base : {\n\
+             \x20       *(.text.pm32call)\n\
              \x20       KEEP(*(.text.asm._start32bit))\n\
              \x20       KEEP(*(.text.asm._early_intel_microcode))\n\
              \x20       KEEP(*(.text.asm._car_setup))\n\
              \x20       KEEP(*(.text.asm._car_enhanced_nem))\n\
+             \x20       *(.text.asm._car_fsp_t .rodata.fsp_t_upd)\n\
              \x20       *(.text.asm._fstart_identity_tables)\n\
              \x20       *(.prolog.text .prolog.text.*)\n\
-             \x20       *(.text.pm32call)\n\
              \x20   } > PROLOG\n",
         );
         writeln!(
@@ -585,18 +667,27 @@ impl X86PrologBody {
         )
         .unwrap();
         // The 32-bit entry references the early-microcode switch and anchor
-        // with 32-bit relocations, so both stay below 4 GiB. No split stage
-        // loads early microcode yet.
+        // with 32-bit relocations, so both stay below 4 GiB.
+        let early = self.car.is_some_and(|entry| !entry.fit);
         writeln!(
             out,
             "    .prolog.config {prolog_cfg_addr:#x} : AT({prolog_cfg_addr:#x}) {{\n\
              \x20       KEEP(*(.prolog.config))\n\
              \x20       _fstart_early_microcode_enabled = .;\n\
-             \x20       LONG(0)\n\
-             \x20       _fstart_anchor_early = _fstart_early_microcode_enabled;\n\
-             \x20   }} > PROLOG"
+             \x20       LONG({})\n\
+             \x20       _fstart_anchor_early = .;\n\
+             \x20       . += {};\n\
+             \x20   }} > PROLOG",
+            u8::from(early),
+            fstart_core::ffs::LOCATOR_SIZE
         )
         .unwrap();
+        if self.car.is_some_and(|entry| entry.fit) {
+            let pointer = crate::intel_fit::POINTER;
+            writeln!(out,
+                "    .intel_fit_pointer {pointer:#x} : AT({pointer:#x}) {{ QUAD(0xffffffffffffffff) }} > PROLOG\n\
+                 \x20   ASSERT(ADDR(.prolog.config) + SIZEOF(.prolog.config) <= {pointer:#x}, \"prolog overlaps FIT pointer\")").unwrap();
+        }
         writeln!(
             out,
             "    .reset {reset_addr:#x} : AT({reset_addr:#x}) {{ KEEP(*(.reset)) }} > PROLOG"
@@ -668,10 +759,18 @@ impl X86PrologBody {
         write_heap(&mut out, self.heap.size, "HEAP");
         write_stack(&mut out, self.stack.size, "STACK");
 
-        write_no_car_symbols(&mut out);
+        match self.car {
+            Some(entry) => entry.write_symbols(&mut out),
+            None => write_no_car_symbols(&mut out),
+        }
+        out.push_str("    .stack_sizes 0 : { *(.stack_sizes) }\n");
         match self.shape {
             X86BodyShape::XipAlias { .. } => {
-                out.push_str("    _setup_page_tables = _setup_xip_alias_entry;\n");
+                out.push_str(if self.car.is_some() {
+                    "    _setup_page_tables = _setup_rom_alias_entry;\n"
+                } else {
+                    "    _setup_page_tables = _setup_xip_alias_entry;\n"
+                });
                 out.push_str("    _binary_end = LOADADDR(.data) + SIZEOF(.data);\n");
                 out.push_str("    ASSERT(LOADADDR(.data) + SIZEOF(.data) <= ORIGIN(ALIAS) + LENGTH(ALIAS), \"XIP body exceeds alias window\")\n");
             }
@@ -750,7 +849,7 @@ pub fn resolved_intel(
     platform: Platform,
     intel_fit: bool,
 ) -> Result<String, String> {
-    use crate::intel_plan::{CacheAsRam, IntelStage};
+    use crate::intel_plan::IntelStage;
     layout.validate()?;
     let stage = layout.stage(role);
     let bootblock = matches!(role, IntelStage::Bootblock);
@@ -831,30 +930,16 @@ pub fn resolved_intel(
         out.push_str(
             " ASSERT(_bootblock_base >= ORIGIN(IMAGE), \"bootblock exceeds firmware window\")\n",
         );
-        writeln!(
-            out,
-            " _car_base = {:#x}; _car_size = {:#x}; _ecar_stack = _stack_top;",
-            layout.car().base,
-            layout.car().size
-        )
-        .unwrap();
-        match layout.cache_as_ram {
-            CacheAsRam::Native => out.push_str(" _car_entry = _car_setup;\n"),
-            CacheAsRam::Fsp { fsp_t, .. } => {
-                writeln!(out, " _car_entry = _car_fsp_t; _fsp_t_base = {fsp_t:#x};").unwrap()
-            }
+        CarEntry {
+            car: layout.car(),
+            setup: layout.cache_as_ram,
+            rom_cache: crate::intel_plan::rom_cache_window(layout.flash.size, layout.car())?,
+            fit: intel_fit,
         }
+        .write_symbols(&mut out);
         if platform == Platform::X86_64 {
             out.push_str(x86_entry_page_tables(true));
         }
-        let cache = crate::intel_plan::rom_cache_window(layout.flash.size, layout.car())?;
-        writeln!(
-            out,
-            " _rom_mtrr_base = {:#x}; _rom_mtrr_mask = {:#x};",
-            cache.base,
-            !(cache.size - 1) & 0xffff_ffff
-        )
-        .unwrap();
         writeln!(
             out,
             " .x86boot {0:#x} : AT({0:#x}) {{ KEEP(*(.x86boot)) }} > IMAGE",
@@ -1228,6 +1313,7 @@ mod tests {
             stack,
             boot_hart_id: 0,
             descriptor: descriptor.clone(),
+            car: None,
         };
 
         for shape in [

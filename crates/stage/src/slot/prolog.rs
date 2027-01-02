@@ -8,10 +8,7 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use fstart_arch::x86::boot::paging::{XipAliasTables, read_cr3};
-use fstart_arch::x86::boot::prolog::{
-    self, PrologConfig, load_and_jump, xip_alias_switch_and_jump,
-};
+use fstart_arch::x86::boot::prolog::{self, PrologConfig, load_and_jump};
 use fstart_core::description::Range;
 use fstart_core::services::{BootMedia, ServiceError};
 use fstart_options::cmos::Ram;
@@ -160,29 +157,10 @@ pub unsafe fn resolve<M: BootMedia>(
             unsafe { handoff.write_to_addr(handoff_addr) };
 
             if body_entry >= 1 << 32 {
-                let tables_ptr = prolog.slot_alias_tables_addr() as *mut XipAliasTables;
-                // SAFETY: `slot_alias_tables_addr` is a 4-page, 4 KiB-aligned
-                // buffer in reserved prolog RAM, disjoint from the body's
-                // writable RAM and from RO's live tables, which the caller
-                // left where the prolog built them. The slot keeps both
-                // reserved, as the caller promises.
-                let build_res = unsafe {
-                    (*tables_ptr).build_from_cr3(read_cr3(), body_entry, stage_phys, stage_size)
-                };
-                let new_cr3 = build_res.map_err(|_| Invalid("slot XIP alias tables"))?;
-                fstart_log::info!(
-                    "{}: entering slot {} via XIP alias (phys={:#x} vaddr={:#x} size={:#x})",
-                    label,
-                    rw.slot.name(),
-                    stage_phys,
-                    body_entry,
-                    stage_size,
-                );
-                // SAFETY: the trampoline in PROLOG is identity mapped in
-                // both old and new CR3; `new_cr3` maps `body_entry` read-only
-                // to the verified slot stage, which the caller's view and the
-                // mapped flash agree on; `handoff_addr` is outside BSS/stack.
-                unsafe { xip_alias_switch_and_jump(body_entry, handoff_addr, new_cr3) }
+                // SAFETY: the prolog owns the live tables and handoff. The
+                // verified slot body was linked for this exact alias.
+                match unsafe { prolog::map_and_jump(&prolog, stage_phys, stage_size, handoff_addr) }
+                    .map_err(|_| Invalid("slot XIP alias tables"))? {}
             } else {
                 fstart_log::info!(
                     "{}: entering slot {} via load-and-jump (src={:#x} dst={:#x} size={:#x})",

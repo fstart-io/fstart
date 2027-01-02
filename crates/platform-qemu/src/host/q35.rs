@@ -169,6 +169,7 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
         prolog_ram.region(Kind::Reserved),
     ];
     let layout = X86PrologBody {
+        car: None,
         prolog,
         prolog_ram,
         shape,
@@ -210,6 +211,7 @@ fn link_prolog_body(entry_mode: EntryMode, slots: SlotLayoutKind) -> Result<Link
             ffs: ImageStep::FFS.into(),
             stage_unit: "stage".into(),
             kind: X86FlashKind::PrologBody {
+                intel: None,
                 size,
                 ffs_offset,
                 config: layout.flash_config(region_size, slot_layout)?,
