@@ -8,6 +8,8 @@ extern crate alloc;
 pub mod capsule;
 #[cfg(feature = "directory")]
 pub mod directory;
+#[cfg(feature = "sha2-digest")]
+pub mod install;
 pub mod lz4;
 #[cfg(feature = "sha2-digest")]
 pub mod mark;
@@ -15,6 +17,8 @@ pub mod mark;
 pub mod reader;
 pub mod root;
 pub mod slot_state;
+#[cfg(feature = "sha2-digest")]
+pub mod update_table;
 
 #[cfg(feature = "std")]
 pub mod builder;

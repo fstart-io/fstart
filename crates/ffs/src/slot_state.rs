@@ -229,6 +229,18 @@ pub struct UpdateContext {
 }
 
 impl UpdateContext {
+    /// The only slot this boot can replace. During a trial its peer may be
+    /// the last confirmed image. With only A, only RO can repair it.
+    pub fn destination(&self) -> Option<SlotExtent> {
+        if self.trial_active || self.target == self.running_slot {
+            return None;
+        }
+        if self.running_slot != Slot::Recovery {
+            self.layout.extent(self.running_slot)?;
+        }
+        self.layout.extent(self.target)
+    }
+
     /// Mark the running slot as one that has booted well ([`crate::mark`]).
     /// RO has no mark.
     #[cfg(feature = "sha2-digest")]
