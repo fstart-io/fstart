@@ -18,6 +18,7 @@ pub mod heci;
 mod host_bridge;
 pub mod i945;
 pub mod ibexpeak;
+pub mod ich10;
 pub mod ich7;
 pub mod ich8;
 pub mod ich9;

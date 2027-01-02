@@ -5,6 +5,7 @@ use crate::southbridge::gpio_ich::{IchGpio, encode_gpi_routes};
 pub use crate::southbridge::pirq::valid_pirq_route;
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
+use core::marker::PhantomData;
 use fstart_core::ConstVec;
 use fstart_core::memory::FlashLayout;
 use fstart_core::services::{FirmwareImage, FirmwareImageProvider, ServiceError};
@@ -189,7 +190,7 @@ pub mod ich9 {
     pub const D28FX_CIR_324: u16 = 0x324;
 }
 
-mod regs;
+pub(crate) mod regs;
 use crate::southbridge::ich;
 use regs::*;
 
@@ -211,6 +212,14 @@ pub struct SataConfig {
 
 pub use crate::southbridge::PciePowerLimit;
 pub use crate::southbridge::lpc::{IOTR_HI, IOTR_LO, IoTrapAccess, IoTrapConfig};
+
+/// Whether a SATA function is that of an ICH9-M, which lacks ports 2 and 3.
+const fn is_mobile_sata(device_id: u16) -> bool {
+    matches!(
+        device_id,
+        ich9::DID_ICH9M_SATA_IDE | ich9::DID_ICH9M_SATA_AHCI
+    )
+}
 
 /// The ICH9 port-disable mask is latched with the mode, before PCI enumeration.
 fn sata_map(ports: u8, ahci: bool) -> u16 {
@@ -377,7 +386,7 @@ const fn empty_io_trap() -> IoTrapConfig {
 }
 
 #[derive(Clone, Copy)]
-struct Rcba {
+pub(crate) struct Rcba {
     base: usize,
 }
 
@@ -387,14 +396,95 @@ impl Rcba {
     }
 
     #[inline]
-    fn regs(&self) -> &'static RcbaRegs {
+    pub(crate) fn regs(&self) -> &'static RcbaRegs {
         // SAFETY: RCBA has been programmed and enabled in LPC PCI config.
         unsafe { &*(self.base as *const RcbaRegs) }
     }
 }
 
-pub struct IntelIch9 {
-    config: &'static IntelIch9Config,
+/// A chip with the ICH9 register map. The generations program the same
+/// registers, but not always with the same values or in the same order.
+pub trait Generation: Sized + 'static {
+    /// Prefix of the driver's log messages.
+    const NAME: &'static str;
+    /// Whether HD Audio and EHCI may gate their clocks statically.
+    const HDA_EHCI_STATIC_GATING: bool;
+    /// EHCI PCI 0xfc: the bits to keep, and the bits to set.
+    const EHCI_FCREG: (u32, u32);
+    /// FADT flags besides those common to the generations.
+    const FADT_FLAGS: u32;
+
+    /// Deal with the TCO watchdog, before the console.
+    fn stop_watchdog(ich: &IntelIch<Self>);
+    /// Set up the DMI link before memory training.
+    fn setup_link(ich: &IntelIch<Self>);
+    /// Set up DMI after memory training, before the northbridge's side.
+    fn setup_dmi(ich: &IntelIch<Self>);
+    /// Wait for DMI, after the northbridge's side.
+    fn finish_dmi(ich: &IntelIch<Self>) -> Result<(), ServiceError>;
+    /// The fixed bits of the SATA clock register.
+    fn sata_clock(ich: &IntelIch<Self>) -> u32;
+    /// SATA transmitter settings, before the ports are enabled.
+    fn sata_before_ports(ich: &IntelIch<Self>);
+    /// SATA transmitter settings, after the ports are enabled.
+    fn sata_after_ports(ich: &IntelIch<Self>);
+    /// Set up the integrated LAN, once it has its BAR.
+    fn init_lan(ich: &IntelIch<Self>);
+}
+
+/// ICH9 and ICH9-M.
+pub struct Ich9;
+
+impl Generation for Ich9 {
+    const NAME: &'static str = "intel-ich9";
+    const HDA_EHCI_STATIC_GATING: bool = false;
+    const EHCI_FCREG: (u32, u32) = (!(3 << 2), (1 << 29) | (1 << 17) | (2 << 2));
+    const FADT_FLAGS: u32 = fstart_acpi::fadt::Flags::DckCap as u32;
+
+    fn stop_watchdog(ich: &IntelIch9) {
+        // Coreboot early_init only acknowledges watchdog status; the TCO
+        // timer keeps running and ramstage reloads it.
+        let tco = ich.pm().tco();
+        tco.write16(pmio::TCO1_STS, 1 << 3);
+        tco.write16(pmio::TCO2_STS, 1 << 1);
+    }
+
+    fn setup_link(_: &IntelIch9) {}
+
+    fn setup_dmi(ich: &IntelIch9) {
+        ich.setup_ich9_dmi();
+    }
+
+    fn finish_dmi(ich: &IntelIch9) -> Result<(), ServiceError> {
+        ich.poll_ich9_vc1()
+    }
+
+    fn sata_clock(_: &IntelIch9) -> u32 {
+        0x193
+    }
+
+    fn sata_before_ports(_: &IntelIch9) {}
+
+    fn sata_after_ports(_: &IntelIch9) {
+        let sata = ecam::EcamDevice::new(0, ich9::SATA_DEV, ich9::SATA_FUNC);
+        ich::sata_program_indexed(
+            sata,
+            ich::SataTx {
+                gen1_tx1: 2,
+                gen1_tx2: 2,
+                ports_2_3: !is_mobile_sata(sata.device_id()),
+            },
+        );
+    }
+
+    fn init_lan(_: &IntelIch9) {}
+}
+
+pub type IntelIch9 = IntelIch<Ich9>;
+
+pub struct IntelIch<G> {
+    generation: PhantomData<G>,
+    pub(crate) config: &'static IntelIch9Config,
     options: crate::southbridge::options::Options,
     smbus: Option<I801SmBus>,
     pm: PmIo,
@@ -405,11 +495,11 @@ pub struct IntelIch9 {
 }
 
 // SAFETY: firmware performs chipset init on the BSP before concurrency exists.
-unsafe impl Send for IntelIch9 {}
+unsafe impl<G> Send for IntelIch<G> {}
 // SAFETY: the struct contains only config, optional bus state, and fixed I/O bases.
-unsafe impl Sync for IntelIch9 {}
+unsafe impl<G> Sync for IntelIch<G> {}
 
-impl IntelIch9 {
+impl<G: Generation> IntelIch<G> {
     fn sata(&self) -> Option<SataConfig> {
         self.config.sata.map(|sata| SataConfig {
             mode: self.options.sata_mode.unwrap_or(sata.mode),
@@ -428,7 +518,7 @@ impl IntelIch9 {
         ecam::EcamDevice::new(0, ich9::LPC_DEV, ich9::LPC_FUNC)
     }
 
-    fn lpc_regs(&self) -> &'static Ich9LpcPciConfig {
+    pub(crate) fn lpc_regs(&self) -> &'static Ich9LpcPciConfig {
         let lpc = self.lpc();
 
         // SAFETY: the ICH9 LPC bridge is a fixed chipset device at 00:1f.0,
@@ -450,7 +540,7 @@ impl IntelIch9 {
         unsafe { dev.regs::<PciType1Config>() }
     }
 
-    fn rcba(&self) -> Rcba {
+    pub(crate) fn rcba(&self) -> Rcba {
         Rcba::new((self.config.rcba & 0xffff_c000) as usize)
     }
 
@@ -458,7 +548,7 @@ impl IntelIch9 {
         self.rcba().base + ICH9_SPIBAR_OFFSET
     }
 
-    fn pm(&self) -> PmIo {
+    pub(crate) fn pm(&self) -> PmIo {
         self.pm
     }
 
@@ -505,14 +595,7 @@ impl IntelIch9 {
             .modify(PMIR_REG::USB_TRANSIENT_DISCONNECT.val(3));
         self.lpc().or32(ich9::PMIR, 1 << 30);
 
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-        {
-            // Coreboot early_init only acknowledges watchdog status; the TCO
-            // timer keeps running and ramstage reloads it.
-            let tco = self.pm().tco();
-            tco.write16(pmio::TCO1_STS, 1 << 3);
-            tco.write16(pmio::TCO2_STS, 1 << 1);
-        }
+        G::stop_watchdog(self);
     }
 
     fn setup_gpios(&self) {
@@ -537,78 +620,12 @@ impl IntelIch9 {
     }
 
     pub fn setup_dmi(&self) {
-        let rcba = self.rcba();
-        rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
-        rcba.regs().cir1.set(0x0010_9000);
-        rcba.regs().cir3.set(0x060b);
-        rcba.regs().cir2.set(0x8600_0040);
-
-        rcba.regs().bcr.set(0x45);
-        rcba.regs().cir6.modify(CIR6_REG::BIT7::CLEAR);
-
-        rcba.regs().v1ctl.modify(VCTL::ID.val(1));
-        rcba.regs().v1ctl.modify(VCTL::TC_MAP.val(0x40));
-        rcba.regs().v0ctl.modify(VCTL::TC_MAP.val(0));
-        rcba.regs().v1ctl.modify(VCTL::VC_ARB_SELECT.val(4));
-        for (i, val) in ich::VC1_PAT.iter().enumerate() {
-            rcba.regs().pat[i].set(*val);
-        }
-        rcba.regs().v1ctl.modify(VCTL::VC_NEGOTIATION_PENDING::SET);
-        rcba.regs().v1ctl.modify(VCTL::ENABLE::SET);
-
-        rcba.regs().esd[2].set(2);
-        rcba.regs().uld[3].set(1);
-        rcba.regs().uld[2].set(1);
-        rcba.regs()
-            .ulba
-            .set(self.config.dmibar as u32 & 0xffff_f000);
-
-        // Mobile ICH9-M path: enable DMI mobile power savings, then
-        // advertise and enable L0s+L1.
-        let mobile = self.is_mobile();
-        if mobile {
-            let dmc = (rcba.regs().dmc.get() & !(3 << 10)) | (1 << 10);
-            rcba.regs().dmc.set(dmc);
-        }
-        rcba.regs().dmc.modify(DMC::MOBILE_POWER_SAVINGS::SET);
-        rcba.regs()
-            .lcap
-            .modify(LCAP_REG::ASPM_SUPPORT.val(if mobile { 3 } else { 1 }));
-        rcba.regs()
-            .lctl
-            .modify(LCTL_REG::ASPM_CONTROL.val(if mobile { 3 } else { 1 }));
+        G::setup_dmi(self);
     }
 
     pub fn poll_vc1(&self) -> Result<(), ServiceError> {
-        let rcba = self.rcba();
-        let mut timeout = 0x7ffff;
-        while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            fstart_log::error!("intel-ich9: VC1 negotiation timeout");
-            return Err(ServiceError::HardwareError);
-        }
-
-        if ((rcba.regs().lsts.get() >> 4) & 0x3f) == 2 {
-            rcba.regs().cir6.modify(CIR6_REG::FIELD_23_21.val(3));
-            rcba.regs().cir_20c4.modify(CIR_20C4_REG::BIT15::SET);
-            rcba.regs().cir_20e4.modify(CIR_20E4_REG::BIT15::SET);
-        }
-
-        timeout = 0x7ffff;
-        while (rcba.regs().v1sts.get() & 1) != 0 && timeout != 0 {
-            timeout -= 1;
-            core::hint::spin_loop();
-        }
-        if timeout == 0 {
-            fstart_log::error!("intel-ich9: VC1 arbitration-table update timeout");
-            return Err(ServiceError::HardwareError);
-        }
-        Ok(())
+        G::finish_dmi(self)
     }
-
     fn configure_power_options(&self) {
         let lpc = self.lpc_regs();
         let after_g3 = match self.options.power_on_after_fail {
@@ -690,7 +707,7 @@ impl IntelIch9 {
                 .modify(GEN_PMCON_3_REG::RTC_BATTERY_DEAD::CLEAR);
         }
 
-        fstart_driver_rtc::init_clock("intel-ich9", battery_dead);
+        fstart_driver_rtc::init_clock(G::NAME, battery_dead);
     }
 
     fn ramstage_lpc_init(&self) {
@@ -716,6 +733,7 @@ impl IntelIch9 {
             &rcba.regs().dmic,
             &rcba.regs().cg,
             &rcba.regs().spi_clock_gating,
+            G::HDA_EHCI_STATIC_GATING,
         );
         self.enable_acpi_pm1();
     }
@@ -829,7 +847,7 @@ impl IntelIch9 {
         }
         let sata_regs = Self::type0_regs(sata);
         let devid = sata_regs.device_id.get();
-        let is_mobile = matches!(devid, ich9::DID_ICH9M_SATA_IDE | ich9::DID_ICH9M_SATA_AHCI);
+        let is_mobile = is_mobile_sata(devid);
         let port_mask = if is_mobile { 0x33 } else { 0x3f };
         let ports = config.ports & port_mask;
         sata_regs.command.modify(
@@ -843,6 +861,7 @@ impl IntelIch9 {
         }
         sata.write16(ich9::SATA_IDE_TIM_PRI, 1 << 15);
         sata.write16(ich9::SATA_IDE_TIM_SEC, 1 << 15);
+        G::sata_before_ports(self);
         let pcs_ports = if matches!(config.mode, SataMode::Ahci) {
             port_mask
         } else {
@@ -850,7 +869,7 @@ impl IntelIch9 {
         };
         let pcs = (sata.read16(ich9::SATA_PCS) & !0x3f) | (1 << 15) | pcs_ports as u16;
         sata.write16(ich9::SATA_PCS, pcs);
-        let mut sclkcg = (((!config.ports as u32) & 0x3f) << 24) | 0x193;
+        let mut sclkcg = (((!config.ports as u32) & 0x3f) << 24) | G::sata_clock(self);
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if config.clock_request {
             // SAFETY: GPIOBASE is programmed before SATA init; GPIO35 is in the second bank.
@@ -873,19 +892,12 @@ impl IntelIch9 {
             match sata.memory_bar(0x24) {
                 Some(abar) => self.sata_enable_ahci_mmap(config, is_mobile, abar as usize),
                 None => {
-                    fstart_log::error!("intel-ich9: SATA ABAR unassigned, AHCI left unconfigured")
+                    fstart_log::error!("{}: SATA ABAR unassigned, AHCI left unconfigured", G::NAME)
                 }
             }
         }
-        ich::sata_program_indexed(
-            sata,
-            ich::SataTx {
-                gen1_tx1: 2,
-                gen1_tx2: 2,
-                ports_2_3: !is_mobile,
-            },
-        );
-        fstart_log::info!("intel-ich9: SATA init complete ports={:#x}", ports as u32);
+        G::sata_after_ports(self);
+        fstart_log::info!("{}: SATA init complete ports={:#x}", G::NAME, ports as u32);
     }
 
     fn ehci_init_controller(&self, dev: u8, func: u8) {
@@ -900,11 +912,8 @@ impl IntelIch9 {
         Self::type0_regs(ehci)
             .command
             .modify(PCI_COMMAND_BITS::BUS_MASTER::SET);
-        ehci.modify32(
-            ich9::EHCI_INTEL_FCREG,
-            !(3 << 2),
-            (1 << 29) | (1 << 17) | (2 << 2),
-        );
+        let (keep, set) = G::EHCI_FCREG;
+        ehci.modify32(ich9::EHCI_INTEL_FCREG, keep, set);
     }
 
     fn usb_init(&self) {
@@ -918,11 +927,11 @@ impl IntelIch9 {
             self.ehci_init_controller(ich9::EHCI2_DEV, ich9::EHCI2_FUNC);
         }
         ich::enable_uhci_controllers(&ich9::UHCI, &usb.uhci);
-        fstart_log::info!("intel-ich9: USB init complete");
+        fstart_log::info!("{}: USB init complete", G::NAME);
     }
 
     fn hda_init(&self, config: &HdaConfig) {
-        ich::init_hda_ich8_ich9("intel-ich9", ich9::HDA_DEV, ich9::HDA_FUNC, config);
+        ich::init_hda_ich8_ich9(G::NAME, ich9::HDA_DEV, ich9::HDA_FUNC, config);
     }
 
     fn pcie_prepare_before_disable(&self) {
@@ -990,7 +999,7 @@ impl IntelIch9 {
         // read/write-once function map could be locked by downstream accesses.
         self.pcie_slot_config();
         ich::lock_pcie_aspm();
-        fstart_log::info!("intel-ich9: PCIe root port init complete");
+        fstart_log::info!("{}: PCIe root port init complete", G::NAME);
     }
 
     fn pcie_slot_config(&self) {
@@ -1176,7 +1185,82 @@ impl IntelIch9 {
     }
 }
 
-impl crate::southbridge::smi::SmiControl for IntelIch9 {
+impl IntelIch9 {
+    fn setup_ich9_dmi(&self) {
+        let rcba = self.rcba();
+        rcba.regs().v1cap.modify(VCAP::REFERENCE_CLOCK.val(0x12));
+        rcba.regs().cir1.set(0x0010_9000);
+        rcba.regs().cir3.set(0x060b);
+        rcba.regs().cir2.set(0x8600_0040);
+
+        rcba.regs().bcr.set(0x45);
+        rcba.regs().cir6.modify(CIR6_REG::BIT7::CLEAR);
+
+        rcba.regs().v1ctl.modify(VCTL::ID.val(1));
+        rcba.regs().v1ctl.modify(VCTL::TC_MAP.val(0x40));
+        rcba.regs().v0ctl.modify(VCTL::TC_MAP.val(0));
+        rcba.regs().v1ctl.modify(VCTL::VC_ARB_SELECT.val(4));
+        for (i, val) in ich::VC1_PAT.iter().enumerate() {
+            rcba.regs().pat[i].set(*val);
+        }
+        rcba.regs().v1ctl.modify(VCTL::VC_NEGOTIATION_PENDING::SET);
+        rcba.regs().v1ctl.modify(VCTL::ENABLE::SET);
+
+        rcba.regs().esd[2].set(2);
+        rcba.regs().uld[3].set(1);
+        rcba.regs().uld[2].set(1);
+        rcba.regs()
+            .ulba
+            .set(self.config.dmibar as u32 & 0xffff_f000);
+
+        // Mobile ICH9-M path: enable DMI mobile power savings, then
+        // advertise and enable L0s+L1.
+        let mobile = self.is_mobile();
+        if mobile {
+            let dmc = (rcba.regs().dmc.get() & !(3 << 10)) | (1 << 10);
+            rcba.regs().dmc.set(dmc);
+        }
+        rcba.regs().dmc.modify(DMC::MOBILE_POWER_SAVINGS::SET);
+        rcba.regs()
+            .lcap
+            .modify(LCAP_REG::ASPM_SUPPORT.val(if mobile { 3 } else { 1 }));
+        rcba.regs()
+            .lctl
+            .modify(LCTL_REG::ASPM_CONTROL.val(if mobile { 3 } else { 1 }));
+    }
+
+    fn poll_ich9_vc1(&self) -> Result<(), ServiceError> {
+        let rcba = self.rcba();
+        let mut timeout = 0x7ffff;
+        while (rcba.regs().v1sts.get() & (1 << 1)) != 0 && timeout != 0 {
+            timeout -= 1;
+            core::hint::spin_loop();
+        }
+        if timeout == 0 {
+            fstart_log::error!("{}: VC1 negotiation timeout", Ich9::NAME);
+            return Err(ServiceError::HardwareError);
+        }
+
+        if ((rcba.regs().lsts.get() >> 4) & 0x3f) == 2 {
+            rcba.regs().cir6.modify(CIR6_REG::FIELD_23_21.val(3));
+            rcba.regs().cir_20c4.modify(CIR_20C4_REG::BIT15::SET);
+            rcba.regs().cir_20e4.modify(CIR_20E4_REG::BIT15::SET);
+        }
+
+        timeout = 0x7ffff;
+        while (rcba.regs().v1sts.get() & 1) != 0 && timeout != 0 {
+            timeout -= 1;
+            core::hint::spin_loop();
+        }
+        if timeout == 0 {
+            fstart_log::error!("{}: VC1 arbitration-table update timeout", Ich9::NAME);
+            return Err(ServiceError::HardwareError);
+        }
+        Ok(())
+    }
+}
+
+impl<G: Generation> crate::southbridge::smi::SmiControl for IntelIch<G> {
     type EnableState = crate::southbridge::smi::SmiEnableState;
     type HandlerConfig = crate::southbridge::smi::IchSmmConfig;
 
@@ -1197,7 +1281,7 @@ impl crate::southbridge::smi::SmiControl for IntelIch9 {
     }
 }
 
-impl crate::IntelSouthbridgeDriver for IntelIch9 {
+impl<G: Generation> crate::IntelSouthbridgeDriver for IntelIch<G> {
     fn io_blocks(&self) -> [crate::southbridge::IoBlock; 2] {
         [
             crate::southbridge::IoBlock::pm(ich9::DEFAULT_PMBASE),
@@ -1318,6 +1402,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
         }
 
         Ok(Self {
+            generation: PhantomData,
             config,
             options: Self::board_options(config),
             smbus: None,
@@ -1358,7 +1443,7 @@ impl crate::IntelSouthbridgeDriver for IntelIch9 {
     }
 }
 
-impl IntelIch9 {
+impl<G: Generation> IntelIch<G> {
     pub fn pre_console_init(&mut self) {
         self.enable_spi_prefetching_and_caching();
         self.program_fixed_bars();
@@ -1375,6 +1460,7 @@ impl IntelIch9 {
             return Err(ServiceError::InvalidParam);
         }
         self.enable_smbus();
+        G::setup_link(self);
         self.write_pirq_routes();
         self.pcie_prepare_before_disable();
         self.clear_disabled_device_commands();
@@ -1392,7 +1478,11 @@ impl IntelIch9 {
             self.sata_enable(sata);
         }
         // The platform samples S3 after early_init; do not clear SLP_TYP here.
-        fstart_log::info!("intel-ich9: early init complete (fd_mask={:#x})", fd.bits());
+        fstart_log::info!(
+            "{}: early init complete (fd_mask={:#x})",
+            G::NAME,
+            fd.bits()
+        );
         Ok(())
     }
 
@@ -1429,13 +1519,14 @@ impl IntelIch9 {
             self.sata_init(sata);
         }
         self.ramstage_lpc_init();
+        G::init_lan(self);
         self.configure_default_intmap();
         self.write_interrupt_lines();
         self.configure_io_traps();
         // Coreboot i82801ix_init(): reload the running TCO watchdog.
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         self.pm().tco().write16(pmio::TCO_RLD, 0);
-        fstart_log::info!("intel-ich9: ramstage init complete");
+        fstart_log::info!("{}: ramstage init complete", G::NAME);
     }
 
     pub fn lock(&mut self) {
@@ -1445,19 +1536,19 @@ impl IntelIch9 {
     }
 }
 
-impl FirmwareImageProvider for IntelIch9 {
+impl<G: Generation> FirmwareImageProvider for IntelIch<G> {
     fn firmware_image(&self) -> Result<FirmwareImage, ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
-        unsafe { ich::ifd_firmware_image(self.spibar_base(), "intel-ich9") }
+        unsafe { ich::ifd_firmware_image(self.spibar_base(), G::NAME) }
     }
 }
 
-impl IntelIch9 {
+impl<G: Generation> IntelIch<G> {
     /// Compare the flash descriptor the controller reads with the board's
     /// build-time layout, before trusting the boot medium's regions.
     pub fn verify_flash_layout(&self, expected: &FlashLayout) -> Result<(), ServiceError> {
         // SAFETY: RCBA (and its SPIBAR window) is mapped during early init.
-        unsafe { ich::verify_flash_layout(self.spibar_base(), "intel-ich9", expected) }
+        unsafe { ich::verify_flash_layout(self.spibar_base(), G::NAME, expected) }
     }
 }
 
