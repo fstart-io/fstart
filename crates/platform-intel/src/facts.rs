@@ -85,6 +85,9 @@ pub trait IntelPlatform: 'static {
     /// small-BIOS size rule applies.
     const RAMSTAGE_COMPRESSION: Compression = Compression::Lz4;
     const MICROCODE_SIGNATURES: &'static [&'static str];
+    /// The sockets of those CPUs (`IA32_PLATFORM_ID` bits 52:50).
+    const MICROCODE_PLATFORMS: fstart_core::intel_microcode::PlatformFlags =
+        fstart_core::intel_microcode::PlatformFlags::ALL;
     /// The FSP that sets up memory and silicon, if the platform uses one.
     const FSP: Option<FspFacts> = None;
 }
@@ -152,10 +155,9 @@ impl PciSubsystemId {
 /// 64-KiB erase blocks.
 pub const FLASH_CONSOLE_SIZE: u32 = 0x40000;
 
-/// The persistent UEFI variable store region (`"varstore"`), placed after the
-/// optional memory cache at the beginning of the BIOS mapping: 256 KiB of
-/// 64-KiB-aligned flash.
-pub const VARSTORE_SIZE: u32 = 0x40000;
+/// Up to this size, the BIOS mapping leaves room for small mutable regions
+/// only.
+const SMALL_BIOS: u32 = 0x10_0000;
 
 /// Size of the warm-reset-preserved CrabEFI deferred variable buffer (128 KiB),
 /// placed immediately after the firmware store window so it is disjoint from
@@ -238,12 +240,43 @@ impl BoardFacts {
         self
     }
 
+    const fn has_small_bios(&self) -> bool {
+        self.bios_size() <= SMALL_BIOS
+    }
+
+    /// Alignment of the mutable flash regions, and the size of a bank of the
+    /// memory cache: a 64 KiB block, or a 4 KiB sector in a small flash.
+    #[must_use]
+    pub const fn mutable_block(&self) -> u32 {
+        if self.has_small_bios() {
+            0x1000
+        } else {
+            0x1_0000
+        }
+    }
+
+    /// Size of the `"mrc-cache"` region, two banks.
+    #[must_use]
+    pub const fn memory_cache_size(&self) -> u32 {
+        2 * self.mutable_block()
+    }
+
+    /// Size of the `"varstore"` region, the persistent UEFI variables.
+    #[must_use]
+    pub const fn varstore_size(&self) -> u32 {
+        if self.has_small_bios() {
+            0x1_0000
+        } else {
+            0x4_0000
+        }
+    }
+
     /// Offset of the `"varstore"` mutable flash region relative to the start
     /// of the BIOS mapping, if enabled.
     pub const fn varstore_offset(&self) -> Option<u32> {
         if self.variable_storage {
             Some(if self.memory_cache {
-                crate::memory_cache::EXTENT_SIZE
+                self.memory_cache_size()
             } else {
                 0
             })
@@ -257,11 +290,11 @@ impl BoardFacts {
     /// beginning of the BIOS mapping.
     pub const fn mutable_prefix(&self, flash_console: bool) -> u32 {
         (if self.memory_cache {
-            crate::memory_cache::EXTENT_SIZE
+            self.memory_cache_size()
         } else {
             0
         }) + (if self.variable_storage {
-            VARSTORE_SIZE
+            self.varstore_size()
         } else {
             0
         }) + if flash_console { FLASH_CONSOLE_SIZE } else { 0 }

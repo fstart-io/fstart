@@ -324,8 +324,8 @@ fn resolve_for<P: IntelPlatform>(
         mutable_regions
             .push(fstart_core::board::MutableFlashRegion {
                 name: fstart_core::hstr("mrc-cache"),
-                size: crate::memory_cache::EXTENT_SIZE,
-                alignment: crate::memory_cache::BANK_SIZE,
+                size: facts.memory_cache_size(),
+                alignment: facts.mutable_block(),
             })
             .expect("MRC prefix fits the region transport");
     }
@@ -333,8 +333,8 @@ fn resolve_for<P: IntelPlatform>(
         mutable_regions
             .push(fstart_core::board::MutableFlashRegion {
                 name: fstart_core::hstr("varstore"),
-                size: crate::facts::VARSTORE_SIZE,
-                alignment: 0x10000,
+                size: facts.varstore_size(),
+                alignment: facts.mutable_block(),
             })
             .expect("varstore prefix fits the region transport");
     }
@@ -343,7 +343,7 @@ fn resolve_for<P: IntelPlatform>(
             .push(fstart_core::board::MutableFlashRegion {
                 name: fstart_core::hstr("console"),
                 size: crate::facts::FLASH_CONSOLE_SIZE,
-                alignment: 0x10000,
+                alignment: facts.mutable_block(),
             })
             .expect("console prefix fits the region transport");
     }
@@ -538,6 +538,7 @@ fn resolve_for<P: IntelPlatform>(
         microcode: Some(fstart_core::board::MicrocodeConfig::Intel(
             fstart_core::board::IntelMicrocodeConfig {
                 files: microcode,
+                platforms: P::MICROCODE_PLATFORMS,
                 early: !P::FIT,
                 mp: true,
                 fit: P::FIT,
@@ -716,8 +717,8 @@ mod tests {
         let regions = &plan.ffs_assembly().unwrap().build.mutable_regions;
         assert_eq!(regions.len(), 2);
         assert_eq!(regions[0].name, "mrc-cache");
-        assert_eq!(regions[0].size, crate::memory_cache::EXTENT_SIZE);
-        assert_eq!(regions[0].alignment, crate::memory_cache::BANK_SIZE);
+        assert_eq!(regions[0].size, FACTS.memory_cache_size());
+        assert_eq!(regions[0].alignment, FACTS.mutable_block());
         assert_eq!(regions[1].name, "console");
         assert_eq!(regions[1].size, crate::facts::FLASH_CONSOLE_SIZE);
         let mut bad = regions.clone();
@@ -728,15 +729,10 @@ mod tests {
     #[test]
     fn varstore_mutable_region_follows_mrc_cache_and_precedes_console() {
         let facts = FACTS.with_memory_cache().with_variable_storage();
-        assert_eq!(
-            facts.varstore_offset(),
-            Some(crate::memory_cache::EXTENT_SIZE)
-        );
+        assert_eq!(facts.varstore_offset(), Some(facts.memory_cache_size()));
         assert_eq!(
             facts.mutable_prefix(true),
-            crate::memory_cache::EXTENT_SIZE
-                + crate::facts::VARSTORE_SIZE
-                + crate::facts::FLASH_CONSOLE_SIZE
+            facts.memory_cache_size() + facts.varstore_size() + crate::facts::FLASH_CONSOLE_SIZE
         );
         let plan = resolve(
             facts,
@@ -749,7 +745,7 @@ mod tests {
         let regions = &plan.ffs_assembly().unwrap().build.mutable_regions;
         let names: Vec<&str> = regions.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["mrc-cache", "varstore", "console"]);
-        assert_eq!(regions[1].size, crate::facts::VARSTORE_SIZE);
+        assert_eq!(regions[1].size, facts.varstore_size());
     }
 
     #[test]

@@ -16,6 +16,64 @@ pub enum Error {
     Extended,
 }
 
+/// Intel `IA32_PLATFORM_ID[52:50]` platform ID (0..=7).
+///
+/// Each microcode update carries an 8-bit processor-flags mask where bit `n`
+/// matches a CPU whose `IA32_PLATFORM_ID[52:50]` equals `n`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PlatformId {
+    Id0 = 0,
+    Id1 = 1,
+    Id2 = 2,
+    Id3 = 3,
+    Id4 = 4,
+    Id5 = 5,
+    Id6 = 6,
+    Id7 = 7,
+}
+
+/// Set of Intel processor platform IDs (`IA32_PLATFORM_ID[52:50]`, 8 bits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "host", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "host", serde(transparent))]
+pub struct PlatformFlags(u8);
+
+impl PlatformFlags {
+    /// Every platform ID (0..=7).
+    pub const ALL: Self = Self(u8::MAX);
+
+    /// A set containing the listed platform IDs.
+    #[must_use]
+    pub const fn of<const N: usize>(ids: [PlatformId; N]) -> Self {
+        let mut bits = 0u8;
+        let mut i = 0;
+        while i < N {
+            bits |= 1 << (ids[i] as u8);
+            i += 1;
+        }
+        Self(bits)
+    }
+
+    /// Raw processor-flags mask from a microcode header or `IA32_PLATFORM_ID`.
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits as u8)
+    }
+
+    /// Whether `self` and `other` share at least one platform ID.
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+}
+
+impl Default for PlatformFlags {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
 #[derive(FromBytes, Immutable, KnownLayout, Unaligned)]
 #[repr(C)]
 struct Header {
@@ -87,6 +145,15 @@ impl<'a> Record<'a> {
     }
     pub fn revision(self) -> u32 {
         self.revision
+    }
+    /// Whether the update is for a CPU, of any signature, on one of `platforms`.
+    pub fn is_for_platforms(self, platforms: PlatformFlags) -> bool {
+        let extended = extended_signatures(&self.bytes[self.base_size..])
+            .map_or(&[][..], |(_, entries)| entries);
+        let mask = extended
+            .iter()
+            .fold(self.flags, |flags, entry| flags | entry.flags.get());
+        PlatformFlags::from_bits(mask).intersects(platforms)
     }
     pub fn matches(self, signature: u32, flags: u32) -> bool {
         if self.signature == signature && self.flags & flags != 0 {

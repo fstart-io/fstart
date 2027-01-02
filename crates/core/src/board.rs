@@ -184,6 +184,9 @@ pub struct AmdMicrocodeConfig {
 pub struct IntelMicrocodeConfig {
     /// Source files, resolved relative to the board directory unless absolute.
     pub files: heapless::Vec<HString<128>, 16>,
+    /// Leave out updates for none of these `IA32_PLATFORM_ID` bits 52:50 platforms.
+    #[cfg_attr(feature = "host", serde(default))]
+    pub platforms: crate::intel_microcode::PlatformFlags,
     /// Patch the blob location into the FFS anchor for pre-Rust BSP update.
     #[cfg_attr(feature = "host", serde(default = "default_true"))]
     pub early: bool,
