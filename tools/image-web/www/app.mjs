@@ -1614,7 +1614,7 @@ function layoutBlock() {
         capsule.offered ? choice("capsule", "CrabEFI capsule", capsule.help,
           [["no", "No"], ["yes", "Yes"]], pack.capsule ? "yes" : "no")
           : h("li", { class: "setting-note" }, capsule.help),
-      ] : null), offersSlots ? fitPanel() : null));
+      ] : null), offersSlots && !updating() ? fitPanel() : null));
 }
 
 function deploymentRow() {
