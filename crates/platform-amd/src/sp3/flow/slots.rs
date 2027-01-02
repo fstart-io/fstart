@@ -9,9 +9,7 @@ use fstart_driver_amd::fch::spi::flash::Extent;
 use fstart_stage::slot::ro::{
     self, RoBoot, RoPolicy, RoRecovery, StageContract, StageStart, TpmFloorPolicy,
 };
-use fstart_stage::slot::{
-    ActiveSlotHandoff, BootRegion, RecoveryReason, SECTOR_SIZE, SlotExtent, SlotLayout,
-};
+use fstart_stage::slot::{ActiveSlotHandoff, BootRegion, RecoveryReason, SlotExtent, SlotLayout};
 use zerocopy::IntoBytes;
 
 use super::{OrHalt, fail};
@@ -38,25 +36,18 @@ impl Slots {
     pub(crate) fn of(anchor: &FlashAnchor) -> Option<Self> {
         let size = anchor.slot_size.get();
         let slot = |index: u32| SlotExtent {
-            offset: 2 * SECTOR_SIZE as u32 + index * size,
+            offset: index * size,
             size,
         };
-        let (state_sector_0, state_sector_1) = (0, SECTOR_SIZE as u32);
         let layout = match anchor.slot_count.get() {
-            1 => SlotLayout::RoA {
-                state_sector_0,
-                state_sector_1,
-                slot_a: slot(0),
-            },
+            1 => SlotLayout::RoA { slot_a: slot(0) },
             2 => SlotLayout::RoAB {
-                state_sector_0,
-                state_sector_1,
                 slot_a: slot(0),
                 slot_b: slot(1),
             },
             _ => return None,
         };
-        let offset = anchor.slot_state.get();
+        let offset = anchor.slot_start.get();
         let size = (anchor.ffs_offset.get().checked_sub(offset)).or_halt("slot layout");
         layout.validate(size).or_halt("slot layout");
         Some(Self {

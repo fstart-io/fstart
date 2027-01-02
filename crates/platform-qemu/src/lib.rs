@@ -159,7 +159,7 @@ pub const QEMU_Q35_PROLOG_RAM_SIZE: u64 = 0x0001_0000;
 /// `-drive if=pflash` (8 MiB, mapped at `0xff80_0000..4 GiB`).
 #[cfg(any(target_arch = "x86", target_arch = "x86_64", feature = "host"))]
 pub const QEMU_Q35_PFLASH_SIZE: u64 = 0x0080_0000;
-/// On slot images the low end of pflash holds EFI variables, before both state sectors.
+/// On slot images the low end of pflash holds EFI variables, before slot A.
 #[cfg(any(
     feature = "host",
     all(
@@ -744,11 +744,7 @@ mod stage {
             };
             let handoff = Handoff::new(description, placement);
             #[cfg(all(target_arch = "x86_64", feature = "payload-uefi"))]
-            if let Some(layout) = self.region.handoff().and_then(|handoff| handoff.layout())
-                // Older RO images put the journal at zero, where this image
-                // keeps the variables. Leave their flash alone.
-                && layout.state_sectors().0 == crate::QEMU_Q35_VARSTORE_SIZE
-            {
+            if self.region.handoff().is_some() {
                 let (store, slots) = slot_flash();
                 let mut updater = slots.updater(self.region.update_context());
                 let mut handoff = handoff;
@@ -817,7 +813,7 @@ mod stage {
         fstart_arch::x86::boot::disable_boot_media_rom_cache_for_handoff();
         // SAFETY: slot boots use the identity-mapped CFI chip, uncached now,
         // and RO is done with it. CrabEFI uses the store and the writer one
-        // at a time, and the store ends where the journal starts.
+        // at a time, and the store ends where slot A starts.
         let (store, flash) = unsafe {
             (
                 Pflash::new(base, VARSTORE_SIZE),

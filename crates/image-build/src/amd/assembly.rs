@@ -19,7 +19,7 @@ use fstart_amdfw_format::{
     directory::{FileHeader, bios},
     efs::{BiosDirectorySlot, PROBES, SIGNATURE},
 };
-use fstart_ffs::slot_state::{SECTOR_SIZE, Slot, SlotLayout};
+use fstart_ffs::slot_state::{Slot, SlotLayout};
 use serde::{Deserialize, Serialize};
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -282,15 +282,14 @@ pub fn read_bios_directory(
 }
 
 /// Whether `slots` lie where the firmware takes them from the flash anchor,
-/// which has only the first state sector and the size of a slot.
+/// which has only the start and the size of slot A.
 fn anchored(slots: &SlotLayout) -> bool {
-    let sector = SECTOR_SIZE as u32;
-    let (state, second) = slots.state_sectors();
-    slots.extent(Slot::A).is_some_and(|a| {
-        state.checked_add(sector) == Some(second)
-            && second.checked_add(sector) == Some(a.offset)
-            && (slots.extent(Slot::B)).is_none_or(|b| a.end() == Some(b.offset) && a.size == b.size)
-    })
+    match slots {
+        SlotLayout::RoA { .. } => true,
+        SlotLayout::RoAB { slot_a, slot_b } => {
+            slot_a.end() == Some(slot_b.offset) && slot_a.size == slot_b.size
+        }
+    }
 }
 
 /// [`read_bios_directory`] as the boot ROM of `profile` reads the EFS.
@@ -431,7 +430,7 @@ impl AmdAssembly {
             return Err("FFS window outside AMD flash".into());
         }
         if (self.slots).is_some_and(|slots| !anchored(&slots.to_slot_layout())) {
-            return Err("the slots do not follow their two state sectors".into());
+            return Err("slot B does not follow slot A".into());
         }
         match (&self.firmware, &self.ffs) {
             (
@@ -527,11 +526,9 @@ impl AmdAssembly {
                     }
                     (None, None) => {}
                 }
-                let state = |slots: crate::x86_flash::X86SlotLayout| {
-                    slots.to_slot_layout().state_sectors().0
-                };
-                if self.slots.is_some_and(|slots| state(slots) < partition.end) {
-                    return Err("the slots' state overlaps the PSP partition".into());
+                let start = |slots: crate::x86_flash::X86SlotLayout| slots.to_slot_layout().start();
+                if self.slots.is_some_and(|slots| start(slots) < partition.end) {
+                    return Err("the slots overlap the PSP partition".into());
                 }
                 if files.flash_size != self.flash_size
                     || files.efs_offset >= files.partition_end
@@ -737,7 +734,7 @@ impl AmdAssembly {
             }
             let count = if slots.is_ab() { 2 } else { 1 };
             let anchor = FlashAnchor::new(self.flash_size, window.offset, ffs.len() as u32)
-                .with_slots(count, slots.state_sectors().0, slot.size);
+                .with_slots(count, slots.start(), slot.size);
             crate::patch::patch_unique(
                 &mut stage,
                 FlashAnchor::placeholder().as_bytes(),

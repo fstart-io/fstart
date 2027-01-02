@@ -667,14 +667,9 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
     plan.reset_size = 0x30_0000;
     let (ffs, stage) = ffs_and_stage(plan.reset_size as usize);
     plan.ffs = Some(ffs_window(0x90_0000, 0x10_0000));
-    let slots = |state: u32, size| {
+    let slots = |offset: u32, size| {
         Some(X86SlotLayout::RoA {
-            state_sector_0: state,
-            state_sector_1: state + 0x1000,
-            slot_a: X86SlotExtent {
-                offset: state + 0x2000,
-                size,
-            },
+            slot_a: X86SlotExtent { offset, size },
         })
     };
     plan.slots = slots(0x5f_f000, 0x10_0000);
@@ -686,37 +681,29 @@ fn slots_lie_after_the_partition_and_hold_the_ffs() {
     assert!(error.contains("exceeds a slot"), "{error}");
 }
 
-/// The flash anchor has the first state sector and the slot size, from which
-/// the firmware computes the rest.
+/// The flash anchor has the start and the size of slot A, from which the
+/// firmware computes slot B.
 #[test]
-fn slots_follow_their_state_sectors() {
+fn slot_b_follows_slot_a() {
     use crate::x86_flash::{SlotLayoutKind, X86SlotExtent, X86SlotLayout, compute_slot_layout};
     let mut plan = offset_addressed(0x100_0000, BiosDirectorySlot::Family19h);
     let computed = compute_slot_layout(0x100_0000, 0x10_0000, 0xa0_0000, SlotLayoutKind::RoAB);
     plan.slots = computed.unwrap().slot_layout;
     plan.validate().unwrap();
-    let Some(X86SlotLayout::RoAB {
-        state_sector_0,
-        state_sector_1,
-        slot_a,
-        slot_b,
-    }) = plan.slots
-    else {
+    let Some(X86SlotLayout::RoAB { slot_a, slot_b }) = plan.slots else {
         panic!("slots A and B")
     };
-    for [second, a, b] in [[0x1000, 0, 0], [0, 0x1000, 0], [0, 0, 0x1000]] {
+    for [a, b] in [[0x1000, 0], [0, 0x1000]] {
         let moved = |slot: X86SlotExtent, by| X86SlotExtent {
             offset: slot.offset + by,
             ..slot
         };
         plan.slots = Some(X86SlotLayout::RoAB {
-            state_sector_0,
-            state_sector_1: state_sector_1 + second,
             slot_a: moved(slot_a, a),
             slot_b: moved(slot_b, b),
         });
         let error = plan.validate().unwrap_err();
-        assert!(error.contains("do not follow"), "{error}");
+        assert!(error.contains("does not follow"), "{error}");
     }
 }
 
@@ -1045,10 +1032,10 @@ fn each_half_has_its_own_firmware_ffs_and_settings() {
     assert!(halves::validate(&[half(ROME), half(MILAN), half(MILAN)]).is_err());
 }
 
-/// Every copy of the firmware is the same, the slots have no state yet, and
-/// the reset image knows where they are.
+/// Every copy of the firmware is the same, and the reset image knows where
+/// they are.
 #[test]
-fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
+fn slots_and_ro_get_the_ffs() {
     use crate::x86_flash::{SlotLayoutKind, compute_slot_layout};
     use fstart_amdfw_format::anchor::FlashAnchor;
     use fstart_ffs::{mark, root::ROOT_SIZE};
@@ -1071,8 +1058,6 @@ fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
     half.ffs = Some(ffs_window(ro, 0x9c_0000 - ro));
     let image = assemble_half(&half, &stage, &ffs, None);
     let layout = half.slots.unwrap().to_slot_layout();
-    let state = layout.state_sectors().0;
-    assert!(image[state as usize..][..0x2000].iter().all(|&b| b == 0xff));
     let [a, b] = [Slot::A, Slot::B].map(|slot| layout.extent(slot).unwrap());
     let copy = |at: u32| image[at as usize..][..ffs.len()].to_vec();
     assert_eq!(copy(ro), ffs);
@@ -1085,6 +1070,6 @@ fn slots_and_ro_get_the_ffs_and_the_state_starts_erased() {
         assert_eq!(slot, ffs);
     }
     let anchor =
-        FlashAnchor::new(HALF_SIZE as u32, ro, ffs.len() as u32).with_slots(2, state, a.size);
+        FlashAnchor::new(HALF_SIZE as u32, ro, ffs.len() as u32).with_slots(2, a.offset, a.size);
     assert_eq!(image[0xa0_0000 + site..][..40], *anchor.as_bytes());
 }

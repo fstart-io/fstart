@@ -30,8 +30,6 @@ const WINDOW: MemoryWindow = MemoryWindow {
 };
 const SLOT_SIZE: u32 = 0x4000;
 const LAYOUT: SlotLayout = SlotLayout::RoAB {
-    state_sector_0: 0x0000,
-    state_sector_1: 0x1000,
     slot_a: SlotExtent {
         offset: 0x2000,
         size: SLOT_SIZE,
@@ -42,8 +40,6 @@ const LAYOUT: SlotLayout = SlotLayout::RoAB {
     },
 };
 const RO_A_LAYOUT: SlotLayout = SlotLayout::RoA {
-    state_sector_0: 0x0000,
-    state_sector_1: 0x1000,
     slot_a: SlotExtent {
         offset: 0x2000,
         size: SLOT_SIZE,
@@ -901,6 +897,26 @@ fn no_sequence_of_boots_tries_a_slot_more_than_its_tries() {
         }
         assert_eq!(most, most_starts, "{} states", seen.len());
     }
+}
+
+/// Its handoff is another one. It is not even entered, marked or not.
+#[test]
+fn a_slot_of_another_family_does_not_start() {
+    let key = ro_key();
+    let old = |fw| build_slot_image(&key, *b"POWER-CUT-TEST-0", fw, 1, WINDOW.start, 0x4000).0;
+    let mut board = board_with(&key, [1, 1]);
+    for marked in [false, true] {
+        board.slot(Slot::B).copy_from_slice(&old(2));
+        if marked {
+            mark::mark_new_flash(board.slot(Slot::B));
+        }
+        let boot = board.boots_rw();
+        assert_eq!((boot.slot, boot.trial_active), (RwSlot::A, false));
+    }
+    board.slot(Slot::A).copy_from_slice(&old(1));
+    mark::mark_new_flash(board.slot(Slot::A));
+    board.reboot();
+    assert_eq!(expect_ro(board.ro().unwrap()).reason, NOTHING_STARTS);
 }
 
 #[test]

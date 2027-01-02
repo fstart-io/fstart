@@ -105,8 +105,6 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
         size: TEST_SLOT_SIZE as u32,
     };
     let layout = SlotLayout::RoAB {
-        state_sector_0: 0x0000,
-        state_sector_1: 0x1000,
         slot_a: extent(0x2000),
         slot_b: extent(0x6000),
     };
@@ -144,22 +142,20 @@ fn boot_region_validates_rw_handoff_and_rejects_bad_ones() {
     let recovery = ActiveSlotHandoff::from_recovery(layout, 1, 1);
     assert!(BootRegion::from_rw_handoff(recovery, layout, flash_base, capacity).is_none());
 
-    // Mismatched layout, bad magic, or bad reserved bytes are rejected.
+    // Mismatched layout, bad magic, another version or a bad flag are rejected.
     let mut bad_magic = loaded;
     bad_magic.magic = *b"NOPE";
     assert!(BootRegion::from_rw_handoff(bad_magic, layout, flash_base, capacity).is_none());
 
-    let mut bad_reserved = loaded;
-    bad_reserved.reserved = [1, 0];
-    assert!(BootRegion::from_rw_handoff(bad_reserved, layout, flash_base, capacity).is_none());
-
-    let mut bad_reserved = loaded;
-    bad_reserved.reserved_sync = 1;
-    assert!(BootRegion::from_rw_handoff(bad_reserved, layout, flash_base, capacity).is_none());
+    for version in [HANDOFF_VERSION - 1, HANDOFF_VERSION + 1] {
+        let other = ActiveSlotHandoff { version, ..loaded };
+        assert!(BootRegion::from_rw_handoff(other, layout, flash_base, capacity).is_none());
+    }
+    let mut bad_trial = loaded;
+    bad_trial.trial_active = 2;
+    assert!(BootRegion::from_rw_handoff(bad_trial, layout, flash_base, capacity).is_none());
 
     let other_layout = SlotLayout::RoA {
-        state_sector_0: 0,
-        state_sector_1: 0x1000,
         slot_a: SlotExtent {
             offset: 0x2000,
             size: TEST_SLOT_SIZE as u32,

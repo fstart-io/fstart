@@ -4,7 +4,7 @@ use zerocopy::byteorder::{LE, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 pub const PROLOG_CONFIG_MAGIC: [u8; 8] = *b"FSTPROLG";
-pub const PROLOG_CONFIG_VERSION: u32 = 1;
+pub const PROLOG_CONFIG_VERSION: u32 = 2;
 pub const PROLOG_CONFIG_SIZE: usize = core::mem::size_of::<PrologConfig>();
 
 /// Reserved prolog RAM layout (offsets relative to [`PrologConfig::tables_base`]).
@@ -39,8 +39,6 @@ pub struct PrologConfig {
     pub flash_size: U64<LE>,
     /// `0` = plain, `1` = RO/A, `2` = RO/A/B.
     pub slot_count: U32<LE>,
-    pub state_sector_0: U32<LE>,
-    pub state_sector_1: U32<LE>,
     pub slot_a_offset: U32<LE>,
     pub slot_a_size: U32<LE>,
     pub slot_b_offset: U32<LE>,
@@ -49,7 +47,7 @@ pub struct PrologConfig {
 }
 
 const _: () = {
-    assert!(PROLOG_CONFIG_SIZE == 112);
+    assert!(PROLOG_CONFIG_SIZE == 104);
     assert!(core::mem::align_of::<PrologConfig>() == 8);
     assert!(core::mem::offset_of!(PrologConfig, magic) == 0x00);
     assert!(core::mem::offset_of!(PrologConfig, version) == 0x08);
@@ -63,13 +61,11 @@ const _: () = {
     assert!(core::mem::offset_of!(PrologConfig, flash_base) == 0x40);
     assert!(core::mem::offset_of!(PrologConfig, flash_size) == 0x48);
     assert!(core::mem::offset_of!(PrologConfig, slot_count) == 0x50);
-    assert!(core::mem::offset_of!(PrologConfig, state_sector_0) == 0x54);
-    assert!(core::mem::offset_of!(PrologConfig, state_sector_1) == 0x58);
-    assert!(core::mem::offset_of!(PrologConfig, slot_a_offset) == 0x5c);
-    assert!(core::mem::offset_of!(PrologConfig, slot_a_size) == 0x60);
-    assert!(core::mem::offset_of!(PrologConfig, slot_b_offset) == 0x64);
-    assert!(core::mem::offset_of!(PrologConfig, slot_b_size) == 0x68);
-    assert!(core::mem::offset_of!(PrologConfig, prolog_ram_size) == 0x6c);
+    assert!(core::mem::offset_of!(PrologConfig, slot_a_offset) == 0x54);
+    assert!(core::mem::offset_of!(PrologConfig, slot_a_size) == 0x58);
+    assert!(core::mem::offset_of!(PrologConfig, slot_b_offset) == 0x5c);
+    assert!(core::mem::offset_of!(PrologConfig, slot_b_size) == 0x60);
+    assert!(core::mem::offset_of!(PrologConfig, prolog_ram_size) == 0x64);
 };
 
 impl PrologConfig {
@@ -86,8 +82,6 @@ impl PrologConfig {
         let flash_base = self.flash_base.get();
         let flash_size = self.flash_size.get();
         let slot_count = self.slot_count.get();
-        let state_sector_0 = self.state_sector_0.get();
-        let state_sector_1 = self.state_sector_1.get();
         let slot_a_offset = self.slot_a_offset.get();
         let slot_a_size = self.slot_a_size.get();
         let slot_b_offset = self.slot_b_offset.get();
@@ -107,14 +101,7 @@ impl PrologConfig {
             return false;
         };
         let slots_ok = match slot_count {
-            0 => {
-                state_sector_0 == 0
-                    && state_sector_1 == 0
-                    && slot_a_offset == 0
-                    && slot_a_size == 0
-                    && slot_b_offset == 0
-                    && slot_b_size == 0
-            }
+            0 => slot_a_offset == 0 && slot_a_size == 0 && slot_b_offset == 0 && slot_b_size == 0,
             1 => slot_a_size != 0 && slot_b_offset == 0 && slot_b_size == 0,
             2 => slot_a_size != 0 && slot_b_size == slot_a_size,
             _ => false,
@@ -225,8 +212,6 @@ mod tests {
             flash_base: U64::new(0xff00_0000),
             flash_size: U64::new(0x0100_0000),
             slot_count: U32::new(0),
-            state_sector_0: U32::new(0),
-            state_sector_1: U32::new(0),
             slot_a_offset: U32::new(0),
             slot_a_size: U32::new(0),
             slot_b_offset: U32::new(0),
