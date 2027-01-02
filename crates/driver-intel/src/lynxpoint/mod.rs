@@ -680,7 +680,8 @@ impl LynxPoint {
                 .set((r.soft_reset_data.get() & !(63 << 6)) | (u32::from(ratio & 63) << 6));
             r.soft_reset_ctrl.set(r.soft_reset_ctrl.get() | 1);
             fstart_arch::x86::udelay(30_000);
-            me::reset(false, false);
+            // Before RO chooses a slot, so this costs no boot.
+            me::host_reset();
         }
         match c.gpio {
             Gpios::Lp(p) => gpio::LpGpio::setup_at(c.gpio_base(), p),

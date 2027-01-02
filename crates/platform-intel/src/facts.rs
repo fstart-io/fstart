@@ -107,6 +107,8 @@ pub(crate) fn describe_chipset<N, S>(
 
 /// Hardware population needed by both host planning and runtime bring-up.
 pub trait IntelPlatformConfig {
+    /// Both the host plan and the running chipset use this driver's SPI host.
+    type Southbridge: fstart_driver_intel::IntelSouthbridgeDriver;
     /// The chipset's options with the board's values: its drivers' knobs
     /// over what they start from on this configuration.
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry));

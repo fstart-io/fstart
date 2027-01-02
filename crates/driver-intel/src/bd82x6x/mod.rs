@@ -5,6 +5,7 @@ mod lpc;
 pub mod me;
 pub mod regs;
 
+use crate::restart::{Restart, Stop};
 use crate::southbridge::gpio_ich::IchGpio;
 use crate::southbridge::pmio_ich::{self as pmio, PmIo};
 use crate::southbridge::smbus::I801SmBus;
@@ -583,7 +584,7 @@ impl IntelBd82x6x {
         }
     }
 
-    fn me_init(&self) -> Result<(), ServiceError> {
+    fn me_init(&self) -> Result<(), Stop> {
         let me = self.me();
         let control = self.me_control();
         let path = me.bios_path(self.resume);
@@ -614,37 +615,37 @@ impl IntelBd82x6x {
                         if let Some(control) = control {
                             me::perform_action(
                                 me.apply_control(control, me::ControlTarget::Normal(&mut mei))?,
-                            );
+                            )?;
                         }
                     }
                     Err(err) => {
                         fstart_log::error!("bd82x6x: ME initialization failed");
                         if control.is_some() {
-                            return Err(err);
+                            return Err(err.into());
                         }
                     }
                 }
             }
             MeBiosPath::Disable => {
                 if let Some(control) = control {
-                    me::perform_action(me.apply_control(control, me::ControlTarget::Disabled)?);
+                    me::perform_action(me.apply_control(control, me::ControlTarget::Disabled)?)?;
                 }
                 me.hide(|| self.rcba().fd2.modify(FD2::MEI1::SET));
             }
             _ => {
                 // Error/recovery is not a usable normal or soft-disable state.
                 if control.is_some() {
-                    return Err(ServiceError::NotInitialized);
+                    return Err(ServiceError::NotInitialized.into());
                 }
             }
         }
         Ok(())
     }
 
-    fn lockdown(&self) {
+    fn lockdown(&self) -> Result<(), Restart> {
         let r = self.rcba();
         let me = self.me();
-        me.finalize();
+        me.finalize()?;
         if me.device_id().is_some() {
             r.fd2.modify(FD2::MEI1::SET);
         }
@@ -666,6 +667,7 @@ impl IntelBd82x6x {
         }
         self.pm().tco().lock();
         fstart_log::info!("bd82x6x: chipset locked down");
+        Ok(())
     }
 }
 
@@ -847,12 +849,13 @@ impl IntelBd82x6x {
         self.cpu_soft_reset();
     }
 
-    pub fn early_init(&mut self) {
-        self.enable_gbe();
+    pub fn early_init(&mut self) -> Result<(), Restart> {
+        self.enable_gbe()?;
         self.smbus = Some(I801SmBus::enable_on_i801(
             dev::SMBUS,
             self.config.smbus_base,
         ));
+        Ok(())
     }
 
     /// coreboot `early_pch_init()`'s `setup_pch_gpios()`: bootblock only,
@@ -891,7 +894,7 @@ impl IntelBd82x6x {
             .modify(regs::FD::ALWAYS0::SET + regs::FD::ALWAYS26::SET);
     }
 
-    pub fn init_devices(&mut self) -> Result<(), ServiceError> {
+    pub fn init_devices(&mut self) -> Result<(), Stop> {
         self.lpc_init();
         self.pcie_init();
         self.usb_init();
@@ -914,11 +917,11 @@ impl IntelBd82x6x {
         Ok(())
     }
 
-    pub fn lock(&mut self) {
+    pub fn lock(&mut self) -> Result<(), Restart> {
         self.spi().finalize_ops(&self.config.spi_ops);
         // SAFETY: fixed LPC function; ECAM is up.
         unsafe { crate::southbridge::lpc::flash_config() }.prepare_firmware_writes();
-        self.lockdown();
+        self.lockdown()
     }
 }
 

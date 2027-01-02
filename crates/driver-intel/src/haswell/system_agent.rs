@@ -6,6 +6,7 @@ use super::{
     },
     registers::PCI_CAPID0_A,
 };
+use crate::restart::{Restart, Stop, Training};
 use crate::{
     BootPath, IntelNorthbridgeDriver, SpdTraining, igd,
     southbridge::{lpc, rcba_window},
@@ -70,11 +71,11 @@ fn no_me_uma() -> Result<u32, ServiceError> {
     Ok(0)
 }
 
-fn no_me_replaced() -> bool {
-    false
+fn no_me_replaced() -> Result<bool, Restart> {
+    Ok(false)
 }
 
-fn no_me_done(_status: u32, _meseg_base_mib: u16) -> Result<(), ServiceError> {
+fn no_me_done(_status: u32, _meseg_base_mib: u16) -> Result<(), Restart> {
     Ok(())
 }
 
@@ -83,9 +84,9 @@ pub struct HaswellPch {
     pub resources: PchResources,
     /// Query pre-memory ME UMA size in MiB (zero when ME requests no UMA).
     pub me_uma: fn() -> Result<u32, ServiceError>,
-    pub me_replaced: fn() -> bool,
+    pub me_replaced: fn() -> Result<bool, Restart>,
     /// Send DRAM Init Done (DID) to ME with `MESEG_BASE[35:20]` in MiB.
-    pub me_done: fn(status: u32, meseg_base_mib: u16) -> Result<(), ServiceError>,
+    pub me_done: fn(status: u32, meseg_base_mib: u16) -> Result<(), Restart>,
 }
 
 impl HaswellPch {
@@ -588,13 +589,13 @@ impl Haswell {
 
     /// Sample in the bootblock whether the CPU was replaced and DRAM kept its
     /// power, before the PCH starts its PHY setup.
-    pub fn prepare_training(&mut self, path: BootPath) -> Result<(), ServiceError> {
+    pub fn prepare_training(&mut self, path: BootPath) -> Result<(), Stop> {
         let pm = lpc::device().read16(0xa2);
         let resume = path == BootPath::S3Resume;
         self.training = Some(Sampled {
             me_uma: (self.config.pch.me_uma)()?,
             pmcon: pm,
-            cpu_replaced: !resume && pm & 0xa0 != 0xa0 && (self.config.pch.me_replaced)(),
+            cpu_replaced: !resume && pm & 0xa0 != 0xa0 && (self.config.pch.me_replaced)()?,
         });
         Ok(())
     }
@@ -768,9 +769,15 @@ impl Haswell {
 
 impl MemoryInit for Haswell {
     type Input<'a> = SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
-    fn bring_up(&mut self, input: SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
+    fn bring_up(&mut self, input: SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl Haswell {
+    fn train(&mut self, input: SpdTraining<'_>) -> Result<Option<usize>, Stop> {
         let resume = input.boot_path == BootPath::S3Resume;
         let sampled = self.training.ok_or(ServiceError::NotInitialized)?;
         let boot = BootState::from_pmcon(sampled.pmcon, resume, sampled.cpu_replaced);
@@ -844,7 +851,7 @@ impl MemoryInit for Haswell {
                 .iter()
                 .all(|window| map.contains_bootstrap(window))
         {
-            return Err(ServiceError::HardwareError);
+            return Err(ServiceError::HardwareError.into());
         }
         self.map = Some(map);
         self.info = Some(trained.memory_info());

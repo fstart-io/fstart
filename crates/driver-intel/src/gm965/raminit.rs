@@ -1,4 +1,5 @@
 use crate::generic::spd::{ChipWidth, DimmInfo};
+use crate::restart::{Restart, Stop};
 use fstart_core::services::{ServiceError, SmBus};
 use fstart_pci::{PCI_BAR0, PCI_CMD_BUS_MASTER, PCI_CMD_MEMORY, PCI_COMMAND};
 
@@ -614,11 +615,12 @@ fn lpc() -> fstart_pci::ecam::EcamDevice {
     fstart_pci::ecam::EcamDevice::new(0, LPC_DEV, LPC_FUNC)
 }
 
-fn reset_on_stale_rcomp(mch: &MchBar) {
+fn restart_on_stale_rcomp(mch: &MchBar) -> Result<(), Restart> {
     if stepping() == 0x00 && (mch.read32(mchbar::RCOMP_CTRL) & 2) != 0 {
         fstart_log::error!("gm965 raminit: stale A0 RCOMP state, issuing reset");
-        fstart_arch::x86::boot::system_reset(true);
+        return Err(Restart::system());
     }
+    Ok(())
 }
 
 fn init_pmcon() {
@@ -633,7 +635,7 @@ fn init_pmcon() {
     lpc.or8(GEN_PMCON_2, GEN_PMCON_2_DRAM_INIT);
 }
 
-fn check_bad_warmboot(mch: &MchBar) {
+fn check_bad_warmboot(mch: &MchBar) -> Result<(), Restart> {
     let status = mch.reg(MchBar::PMSTS).extract();
     if status.is_set(PMSTS_REG::WARM_RESET) && !status.is_set(PMSTS_REG::SELF_REFRESH) {
         fstart_log::error!("gm965 raminit: bad warm boot state, issuing reset");
@@ -641,15 +643,16 @@ fn check_bad_warmboot(mch: &MchBar) {
         lpc.or8(GEN_PMCON_3, GEN_PMCON_3_SLP_S3_STRETCH);
         lpc.and8(GEN_PMCON_2, !GEN_PMCON_2_DRAM_INIT);
         mch.reg(MchBar::PMSTS).modify(PMSTS_REG::WARM_RESET::SET);
-        fstart_arch::x86::boot::full_reset();
+        return Err(Restart::power_cycle());
     }
+    Ok(())
 }
 
 fn clear_dram_init_in_progress() {
     lpc().and8(GEN_PMCON_2, !GEN_PMCON_2_DRAM_INIT);
 }
 
-fn check_warm_boot(mch: &MchBar) -> Result<bool, ServiceError> {
+fn check_warm_boot(mch: &MchBar) -> Result<(), Restart> {
     if mch.reg(MchBar::SSKPD).get() == 0xcafe
         || mch.reg(MchBar::PMSTS).is_set(PMSTS_REG::SELF_REFRESH)
     {
@@ -659,22 +662,17 @@ fn check_warm_boot(mch: &MchBar) -> Result<bool, ServiceError> {
         // fstart cannot resume, so perform coreboot's clean full reset; the
         // hard reset clears MCHBAR, so this cannot loop.
         fstart_log::info!("gm965 raminit: warm boot state detected, rebooting properly");
-        early_reset(mch);
+        prepare_resume_reset(mch);
+        return Err(Restart::power_cycle());
     }
-    Ok(false)
-}
-
-/// Prepare the DRAM controller for a clean full reset, then reset.
-///
-/// Ported from coreboot GM965 `gm45_early_reset()`. Without these steps a
-/// reset while DRAM is in power-down/self-refresh state powers the machine
-/// off instead of rebooting. Never returns.
-pub(super) fn early_reset(mch: &MchBar) -> ! {
-    prepare_resume_reset(mch);
-    fstart_arch::x86::boot::full_reset();
+    Ok(())
 }
 
 /// Leave retained DRAM in a state where the southbridge can reset safely.
+///
+/// Ported from coreboot GM965 `gm45_early_reset()`. Without these steps a
+/// reset while DRAM is in power-down/self-refresh state powers the machine
+/// off instead of rebooting.
 pub(super) fn prepare_resume_reset(mch: &MchBar) {
     const RANKS_PER_CHANNEL: usize = 4;
     const RESET_BOUNDARY_MB: u32 = 128;
@@ -1768,14 +1766,14 @@ pub(super) fn initialize(
     ggc: u16,
     boot: crate::BootPath,
     cached: Option<&[u8]>,
-) -> Result<(), ServiceError> {
+) -> Result<(), Stop> {
     let warm = boot == crate::BootPath::S3Resume;
     let epd_state = mch.read8(EPD_2E) & 0x1f;
     // SSKPD and SLFRCS are reset by PWROK, which drops in S3, so they cannot
     // vouch for retained RAM. S3 is the southbridge's call (like coreboot GM45).
     if !warm {
         check_warm_boot(mch)?;
-        reset_on_stale_rcomp(mch);
+        restart_on_stale_rcomp(mch)?;
     }
 
     let hb = fstart_pci::ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC);
@@ -1790,14 +1788,14 @@ pub(super) fn initialize(
     // mem_clock) match this boot's selection and program_clkcfg_lock relocks.
     if warm && !replay {
         fstart_log::error!("gm965: retained memory without matching training/frequency");
-        return Err(ServiceError::HardwareError);
+        return Err(ServiceError::HardwareError.into());
     }
     fstart_log::info!(
         "gm965: training cache {}",
         if replay { "hit" } else { "miss" }
     );
     init_pmcon();
-    check_bad_warmboot(mch);
+    check_bad_warmboot(mch)?;
     mch.reg(MchBar::PMSTS).modify(PMSTS_REG::SELF_REFRESH::SET);
     program_clkcfg_lock(info, mch, warm);
     program_gcfgc(info, mch);

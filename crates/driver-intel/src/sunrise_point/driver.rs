@@ -15,6 +15,7 @@ use crate::pch::{
     pmc::{self, PmcRegisters},
     pmio, power_state, smi, spi, tco,
 };
+use crate::restart::{Restart, Stop};
 use crate::{
     IntelSouthbridgeDriver,
     heci::Budgets,
@@ -877,9 +878,9 @@ impl IntelSunrisePoint {
     }
 
     /// Before PCI enumeration: board GPIO pads, HSIO, ME, root ports and function visibility.
-    pub fn prepare_devices(&mut self) -> Result<(), ServiceError> {
+    pub fn prepare_devices(&mut self) -> Result<(), Stop> {
         if self.phase != Phase::LateImported {
-            return self.reject();
+            return Ok(self.reject()?);
         }
         self.phase = Phase::Running;
         let result = (|| {
@@ -915,7 +916,7 @@ impl IntelSunrisePoint {
                     hsio::SyncOutcome::ColdResetRequired => {
                         fstart_log::info!("HSIO: settings updated; issuing cold reset");
                         pmc::clear_dram_initialized(&self.pmc)?;
-                        fstart_arch::x86::boot::full_reset();
+                        return Ok(Some(Restart::power_cycle()));
                     }
                 }
             }
@@ -988,14 +989,17 @@ impl IntelSunrisePoint {
                 legacy::configure_power(&self.pcr)?;
                 interconnect::housekeeping(&self.pcr, self.config.interconnect)?;
             }
-            Ok(())
+            Ok(None)
         })();
-        self.finish(
-            result.inspect_err(|error| {
-                fstart_log::error!("PCH pre-PCI: {:?}", fstart_log::DebugValue(error));
-            }),
-            Phase::Devices,
-        )
+        let result = match result {
+            Ok(Some(restart)) => return Err(restart.into()),
+            Ok(None) => Ok(()),
+            Err(error) => {
+                fstart_log::error!("PCH pre-PCI: {:?}", fstart_log::DebugValue(&error));
+                Err(error)
+            }
+        };
+        Ok(self.finish(result, Phase::Devices)?)
     }
 
     pub fn lock(&mut self) -> Result<(), ServiceError> {

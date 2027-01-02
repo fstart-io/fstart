@@ -49,6 +49,7 @@ impl IntelPlatform for SkylakeSpLewisburg {
 }
 
 impl IntelPlatformConfig for Config {
+    type Southbridge = lewisburg::Lewisburg;
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
         crate::facts::describe_chipset::<cpu::SkylakeSp, lewisburg::Lewisburg>(
             self.northbridge,
@@ -85,6 +86,7 @@ mod stage {
     use alloc::vec::Vec;
     use fstart_arch::x86::{cpu::intel::skylake_sp::SkylakeSpCpuDriver, mp::MpHandle};
     use fstart_core::services::ServiceError;
+    use fstart_driver_intel::restart::Stop;
     use fstart_driver_intel::xeon_sp::{self, Access};
     use fstart_fsp::{Component, api::Silicon};
     use fstart_pci::PciEcam;
@@ -130,7 +132,7 @@ mod stage {
         unsafe fn start_cpus(
             chipset: &mut Fsp<Self>,
             smm_image: Option<Vec<u8>>,
-        ) -> Result<(Self::Cpus, Silicon), ServiceError> {
+        ) -> Result<(Self::Cpus, Silicon), Stop> {
             chipset.pch.disable_unused_audio()?;
             // SAFETY: the one call, before the other processors start.
             let silicon = unsafe { chipset.init_silicon()? };
@@ -174,7 +176,6 @@ mod stage {
 
     impl IntelChipsetConfig for Config {
         type Northbridge = cpu::SkylakeSp;
-        type Southbridge = lewisburg::Lewisburg;
         fn northbridge(&'static self) -> &'static cpu::Config {
             self.northbridge
         }

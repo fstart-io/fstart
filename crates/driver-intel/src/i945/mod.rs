@@ -6,6 +6,7 @@ use self::fields::*;
 use crate::gma::types::{Cpu, PciAddress};
 use crate::gmch::{panel, poll};
 use crate::ich7::Rcba;
+use crate::restart::{Restart, Stop, Training};
 use fstart_core::mmio::{BarReg, MmioReadWrite, MmioWindow};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
@@ -444,10 +445,6 @@ pub struct IntelI945 {
     memory_info: Option<fstart_core::memory_info::MemoryInfo>,
 }
 
-pub fn cf9_full_reset() -> ! {
-    fstart_arch::x86::boot::full_reset()
-}
-
 impl IntelI945 {
     fn hb() -> ecam::EcamDevice {
         ecam::EcamDevice::new(0, hostbridge::HOST_DEV, hostbridge::HOST_FUNC)
@@ -656,7 +653,7 @@ impl IntelI945 {
         r.lcap.set(r.lcap.get() | (3 << 10));
     }
 
-    fn setup_dmi_rcrb(&self) {
+    fn setup_dmi_rcrb(&self) -> Result<(), Restart> {
         let dmi = self.dmibar();
         let mch = self.mchbar();
 
@@ -743,8 +740,9 @@ impl IntelI945 {
         {
             fstart_log::error!("i945: DMI link requires A1 stepping workaround; rebooting");
             dmi.clrsetbits32(dmibar::DMI_MISC_224, 7, 3);
-            fstart_arch::x86::boot::system_reset(true);
+            return Err(Restart::system());
         }
+        Ok(())
     }
 
     fn setup_pci_express_x16(&self) {
@@ -942,7 +940,7 @@ impl IntelI945 {
         r.misc_2010.set(r.misc_2010.get() | (1 << 10));
     }
 
-    pub fn late_initialization(&self) {
+    pub fn late_initialization(&self) -> Result<(), Restart> {
         // coreboot applies the GM errata right after raminit, ahead of the
         // egress/DMI/PEG link setup.
         if self.config.variant == I945Variant::Mobile {
@@ -952,7 +950,7 @@ impl IntelI945 {
         self.ich7_setup_root_complex_topology();
         self.ich7_setup_pci_express();
         self.ich7_setup_dmi_rcrb();
-        self.setup_dmi_rcrb();
+        self.setup_dmi_rcrb()?;
 
         if self.config.variant == I945Variant::Mobile {
             self.setup_pci_express_x16();
@@ -962,6 +960,7 @@ impl IntelI945 {
 
         // SSKPD scratchpad marks raminit completion for the resume path.
         self.mchbar().write16(mchbar::SSKPD, 0xcafe);
+        Ok(())
     }
 
     fn igd_present(&self) -> bool {
@@ -1562,9 +1561,15 @@ impl MemoryDetector for IntelI945 {
 
 impl fstart_core::services::MemoryInit for IntelI945 {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
-    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl IntelI945 {
+    fn train(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, Stop> {
         let result = raminit::sdram_initialize(self, input.boot_path, input.smbus);
         if let Ok(size) = self.total_ram_bytes() {
             self.detected_size = size;

@@ -3,6 +3,7 @@
 pub mod raminit;
 mod regs;
 
+use crate::restart::{Stop, Training};
 use fstart_core::mmio::{read32, write32};
 
 use self::regs::{DmiBar, MchBar, Rcba, hostbridge, mchbar};
@@ -725,12 +726,18 @@ impl IntelPineview {
 
 impl fstart_core::services::MemoryInit for IntelPineview {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
     /// Read the SPDs, then train or replay a cached training the SPDs still
     /// match; capture the training after the memory test. The board
     /// programs its clock generator before.
-    fn bring_up(
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl IntelPineview {
+    fn train(
         &mut self,
         crate::SpdTraining {
             boot_path,
@@ -738,7 +745,7 @@ impl fstart_core::services::MemoryInit for IntelPineview {
             cached,
             capture,
         }: crate::SpdTraining<'_>,
-    ) -> Result<Option<usize>, ServiceError> {
+    ) -> Result<Option<usize>, Stop> {
         let initialized = raminit::sdram_initialize(
             &self.mchbar(),
             smbus,

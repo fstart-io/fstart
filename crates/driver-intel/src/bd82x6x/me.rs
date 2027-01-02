@@ -6,6 +6,7 @@ use crate::me::{
     mkhi::{self, EopReply},
     status::{GMES, H_GS, HFS, PCI_ME_GMES, PCI_ME_H_GS, PCI_ME_HFS, extend_valid, log_status},
 };
+use crate::restart::Restart;
 pub use crate::southbridge::options::MeState;
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::ServiceError;
@@ -122,13 +123,13 @@ impl MeControl {
     }
 }
 
-pub fn perform_action(action: MeAction) {
+pub fn perform_action(action: MeAction) -> Result<(), Restart> {
     use super::regs::{ETR3, LpcConfig};
-    action.execute(|global| {
+    action.perform(|global| {
         // SAFETY: the PCH LPC bridge is the fixed 00:1f.0 and ECAM is up.
         let lpc = unsafe { EcamDevice::from_devfn(0, super::dev::LPC).regs::<LpcConfig>() };
         lpc.etr3.modify(ETR3::CF9GR.val(u32::from(global)));
-    });
+    })
 }
 
 pub struct Me {
@@ -360,15 +361,15 @@ impl Me {
         hide();
     }
 
-    pub fn finalize(&self) {
+    pub fn finalize(&self) -> Result<(), Restart> {
         let Some(did) = self.device_id() else {
-            return;
+            return Ok(());
         };
         let hfs = LocalRegisterCopy::<u32, HFS::Register>::new(self.dev.read32(PCI_ME_HFS));
         if hfs.is_set(HFS::FPT_BAD)
             || !hfs.matches_all(HFS::WORKING_STATE::Normal + HFS::OPERATION_MODE::Normal)
         {
-            return;
+            return Ok(());
         }
         let mut delay = fstart_arch::x86::Udelay;
         // SAFETY: `finalize` runs alone at lockdown after earlier MEI handles are dropped.
@@ -403,7 +404,7 @@ impl Me {
                     }
                     Ok(EopReply::Action1) => {
                         fstart_log::info!("intel-me: EOP requested global reset");
-                        perform_action(MeAction::GlobalReset);
+                        perform_action(MeAction::GlobalReset)?;
                     }
                     Err(_) => fstart_log::error!("intel-me: END OF POST failed"),
                 }
@@ -411,6 +412,7 @@ impl Me {
             (did, _) => fstart_log::error!("intel-me: no finalize handler for ME {:#x}", did),
         }
         disable_pci_decode(self.dev);
+        Ok(())
     }
 }
 

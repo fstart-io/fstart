@@ -6,6 +6,7 @@ mod raminit;
 
 pub use igd::{IronlakeIgdConfig, PanelPort};
 
+use crate::restart::{Stop, Training};
 use fstart_core::mmio::MmioReadWrite;
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{
@@ -583,13 +584,19 @@ impl IntelIronlake {
 
 impl fstart_core::services::MemoryInit for IntelIronlake {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
     /// coreboot romstage `chipset_init()` then `raminit()`. A cold boot's
-    /// first pass ends in the CPU-only reset raminit needs and re-enters
-    /// the bootblock; cached training is replayed on resume and verified
+    /// first pass ends in the CPU-only reset raminit needs, after which
+    /// the bootblock runs again; cached training is replayed on resume and verified
     /// before use on a cold boot.
-    fn bring_up(
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl IntelIronlake {
+    fn train(
         &mut self,
         crate::SpdTraining {
             boot_path,
@@ -597,7 +604,7 @@ impl fstart_core::services::MemoryInit for IntelIronlake {
             cached,
             capture,
         }: crate::SpdTraining<'_>,
-    ) -> Result<Option<usize>, ServiceError> {
+    ) -> Result<Option<usize>, Stop> {
         use zerocopy::IntoBytes;
         self.dram_ready = false;
         let resume = boot_path == crate::BootPath::S3Resume;
@@ -642,7 +649,7 @@ impl fstart_core::services::MemoryInit for IntelIronlake {
                 bytes.len(),
                 available
             );
-            return Err(ServiceError::InvalidParam);
+            return Err(ServiceError::InvalidParam.into());
         };
         destination.copy_from_slice(bytes);
         Ok(Some(bytes.len()))

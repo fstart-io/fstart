@@ -4,6 +4,7 @@ use crate::{
 };
 use fstart_core::layout::RegionKind;
 use fstart_core::services::{ConsoleDevice, ServiceError};
+use fstart_driver_intel::restart::{Restart, Stop};
 use fstart_log::StaticConsole;
 use fstart_stage::slot::BootRegion;
 
@@ -89,8 +90,17 @@ impl<B: IntelBoard> Machine<B> {
         fail::<B>(&self.chipset, self.boot_path, what)
     }
 
-    fn check<T>(&self, what: &str, result: Result<T, ServiceError>) -> T {
-        result.unwrap_or_else(|_| self.fail(what))
+    /// Go on, stop the boot, or do the reset the chipset's setup needs.
+    fn check<T>(&self, what: &str, result: Result<T, impl Into<Stop>>) -> T {
+        match result.map_err(Into::into) {
+            Ok(value) => value,
+            Err(Stop::Failed(_)) => self.fail(what),
+            Err(Stop::Restart(restart)) => self.restart(restart),
+        }
+    }
+
+    fn restart(&self, restart: Restart) -> ! {
+        crate::restart::execute(&self.region, self.boot_path == BootPath::S3Resume, restart)
     }
 
     /// Cache the BIOS window write-protect for the rest of the bootblock, on
@@ -242,7 +252,10 @@ impl<B: IntelBoard> Bootblock<B, Early> {
         let (northbridge, southbridge) = machine.chipset.chips_mut();
         crate::options::chipset(northbridge, southbridge);
         fstart_timestamp::add(fstart_timestamp::id::EARLY_INIT);
-        let early = BootblockChipset::early_init(&mut machine.chipset);
+        let early = match BootblockChipset::early_init(&mut machine.chipset) {
+            Err(Stop::Restart(restart)) => machine.restart(restart),
+            early => early,
+        };
         // Consume the southbridge indication exactly once, before board clock
         // programming. Resume work must not perturb retained DRAM frequency.
         let detected = machine.chipset.boot_path();
@@ -270,12 +283,17 @@ impl<B: IntelBoard> Bootblock<B, Early> {
 }
 
 impl<B: IntelBoard> Bootblock<B, Console> {
+    /// A board setup step may need a reset to latch its hardware settings.
+    /// Keep the current boot's trial or recovery request across that reset.
+    pub fn check<T>(&self, what: &str, result: Result<T, impl Into<Stop>>) -> T {
+        self.machine.check(what, result)
+    }
+
     pub fn train_memory(self) -> Bootblock<B, Trained> {
         let Self { mut machine, .. } = self;
         fstart_timestamp::add(fstart_timestamp::id::INITRAM_START);
-        let prepared = machine
-            .bootstrap_windows()
-            .and_then(|windows| machine.chipset.prepare_memory(machine.boot_path, windows));
+        let windows = machine.check("bootstrap windows", machine.bootstrap_windows());
+        let prepared = machine.chipset.prepare_memory(machine.boot_path, windows);
         machine.check("memory preparation", prepared);
         fstart_log::info!("{}: initializing DRAM", B::Platform::NAME);
         let trained = machine.dram_init();
@@ -299,7 +317,7 @@ impl<B: IntelBoard> Machine<B> {
         })
     }
 
-    fn dram_init(&mut self) -> Result<Training, ServiceError> {
+    fn dram_init(&mut self) -> Result<Training, Stop> {
         use crate::memory_cache::{BANK_SIZE, EXTENT_SIZE, Journal, MappedRead, TrainingBuffers};
         if !B::FACTS.memory_cache {
             return self.train_uncached().map(|()| None);
@@ -316,7 +334,7 @@ impl<B: IntelBoard> Machine<B> {
         let key = crate::memory_cache::runtime_key::<B>(&self.chipset, self.region.ffs)?;
         let (firmware_base, firmware_size) = self.geometry.firmware()?;
         if firmware_size < EXTENT_SIZE as usize + 4096 {
-            return Err(ServiceError::InvalidParam);
+            return Err(ServiceError::InvalidParam.into());
         }
         // The extent comes from linked board policy, not an unverified directory.
         let mut flash = unsafe { MappedRead::new(firmware_base as usize, EXTENT_SIZE as usize) };
@@ -344,9 +362,9 @@ impl<B: IntelBoard> Machine<B> {
         Ok(Some(CachedTraining { key, captured }))
     }
 
-    fn train_uncached(&mut self) -> Result<(), ServiceError> {
+    fn train_uncached(&mut self) -> Result<(), Stop> {
         if self.boot_path == BootPath::S3Resume {
-            return Err(ServiceError::NotSupported);
+            return Err(ServiceError::NotSupported.into());
         }
         // SAFETY: the one bootblock memory init on the BSP's CAR and stack.
         unsafe { self.chipset.train_memory(self.boot_path, None, &mut []) }.map(drop)

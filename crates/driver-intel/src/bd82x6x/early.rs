@@ -148,23 +148,24 @@ impl IntelBd82x6x {
 
     /// coreboot `pch_enable_gbe`: the BUC GbE disable follows the board; a
     /// change only takes effect after a full reset.
-    pub(super) fn enable_gbe(&self) {
+    pub(super) fn enable_gbe(&self) -> Result<(), Restart> {
         let buc = &self.rcba().buc;
         let disable = !self.config.enabled(PchFunction::Gbe);
         if buc.is_set(BUC::LAN_DISABLE) == disable {
-            return;
+            return Ok(());
         }
         buc.modify(BUC::LAN_DISABLE.val(u8::from(disable)));
         if buc.is_set(BUC::LAN_DISABLE) != disable {
-            return;
+            return Ok(());
         }
         fstart_log::info!("bd82x6x: GbE enable changed, full reset");
-        fstart_arch::x86::boot::full_reset();
+        Err(Restart::power_cycle())
     }
 
     /// model_206ax `set_soft_reset`: the configurable-TDP flex ratio and the
     /// hyper-threading choice latch through the soft-reset data register;
-    /// a change needs one CPU-only reset.
+    /// a change needs one CPU-only reset. This runs before RO chooses a slot,
+    /// so it costs no boot.
     pub(super) fn cpu_soft_reset(&self) {
         use fstart_arch::x86::cpu::intel::model_206ax;
         let ratio = model_206ax::set_flex_ratio_to_tdp_nominal();

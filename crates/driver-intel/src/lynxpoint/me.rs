@@ -12,6 +12,7 @@ use crate::me::{
         is_normal, log_status,
     },
 };
+use crate::restart::Restart;
 use embedded_hal::delay::DelayNs;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
@@ -42,26 +43,23 @@ pub fn uma() -> Result<u32, ServiceError> {
     Ok(UMA::SIZE.read(me.read32(PCI_ME_UMA)))
 }
 
-pub fn replaced() -> bool {
+pub fn replaced() -> Result<bool, Restart> {
     let Some(status) = boot::poll_cpu_replacement(heci1(), 50_000) else {
-        return true;
+        return Ok(true);
     };
     if status.warm_reset_for_df {
-        reset(false, false);
+        set_global_reset(false);
+        return Err(Restart::system());
     }
-    status.replaced
+    Ok(status.replaced)
 }
 
-pub fn reset(global: bool, power_cycle: bool) -> ! {
-    set_global_reset(global);
-    if power_cycle {
-        fstart_arch::x86::boot::full_reset()
-    } else {
-        fstart_arch::x86::boot::system_reset(true)
-    }
+pub(super) fn host_reset() -> ! {
+    set_global_reset(false);
+    fstart_arch::x86::boot::system_reset(true)
 }
 
-pub fn done(status: u32, meseg_base_mib: u16) -> Result<(), ServiceError> {
+pub fn done(status: u32, meseg_base_mib: u16) -> Result<(), Restart> {
     let dev = heci1();
     dev.write32(PCI_ME_H_GS, boot::encode_pci_did(status, meseg_base_mib));
     if matches!(status, 1 | 2) {
@@ -75,7 +73,7 @@ pub fn done(status: u32, meseg_base_mib: u16) -> Result<(), ServiceError> {
     }
     let raw = dev.read32(PCI_ME_HFS);
     match HFS::ACK_DATA.read(raw) {
-        1 | 2 | 6 => boot::DidAction::from_hfs(raw).execute(set_global_reset),
+        1 | 2 | 6 => boot::DidAction::from_hfs(raw).perform(set_global_reset)?,
         7 => {}
         action => fstart_log::warn!("ME: ignoring requested BIOS action {}", action),
     }

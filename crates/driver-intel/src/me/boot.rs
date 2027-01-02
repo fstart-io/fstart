@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::status::{GMES, H_GS, HFS, PCI_ME_GMES, PCI_ME_HFS, PCI_ME_UMA, UMA};
+use crate::restart::Restart;
 use fstart_core::services::ServiceError;
 use fstart_pci::ecam::EcamDevice;
 use tock_registers::LocalRegisterCopy;
@@ -75,18 +76,16 @@ impl DidAction {
         }
     }
 
-    pub fn execute(self, set_global_reset: impl FnOnce(bool)) {
-        let global = match self {
-            Self::Continue | Self::Sleep => return,
-            Self::Reset | Self::PowerCycle => false,
-            Self::GlobalReset => true,
+    /// Go on, or prepare the reset the ME asked for.
+    pub fn perform(self, set_global_reset: impl FnOnce(bool)) -> Result<(), Restart> {
+        let (global, restart) = match self {
+            Self::Continue | Self::Sleep => return Ok(()),
+            Self::Reset => (false, Restart::system()),
+            Self::PowerCycle => (false, Restart::power_cycle()),
+            Self::GlobalReset => (true, Restart::power_cycle()),
         };
         set_global_reset(global);
-        fstart_log::flush();
-        match self {
-            Self::Reset => fstart_arch::x86::boot::system_reset(true),
-            _ => fstart_arch::x86::boot::full_reset(),
-        }
+        Err(restart)
     }
 }
 

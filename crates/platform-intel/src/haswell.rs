@@ -84,6 +84,7 @@ impl<const LP: bool> Config<LP> {
 }
 
 impl<const LP: bool> crate::IntelPlatformConfig for Config<LP> {
+    type Southbridge = LynxPoint;
     fn describe_options(&self, each: &mut dyn FnMut(fstart_options::Entry)) {
         crate::facts::describe_chipset::<Haswell, LynxPoint>(
             &self.northbridge,
@@ -143,6 +144,7 @@ mod stage {
     use alloc::{boxed::Box, vec::Vec};
     use fstart_arch::x86::{cpu::intel::haswell::HaswellCpu, mp::MpHandle};
     use fstart_core::services::{FramebufferInfo, ServiceError, memory_detect::E820State};
+    use fstart_driver_intel::restart::Stop;
     use fstart_pci::PciEcam;
     use fstart_store::Store;
 
@@ -222,7 +224,7 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.system_agent.early_init()?;
             self.pch.early_init();
             Ok(())
@@ -240,11 +242,11 @@ mod stage {
             &mut self,
             boot_path: BootPath,
             windows: BootstrapWindows,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             self.system_agent
                 .set_bootstrap_windows(windows.postcar, windows.ramstage);
             self.system_agent.prepare_training(boot_path)?;
-            self.pch.early_pch_init()
+            Ok(self.pch.early_pch_init()?)
         }
 
         unsafe fn train_memory(
@@ -252,7 +254,7 @@ mod stage {
             boot_path: BootPath,
             cached: Option<&[u8]>,
             capture: &mut [u8],
-        ) -> Result<Option<usize>, ServiceError> {
+        ) -> Result<Option<usize>, Stop> {
             crate::train_from_spds(
                 &mut self.system_agent,
                 &mut self.pch,
@@ -262,7 +264,7 @@ mod stage {
             )
         }
 
-        fn post_dram(&mut self) -> Result<(), ServiceError> {
+        fn post_dram(&mut self) -> Result<(), Stop> {
             Ok(())
         }
 
@@ -286,7 +288,7 @@ mod stage {
             Ok(this)
         }
 
-        fn early_init(&mut self) -> Result<(), ServiceError> {
+        fn early_init(&mut self) -> Result<(), Stop> {
             self.system_agent.ramstage_early_init()?;
             self.pch.early_init();
             Ok(())
@@ -298,42 +300,39 @@ mod stage {
             &mut self,
             e820: &mut E820State,
             store: &mut Store,
-        ) -> Result<(), ServiceError> {
+        ) -> Result<(), Stop> {
             detect_dram(HaswellLynxPoint::<LP>::NAME, &self.system_agent, e820)?;
             let cold = crate::acpi_bars::cold_snapshot(store);
             if self.pch.is_resume() && !self.pch.matches_acpi_population(cold) {
-                return Err(ServiceError::HardwareError);
+                return Err(ServiceError::HardwareError.into());
             }
             self.system_agent.hide_unused();
-            self.pch.enable_devices()
+            Ok(self.pch.enable_devices()?)
         }
 
         fn set_s3(&mut self, enabled: bool) {
             self.pch.set_s3_enabled(enabled);
         }
 
-        unsafe fn start_cpus(
-            &mut self,
-            smm_image: Option<Vec<u8>>,
-        ) -> Result<Self::Cpus, ServiceError> {
+        unsafe fn start_cpus(&mut self, smm_image: Option<Vec<u8>>) -> Result<Self::Cpus, Stop> {
             self.system_agent.prepare_cpus()?;
             let driver = HaswellCpu {
                 microcode: fstart_stage::microcode_blob(),
                 tcc_offset: self.config.northbridge.tcc_offset,
             };
-            Cpus::start::<HaswellLynxPoint<LP>, _>(
+            Ok(Cpus::start::<HaswellLynxPoint<LP>, _>(
                 driver,
                 &self.pch,
                 self.config.max_cpus,
                 smm_image,
-            )
+            )?)
         }
 
-        fn scan_pci(&mut self) -> Result<Box<PciEcam>, ServiceError> {
-            crate::pci::scan(&self.system_agent, &self.pch, &[])
+        fn scan_pci(&mut self) -> Result<Box<PciEcam>, Stop> {
+            Ok(crate::pci::scan(&self.system_agent, &self.pch, &[])?)
         }
 
-        fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), ServiceError> {
+        fn init_devices(&mut self, pci: &PciEcam, store: &mut Store) -> Result<(), Stop> {
             let set = |device, id| self.pch.program_subsystem_id(device, id);
             crate::pci::set_subsystem_ids(self.config.subsystem_ids, set);
             // coreboot pci_dev_set_subsystem(): the other onboard functions
@@ -351,7 +350,7 @@ mod stage {
             // different address; failure takes the cold reset path on S3.
             let retained = match self.pch.acpi_bar_snapshot() {
                 Ok(bars) => crate::acpi_bars::retain(store, &bars, self.pch.is_resume())?,
-                Err(e) if self.pch.is_resume() => return Err(e),
+                Err(e) if self.pch.is_resume() => return Err(e.into()),
                 Err(e) => {
                     fstart_log::warn!("ACPI BAR snapshot failed: {:?}", e);
                     false
@@ -361,7 +360,7 @@ mod stage {
                 fstart_log::warn!("ACPI BAR snapshot not retained; withholding S3");
                 self.set_s3(false);
             }
-            self.pch.init_devices()
+            Ok(self.pch.init_devices()?)
         }
 
         /// The system agent releases the package power limits once every core
@@ -402,7 +401,7 @@ mod stage {
             Ok(())
         }
 
-        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, ServiceError> {
+        unsafe fn finish(&mut self, mp: MpHandle) -> Result<Parked, Stop> {
             self.pch.lock()?;
             Ok(park(self, mp))
         }
@@ -410,7 +409,6 @@ mod stage {
 
     impl<const LP: bool> IntelChipsetConfig for Config<LP> {
         type Northbridge = Haswell;
-        type Southbridge = LynxPoint;
 
         fn northbridge(&'static self) -> &'static HaswellConfig {
             &self.northbridge

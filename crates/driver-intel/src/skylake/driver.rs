@@ -22,6 +22,7 @@ use super::{
     training_state::CalibrationState,
     uncore_prmrr,
 };
+use crate::restart::{Restart, Training};
 use crate::{
     SpdTraining, heci,
     pch::{
@@ -344,7 +345,7 @@ impl IntelSkylake {
         Ok((map, uma))
     }
 
-    fn train(&mut self, input: SpdTraining<'_>) -> Result<Option<usize>, Error> {
+    fn train(&mut self, input: SpdTraining<'_>) -> Result<Training, Error> {
         use fstart_log::Hex;
         fstart_log::debug!("DRAM: validate cold boot context");
         if self.state != State::New {
@@ -685,10 +686,13 @@ impl IntelSkylake {
                 );
                 let global = report.action == DramAction::GlobalReset;
                 pmc::select_cf9_reset(&EcamDevice::new(0, 0x1f, 2), global).map_err(Error::Pmc)?;
-                if report.action == DramAction::NonPowerCycleReset {
-                    fstart_arch::x86::boot::system_reset(true);
-                }
-                fstart_arch::x86::boot::full_reset();
+                return Ok(Training::Restart(
+                    if report.action == DramAction::NonPowerCycleReset {
+                        Restart::system()
+                    } else {
+                        Restart::power_cycle()
+                    },
+                ));
             }
             cold_handoff::Outcome::Stopped(report) => return Err(Error::MeAction(report.action)),
         };
@@ -711,7 +715,7 @@ impl IntelSkylake {
         ));
         self.map = Some(map);
         self.state = State::Ready;
-        Ok(captured)
+        Ok(Training::Done(captured))
     }
 }
 
@@ -761,11 +765,11 @@ fn build_memory_info(
 
 impl MemoryInit for IntelSkylake {
     type Input<'a> = SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
-    fn bring_up(&mut self, input: SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
+    fn bring_up(&mut self, input: SpdTraining<'_>) -> Result<Training, ServiceError> {
         match self.train(input) {
-            Ok(captured) => Ok(captured),
+            Ok(training) => Ok(training),
             Err(error) => {
                 fstart_log::error!("DRAM: {:?}", fstart_log::DebugValue(&error));
                 self.state = State::Failed;

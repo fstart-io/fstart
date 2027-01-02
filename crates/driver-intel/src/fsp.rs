@@ -2,6 +2,7 @@
 //! What a processor and its PCH do alike where Intel's FSP trains the memory and
 //! sets up the silicon. The platform calls these around its own steps.
 
+use crate::restart::Restart;
 use crate::{IntelNorthbridgeDriver, IntelSouthbridgeDriver};
 use fstart_core::{
     mmio::MmioRegister,
@@ -70,8 +71,8 @@ pub trait FspProcessor: IntelNorthbridgeDriver + MemoryDetector {
 pub trait FspPch: IntelSouthbridgeDriver {
     /// The decodes the console needs.
     fn open_decodes(&mut self) -> Result<(), ServiceError>;
-    /// Do the reset the FSP asked for.
-    fn fsp_reset(&self, reset: Reset) -> !;
+    /// Prepare the reset the FSP asked for.
+    fn fsp_restart(&self, reset: Reset) -> Result<Restart, ServiceError>;
     /// Lock what the FSP leaves to the firmware, with SMM installed.
     fn lock(&mut self) -> Result<(), ServiceError>;
 }

@@ -10,6 +10,7 @@
 mod acpi;
 pub mod smi;
 
+use crate::restart::Restart;
 use crate::{
     IntelSouthbridgeDriver,
     fsp::FspPch,
@@ -302,11 +303,10 @@ impl<V: PchVariant> FspPch for AlderLakePch<V> {
 
     /// Uses PMC `ETR.CF9_GLB_RST`; CSE-coordinated global reset is deferred
     /// until HECI support lands.
-    fn fsp_reset(&self, reset: Reset) -> ! {
+    fn fsp_restart(&self, reset: Reset) -> Result<Restart, ServiceError> {
         let Some(pwrm) = self.pwrm else {
-            fstart_log::error!("AlderLakePch: fsp_reset called before PWRM init");
-            fstart_log::flush();
-            fstart_arch::x86::boot::halt()
+            fstart_log::error!("AlderLakePch: FSP reset before PWRM init");
+            return Err(ServiceError::NotInitialized);
         };
         let (label, global, full) = match reset {
             Reset::Warm => ("warm", false, false),
@@ -314,8 +314,7 @@ impl<V: PchVariant> FspPch for AlderLakePch<V> {
             Reset::Platform(FSP_RESET_GLOBAL) => ("global", true, true),
             Reset::Platform(request) => {
                 fstart_log::error!("AlderLakePch: unknown FSP reset request {}", request);
-                fstart_log::flush();
-                fstart_arch::x86::boot::halt()
+                return Err(ServiceError::NotSupported);
             }
         };
         let etr = pwrm.reg(PMC_ETR);
@@ -331,16 +330,14 @@ impl<V: PchVariant> FspPch for AlderLakePch<V> {
                 global,
                 readback
             );
-            fstart_log::flush();
-            fstart_arch::x86::boot::halt()
+            return Err(ServiceError::HardwareError);
         }
         fstart_log::info!("FSP requests {} reset", label);
-        fstart_log::flush();
-        if full {
-            fstart_arch::x86::boot::full_reset()
+        Ok(if full {
+            Restart::power_cycle()
         } else {
-            fstart_arch::x86::boot::system_reset(true)
-        }
+            Restart::system()
+        })
     }
 
     fn lock(&mut self) -> Result<(), ServiceError> {

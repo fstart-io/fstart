@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use fstart_arch::x86::mp::MpHandle;
 use fstart_core::services::memory_detect::E820State;
 use fstart_core::services::{ConsoleDevice, ServiceError};
+use fstart_driver_intel::restart::Stop;
 use fstart_log::StaticConsole;
 
 type Nb<B> = <ChipsetOf<B> as crate::Chipset>::Northbridge;
@@ -136,18 +137,27 @@ struct Machine<B: IntelBoard> {
 
 impl<B: IntelBoard> Machine<B> {
     /// Run one named step: timestamp, log, and stop the boot on failure.
-    fn step<T>(
+    fn step<T, E: Into<Stop>>(
         &mut self,
         id: fstart_timestamp::Id,
-        f: impl FnOnce(&mut Self) -> Result<T, ServiceError>,
+        f: impl FnOnce(&mut Self) -> Result<T, E>,
     ) -> T {
         fstart_timestamp::add(id);
         let name = fstart_timestamp::name(id);
         fstart_log::info!("{} ramstage: {}", B::Platform::NAME, name);
-        f(self).unwrap_or_else(|error| {
-            fstart_log::error!("{} ramstage: {}: {:?}", B::Platform::NAME, name, error);
-            self.fail(name)
-        })
+        let result = f(self);
+        self.check(name, result)
+    }
+
+    fn check<T>(&self, name: &str, result: Result<T, impl Into<Stop>>) -> T {
+        match result.map_err(Into::into) {
+            Ok(value) => value,
+            Err(Stop::Restart(reset)) => crate::restart::execute(&self.region, self.resume, reset),
+            Err(Stop::Failed(error)) => {
+                fstart_log::error!("{} ramstage: {}: {:?}", B::Platform::NAME, name, error);
+                self.fail(name)
+            }
+        }
     }
 
     fn fail(&self, what: &str) -> ! {
@@ -377,10 +387,7 @@ impl<B: IntelBoard> Ramstage<B, Entered> {
         let (northbridge, southbridge) = chipset.chips_mut();
         crate::options::chipset_into(northbridge, southbridge, options);
         let early = RamstageChipset::early_init(chipset);
-        if let Err(error) = early {
-            fstart_log::error!("early init: {:?}", error);
-            machine.fail("early init");
-        }
+        machine.check("early init", early);
         Ramstage {
             machine,
             phase: Console(console),
@@ -394,7 +401,7 @@ impl<B: IntelBoard> Ramstage<B, Console> {
             mut machine,
             phase: Console(console),
         } = self;
-        let detected = (|| {
+        let detected = {
             let Machine {
                 chipset,
                 e820,
@@ -405,17 +412,16 @@ impl<B: IntelBoard> Ramstage<B, Console> {
             // Otherwise `enter` opened the one that the bootblock of this boot
             // filled, and only this crate adds to it. The stages in between
             // load into their own windows, so what it points at is untouched.
-            unsafe { chipset.detect_memory(e820, store)? };
-            // Cache is still off: the RAM-stage entry tore down CAR. The ranges
-            // the northbridge just published are enough to restore caching now.
-            // The complete solution is selected after PCI allocation.
-            // SAFETY: BSP-only, after the memory map is published.
-            unsafe { fstart_arch::x86::mtrr::setup_ram_wb() }
-        })();
-        if let Err(error) = detected {
-            fstart_log::error!("memory detection: {:?}", error);
-            machine.fail("memory detection");
-        }
+            unsafe { chipset.detect_memory(e820, store) }
+        };
+        machine.check("memory detection", detected);
+        // Cache is still off: the RAM-stage entry tore down CAR. The ranges
+        // the northbridge just published are enough to restore caching now.
+        // The complete solution is selected after PCI allocation.
+        // SAFETY: BSP-only, after the memory map is published.
+        machine.check("RAM caching", unsafe {
+            fstart_arch::x86::mtrr::setup_ram_wb()
+        });
         // Reserve the firmware's own windows before any loader policy or table
         // allocation reads the map: on resume the OS may not own the bytes the
         // next boot reloads postcar and the ramstage into.
@@ -783,7 +789,7 @@ impl<B: IntelBoard> Ramstage<B, Displayed> {
                 .map_err(|_| ServiceError::HardwareError)?;
             let aml = fstart_acpi::aml_linker::scope_vec(scope.as_str(), &rom)
                 .map_err(|_| ServiceError::HardwareError)?;
-            Ok(Some(PciDisplay {
+            Ok::<_, ServiceError>(Some(PciDisplay {
                 framebuffer: display.framebuffer,
                 aml,
             }))
@@ -859,7 +865,7 @@ impl<B: IntelBoard> Ramstage<B, Cold> {
                 #[cfg(all(target_arch = "x86_64", target_os = "none"))]
                 &slots,
             )?;
-            Ok(Box::new(Payload {
+            Ok::<_, ServiceError>(Box::new(Payload {
                 #[cfg(feature = "payload-uefi-basic")]
                 storage,
                 #[cfg(all(target_arch = "x86_64", target_os = "none"))]

@@ -6,6 +6,7 @@ use super::punit::{self, VrPs2};
 use super::raminit;
 use super::{TSEG_MB, txe};
 use crate::BootPath;
+use crate::restart::{Stop, Training};
 use fstart_core::services::ServiceError;
 use fstart_core::services::memory_detect::{E820Entry, E820Kind, MemoryDetector};
 use fstart_pci::PciRootInfo;
@@ -345,9 +346,15 @@ impl BaytrailNorth {
 
 impl fstart_core::services::MemoryInit for BaytrailNorth {
     type Input<'a> = crate::SpdTraining<'a>;
-    type Output = Option<usize>;
+    type Output = Training;
 
-    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, ServiceError> {
+    fn bring_up(&mut self, input: crate::SpdTraining<'_>) -> Result<Training, ServiceError> {
+        Training::from_result(self.train(input))
+    }
+}
+
+impl BaytrailNorth {
+    fn train(&mut self, input: crate::SpdTraining<'_>) -> Result<Option<usize>, Stop> {
         fstart_arch::x86::cpu::intel::silvermont::set_max_freq();
         let iosf = self.iosf();
         punit::init(&iosf, self.config.vr_ps2);
@@ -392,7 +399,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
                 || tolm != expected_tolm
                 || high_end != expected_high
             {
-                return Err(ServiceError::HardwareError);
+                return Err(ServiceError::HardwareError.into());
             }
             self.tolm = expected_tolm;
             self.high_end = expected_high;
@@ -403,7 +410,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
         if input.boot_path == BootPath::S3Resume {
             let Some(cached) = input.cached else {
                 fstart_log::error!("baytrail: S3 resume without training cache");
-                return Err(ServiceError::NotInitialized);
+                return Err(ServiceError::NotInitialized.into());
             };
             let trained = raminit::sdram_resume(&iosf, spd, Self::igd_stolen(), txe_mb, cached)?;
             gfx::set_stolen_bases(&trained.map);
@@ -434,7 +441,7 @@ impl fstart_core::services::MemoryInit for BaytrailNorth {
         if !input.capture.is_empty() {
             let bytes = trained.cache.as_bytes();
             if input.capture.len() < bytes.len() {
-                return Err(ServiceError::InvalidParam);
+                return Err(ServiceError::InvalidParam.into());
             }
             input.capture[..bytes.len()].copy_from_slice(bytes);
             return Ok(Some(bytes.len()));
