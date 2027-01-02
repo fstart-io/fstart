@@ -1,0 +1,30 @@
+[package]
+name = "fstart-board-asus-maximus-vii-impact"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.fstart]
+board = "asus-maximus-vii-impact"
+name = "ASUS ROG Maximus VII Impact"
+arch = "x86_64"
+build-profile = { dependency = "fstart-platform-intel" }
+
+[dependencies]
+fstart-core = { workspace = true, features = ["pci"] }
+fstart-platform-intel = { workspace = true }
+fstart-arch = { workspace = true, features = ["x86_64"] }
+fstart-driver-intel = { workspace = true }
+fstart-driver-superio = { workspace = true, features = ["acpi"] }
+fstart-log = { workspace = true }
+fstart-acpi = { workspace = true, features = ["x86"] }
+# Required at the crate root wherever fstart_log macros expand.
+ufmt = { workspace = true }
+
+[features]
+# The SMM handler module, enabled only for the SMM image.
+smm = ["fstart-platform-intel/bundle-smm"]
+
+[lints]
+workspace = true

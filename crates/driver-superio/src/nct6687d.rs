@@ -5,6 +5,7 @@
 //! The EC is NOT the generic two-I/O-base environment controller. Use the
 //! separate single-base EC transport and explicit monitor/fan initialization.
 
+pub use crate::nuvoton::AfterPowerFailure;
 use crate::{IoResource, SuperIo, SuperIoChip};
 use fstart_core::pio::PioRegister;
 use fstart_core::services::device::DeviceError;
@@ -76,14 +77,6 @@ pub struct PinConfig {
     pub cr2a: u8,
     pub sleep_power_f3: u8,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AfterPowerFailure {
-    Off = 0,
-    On = 1,
-    PreviousState = 2,
-}
-
 impl Nct6687d {
     /// Apply a known board's multifunction policy in source order. Caller
     /// owns the NCT config window; pin policy belongs to the board. UART PnP

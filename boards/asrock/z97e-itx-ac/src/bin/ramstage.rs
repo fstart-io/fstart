@@ -23,11 +23,8 @@ fn main() -> ! {
     // Chipset options resolve with the console.
     let rs = Ramstage::<Board>::enter().console(&CONSOLE, ());
     // The Super I/O, not only the PCH, decides PSON# after AC loss.
-    let after_power_failure = match rs.southbridge().options().power_on_after_fail {
-        0 => AfterPowerFailure::Off,
-        1 => AfterPowerFailure::On,
-        _ => AfterPowerFailure::PreviousState,
-    };
+    let after_power_failure =
+        AfterPowerFailure::from_option(rs.southbridge().options().power_on_after_fail);
     if superio::setup(rs.is_resume(), after_power_failure).is_err() {
         rs.fail("Super I/O setup");
     }
