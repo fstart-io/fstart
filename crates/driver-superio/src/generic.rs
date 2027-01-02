@@ -359,6 +359,8 @@ pub struct SuperIo<C: SuperIoChip> {
     pub(crate) config: SuperIoConfig,
     /// Resolved PIO console UART when `config.console_port` selects COM1/COM2.
     console: Option<Ns16550>,
+    /// S3 resume: restore the KBC resources without touching the 8042.
+    resume: bool,
     _phantom: PhantomData<C>,
 }
 
@@ -522,6 +524,10 @@ impl<C: SuperIoChip> ConfigMode<'_, C> {
         device.set_io_base(IoResource::Secondary(cfg.io_ext));
         device.set_irq(IrqResource::Primary(cfg.irq));
         device.set_enabled(true);
+        // coreboot pc_keyboard_init: the OS owns the 8042 across S3.
+        if self.0.resume {
+            return;
+        }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         I8042::new(cfg.io_base, cfg.io_ext)
             .init(self.0.config.mouse.is_some(), cfg.enable_keyboard_irq);
@@ -666,6 +672,14 @@ impl<C: SuperIoChip> SuperIo<C> {
         Ok(())
     }
 
+    /// On S3 resume, [`Self::init`] restores logical-device resources but
+    /// sends no controller or keyboard commands.
+    #[must_use]
+    pub const fn resuming(mut self, resume: bool) -> Self {
+        self.resume = resume;
+        self
+    }
+
     pub fn new_at_base(config: SuperIoConfig, base_port: u16) -> Result<Self, DeviceError> {
         C::validate_config(&config)?;
         if base_port == 0 || base_port == u16::MAX {
@@ -676,6 +690,7 @@ impl<C: SuperIoChip> SuperIo<C> {
             base_port,
             config,
             console,
+            resume: false,
             _phantom: PhantomData,
         })
     }
