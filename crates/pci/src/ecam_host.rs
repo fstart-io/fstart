@@ -9,17 +9,18 @@ use core::marker::PhantomData;
 
 use fstart_core::services::{Timer, poll_until};
 use heapless::Vec as HVec;
-use tock_registers::interfaces::ReadWriteable;
+use pcie::modify16;
+use tock_registers::fields::FieldValue;
 
 use crate::ecam::PcieFlags;
 use crate::{
-    ConfigRegionAccess, EcamDevice, EcamReads, ExactReads, PCI_BAR0, PCI_CMD_BUS_MASTER,
-    PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND, PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES,
-    PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV, PCI_HEADER_TYPE_BRIDGE,
-    PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_ENDPOINT, PCI_IO_BASE, PCI_MEMORY_BASE,
-    PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32, PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS,
-    PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot, PciWindow, PciWindowKind,
-    is_crs_vendor_device,
+    ConfigRegionAccess, EcamDevice, EcamReads, ExactReads, PCI_BAR0, PCI_BRIDGE_CONTROL,
+    PCI_CLASS_REVISION, PCI_CMD_BUS_MASTER, PCI_CMD_IO, PCI_CMD_MEMORY, PCI_COMMAND,
+    PCI_EXP_SLTCAP, PCI_EXPRESS_CAPABILITIES, PCI_EXPRESS_SLOT_CAPABILITIES, PCI_EXT_CAP_ID_SRIOV,
+    PCI_HEADER_TYPE, PCI_HEADER_TYPE_BRIDGE, PCI_HEADER_TYPE_CARDBUS, PCI_HEADER_TYPE_ENDPOINT,
+    PCI_IO_BASE, PCI_MEMORY_BASE, PCI_PREF_BASE_UPPER32, PCI_PREF_LIMIT_UPPER32,
+    PCI_PREF_MEMORY_BASE, PCI_PRIMARY_BUS, PCI_VENDOR_ID, PCI_VENDOR_INVALID, PciAddress, PciRoot,
+    PciWindow, PciWindowKind, is_crs_vendor_device,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ufmt::derive::uDebug)]
@@ -246,7 +247,7 @@ const SRIOV_TOTAL_VFS_OFFSET: u16 = 0x0e;
 const SRIOV_VF_BAR0_OFFSET: u16 = 0x24;
 
 /// A sized BAR and, once the allocator has placed it, its address.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct BarInfo {
     bar_type: BarType,
     /// Total aperture size in bytes. For PF BARs this equals [`Self::align`];
@@ -310,6 +311,17 @@ enum Side {
     High,
     /// Above 4 GiB until the allocator tries it below.
     Untried,
+}
+
+/// What probing a function found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Probed {
+    header_type: u8,
+    class_revision: u32,
+    command: u16,
+    bars: [BarInfo; PF_BAR_SLOTS],
+    sriov_bars: Option<[BarInfo; PF_BAR_SLOTS]>,
+    prefetch: PrefetchWindow,
 }
 
 /// What a type-1 bridge's prefetchable window can forward: the low nibble of
@@ -661,6 +673,18 @@ pub struct PciEcam<R: EcamReads = ExactReads> {
     /// register, writable bits, read-only bits)`: what sizing reads back.
     #[cfg(test)]
     bar_models: HVec<(PciAddress, u16, u32, u32), 16>,
+    /// A function that does not answer some of its configuration accesses.
+    #[cfg(test)]
+    absent: Option<Absent>,
+}
+
+/// `function` is away for the accesses `during` of those to it through
+/// [`PciEcam::read32`] and its like: reads are all ones, writes are lost.
+#[cfg(test)]
+struct Absent {
+    function: PciAddress,
+    during: core::ops::Range<usize>,
+    accesses: core::cell::Cell<usize>,
 }
 
 /// Which allocators a test runs: the fast paths alone (the subtree and
@@ -1032,13 +1056,34 @@ impl<R: EcamReads> PciEcam<R> {
 
     // Allocator paths construct BDFs within their validated root topology.
     // A bad address is a programming error, not an all-ones hardware response.
+    /// Whether this access to `addr` gets no answer.
+    #[cfg(test)]
+    fn is_absent(&self, addr: PciAddress) -> bool {
+        self.absent
+            .as_ref()
+            .filter(|absent| absent.function == addr)
+            .is_some_and(|absent| {
+                let access = absent.accesses.get();
+                absent.accesses.set(access + 1);
+                absent.during.contains(&access)
+            })
+    }
+
     fn read32(&self, addr: PciAddress, reg: u16) -> u32 {
+        #[cfg(test)]
+        if self.is_absent(addr) {
+            return u32::MAX;
+        }
         self.device(addr)
             .expect("PCI address outside ECAM")
             .read32(reg)
     }
 
     fn write32(&self, addr: PciAddress, reg: u16, val: u32) {
+        #[cfg(test)]
+        if self.is_absent(addr) {
+            return;
+        }
         #[cfg(test)]
         let val = self
             .bar_models
@@ -1051,12 +1096,20 @@ impl<R: EcamReads> PciEcam<R> {
     }
 
     fn read16(&self, addr: PciAddress, reg: u16) -> u16 {
+        #[cfg(test)]
+        if self.is_absent(addr) {
+            return u16::MAX;
+        }
         self.device(addr)
             .expect("PCI address outside ECAM")
             .read16(reg)
     }
 
     fn write16(&self, addr: PciAddress, reg: u16, val: u16) {
+        #[cfg(test)]
+        if self.is_absent(addr) {
+            return;
+        }
         self.device(addr)
             .expect("PCI address outside ECAM")
             .write16(reg, val);
@@ -1162,7 +1215,7 @@ impl<R: EcamReads> PciEcam<R> {
     ) -> Result<(BarInfo, bool), PciEcamError> {
         let original = self.read32(addr, reg);
 
-        // Decode is disabled for this function by probe_device(). Probe both
+        // Decode is disabled for this function by probe_function(). Probe both
         // all-ones and all-zeroes: their XOR identifies bits software can
         // move. A one-mask alone mis-sizes BARs with hardwired-one address
         // bits, including ICH7 SATA BAR4.
@@ -1373,6 +1426,11 @@ impl<R: EcamReads> PciEcam<R> {
     }
 
     /// Probe a single device/function, size its BARs.
+    ///
+    /// Twice: a function with a bad link can miss any of the accesses, which
+    /// then read as all ones or are lost, and make a BAR of any size of that.
+    /// One that does not look the same again is left out, as is one with a BAR
+    /// that cannot be sized.
     fn probe_device(
         &mut self,
         addr: PciAddress,
@@ -1383,9 +1441,73 @@ impl<R: EcamReads> PciEcam<R> {
         if vendor_device == PCI_VENDOR_INVALID {
             return Ok(None);
         }
-        let device = self.device(addr).ok_or(PciEcamError::ConfigError)?;
-        let header_type = device.header_type();
-        let class = (self.read32(addr, 0x08) >> 16) as u16;
+        let first = self.probe_function(addr, probe_bars)?;
+        let again = match first {
+            Some(_) => self.probe_function(addr, probe_bars)?,
+            None => None,
+        };
+        let Some(probed) = first.filter(|_| first == again) else {
+            fstart_log::warn!(
+                "pci: {:04x}:{:02x}:{:02x}.{} does not answer as it should; left out",
+                addr.segment(),
+                addr.bus(),
+                addr.device(),
+                addr.function(),
+            );
+            if probe_bars {
+                self.write16(addr, PCI_COMMAND, 0);
+            }
+            return Ok(None);
+        };
+
+        let sriov = probed.sriov_bars.and_then(|vf_bars| {
+            let slot = u8::try_from(self.sriov.len()).ok()?;
+            if self.sriov.push(vf_bars).is_ok() {
+                Some(slot)
+            } else {
+                fstart_log::warn!(
+                    "pci: SR-IOV table full; skipping VF BARs on {:02x}:{:02x}.{}",
+                    addr.bus(),
+                    addr.device(),
+                    addr.function(),
+                );
+                None
+            }
+        });
+
+        Ok(Some(PciDev {
+            addr,
+            root: self.root_of(addr).ok_or(PciEcamError::ConfigError)?,
+            header_type: probed.header_type,
+            original_command: probed.command,
+            bars: probed.bars,
+            sriov,
+            secondary_bus: 0,
+            subordinate_bus: 0,
+            windows: Default::default(),
+            hotplug_min: [0; WINDOW_KINDS.len()],
+            prefetch: probed.prefetch,
+            parent: None,
+            programmed: false,
+        }))
+    }
+
+    /// What the registers of `addr` say. They are left as they were, but for
+    /// the option ROM's, which gets no address, and the decode of the VFs.
+    /// `None`, before anything is written, if one of the first reads is all
+    /// ones, and if a BAR cannot be sized.
+    fn probe_function(
+        &self,
+        addr: PciAddress,
+        probe_bars: bool,
+    ) -> Result<Option<Probed>, PciEcamError> {
+        let header_type = self.read16(addr, PCI_HEADER_TYPE) as u8 & 0x7f;
+        let class_revision = self.read32(addr, PCI_CLASS_REVISION);
+        let command = self.read16(addr, PCI_COMMAND);
+        if header_type == 0x7f || class_revision == u32::MAX || command == u16::MAX {
+            return Ok(None);
+        }
+        let class = (class_revision >> 16) as u16;
 
         let max_bars = match header_type {
             PCI_HEADER_TYPE_BRIDGE => 2,
@@ -1410,7 +1532,6 @@ impl<R: EcamReads> PciEcam<R> {
         // Sizing BARs and bridge windows is only safe while the function
         // cannot decode memory or I/O cycles. Restore the chipset's original policy immediately after
         // probing; allocation disables decode again around each BAR write.
-        let command = self.read16(addr, PCI_COMMAND);
         if probe_bars && max_bars > 0 {
             self.write16(addr, PCI_COMMAND, command & !(PCI_CMD_IO | PCI_CMD_MEMORY));
             // Option ROMs get no address here. What earlier firmware left
@@ -1442,38 +1563,19 @@ impl<R: EcamReads> PciEcam<R> {
                 Ok(())
             })();
             self.write16(addr, PCI_COMMAND, command);
-            sizing_result?;
+            match sizing_result {
+                Err(PciEcamError::ConfigError) => return Ok(None),
+                result => result?,
+            }
         }
 
-        let sriov = sriov_bars.and_then(|vf_bars| {
-            let slot = u8::try_from(self.sriov.len()).ok()?;
-            if self.sriov.push(vf_bars).is_ok() {
-                Some(slot)
-            } else {
-                fstart_log::warn!(
-                    "pci: SR-IOV table full; skipping VF BARs on {:02x}:{:02x}.{}",
-                    addr.bus(),
-                    addr.device(),
-                    addr.function(),
-                );
-                None
-            }
-        });
-
-        Ok(Some(PciDev {
-            addr,
-            root: self.root_of(addr).ok_or(PciEcamError::ConfigError)?,
+        Ok(Some(Probed {
             header_type,
-            original_command: command,
+            class_revision,
+            command,
             bars,
-            sriov,
-            secondary_bus: 0,
-            subordinate_bus: 0,
-            windows: Default::default(),
-            hotplug_min: [0; WINDOW_KINDS.len()],
+            sriov_bars,
             prefetch,
-            parent: None,
-            programmed: false,
         }))
     }
 
@@ -3212,22 +3314,16 @@ impl PciEcam {
         }
         self.close_legacy_vga_except(&path);
         for &address in &path {
-            let device = self.device(address)?;
-            // SAFETY: an enumerated function; the type-0 and type-1 headers
-            // share the command register.
-            let header = unsafe { device.regs::<crate::PciType0Config>() };
-            header.command.modify(
+            modify16(
+                self.device(address)?,
+                PCI_COMMAND,
                 crate::PCI_COMMAND_BITS::IO_SPACE::SET + crate::PCI_COMMAND_BITS::MEMORY_SPACE::SET,
             );
         }
-        for (_, bridge) in self
-            .type1_bridges()
-            .filter(|(address, _)| path.contains(address))
-        {
-            bridge
-                .bridge_control
-                .modify(VGA_ENABLE::SET + DISCARD_TIMER_STATUS::CLEAR);
-        }
+        self.modify_bridge_controls(
+            |address| path.contains(&address),
+            VGA_ENABLE::SET + DISCARD_TIMER_STATUS::CLEAR,
+        );
         Some(root)
     }
 
@@ -3254,14 +3350,26 @@ impl PciEcam {
 
     fn close_legacy_vga_except(&self, path: &[PciAddress]) {
         use crate::PCI_BRIDGE_CONTROL_BITS::{DISCARD_TIMER_STATUS, VGA_ENABLE};
-        for (_, bridge) in self
-            .type1_bridges()
-            .filter(|(address, _)| !path.contains(address))
+        // Discard Timer Status is W1C: written as 0, it stays.
+        self.modify_bridge_controls(
+            |address| !path.contains(&address),
+            VGA_ENABLE::CLEAR + DISCARD_TIMER_STATUS::CLEAR,
+        );
+    }
+
+    /// Set `fields` in the Bridge Control of the bridges `which` names.
+    fn modify_bridge_controls(
+        &self,
+        which: impl Fn(PciAddress) -> bool,
+        fields: FieldValue<u16, crate::PCI_BRIDGE_CONTROL_BITS::Register>,
+    ) {
+        for bridge in self
+            .devices
+            .iter()
+            .filter(|device| device.header_type == PCI_HEADER_TYPE_BRIDGE && which(device.addr))
+            .filter_map(|device| self.device(device.addr))
         {
-            // Discard Timer Status is W1C: written as 0, it stays.
-            bridge
-                .bridge_control
-                .modify(VGA_ENABLE::CLEAR + DISCARD_TIMER_STATUS::CLEAR);
+            modify16(bridge, PCI_BRIDGE_CONTROL, fields);
         }
     }
 
@@ -3471,6 +3579,8 @@ impl<R: EcamReads> PciEcam<R> {
             spent: (0, 0),
             #[cfg(test)]
             bar_models: HVec::new(),
+            #[cfg(test)]
+            absent: None,
         }
     }
 }
