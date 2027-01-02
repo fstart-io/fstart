@@ -93,7 +93,9 @@ const _: () = assert!(core::mem::size_of::<CeaExtensionHeader>() == 4);
 
 pub const MAX_BASE_MODES: usize = 32;
 pub const MAX_EXTENSION_BLOCKS: usize = 4;
-pub const MAX_EDID_MODES: usize = 48;
+/// Detailed timings that fit in one CEA extension block.
+const MAX_EXTENSION_MODES: usize = 6;
+pub const MAX_EDID_MODES: usize = MAX_BASE_MODES + MAX_EXTENSION_BLOCKS * MAX_EXTENSION_MODES;
 
 const CEA_EXTENSION_TAG: u8 = 0x02;
 const CEA_DATA_BLOCK_START: usize = 4;
@@ -281,8 +283,8 @@ impl<'a> Edid<'a> {
     }
 
     /// Return all base-block modes in libgfxinit/Linux priority: detailed,
-    /// standard, then established timings. Duplicate active-size/refresh
-    /// entries are suppressed so detailed timings win over inferred DMT modes.
+    /// standard, then established timings. Entries of the same size, refresh and
+    /// dot clock are suppressed.
     pub fn base_modes(&self) -> Vec<Mode, MAX_BASE_MODES> {
         let mut modes = Vec::new();
         for mode in self.detailed_modes() {
@@ -414,7 +416,7 @@ fn standard_timing_mode(entry: StandardTimingWire, edid_revision: u8) -> Option<
     dmt_mode_for_standard_timing(width, height, refresh_hz)
 }
 
-pub fn extension_modes(block: &[u8; EDID_BLOCK_LEN]) -> Vec<Mode, 6> {
+pub fn extension_modes(block: &[u8; EDID_BLOCK_LEN]) -> Vec<Mode, MAX_EXTENSION_MODES> {
     let mut modes = Vec::new();
     let Ok((hdr, _)) = CeaExtensionHeader::ref_from_prefix(block) else {
         return modes;
@@ -540,10 +542,13 @@ fn push_unique_mode<const N: usize>(modes: &mut Vec<Mode, N>, mode: Mode) {
     }
 }
 
+/// Timings of one size and refresh but different dot clocks stay apart: an
+/// output that cannot reach one clock may reach the reduced-blanking one.
 fn same_mode_key(a: Mode, b: Mode) -> bool {
     a.hdisplay == b.hdisplay
         && a.vdisplay == b.vdisplay
         && mode_refresh_hz(a) == mode_refresh_hz(b)
+        && a.pixel_clock_khz == b.pixel_clock_khz
         && a.flags.contains(ModeFlags::INTERLACE) == b.flags.contains(ModeFlags::INTERLACE)
 }
 
