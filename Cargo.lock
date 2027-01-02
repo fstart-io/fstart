@@ -986,6 +986,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fstart-board-asus-p5qc"
+version = "0.1.0"
+dependencies = [
+ "fstart-acpi",
+ "fstart-arch",
+ "fstart-core",
+ "fstart-driver-intel",
+ "fstart-driver-superio",
+ "fstart-driver-uart",
+ "fstart-log",
+ "fstart-platform-intel",
+ "ufmt",
+]
+
+[[package]]
 name = "fstart-board-bananapi-m1"
 version = "0.1.0"
 dependencies = [

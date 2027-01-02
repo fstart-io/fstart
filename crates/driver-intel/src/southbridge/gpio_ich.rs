@@ -129,6 +129,17 @@ pub struct GpioConfig {
 
 impl GpioConfig {
     #[must_use]
+    pub const fn with_pins<const N: usize>(pins: [GpioPin; N]) -> Self {
+        let mut config = Self::new();
+        let mut i = 0;
+        while i < N {
+            config.pins = config.pins.push(pins[i]);
+            i += 1;
+        }
+        config
+    }
+
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             pins: ConstVec::new(input(0)),

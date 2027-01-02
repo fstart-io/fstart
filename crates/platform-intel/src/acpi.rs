@@ -221,6 +221,31 @@ mod host_baseline {
         }
     }
 
+    impl<C: crate::legacy_cpu::LegacyCpu> HostAcpiChipset for crate::x4x::X4xIch10<C> {
+        fn assemble_baseline(
+            config: &'static Self::Config,
+            _facts: BoardFacts,
+            board: &impl AcpiDevice<Config = ()>,
+            base: u64,
+        ) -> Result<AcpiBaseline, String> {
+            use crate::x4x::{IntelIch10, IntelX4x};
+            let mut north = IntelX4x::new_from_config(&config.northbridge)
+                .map_err(|e| format!("X4x config: {e:?}"))?;
+            north.bound_pci_memory(&synthetic_memory());
+            north.set_host_igd_bars(SYNTHETIC_IGD_BARS);
+            let south = IntelIch10::new_from_config(&config.southbridge)
+                .map_err(|e| format!("ICH10 config: {e:?}"))?;
+            assemble_chipset(
+                &north,
+                &south,
+                &south.fixed_pci_bars(),
+                IntelX4x::HOST_CPUS as u32,
+                board,
+                base,
+            )
+        }
+    }
+
     impl HostAcpiChipset for crate::ironlake::IronlakeIbexPeak {
         fn assemble_baseline(
             config: &'static Self::Config,

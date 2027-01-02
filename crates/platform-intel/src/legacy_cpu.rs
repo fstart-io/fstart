@@ -105,6 +105,34 @@ impl<const BASE: u64, const SIZE: u64> LegacyCpu for Lga775Core2<BASE, SIZE> {
     }
 }
 
+/// LGA775 desktops with a chipset for both Conroe and Wolfdale/Yorkfield CPUs.
+pub struct Lga775<const BASE: u64 = 0xfefc_0000, const SIZE: u64 = 0x10000>;
+
+impl<const BASE: u64, const SIZE: u64> LegacyCpu for Lga775<BASE, SIZE> {
+    const CAR_BASE: u64 = BASE;
+    const CAR_SIZE: u64 = SIZE;
+    const MICROCODE_SIGNATURES: &'static [&'static str] =
+        SocketP::<BASE, SIZE>::MICROCODE_SIGNATURES;
+
+    #[cfg(feature = "bundle")]
+    type Driver = socket_p::Cpu;
+    #[cfg(feature = "bundle")]
+    fn cpu_driver(
+        pmbase: u32,
+        microcode: Option<&'static [u8]>,
+        power: CpuPowerPolicy,
+    ) -> Self::Driver {
+        use fstart_arch::x86::cpu::intel::{
+            core2_cpu::Core2CpuDriver, penryn::PenrynCpuDriver, speedstep,
+        };
+        if speedstep::model_id() == 0x1067 {
+            socket_p::Cpu::Penryn(PenrynCpuDriver::new(pmbase, microcode, power))
+        } else {
+            socket_p::Cpu::Merom(Core2CpuDriver::new_desktop(pmbase, microcode))
+        }
+    }
+}
+
 /// Socket P supports both mobile Merom and Penryn CPUs.
 pub struct SocketP<const BASE: u64 = 0xfefc_0000, const SIZE: u64 = 0x10000>;
 

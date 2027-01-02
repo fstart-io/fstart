@@ -128,6 +128,7 @@ pub mod sandybridge;
 pub mod skylake;
 #[cfg(target_arch = "x86_64")]
 pub mod skylake_sp;
+pub mod x4x;
 
 pub use fstart_driver_intel::igd;
 
