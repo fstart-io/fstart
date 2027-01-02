@@ -10,11 +10,25 @@ use fstart_image_build::{
     deployment,
     slots::{SlotLayout, apply_slot_damage},
 };
+use fstart_stage::slot::tries;
 use std::{
+    cell::RefCell,
     fs,
     io::Write,
     path::{Path, PathBuf},
 };
+
+/// The actual RTC image saved by femu. Use the same request encoder as Linux.
+struct Cmos(RefCell<[u8; 256]>);
+
+impl tries::Ram for Cmos {
+    fn read(&self, index: u8) -> u8 {
+        self.0.borrow()[usize::from(index)]
+    }
+    fn write(&self, index: u8, value: u8) {
+        self.0.borrow_mut()[usize::from(index)] = value;
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Hardware {
@@ -126,6 +140,27 @@ impl Image {
         let image = case.work.join("flash.rom");
         fs::write(&image, &flash)?;
         self.boot(case, model, &image, "slot A")?;
+        let rtc = case.work.join("cmos.bin");
+        let cmos = Cmos(RefCell::new(
+            fs::read(&rtc)?
+                .try_into()
+                .map_err(|_| "invalid RTC image")?,
+        ));
+        if !tries::request_recovery(&cmos) {
+            return Err("no initialized trial record".into());
+        }
+        fs::write(&rtc, cmos.0.into_inner())?;
+        writeln!(
+            &case.log,
+            "request recovery with a healthy A, then reset again"
+        )?;
+        self.boot(case, model, &image, "RO recovery")?;
+        self.boot(case, model, &image, "slot A")?;
+        let fallback = if self.layout.is_ab() {
+            "slot B"
+        } else {
+            "RO recovery"
+        };
         let damage = |bytes: &mut [u8], slot, fault| -> Result {
             for copy in bytes.chunks_exact_mut(self.flash_size) {
                 apply_slot_damage(copy, self.layout, slot, fault)?;
@@ -140,11 +175,14 @@ impl Image {
             writeln!(&case.log, "slot A: {fault:?}")?;
             damage(&mut damaged, TargetSlot::A, fault)?;
             fs::write(&image, damaged)?;
-            self.boot(case, model, &image, "slot B")?;
+            self.boot(case, model, &image, fallback)?;
         }
         damage(&mut flash, TargetSlot::A, SlotDamage::CorruptDirectory)?;
         fs::write(&image, &flash)?;
-        self.boot(case, model, &image, "slot B")?;
+        self.boot(case, model, &image, fallback)?;
+        if !self.layout.is_ab() {
+            return Ok(());
+        }
         damage(&mut flash, TargetSlot::B, SlotDamage::CorruptRoot)?;
         fs::write(&image, flash)?;
         self.boot(case, model, &image, "RO recovery")
@@ -153,9 +191,17 @@ impl Image {
     fn boot(&self, case: &Case, model: &str, path: &Path, region: &str) -> Result {
         let marker = format!("boot: region={region}");
         writeln!(&case.log, "\nExpect {marker}")?;
+        let rtc = case.work.join("cmos.bin");
+        let keep_rtc = |cmd: &mut std::process::Command| {
+            if rtc.exists() {
+                cmd.arg("--cmos").arg(&rtc);
+            }
+            cmd.arg("--save-cmos").arg(&rtc);
+        };
         match self.hardware {
             Hardware::Amd => {
                 let mut boot = case.boot(model, path, &marker)?;
+                keep_rtc(&mut boot.command);
                 boot.command.arg("--fast-forward");
                 require(&boot.run()?, &[&marker])
             }
@@ -164,6 +210,7 @@ impl Image {
                 // and memory console live in StageWindows::LEGACY's DRAM store.
                 let store = case.work.join(format!("{region}.store"));
                 let mut boot = case.emulate(model, path)?;
+                keep_rtc(&mut boot.command);
                 boot.command
                     .arg("--dump")
                     .arg(format!("5200000+400000={}", store.display()));

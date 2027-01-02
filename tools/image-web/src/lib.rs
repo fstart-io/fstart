@@ -55,6 +55,36 @@ impl ImageAssembler {
             .collect()
     }
 
+    /// Runtime protection capability, independent of placement and fit.
+    #[wasm_bindgen(js_name = slotSupport)]
+    pub fn slot_support(&self) -> Result<String, JsValue> {
+        let plan = &self.bundle.manifest.plan;
+        let support = plan.slot_support();
+        serde_json::to_string(&serde_json::json!({
+            "support": support,
+            "fieldUpdate": support.can_update(),
+            "factoryCapsule": support.offers_capsule(Some(&plan.payload)),
+            "updateCapsule": support.offers_capsule(None),
+        }))
+        .map_err(error)
+    }
+
+    /// Check real factory assembly with the configured files and release
+    /// numbers. No capsule or downloadable image is returned.
+    #[wasm_bindgen(js_name = factoryFit)]
+    pub fn factory_fit(
+        &self,
+        firmware: &str,
+        security: &str,
+        signing_key: Option<Vec<u8>>,
+    ) -> Result<String, JsValue> {
+        let release = release(firmware, security, false)?;
+        let fit = self
+            .bundle
+            .factory_fit(&self.supplied(signing_key.as_deref()), release);
+        serde_json::to_string(&fit).map_err(error)
+    }
+
     #[wasm_bindgen(js_name = setLayout)]
     pub fn set_layout(&mut self, layout: &str) -> Result<(), JsValue> {
         self.layout = Some(
@@ -77,15 +107,7 @@ impl ImageAssembler {
         capsule: bool,
         deployed: Option<Vec<u8>>,
     ) -> Result<(), JsValue> {
-        let release = Release {
-            firmware: firmware
-                .parse()
-                .map_err(|_| error("firmware version must be a positive 32-bit integer"))?,
-            security: security
-                .parse()
-                .map_err(|_| error("security version must be an unsigned 64-bit integer"))?,
-            capsule,
-        };
+        let release = release(firmware, security, capsule)?;
         self.mode = match deployed {
             Some(installed) => ImageMode::Update { installed, release },
             None => ImageMode::Factory(Some(release)),
@@ -188,13 +210,18 @@ impl ImageAssembler {
         self.intel_flash = Some(bytes);
     }
 
-    #[wasm_bindgen(js_name = setInput)]
-    pub fn set_input(&mut self, name: String, bytes: &[u8]) -> Result<(), JsValue> {
+    #[wasm_bindgen(js_name = checkInput)]
+    pub fn check_input(&self, name: &str, bytes: &[u8]) -> Result<(), JsValue> {
         let manifest = &self.bundle.manifest;
         let input = (manifest.inputs.iter())
             .find(|input| input.name == name)
             .ok_or_else(|| error(format!("unknown input {name}")))?;
-        manifest.plan.check_input(input, bytes).map_err(error)?;
+        manifest.plan.check_input(input, bytes).map_err(error)
+    }
+
+    #[wasm_bindgen(js_name = setInput)]
+    pub fn set_input(&mut self, name: String, bytes: &[u8]) -> Result<(), JsValue> {
+        self.check_input(&name, bytes)?;
         self.inputs.insert(name, bytes.to_vec());
         Ok(())
     }
@@ -211,19 +238,10 @@ impl ImageAssembler {
     /// Returns Map<filename, Uint8Array>. With no key, browser Web Crypto
     /// supplies randomness for a fresh ephemeral P-384 key.
     pub fn assemble(&self, signing_key: Option<Vec<u8>>) -> Result<js_sys::Map, JsValue> {
-        let supplied = Supplied {
-            donor: self.donor.as_deref(),
-            intel_flash: self.intel_flash.as_deref(),
-            inputs: self.inputs.clone(),
-            signing_key: signing_key.as_deref(),
-            layout: self.layout,
-            mode: &self.mode,
-            settings: Settings {
-                options: self.settings.clone().into_iter().collect(),
-                secure_boot: self.secure_boot.clone(),
-            },
-        };
-        let outputs = self.bundle.assemble(&supplied).map_err(error)?;
+        let outputs = self
+            .bundle
+            .assemble(&self.supplied(signing_key.as_deref()))
+            .map_err(error)?;
         let map = js_sys::Map::new();
         for (name, bytes) in outputs {
             map.set(
@@ -233,6 +251,35 @@ impl ImageAssembler {
         }
         Ok(map)
     }
+}
+
+impl ImageAssembler {
+    fn supplied<'a>(&'a self, signing_key: Option<&'a [u8]>) -> Supplied<'a> {
+        Supplied {
+            donor: self.donor.as_deref(),
+            intel_flash: self.intel_flash.as_deref(),
+            inputs: self.inputs.clone(),
+            signing_key,
+            layout: self.layout,
+            mode: &self.mode,
+            settings: Settings {
+                options: self.settings.clone().into_iter().collect(),
+                secure_boot: self.secure_boot.clone(),
+            },
+        }
+    }
+}
+
+fn release(firmware: &str, security: &str, capsule: bool) -> Result<Release, JsValue> {
+    Ok(Release {
+        firmware: firmware
+            .parse()
+            .map_err(|_| error("firmware version must be a positive 32-bit integer"))?,
+        security: security
+            .parse()
+            .map_err(|_| error("security version must be an unsigned 64-bit integer"))?,
+        capsule,
+    })
 }
 
 fn error(error: impl std::fmt::Display) -> JsValue {

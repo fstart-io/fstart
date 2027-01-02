@@ -10,6 +10,7 @@ publish = false
 clap.workspace = true
 fstart-amdfw-format.workspace = true
 fstart-image-build.workspace = true
+fstart-stage = { workspace = true, features = ["bootstrap"] }
 tempfile = "3.27"
 tock-registers.workspace = true
 
