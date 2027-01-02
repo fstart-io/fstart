@@ -45,6 +45,7 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
         "lz4::proofs::verify_copy_match_short_meets_spec",
         "lz4::proofs::verify_decode_sequence_matches_reference",
         "root::proofs::verify_root_parse_enforces_layout_and_round_trips",
+        "root::proofs::verify_root_parse_v3_enforces_layout_and_round_trips",
         "lz4::proofs::verify_decode_sequence_with_literal_extension_matches_reference",
         "directory::proofs::verify_string_at_is_bounded_and_nul_terminated",
         "directory::proofs::verify_directory_parse_never_panics_on_arbitrary_bytes",
@@ -62,8 +63,8 @@ pub const FFS_GROUP: ProofGroup = ProofGroup {
 };
 
 /// Secondary stream: runs concurrently with [`FFS_GROUP`] in its own
-/// `--target-dir` so the ~186s digest proof overlaps with the ~206s LZ4/dir
-/// proofs, followed by the smaller crates.
+/// `--target-dir` so the root-authentication proofs overlap with the
+/// parse/LZ4/directory proofs, followed by the smaller crates.
 pub const OTHER_GROUPS: &[ProofGroup] = &[
     ProofGroup {
         name: "fstart-ffs-digest",
@@ -73,6 +74,7 @@ pub const OTHER_GROUPS: &[ProofGroup] = &[
         cbmc_args: FFS_DIGEST_CBMC_ARGS,
         harnesses: &[
             "root::proofs::verify_authenticate_root_enforces_policy",
+            "root::proofs::verify_authenticate_root_v3_enforces_policy",
             "directory::proofs::verify_directory_validate_segments_enforces_segment_rules",
             "directory::proofs::verify_directory_validate_files_bounds_segments",
         ],
@@ -316,10 +318,9 @@ pub fn run(jobs: Option<usize>, list: bool, filters: &[String]) -> Result<(), St
 
     let run_both = !ffs_selected.is_empty() && !other_selected.is_empty() && total_jobs >= 2;
     let outcomes: Vec<GroupOutcome> = if run_both {
-        // `fstart-ffs-digest` spends most of its time on a single ~186s
-        // harness, so give `ffs` `total_jobs - 1` workers to keep all cores
-        // busy during that tail while still letting `other` parallelize its
-        // shorter harnesses.
+        // `fstart-ffs-digest` spends most of its time on its two root
+        // authentication proofs, so give `other` up to 2 workers to run them in
+        // parallel while `ffs` keeps the remaining cores busy.
         let other_jobs = (total_jobs / 2).clamp(1, 2);
         let ffs_jobs = (total_jobs - 1).max(1);
         println!(
@@ -426,7 +427,7 @@ mod tests {
                 total += 1;
             }
         }
-        assert_eq!(total, 50);
+        assert_eq!(total, 52);
     }
 
     #[test]
