@@ -753,6 +753,8 @@ fn booted() -> crate::media::Booted {
 
 impl<V: Variant> crate::flow::Soc for Rs<V> {
     const TSEG_SIZE: u32 = TSEG_SIZE;
+    const PCIE: Option<fstart_pci::pcie::FabricPolicy> =
+        Some(fstart_pci::pcie::FabricPolicy::SERVER);
     type Flow = ();
 
     fn map(
